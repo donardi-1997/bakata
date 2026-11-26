@@ -1,0 +1,35 @@
+{
+  "generated_at": "2026-11-26",
+  "rejected": [
+    {
+      "name": "Laser Antihongos Para Unas Con Luz Led",
+      "provider": "DE COMPRAS",
+      "dropi_product_id": "1977564",
+      "reason": "Afirmación médica/no verificable; excluido."
+    },
+    {
+      "name": "Nebulizador W302",
+      "provider": "CUBIMART",
+      "dropi_product_id": "1896546",
+      "reason": "Dispositivo de salud; excluido por riesgo regulatorio."
+    },
+    {
+      "name": "Ritual Del Gel",
+      "provider": "FITNESSYBELLEZA",
+      "dropi_product_id": "774872",
+      "reason": "Descripción insuficiente y posible claim sensible; excluido."
+    },
+    {
+      "name": "Gel Caliente De Sabores",
+      "provider": "DISTRIBUCIONES SORELL",
+      "dropi_product_id": "1863715",
+      "reason": "Producto íntimo/claim sensible; fuera del surtido inicial."
+    },
+    {
+      "name": "Kit Biqfel 500ml Rino Spray Dorado",
+      "provider": "NS NATURALES",
+      "dropi_product_id": "2291528",
+      "reason": "Producto adulto y claim no verificable; fuera del surtido inicial."
+    }
+  ]
+}

@@ -1,0 +1,111 @@
+{
+  "generated_at": "2026-11-26",
+  "status": "research_preselection_not_publishable",
+  "candidates": [
+    {
+      "internal_id": "BK-CAND-001",
+      "name": "Organizador modular para cajón",
+      "category": "Hogar y decoración",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-005",
+      "name": "Repisa flotante con toallero",
+      "category": "Hogar y decoración",
+      "validation_status": "supplier_listing_observed_pending_price_stock",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-018",
+      "name": "Luz LED con sensor de movimiento",
+      "category": "Tecnología y gadgets",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-013",
+      "name": "Base plegable para portátil",
+      "category": "Tecnología y gadgets",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-024",
+      "name": "Cámara deportiva WiFi compacta",
+      "category": "Tecnología y gadgets",
+      "validation_status": "supplier_listing_observed_pending_price_stock",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-025",
+      "name": "Dispensador de aceite antigoteo",
+      "category": "Cocina",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-030",
+      "name": "Molde reutilizable para air fryer",
+      "category": "Cocina",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-037",
+      "name": "Organizador giratorio de cosméticos",
+      "category": "Belleza y cuidado personal",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-038",
+      "name": "Espejo de maquillaje con luz LED",
+      "category": "Belleza y cuidado personal",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-049",
+      "name": "Fuente de agua para mascotas",
+      "category": "Mascotas",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-082",
+      "name": "Aromatizador inteligente para carro",
+      "category": "Automotriz",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-077",
+      "name": "Organizador de baúl plegable",
+      "category": "Automotriz",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-087",
+      "name": "Set de destornilladores de precisión",
+      "category": "Herramientas y bricolaje",
+      "validation_status": "market_candidate_pending_dropi_match",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-093",
+      "name": "Linterna recargable impermeable",
+      "category": "Herramientas y bricolaje",
+      "validation_status": "supplier_listing_observed_pending_price_stock",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    },
+    {
+      "internal_id": "BK-CAND-081",
+      "name": "Cargador de carro USB-C",
+      "category": "Automotriz",
+      "validation_status": "supplier_listing_observed_pending_price_stock",
+      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+    }
+  ]
+}
