@@ -1,111 +1,111 @@
 {
-  "generated_at": "2026-11-26",
-  "status": "research_preselection_not_publishable",
+  "validated_at": "2026-11-26",
+  "status": "strict_supplier_observation_filter_not_publishable",
+  "notes": "Replaces the unvalidated research preselection after validation. Supplier observation alone does not validate stock, cost, quality, media rights, or publication eligibility.",
   "candidates": [
     {
-      "internal_id": "BK-CAND-001",
-      "name": "Organizador modular para cajón",
-      "category": "Hogar y decoración",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
       "internal_id": "BK-CAND-005",
-      "name": "Repisa flotante con toallero",
+      "dropi_product_id": "2213796",
+      "supplier": "GIZMO COMPANY",
+      "original_name": "Set De 2 Repisas Flotantes Con Toallero",
+      "suggested_commercial_name": "Repisa flotante con toallero",
       "category": "Hogar y decoración",
-      "validation_status": "supplier_listing_observed_pending_price_stock",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-018",
-      "name": "Luz LED con sensor de movimiento",
-      "category": "Tecnología y gadgets",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-013",
-      "name": "Base plegable para portátil",
-      "category": "Tecnología y gadgets",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 2213796 y proveedor GIZMO COMPANY visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
     },
     {
       "internal_id": "BK-CAND-024",
-      "name": "Cámara deportiva WiFi compacta",
+      "dropi_product_id": "347022",
+      "supplier": "JUAN CARLOS",
+      "original_name": "Camara 4k Deportiva Wifi Sumergible Mini",
+      "suggested_commercial_name": "Cámara deportiva WiFi compacta",
       "category": "Tecnología y gadgets",
-      "validation_status": "supplier_listing_observed_pending_price_stock",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-025",
-      "name": "Dispensador de aceite antigoteo",
-      "category": "Cocina",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-030",
-      "name": "Molde reutilizable para air fryer",
-      "category": "Cocina",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-037",
-      "name": "Organizador giratorio de cosméticos",
-      "category": "Belleza y cuidado personal",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-038",
-      "name": "Espejo de maquillaje con luz LED",
-      "category": "Belleza y cuidado personal",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-049",
-      "name": "Fuente de agua para mascotas",
-      "category": "Mascotas",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-082",
-      "name": "Aromatizador inteligente para carro",
-      "category": "Automotriz",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-077",
-      "name": "Organizador de baúl plegable",
-      "category": "Automotriz",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-087",
-      "name": "Set de destornilladores de precisión",
-      "category": "Herramientas y bricolaje",
-      "validation_status": "market_candidate_pending_dropi_match",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
-    },
-    {
-      "internal_id": "BK-CAND-093",
-      "name": "Linterna recargable impermeable",
-      "category": "Herramientas y bricolaje",
-      "validation_status": "supplier_listing_observed_pending_price_stock",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 347022 y proveedor JUAN CARLOS visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
     },
     {
       "internal_id": "BK-CAND-081",
-      "name": "Cargador de carro USB-C",
+      "dropi_product_id": "2187425",
+      "supplier": "TIENDA IMPOMAJO",
+      "original_name": "Carcador De Bateria 12v",
+      "suggested_commercial_name": "Cargador de carro USB-C",
       "category": "Automotriz",
-      "validation_status": "supplier_listing_observed_pending_price_stock",
-      "launch_gate": "Confirmar SKU y proveedor Dropi; Confirmar costo, stock y SLA; Comparar 3 ofertas vigentes; Validar imágenes/licencia y requisitos regulatorios; Aprobar precio con unit economics"
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 2187425 y proveedor TIENDA IMPOMAJO visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
+    },
+    {
+      "internal_id": "BK-CAND-093",
+      "dropi_product_id": "1829011",
+      "supplier": "BGZ ONLINE",
+      "original_name": "Linterna Sumergible",
+      "suggested_commercial_name": "Linterna recargable impermeable",
+      "category": "Herramientas y bricolaje",
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 1829011 y proveedor BGZ ONLINE visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
     }
   ]
 }
