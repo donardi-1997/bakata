@@ -1,13 +1,15 @@
 """Single-store admission registry for the trusted local synthetic workspace.
 
-Claim before creating a census ledger. A partial claim is not repaired
-automatically. Only a fully reverified terminal census may release the slot.
+Claim before creating a census ledger. Explicit reconciliation can bind a
+fully initialized, pristine ledger; never recreate a missing ledger or release
+an uncertain slot. Only a fully reverified terminal census may release it.
 This is a cooperative protocol, not a security boundary against the host owner.
 """
 import argparse
 from contextlib import closing,contextmanager
 from pathlib import Path
 import re
+import stat
 import time
 import uuid
 
@@ -92,6 +94,59 @@ class ManagedCensuses:
         self.r._txn(self.r._put(self.key,pending,bound),self.r._put(key,pending,bound))
         return {"state":"bound","census":name,"provider_queries":0}
 
+    def _pending(self,name):
+        name=name_checked(name)
+        pending=self.status()
+        key=self.r._key("7","MANAGED#"+name)
+        if pending["state"]!="pending" or pending["census"]!=name or self.r._read(key)!=pending:
+            raise ValueError("Exact pending registration required")
+        return pending,key
+
+    @contextmanager
+    def _pristine_pending(self,pending):
+        """No creation, mutation or repair of the candidate ledger."""
+        name=pending["census"]
+        path=LocalReceipts._path(self.root/(name+".sqlite"))
+        info=path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=path.parent.stat().st_uid or info.st_mode&0o077 or info.st_nlink!=1:
+            raise ValueError("Private regular pending ledger required")
+        with closing(LocalReceipts(path)) as r:
+            # Hold the ledger transaction through registry CAS. All managed
+            # callers are blocked while the global slot remains pending.
+            with r._transaction():
+                current=r._read(r._key("7","CENSUS"))
+                pristine={"census":name,"store":"7","max_page":3,"state":"open",
+                          "next_page":1,"last_id":"0","last_at":0,"rows":0,"windows":0,"active":None}
+                binding=r._read(r._key("7","MANAGED-BINDING"))
+                if current!=pristine or binding!={"census":name,"token":pending["token"]}:
+                    raise ValueError("Pending ledger not pristine or binding mismatch")
+                keys=r.db.execute("SELECT pk,sk FROM ledger ORDER BY pk,sk").fetchall()
+                expected=sorted([r._parts(r._key("7","CENSUS")),r._parts(r._key("7","MANAGED-BINDING"))])
+                if keys!=expected or r.db.execute("SELECT 1 FROM evidence LIMIT 1").fetchone() is not None:
+                    raise ValueError("Unexpected pending ledger inventory")
+                final=path.stat()
+                if (final.st_dev,final.st_ino)!=(info.st_dev,info.st_ino):
+                    raise ValueError("Pending ledger identity changed")
+                yield info
+
+    def reconcile_pending(self,name,*,now):
+        """Explicitly finish the original claim, never release or resend."""
+        timestamp(now)
+        pending,key=self._pending(name)
+        with self._pristine_pending(pending) as info:
+            bound=dict(pending,state="bound",device=info.st_dev,inode=info.st_ino)
+            self.r._txn(self.r._put(self.key,pending,bound),self.r._put(key,pending,bound))
+        return {"state":"bound","census":name,"reconciled":True,"provider_queries":0}
+
+    def pending_review(self,name):
+        pending,_=self._pending(name)
+        result={"state":"pending","census":name,"provider_queries":0,"automatic_release":False}
+        try:
+            with self._pristine_pending(pending):
+                return dict(result,disposition="pristine-binding-review",reconciliation_possible=True)
+        except (FileNotFoundError,ValueError):
+            return dict(result,disposition="blocked-unverified-ledger",reconciliation_possible=False)
+
     @contextmanager
     def active(self,name):
         name=name_checked(name)
@@ -157,7 +212,7 @@ def main():
     sub=p.add_subparsers(dest="command",required=True)
     sub.add_parser("init")
     sub.add_parser("status")
-    for cmd in ("claim","review","release"):
+    for cmd in ("claim","review","release","pending-review","reconcile-pending"):
         sub.add_parser(cmd).add_argument("--census",required=True)
     run=sub.add_parser("run-window")
     run.add_argument("--census",required=True)
@@ -173,6 +228,8 @@ def main():
             result={k:s[k] for k in ("state","count","census","not_before") if k in s}
         elif a.command=="claim": result=gate.claim(a.census,now=now)
         elif a.command=="release": result=gate.release(a.census,now=now)
+        elif a.command=="pending-review": result=gate.pending_review(a.census)
+        elif a.command=="reconcile-pending": result=gate.reconcile_pending(a.census,now=now)
         elif a.command=="review":
             with gate.active(a.census) as c: result=inspect_uncertainty(c,now=now)
         else:
