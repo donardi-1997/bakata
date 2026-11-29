@@ -23,7 +23,17 @@ if [ "${BAKATA_RESEARCH_PERSIST:-}" = 1 ]; then
     test ! -e /exchange/ready.json
     printf '{"run":"%s","store":"7"}' "$BAKATA_RESEARCH_RUN" > /exchange/.ready.tmp
     mv /exchange/.ready.tmp /exchange/ready.json
-    for page in 1 2; do
+    first=1; last=2
+    if [ "${BAKATA_RESEARCH_WINDOW:-}" != "" ]; then
+        test "${BAKATA_RESEARCH_LOCAL_MTLS:-}" = 1
+        case "$BAKATA_RESEARCH_WINDOW" in
+            1-2) first=1; last=2 ;;
+            3-3) first=3; last=3 ;;
+            *) exit 1 ;;
+        esac
+    fi
+    expected=$((last-first+1))
+    for page in $(seq "$first" "$last"); do
         key=$(printf '%04d' "$page")
         deadline=$(($(date +%s)+120))
         while [ ! -f "/exchange/request-$key.json" ]; do
@@ -36,15 +46,15 @@ if [ "${BAKATA_RESEARCH_PERSIST:-}" = 1 ]; then
         test ! -e "/exchange/response-$key.json"
         mv "/exchange/.response-$key.tmp" "/exchange/response-$key.json"
     done
-    test "$(wpcli option get bk_fixture_http_calls)" = 2
-    test "$(wpcli option get bk_fixture_policy_passes)" = 2
+    test "$(wpcli option get bk_fixture_http_calls)" = "$expected"
+    test "$(wpcli option get bk_fixture_policy_passes)" = "$expected"
     if [ "${BAKATA_RESEARCH_LOCAL_MTLS:-}" = 1 ]; then
-        test "$(wpcli option get bk_fixture_mtls_pages)" = 2
-        printf '{"pages":2}' > /exchange/.mtls-pages.tmp
+        test "$(wpcli option get bk_fixture_mtls_pages)" = "$expected"
+        printf '{"pages":%s}' "$expected" > /exchange/.mtls-pages.tmp
         mv /exchange/.mtls-pages.tmp /exchange/mtls-pages.json
     fi
     wpcli eval 'foreach(["bk_fixture_unexpected_provider","bk_fixture_bad_request","bk_fixture_unsafe_hook"] as $key) if(get_option($key)!==false) throw new RuntimeException("Unexpected fixture behavior"); if(wp_count_posts("product")->publish || wp_count_posts("product")->draft || wc_orders_count("processing")) throw new RuntimeException("Unexpected mutation");' >&2
-    printf '{"run":"%s","calls":2}' "$BAKATA_RESEARCH_RUN" > /exchange/.done.tmp
+    printf '{"run":"%s","calls":%s}' "$BAKATA_RESEARCH_RUN" "$expected" > /exchange/.done.tmp
     mv /exchange/.done.tmp /exchange/done.json
     exit 0
 fi

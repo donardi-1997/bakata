@@ -19,4 +19,11 @@ class FixtureCatalog(unittest.TestCase):
         for page in (0,3,True,"1"):
             with self.assertRaises(ValueError): page_response(page)
 
+    def test_global_window_ids(self):
+        for window,page,n,first in (("1-2",1,10,1000),("1-2",2,10,1010),("3-3",3,3,1020)):
+            rows=json.loads(page_response(page,window))["objects"]
+            self.assertEqual([r["id"] for r in rows],list(range(first,first+n)))
+        for window,page in (("1-2",3),("3-3",2),("1-3",1),("live",1)):
+            with self.assertRaises(ValueError): page_response(page,window)
+
 if __name__=="__main__": unittest.main()

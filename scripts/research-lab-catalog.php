@@ -1,11 +1,16 @@
 <?php
 // Local disposable fixture only. No provider DNS, token or arbitrary destination.
 function bakata_local_fixture_catalog($page) {
+    $window=getenv('BAKATA_RESEARCH_WINDOW')?:'';
+    $pages=$window==='3-3'?[3]:[1,2];
+    if (!in_array($window,['','1-2','3-3'],true)) {
+        throw new RuntimeException('Invalid local window.');
+    }
     if (PHP_SAPI !== 'cli' || !defined('WP_CLI') || WP_CLI !== true
         || getenv('BAKATA_RESEARCH_FIXTURE') !== '1'
         || getenv('BAKATA_RESEARCH_PERSIST') !== '1'
         || getenv('BAKATA_RESEARCH_LOCAL_MTLS') !== '1'
-        || !in_array($page,[1,2],true)
+        || !in_array($page,$pages,true)
         || (int)getenv('BAKATA_RESEARCH_UNTIL') <= time()) {
         throw new RuntimeException('Local fixture scope denied.');
     }
@@ -44,7 +49,7 @@ function bakata_local_fixture_catalog($page) {
         $decoded=json_decode($line,true,16,JSON_THROW_ON_ERROR);
         if (!is_array($decoded) || array_keys($decoded)!==['isSuccess','objects']
             || $decoded['isSuccess']!==true || !is_array($decoded['objects'])
-            || count($decoded['objects'])!==($page===1?10:3)) throw new RuntimeException('Local page invalid.');
+            || count($decoded['objects'])!==($page===1 || ($window==='1-2' && $page===2)?10:3)) throw new RuntimeException('Local page invalid.');
         foreach ($decoded['objects'] as $i=>$item) {
             if (($item['id']??null)!==1000+($page-1)*10+$i) throw new RuntimeException('Local page identity invalid.');
         }

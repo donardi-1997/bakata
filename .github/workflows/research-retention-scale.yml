@@ -1,0 +1,38 @@
+name: Research synthetic retention scale
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/intelligence/intelligence/research_local_retention.py'
+      - 'services/intelligence/intelligence/research_local_history.py'
+      - 'scripts/research_retention_benchmark.py'
+      - 'scripts/research_history_benchmark.py'
+      - '.github/workflows/research-retention-scale.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [10000, 50000, 100000]
+    env:
+      PYTHONPATH: services/intelligence
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Measure retention and verify source and event counts
+        run: |
+          mkdir -p /tmp/bakata-retention-report
+          python3 scripts/research_retention_benchmark.py --size ${{ matrix.size }} > /tmp/bakata-retention-report/retention.json
+          cat /tmp/bakata-retention-report/retention.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: research-retention-scale-${{ matrix.size }}
+          path: /tmp/bakata-retention-report/retention.json
+          retention-days: 7
+          if-no-files-found: error
