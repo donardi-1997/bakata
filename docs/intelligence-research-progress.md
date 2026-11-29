@@ -1,0 +1,3 @@
+# Progreso de inteligencia de productos
+
+Base revisada: main 432034a, PR #88 fusionado. INT-18H.3c.2d continúa NO-GO para ejecución AWS. PR #80–#88 integrados; 3 workflows del #88 aprobados. Nuevo ensayo local de emisión y separación de paquetes mTLS bajo identidades Linux reales, sin despliegue. Pendiente CI de este cambio y revisión independiente; después, entrega efímera aislada por tarea y run (IAM/Secrets Manager), supervisor programado del par y cliente WordPress; validar procedencia de imágenes, empaquetado y red efectiva antes del ensayo sintético autorizado. No activar Dropi ni modificar tienda comercial. Alertas de presupuesto a cargo del operador.
