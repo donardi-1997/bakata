@@ -47,8 +47,14 @@ if (get_option('bk_fixture_batch_enabled') === '1') {
     }
     define('BAKATA_DROPIFY_BATCH_RUN',$run);
     define('BAKATA_DROPIFY_BATCH_STORE','7');
-    define('BAKATA_DROPIFY_BATCH_FIRST',1);
-    define('BAKATA_DROPIFY_BATCH_LAST',3);
+    $window=getenv('BAKATA_RESEARCH_WINDOW')?:'';
+    if ($window!=='' && (getenv('BAKATA_RESEARCH_FIXTURE')!=='1'
+        || getenv('BAKATA_RESEARCH_PERSIST')!=='1' || getenv('BAKATA_RESEARCH_LOCAL_MTLS')!=='1'
+        || !in_array($window,['1-2','3-3'],true))) {
+        throw new RuntimeException('Invalid multiventana fixture scope.');
+    }
+    define('BAKATA_DROPIFY_BATCH_FIRST',$window==='3-3'?3:1);
+    define('BAKATA_DROPIFY_BATCH_LAST',$window==='1-2'?2:3);
     define('BAKATA_DROPIFY_BATCH_UNTIL',(int)get_option('bk_fixture_batch_expiry'));
 }
 
@@ -65,10 +71,13 @@ add_filter('pre_http_request', static function ($pre, $args, $url) {
     update_option('bk_fixture_http_calls', (string)$count, false);
     if (get_option('bk_fixture_batch_enabled') === '1') {
         $body=json_decode($args['body']??'',true);
-        $approval='batch-'.hash('sha256',BAKATA_DROPIFY_BATCH_RUN.':'.$count);
+        $window=getenv('BAKATA_RESEARCH_WINDOW')?:'';
+        $page=BAKATA_DROPIFY_BATCH_FIRST+$count-1;
+        $maxCalls=$window==='3-3'?1:2;
+        $approval='batch-'.hash('sha256',BAKATA_DROPIFY_BATCH_RUN.':'.$page);
         $receipt='bk_dropify_catalog_'.hash('sha256',$approval);
-        if (!defined('WP_CLI') || !WP_CLI || !in_array($count,[1,2],true)
-            || get_option($receipt)===false || ($body['startData']??null)!==($count-1)*10
+        if (!defined('WP_CLI') || !WP_CLI || $count<1 || $count>$maxCalls
+            || get_option($receipt)===false || ($body['startData']??null)!==($page-1)*10
             || ($body['pageSize']??null)!==10 || ($body['keywords']??null)!==''
             || ($body['order_by']??null)!=='id' || ($body['order_type']??null)!=='asc'
             || ($args['method']??null)!=='POST' || ($args['sslverify']??null)!==true
@@ -82,24 +91,24 @@ add_filter('pre_http_request', static function ($pre, $args, $url) {
         // against the pilot policy before returning the offline response.
         if (getenv('BAKATA_RESEARCH_PERSIST')==='1') {
             require_once '/opt/bakata/catalog-egress-policy.php';
-            $file=sprintf('/exchange/request-%04d.json',$count);
+            $file=sprintf('/exchange/request-%04d.json',$page);
             if (is_link($file) || !is_file($file) || filesize($file)>4096) {
                 update_option('bk_fixture_bad_request','1',false);
                 return new WP_Error('bk_fixture_scope','Missing fixture reservation.');
             }
             $request=json_decode(file_get_contents($file),true);
             if (!is_array($request) || ($request['run']??null)!==BAKATA_DROPIFY_BATCH_RUN
-                || ($request['store']??null)!=='7' || ($request['page']??null)!==$count
+                || ($request['store']??null)!=='7' || ($request['page']??null)!==$page
                 || ($request['until']??null)!==BAKATA_DROPIFY_BATCH_UNTIL
                 || !is_int($request['reserved_at']??null) || $request['reserved_at']>time()
                 || time()-$request['reserved_at']>45
-                || !is_dir(sprintf('/exchange/claim-%04d',$count))) {
+                || !is_dir(sprintf('/exchange/claim-%04d',$page))) {
                 update_option('bk_fixture_bad_request','1',false);
                 return new WP_Error('bk_fixture_scope','Invalid fixture reservation.');
             }
             // Only the synthetic adapter maps its fixture identity to a pilot
             // policy test identity; the original ledger/approval stays fixture.
-            $scope=['run'=>'pilot-rehearsal','store'=>'7','page'=>$count,
+            $scope=['run'=>'pilot-rehearsal','store'=>'7','page'=>$page,
                 'until'=>$request['until'],'attempt'=>$request['attempt']??null];
             if (!bakata_research_catalog_request_allowed($url,$args,$scope,'ci-only-token-canary',time())) {
                 update_option('bk_fixture_bad_request','1',false);
@@ -110,7 +119,7 @@ add_filter('pre_http_request', static function ($pre, $args, $url) {
         if (getenv('BAKATA_RESEARCH_LOCAL_MTLS')==='1') {
             try {
                 require_once '/opt/bakata/research-lab-catalog.php';
-                $body=bakata_local_fixture_catalog($count);
+                $body=bakata_local_fixture_catalog($page);
                 update_option('bk_fixture_mtls_pages',(string)((int)get_option('bk_fixture_mtls_pages',0)+1),false);
                 return ['headers'=>[],'body'=>$body,'response'=>['code'=>200,'message'=>'OK'],'cookies'=>[],'filename'=>null];
             } catch (Throwable $e) {

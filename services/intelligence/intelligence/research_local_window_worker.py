@@ -107,10 +107,9 @@ def child():
     sys.stdout.buffer.write(worker(request,now=int(time.time())))
 
 
-def run_window(census,authorization,*,clock=time.time,sleep=time.sleep):
+def begin_window(census,authorization,*,now):
     if type(census) is not LocalCensus:
         raise ValueError("Private local census required")
-    now=timestamp(int(clock()))
     auth=authorize(authorization,now=now)
     state=census.status()
     if (state["census"]!=auth["census"] or state["max_page"]!=MAX_PAGE or
@@ -124,6 +123,11 @@ def run_window(census,authorization,*,clock=time.time,sleep=time.sleep):
     ledger._txn(ledger._put(key,None,{"authorization":auth,"sha256":binding(auth)}))
     plan=census.start_window(last=auth["last"],until=auth["until"],now=now,
                              operator=auth["operator"],source_ref=binding(auth))
+    return auth,plan
+
+
+def run_window(census,authorization,*,clock=time.time,sleep=time.sleep):
+    auth,plan=begin_window(census,authorization,now=timestamp(int(clock())))
     calls=0
     for page in range(plan["first"],plan["last"]+1):
         if calls: sleep(PAUSE_SECONDS)

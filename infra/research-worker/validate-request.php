@@ -8,6 +8,11 @@ try {
     $until=getenv('BAKATA_RESEARCH_UNTIL');
     if (!preg_match('/\Afixture-[A-Za-z0-9_-]{1,56}\z/D',$run?:'')
         || !preg_match('/\A[0-9]{10}\z/D',$until?:'') || $page<1 || $page>3) { exit(1); }
+    $window=getenv('BAKATA_RESEARCH_WINDOW')?:'';
+    if ($window!=='' && (getenv('BAKATA_RESEARCH_LOCAL_MTLS')!=='1'
+        || !in_array($window,['1-2','3-3'],true)
+        || ($window==='1-2' && !in_array($page,[1,2],true))
+        || ($window==='3-3' && $page!==3))) { exit(1); }
     $path=sprintf('/exchange/request-%04d.json',$page);
     if (is_link($path) || !is_file($path) || filesize($path)>4096) { exit(1); }
     $data=json_decode(file_get_contents($path),true,16,JSON_THROW_ON_ERROR);

@@ -1,0 +1,95 @@
+"""Hosted CI-only WordPress mTLS multi-window coordinator. No AWS or live calls."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+from intelligence.dropify_capture import durable,read_record,PAUSE_SECONDS
+from intelligence.dropify_catalog import MAX_BYTES,unique
+from intelligence.research_worker import wait_file
+from intelligence.research_local_receipts import LocalReceipts
+from intelligence.research_local_census import LocalCensus
+from intelligence.research_local_history import LocalHistory
+from intelligence.research_local_window_worker import begin_window,authorize,binding
+from intelligence.storage import encode
+
+NAME="fixture-multi"
+
+
+def require(condition,message):
+    if not condition: raise ValueError(message)
+
+
+def capture(ledger,run,until,window,nonce,exchange):
+    first,last=(1,2) if window=="1-2" else (3,3)
+    path=Path(exchange)
+    LocalReceipts._path(path/"ready.json")
+    require(path.resolve()!=ledger.parent.resolve() and path.resolve() not in ledger.resolve().parents
+            and ledger.parent.resolve() not in path.resolve().parents,"Evidence outside exchange required")
+    deadline=min(time.time()+180,until)
+    ready=wait_file(path/"ready.json",deadline)
+    require(json.loads(read_record(ready,4096),object_pairs_hook=unique)=={"run":run,"store":"7"},"Unexpected worker identity")
+    durable(path/"coordinator.json",encode({"run":run}).encode())
+    require(not any(path.glob("request-*")) and not any(path.glob("response-*")) and not any(path.glob("claim-*")),"Nonempty exchange")
+    with closing(LocalReceipts.initialize(ledger) if first==1 else LocalReceipts(ledger)) as r:
+        c=LocalCensus(r,NAME)
+        if first==1: c.initialize(max_page=3)
+        authorization=dict(schema="bakata-fixture-window-v1",mode="synthetic-only",census=NAME,store="7",
+                           first=first,last=last,until=until,operator="ci",nonce=nonce)
+        auth,plan=begin_window(c,authorization,now=int(time.time()))
+        require(plan["run"]==run,"Unexpected run identity")
+        for page in range(first,last+1):
+            if page>first: time.sleep(PAUSE_SECONDS)
+            require(time.time()<deadline,"Window deadline")
+            now=int(time.time())
+            authorize(auth,now=now)
+            receipt=c.reserve(page,now=now)
+            request={"run":run,"store":"7","page":page,"attempt":receipt["attempt"],"reserved_at":receipt["reserved_at"],"until":until}
+            durable(path/f"request-{page:04d}.json",encode(request).encode())
+            response=wait_file(path/f"response-{page:04d}.json",min(deadline,time.time()+45))
+            raw=read_record(response,MAX_BYTES)
+            require(b"canary" not in raw,"Unexpected sensitive fixture field")
+            result=c.persist(page,receipt["attempt"],raw,now=int(time.time()))
+            require(result["rows"]==(3 if page==3 else 10),"Unexpected fixture count")
+        done=wait_file(path/"done.json",deadline)
+        require(json.loads(read_record(done,4096),object_pairs_hook=unique)=={"run":run,"calls":last-first+1},"Unexpected completion")
+        marker=wait_file(path/"mtls-pages.json",deadline)
+        require(json.loads(read_record(marker,4096),object_pairs_hook=unique)=={"pages":last-first+1},"Missing mTLS completion marker")
+        require(all(b"canary" not in f.read_bytes() for f in path.glob("*.json")),"Unexpected credential in IPC")
+        summary=c.close_window(now=int(time.time()))
+        require(summary["unique_ids"]==(20 if first==1 else 23),"Unexpected census cardinality")
+        print(encode(summary),flush=True)
+
+
+def verify(ledger,window,nonce,run):
+    with closing(LocalReceipts(ledger)) as r:
+        c=LocalCensus(r,NAME)
+        summary=c.summary()
+        require(summary["windows_archived"]==(1 if window=="1-2" else 2),"Wrong checkpoint")
+        require(summary["unique_ids"]==(20 if window=="1-2" else 23),"Wrong cardinality")
+        auth=r._read(r._key("7","WINDOW-AUTH#"+nonce))
+        plan=r._read(r._key("7","RUN#"+run))["plan"]
+        require(auth["sha256"]==binding(auth["authorization"])==plan["source_ref"],"Missing authorization binding")
+        require(r.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]==(2 if window=="1-2" else 3),"Wrong evidence count")
+        if window=="3-3":
+            with closing(LocalHistory.initialize(ledger.parent/"history.sqlite")) as h:
+                result=h.import_census(c,now=int(time.time()))
+                require(result["new"]==23 and result["provider_queries"]==0,"History import mismatch")
+                ids=[int(x[0]) for x in h.db.execute("SELECT id FROM products ORDER BY id")]
+                require(ids==list(range(1000,1023)),"Global identity mismatch")
+            require(summary["state"]=="terminal-page-observed","Missing terminal checkpoint")
+        print("Verified independent window checkpoint:",window,"provider_queries=0",flush=True)
+
+
+def main():
+    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+            and (os.getuid(),os.getgid())==(33,33),"Hosted CI identity required")
+    mode,ledger,run,until,window,nonce,*extra=sys.argv[1:]
+    require(window in ("1-2","3-3") and run==NAME+("-w0001" if window=="1-2" else "-w0002"),"Fixed fixture range required")
+    if mode=="capture" and len(extra)==1: capture(Path(ledger),run,int(until),window,nonce,extra[0])
+    elif mode=="verify" and not extra: verify(Path(ledger),window,nonce,run)
+    else: raise ValueError("Invalid operation")
+
+if __name__=="__main__": main()

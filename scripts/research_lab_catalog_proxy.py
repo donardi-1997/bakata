@@ -12,11 +12,16 @@ from intelligence.research_proxy_auth import authenticated_handler, server_conte
 
 PKI=Path("/pki")
 
-def page_response(page):
-    if type(page) is not int or page not in (1,2):
-        raise ValueError("Only two fixture pages")
+def window_pages(window):
+    if window in ("","1-2"): return (1,2)
+    if window=="3-3": return (3,)
+    raise ValueError("Unknown synthetic window")
+
+def page_response(page,window=""):
+    if type(page) is not int or page not in window_pages(window):
+        raise ValueError("Outside synthetic window")
     items=[]
-    for i in range(10 if page==1 else 3):
+    for i in range(10 if page==1 or (window=="1-2" and page==2) else 3):
         ident=1000+(page-1)*10+i
         items.append(dict(id=ident,name=f"Fixture product {ident}",sku=f"00{ident}",type="SIMPLE",
             stock=5,sale_price="7000.25",suggested_price=17000,description="opaque-canary",
@@ -28,15 +33,17 @@ async def main():
     if os.environ.get("BAKATA_RESEARCH_LOCAL_MTLS")!="1" or not time.time()<until<=time.time()+1800:
         raise ValueError("Local fixture disabled")
     ctx=server_context(cert=str(PKI/"leaf.pem"),key=str(PKI/"leaf.key"),ca=str(PKI/"ca.pem"))
+    window=os.environ.get("BAKATA_RESEARCH_WINDOW","")
+    pages=window_pages(window)
     served=0
     async def upstream(reader,writer):
         nonlocal served
         try:
             request=await asyncio.wait_for(reader.readuntil(b"\n"),3)
-            if served>=2 or time.time()>=until or request!=f"bakata-fixture-page-{served+1}\n".encode():
+            if served>=len(pages) or time.time()>=until or request!=f"bakata-fixture-page-{pages[served]}\n".encode():
                 return
             served+=1
-            writer.write(page_response(served))
+            writer.write(page_response(pages[served-1],window))
             await asyncio.wait_for(writer.drain(),3)
         finally:
             await close(writer)

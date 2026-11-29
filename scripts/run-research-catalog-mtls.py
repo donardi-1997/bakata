@@ -16,7 +16,7 @@ def main():
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise ValueError("Disposable hosted CI required")
     tag,temp,python,scenario=sys.argv[1:]
-    if scenario not in ("normal","crash"):
+    if scenario not in ("normal","crash","window1","window2"):
         raise ValueError("Explicit lab scenario required")
     if not re.fullmatch(r"bk-research-[0-9]+-[0-9]+",tag):
         raise ValueError("Invalid local project")
@@ -41,10 +41,11 @@ def main():
         raise ValueError("Existing fixture image")
     call(docker+["build","--network","none","--file","infra/research-aws/proxy.Dockerfile","--tag",proxy_image,"."],300)
     token=uuid.uuid4().hex
-    run="fixture-persistent-ci-"+scenario
-    ledger=temp/"receipts"/"capture.sqlite"
-    if ledger.exists() or ledger.is_symlink():
-        raise ValueError("Fresh scenario ledger required")
+    window={"window1":"1-2","window2":"3-3"}.get(scenario,"")
+    run=("fixture-multi-w0001" if scenario=="window1" else "fixture-multi-w0002") if window else "fixture-persistent-ci-"+scenario
+    ledger=temp/"receipts"/("census.sqlite" if window else "capture.sqlite")
+    if ledger.is_symlink() or ledger.exists()!=(scenario=="window2"):
+        raise ValueError("Unexpected scenario ledger identity")
     # PKI name unique per hosted run; worker only gets its own files, group 33.
     try:
         if scenario=="normal":
@@ -55,7 +56,7 @@ def main():
             for file in wp.iterdir(): os.chown(file,0,33)
             os.chown(wp,0,33)
             common=["--pull=never","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
-                    "--pids-limit","64","--memory","768m","-e",f"BAKATA_RESEARCH_UNTIL={until}"]
+                    "--pids-limit","64","--memory","768m","-e",f"BAKATA_RESEARCH_UNTIL={until}","-e",f"BAKATA_RESEARCH_WINDOW={window}"]
             try:
                 proxy_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=proxy","--name",proxy,"--network",net,"--ip","172.30.254.2",
                     "--user",f"{PROXY_UID}:{PROXY_UID}","--mount",f"type=bind,src={pki/'proxy'},dst=/pki,readonly",
@@ -79,9 +80,13 @@ def main():
                 script=[python,str(temp/"coordinator-test/local.py")]
                 mode="capture" if scenario=="normal" else "crash"
                 args=[str(ledger),run,str(until)]
+                if window:
+                    script=[python,str(temp/"coordinator-test/window.py")]
+                    mode="capture"
+                    args=[str(ledger),run,str(until),window,uuid.uuid4().hex]
                 child=subprocess.Popen(base+script+[mode]+args+[str(temp/"exchange")],
                     env=env,cwd=ROOT,start_new_session=True)
-                if scenario=="normal":
+                if scenario!="crash":
                     result=supervise(pair,child,until)
                     print("local paired supervision:",result,flush=True)
                 else:
@@ -95,8 +100,11 @@ def main():
                 if not all(pair.observe(role).stopped for role in ("worker","proxy")):
                     raise ValueError("Pair termination not confirmed")
                 # Independent process, no exchange argument, after both containers stopped.
-                verify_mode="verify" if scenario=="normal" else "recover"
-                call(base+script+[verify_mode]+args,30)
+                if window:
+                    call(base+script+["verify"]+args,30)
+                else:
+                    verify_mode="verify" if scenario=="normal" else "recover"
+                    call(base+script+[verify_mode]+args,30)
             finally:
                 call(docker+["rm","-fv",worker,proxy],check=False)
     finally:
