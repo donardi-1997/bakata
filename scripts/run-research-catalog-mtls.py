@@ -5,6 +5,9 @@ import re
 import subprocess
 import sys
 import time
+import uuid
+from research_local_watchdog import DockerPair, supervise
+from research_local_watchdog_faults import exercise
 from research_mtls_local import fixture_packages, PROXY_UID
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -35,6 +38,8 @@ def main():
     if call(docker+["image","inspect",proxy_image],check=False).returncode==0:
         raise ValueError("Existing fixture image")
     call(docker+["build","--network","none","--file","infra/research-aws/proxy.Dockerfile","--tag",proxy_image,"."],300)
+    exercise(docker,env,ROOT,proxy_image)
+    token=uuid.uuid4().hex
     until=int(time.time())+300
     run="fixture-persistent-ci"
     # PKI name unique per hosted run; worker only gets its own files, group 33.
@@ -46,7 +51,7 @@ def main():
             common=["--pull=never","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
                     "--pids-limit","64","--memory","768m","-e",f"BAKATA_RESEARCH_UNTIL={until}"]
             try:
-                call(docker+["run","-d","--name",proxy,"--network",net,"--ip","172.30.254.2",
+                proxy_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=proxy","--name",proxy,"--network",net,"--ip","172.30.254.2",
                     "--user",f"{PROXY_UID}:{PROXY_UID}","--mount",f"type=bind,src={pki/'proxy'},dst=/pki,readonly",
                     "--mount",f"type=bind,src={ROOT/'scripts/research_lab_catalog_proxy.py'},dst=/lab/catalog.py,readonly",
                     "-e","BAKATA_RESEARCH_LOCAL_MTLS=1","--entrypoint","python"]+common+[proxy_image,"-I","/lab/catalog.py"])
@@ -54,18 +59,20 @@ def main():
                     if "local-catalog-proxy-ready" in inspect(["logs",proxy]): break
                     time.sleep(.5)
                 else: raise ValueError("Local proxy not ready")
-                call(docker+["run","-d","--name",worker,"--network","container:"+db,
+                worker_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=worker","--name",worker,"--network","container:"+db,
                     "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
                     "--mount",f"type=bind,src={wp},dst=/run/bakata-lab-pki,readonly",
                     "--mount",f"type=bind,src={ROOT/'scripts/research-lab-catalog.php'},dst=/opt/bakata/research-lab-catalog.php,readonly",
                     "--mount",f"type=bind,src={temp/'exchange'},dst=/exchange",
                     "-e","BAKATA_RESEARCH_FIXTURE=1","-e","BAKATA_RESEARCH_PERSIST=1",
                     "-e","BAKATA_RESEARCH_LOCAL_MTLS=1","-e",f"BAKATA_RESEARCH_RUN={run}"]+common+[image])
-                call(["sudo","-n","-u","#33","-g","#33","--","env","GITHUB_ACTIONS=true",
+                pair=DockerPair(docker,env,ROOT,token=token,worker=worker_id,proxy=proxy_id)
+                child=subprocess.Popen(["sudo","-n","-u","#33","-g","#33","--","env","GITHUB_ACTIONS=true",
                     "RUNNER_ENVIRONMENT=github-hosted","AWS_EC2_METADATA_DISABLED=true","BAKATA_RESEARCH_LOCAL_MTLS=1",
                     f"PYTHONPATH={temp/'coordinator-test'}",python,str(temp/"coordinator-test/test.py"),
-                    str(temp/"exchange"),run,str(until)],210)
-                if inspect(["wait",worker])!="0": raise ValueError("Worker failed")
+                    str(temp/"exchange"),run,str(until)],env=env,cwd=ROOT,start_new_session=True)
+                result=supervise(pair,child,until)
+                print("local paired supervision:",result,flush=True)
             finally:
                 call(docker+["rm","-fv",worker,proxy],check=False)
     finally:

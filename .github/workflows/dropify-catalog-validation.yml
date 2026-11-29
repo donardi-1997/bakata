@@ -12,6 +12,9 @@ on:
       - 'services/intelligence/intelligence/research_fixture_gate.py'
       - 'scripts/test-research-worker-persistence.py'
       - 'scripts/run-research-catalog-mtls.py'
+      - 'scripts/research_local_watchdog.py'
+      - 'scripts/research_local_watchdog_faults.py'
+      - 'scripts/test-research-local-watchdog.py'
       - 'scripts/research_lab_catalog_proxy.py'
       - 'scripts/test-research-lab-catalog.py'
       - 'scripts/research-lab-catalog.php'
@@ -63,6 +66,7 @@ jobs:
         run: |
           php -l scripts/research-lab-catalog.php
           python3 scripts/test-research-lab-catalog.py -v
+          python3 scripts/test-research-local-watchdog.py -v
           python3 -m venv /tmp/bk-worker-emulator
           /tmp/bk-worker-emulator/bin/pip install 'moto[dynamodb,s3,secretsmanager]>=5.1,<6' 'boto3>=1.36,<2'
           BAKATA_RESEARCH_TEST_PYTHON=/tmp/bk-worker-emulator/bin/python bash scripts/test-dropify-research-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
