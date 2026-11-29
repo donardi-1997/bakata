@@ -19,7 +19,9 @@ cleanup() {
   docker network rm "$net" >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   # The fixture coordinator runs as UID 33, so remove its private exchange as root.
-  if [[ -d "$temp/exchange" ]]; then sudo -n rm -rf -- "$temp/exchange"; fi
+  for private in "$temp/exchange" "$temp/receipts"; do
+    if [[ -d "$private" ]]; then sudo -n rm -rf -- "$private"; fi
+  done
   rm -rf -- "$temp"
 }
 trap cleanup EXIT
@@ -79,24 +81,30 @@ with sqlite3.connect(sys.argv[2]) as db:
 print("CLI-only research worker: 13 distinct synthetic products, localhost DB, immutable root and no commercial mutations.")
 PY
 
-# Separate fresh database for the persistent fixture; no real AWS network.
-docker rm -fv "$worker" "$db" >/dev/null
-docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
-  -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-research-only \
-  -e MARIADB_ROOT_PASSWORD=ci-research-root-only mariadb:11.4 >/dev/null
-for i in $(seq 1 60); do
-  if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
-  test "$i" -lt 60
-  sleep 2
-done
-# Match the reviewed ECS UID/GID; do not relax 0600 files to make CI pass.
+# Two independent scenarios with fresh database, PKI, private IPC and receipts.
+# The ledger lives on the runner, not in the worker's mounted exchange.
 chmod 0711 "$temp"
-mkdir "$temp/exchange" "$temp/coordinator-test"
+mkdir "$temp/coordinator-test"
 chmod 0755 "$temp/coordinator-test"
-sudo -n chown 33:33 "$temp/exchange"
-sudo -n chmod 0700 "$temp/exchange"
 cp -R "$repo/services/intelligence/intelligence" "$temp/coordinator-test/intelligence"
-cp "$repo/scripts/test-research-worker-persistence.py" "$temp/coordinator-test/test.py"
+cp "$repo/scripts/test-research-worker-local.py" "$temp/coordinator-test/local.py"
 chmod -R a+rX "$temp/coordinator-test"
-# The persistent capture now requires real mTLS for each synthetic page.
-sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted /usr/bin/python3   "$repo/scripts/run-research-catalog-mtls.py" "$tag" "$temp"   "${BAKATA_RESEARCH_TEST_PYTHON:?Test-only emulator Python required}"
+for scenario in normal crash; do
+  docker rm -fv "$worker" "$db" >/dev/null 2>&1 || true
+  if [[ -d "$temp/exchange" ]]; then sudo -n rm -rf -- "$temp/exchange"; fi
+  if [[ -d "$temp/receipts" ]]; then sudo -n rm -rf -- "$temp/receipts"; fi
+  mkdir "$temp/exchange" "$temp/receipts"
+  sudo -n chown 33:33 "$temp/exchange" "$temp/receipts"
+  sudo -n chmod 0700 "$temp/exchange" "$temp/receipts"
+  docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
+    -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-research-only \
+    -e MARIADB_ROOT_PASSWORD=ci-research-root-only mariadb:11.4 >/dev/null
+  for i in $(seq 1 60); do
+    if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
+    test "$i" -lt 60
+    sleep 2
+  done
+  sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted /usr/bin/python3 \
+    "$repo/scripts/run-research-catalog-mtls.py" "$tag" "$temp" \
+    "${BAKATA_RESEARCH_TEST_PYTHON:?Test-only emulator Python required}" "$scenario"
+done
