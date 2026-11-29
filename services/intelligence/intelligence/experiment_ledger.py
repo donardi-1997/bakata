@@ -10,6 +10,7 @@ import sqlite3
 from .campaign_economics import report as campaign_report
 from .experiment_learning import baseline_digest, day, fields, integer, review, report
 from .references import ref
+from .experiment_budget import replay_budget
 
 APP_ID = 0x424B4531
 VERSION = 1
@@ -153,7 +154,10 @@ class ExperimentLedger:
                 raise ValueError("Invalid event chronology")
             last = at
             payload = event["data"]
-            if event["kind"] == "registered":
+            if event["kind"] == "budget-configured":
+                # Budget-specific rules are replayed below inside the same transaction.
+                pass
+            elif event["kind"] == "registered":
                 fields(payload, ("baseline","baseline_sha256","actual"))
                 b = payload["baseline"]
                 # IC-05 revalidates exact dates, identity, campaign and hash.
@@ -189,6 +193,7 @@ class ExperimentLedger:
                 experiments[eid] = updated
             else:
                 raise ValueError("Unknown experiment event")
+        replay_budget(events)
         return experiments
 
     def _read(self, now):
@@ -215,7 +220,7 @@ class ExperimentLedger:
             maturity, events, head, experiments = self._read(now)
             return {"archive_ref":self.archive_ref,"maturity_days":maturity,"revision":len(events),
                     "head_sha256":head,"as_of":now.date().isoformat(),
-                    "experiments":sorted(experiments),"events":events,
+                    "experiments":sorted(experiments),"events":events,"budget":replay_budget(events),
                     "spend_authorized":False,"execution_authorized":False}
 
     def _append(self, expected_revision, actor_ref, kind, make_payload):
@@ -241,6 +246,10 @@ class ExperimentLedger:
             self.db.execute("INSERT INTO events VALUES (?,?,?)",(len(events)+1,raw,sha))
             return {"revision":len(events)+1,"sha256":sha,
                     "spend_authorized":False,"execution_authorized":False}
+
+    def configure_budget(self, expected_revision, *, actor_ref, policy_ref, direct_spend_minor, loss_minor):
+        return self._append(expected_revision,actor_ref,"budget-configured",lambda now, experiments: {
+            "policy_ref":policy_ref,"direct_spend_minor":direct_spend_minor,"loss_minor":loss_minor})
 
     def register(self, expected_revision, *, actor_ref, experiment_ref, product_ref,
                  attribution_ref, starts_on, ends_on, campaign):
