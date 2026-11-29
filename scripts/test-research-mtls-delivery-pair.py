@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from research_mtls_local import fixture_packages,PROXY_UID,WORKER_UID
 
@@ -23,6 +24,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"services/intelligence"))
 from intelligence.research_mtls_package import SCHEMA,sha
 from intelligence.research_mtls_pair import pair_descriptors
+from research_credential_lifecycle import Lifecycle
 
 ENV={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
 
@@ -117,8 +119,8 @@ class DeliveryPairTests(unittest.TestCase):
         self.package.chmod(0o755)
         self.until=int(time.time())+300
 
-    def deliver(self,label,uid,d,e):
-        dest=self.root/label
+    def deliver(self,label,uid,d,e,*,lifecycle=None,base=None):
+        dest=(self.root if base is None else base)/label
         dest.mkdir(mode=0o700)
         os.chown(dest,uid,uid)
         args=as_role(uid)+[sys.executable,"-I","-c",
@@ -126,12 +128,18 @@ class DeliveryPairTests(unittest.TestCase):
             str(self.package),"--root",str(dest)]
         for k in ("run","role","until","ca_sha256","leaf_sha256","peer"):
             args+=["--"+k.replace("_","-"),str(d[k])]
-        p=subprocess.run(args,input=json.dumps(e,separators=(",",":")).encode(),
-                         capture_output=True,timeout=20,env=ENV)
+        spawn=subprocess.Popen if lifecycle is None else lifecycle.spawn
+        p=spawn(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=ENV)
+        try:
+            out,err=p.communicate(input=json.dumps(e,separators=(",",":")).encode(),timeout=20)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate(timeout=5)
         self.assertEqual(p.returncode,0,"Role initializer failed")
-        self.assertEqual(p.stderr,b"")
-        self.assertEqual(json.loads(p.stdout)["state"],"ready")
-        self.assertNotIn(b"PRIVATE KEY",p.stdout)
+        self.assertEqual(err,b"")
+        self.assertEqual(json.loads(out)["state"],"ready")
+        self.assertNotIn(b"PRIVATE KEY",out)
         # The trusted orchestrator seals the materialized bundle for the app.
         # Initializer identity and application identity are the same UID in
         # this rehearsal, but the app cannot modify root-owned final files.
@@ -147,7 +155,7 @@ class DeliveryPairTests(unittest.TestCase):
         dest.chmod(0o750)
         return b
 
-    def issue(self,run,*,wrong_pin=False):
+    def issue(self,run,*,wrong_pin=False,lifecycle=None,base=None):
         with fixture_packages(run,self.until) as source:
             pd,pe=describe(source,"proxy",run,self.until)
             wd,we=describe(source,"worker",run,self.until)
@@ -158,13 +166,14 @@ class DeliveryPairTests(unittest.TestCase):
                 pd=dict(pd,peer="0"*64)
                 pe=dict(pe,files=dict(pe["files"],**{"peer.txt":"0"*64+"\n"}))
                 with self.assertRaises(ValueError): pair_descriptors(pd,wd,now=int(time.time()))
-            proxy=self.deliver(run+"-proxy",PROXY_UID,pd,pe)
-            worker=self.deliver(run+"-worker",WORKER_UID,wd,we)
+            proxy=self.deliver(run+"-proxy",PROXY_UID,pd,pe,lifecycle=lifecycle,base=base)
+            worker=self.deliver(run+"-worker",WORKER_UID,wd,we,lifecycle=lifecycle,base=base)
         self.assertFalse(source.exists())
         return proxy,worker,pd,wd
 
-    def probe(self,proxy,worker,*,mode="normal"):
+    def probe(self,proxy,worker,*,mode="normal",lifecycle=None):
         children=[]
+        spawn=subprocess.Popen if lifecycle is None else lifecycle.spawn
         # Create the actual single duplex channel, no network listener.
         a,b=socket.socketpair(socket.AF_UNIX,socket.SOCK_STREAM)
         try:
@@ -172,7 +181,7 @@ class DeliveryPairTests(unittest.TestCase):
                                             (worker,proxy,"worker",WORKER_UID,b)):
                 args=as_role(uid)+[sys.executable,"-I","-c",CHILD,str(self.package),str(own),str(other),
                                    role,str(uid),str(sock.fileno()),str(self.until),mode]
-                children.append(subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                children.append(spawn(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,pass_fds=(sock.fileno(),),env=ENV))
             a.close()
             b.close()
@@ -209,6 +218,67 @@ class DeliveryPairTests(unittest.TestCase):
     def test_runtime_pin_denial(self):
         p,w,_,_=self.issue("fixture-delivery-pin",wrong_pin=True)
         self.assertEqual(self.probe(p,w),["pin-denied","denied"])
+
+
+    def lifecycle(self):
+        root=self.root/"lifecycle"
+        root.mkdir(mode=0o700)
+        g=Lifecycle.initialize(root)
+        self.addCleanup(g.close)
+        return g
+
+    def test_lifecycle_real_pair_cleanup_and_reuse_denied(self):
+        g=self.lifecycle()
+        run="fixture-lifecycle"
+        base=g.claim(run,self.until)
+        p,w,_,_=self.issue(run,lifecycle=g,base=base)
+        self.assertEqual(self.probe(p,w,lifecycle=g),["accepted","accepted"])
+        with self.assertRaises(ValueError): g.claim("fixture-other",self.until)
+        self.assertEqual(g.revoke()["state"],"closed")
+        self.assertFalse(base.exists())
+        for uid,b in ((PROXY_UID,p),(WORKER_UID,w)):
+            probe=as_role(uid)+[sys.executable,"-I","-c",
+                "import pathlib,sys;sys.exit(1 if pathlib.Path(sys.argv[1]).exists() else 0)",str(b/"leaf.key")]
+            self.assertEqual(subprocess.run(probe,env=ENV,timeout=5).returncode,0)
+        with self.assertRaises(ValueError): g.claim(run,self.until)
+        g.claim("fixture-next",self.until)
+        self.assertEqual(g.revoke()["state"],"closed")
+
+    def test_cleanup_failure_blocks_even_after_reopen(self):
+        g=self.lifecycle()
+        base=g.claim("fixture-partial",self.until)
+        with fixture_packages("fixture-partial",self.until) as source:
+            d,e=describe(source,"proxy","fixture-partial",self.until)
+            p=self.deliver("proxy",PROXY_UID,d,e,lifecycle=g,base=base)
+        child=g.spawn([sys.executable,"-I","-c","import time;time.sleep(60)"],
+                      stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=ENV)
+        try:
+            with patch("research_credential_lifecycle.shutil.rmtree",side_effect=OSError("fixture cleanup failure")):
+                with self.assertRaises(OSError): g.revoke()
+            self.assertIsNotNone(child.poll())
+            self.assertEqual(g.status()["state"],"cleanup-required")
+            self.assertTrue(p.exists())
+            self.assertEqual(base.stat().st_mode&0o777,0o700)
+            with closing(Lifecycle(g.root)) as other:
+                with self.assertRaises(ValueError): other.claim("fixture-next",self.until)
+                with self.assertRaises(ValueError): other.revoke()
+            access=as_role(PROXY_UID)+[sys.executable,"-I","-c",
+                "import pathlib,sys;pathlib.Path(sys.argv[1]).read_bytes()",str(p/"leaf.key")]
+            self.assertNotEqual(subprocess.run(access,env=ENV,capture_output=True,timeout=5).returncode,0)
+        finally:
+            if child.poll() is None: child.kill()
+            child.communicate(timeout=5)
+
+    def test_supervisor_crash_leaves_durable_claim(self):
+        g=self.lifecycle()
+        code="import os,sys;from research_credential_lifecycle import Lifecycle;g=Lifecycle(sys.argv[1]);g.claim('fixture-crash',int(sys.argv[2]));os._exit(87)"
+        env=dict(ENV,PYTHONPATH=str(ROOT/"scripts")+":"+str(ROOT/"services/intelligence"))
+        child=subprocess.run([sys.executable,"-c",code,str(g.root),str(self.until)],env=env,timeout=10)
+        self.assertEqual(child.returncode,87)
+        self.assertEqual(g.status()["state"],"claimed")
+        with closing(Lifecycle(g.root)) as other:
+            with self.assertRaises(ValueError): other.claim("fixture-next",self.until)
+            with self.assertRaises(ValueError): other.revoke()
 
 
 if __name__=="__main__": unittest.main()
