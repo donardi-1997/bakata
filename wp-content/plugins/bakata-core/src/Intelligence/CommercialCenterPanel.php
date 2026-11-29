@@ -1,0 +1,103 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+final class CommercialCenterPanel
+{
+    private const SLUG='bakata-commercial-center';
+    private const LOAD='bakata_commercial_center_load';
+    private const CLEAR='bakata_commercial_center_clear';
+    public static function register(): void {
+        add_action('admin_menu',[self::class,'menu'],26);
+        add_action('admin_post_'.self::LOAD,[self::class,'upload']);
+        add_action('admin_post_'.self::CLEAR,[self::class,'clear']);
+    }
+    public static function menu(): void {
+        add_submenu_page(AdminPanel::SLUG,'Centro comercial','Centro comercial',AdminPanel::CAPABILITY,self::SLUG,[self::class,'render']);
+    }
+    private static function guard(): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); }
+    }
+    private static function post(string $action): void {
+        self::guard();
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') { wp_die('Método no permitido.','',['response'=>405]); }
+        check_admin_referer($action,'bk_center_nonce');
+    }
+    private static function key(): string { return 'bk_commercial_center_'.get_current_user_id(); }
+    private static function redirect(string $notice): void {
+        wp_safe_redirect(add_query_arg(['page'=>self::SLUG,'bk_center_notice'=>$notice],admin_url('admin.php'))); exit;
+    }
+    private static function param(string $key): string {
+        return isset($_GET[$key]) && is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
+    }
+    public static function upload(): void {
+        self::post(self::LOAD);
+        try {
+            $f=$_FILES['snapshot']??null;
+            if (!is_array($f) || ($f['error']??null)!==UPLOAD_ERR_OK || !is_string($f['tmp_name']??null)
+                || !is_uploaded_file($f['tmp_name']) || !is_int($f['size']??null) || $f['size']>CommercialCenterSnapshot::MAX_BYTES) {
+                throw new \InvalidArgumentException('Invalid upload.');
+            }
+            $raw=file_get_contents($f['tmp_name'],false,null,0,CommercialCenterSnapshot::MAX_BYTES+1);
+            if (!is_string($raw)) { throw new \InvalidArgumentException('Invalid upload.'); }
+            CommercialCenterSnapshot::decode($raw);
+            set_transient(self::key(),$raw,15*MINUTE_IN_SECONDS);
+            if (get_transient(self::key())!==$raw) { throw new \RuntimeException('Cache unavailable.'); }
+        } catch (\Throwable $e) { self::redirect('invalid'); }
+        self::redirect('loaded');
+    }
+    public static function clear(): void {
+        self::post(self::CLEAR); delete_transient(self::key()); self::redirect('cleared');
+    }
+    private static function money(?string $v): string { return esc_html(CommercialCenterSnapshot::money($v)); }
+    public static function render(): void {
+        self::guard();
+        $d=null; $raw=get_transient(self::key());
+        if (is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
+        echo '<div class="wrap"><h1>Centro comercial Bakatá</h1><p>Revisión offline · No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.</p>';
+        $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
+        $notice=self::param('bk_center_notice');
+        if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+        echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
+        wp_nonce_field(self::LOAD,'bk_center_nonce',false);
+        echo '<label for="bk-center-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-center-file" name="snapshot" type="file" accept=".json,application/json" required> ';
+        submit_button('Cargar vista','primary','bk_center_load',false);
+        echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
+        if ($d===null) { echo '<h2>Sin vista comercial cargada</h2></div>'; return; }
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
+        wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
+        submit_button('Eliminar vista','secondary','bk_center_clear',false);
+        echo '</form><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
+        echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p><ul>';
+        foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) { echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$d['counts'][$key]).'</strong></li>'; }
+        echo '</ul><h2>Portafolio experimental</h2>';
+        if ($d['portfolio']===null) { echo '<p>Sin portafolio evaluado.</p>'; }
+        else {
+            $p=$d['portfolio'];
+            echo '<p>Política: '.esc_html($p['policy_ref']).' · Seleccionados para revisión: '.esc_html((string)$p['selected_count']).'</p><p>Gasto directo: '.self::money($p['direct_spend_minor']).' · Pérdida máxima modelada: '.self::money($p['loss_minor']).'</p><p>Gasto restante: '.self::money($p['remaining_spend_minor']).' · Capacidad de pérdida restante: '.self::money($p['remaining_loss_minor']).'</p>';
+        }
+        $action=self::param('bk_action'); $query=substr(self::param('bk_q'),0,128);
+        if (!isset(CommercialCenterSnapshot::ACTIONS[$action])) { $action=''; }
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-center-query">Producto</label> <input id="bk-center-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"> <label for="bk-center-action">Recomendación</label> <select id="bk-center-action" name="bk_action"><option value="">Todas</option>';
+        foreach (CommercialCenterSnapshot::ACTIONS as $k=>$label) { echo '<option value="'.esc_attr($k).'"'.selected($action,$k,false).'>'.esc_html($label).'</option>'; }
+        echo '</select> '; submit_button('Filtrar','secondary','bk_center_filter',false);
+        echo '</form><h2>Productos revisados</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th scope="col">Producto / acción</th><th scope="col">Experimentos</th><th scope="col">Demanda / precio</th><th scope="col">Plan próximo</th><th scope="col">Portafolio / evidencia</th></tr></thead><tbody>';
+        $rows=CommercialCenterSnapshot::filter($d['rows'],$action,$query);
+        foreach ($rows as $r) {
+            echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.esc_html(CommercialCenterSnapshot::ACTIONS[$r['action']]).' · para revisión</td><td>Completados: '.esc_html($r['completed'].' / '.$r['submitted']).'<br>Retenidos: '.esc_html($r['retained'].' / '.$r['orders']).'<br>Resultado: '.self::money($r['actual_net_minor']).'<br>Pérdidas brutas: '.self::money($r['gross_loss_minor']).'</td>';
+            echo '<td>'.esc_html(CommercialCenterSnapshot::DEMAND[$r['demand']??'']??'Sin datos');
+            if ($r['pricing']!==null) {
+                $p=$r['pricing'];
+                echo '<br>'.esc_html(CommercialCenterSnapshot::PRICE[$p['status']]).'<br>Comparable: '.self::money($p['sample_min_minor']).' – '.self::money($p['sample_max_minor']).'<br>Mínimo viable: '.self::money($p['minimum_minor']).'<br>'.esc_html($p['proposed_compatible']?'Precio propuesto compatible':'Precio propuesto no compatible');
+            } else { echo '<br>Sin comparación de precios'; }
+            echo '</td><td>Pedidos: '.esc_html((string)($r['plan_orders']??'Sin datos')).'<br>Precio: '.self::money($r['plan_price_minor']).'<br>Gasto directo: '.self::money($r['plan_spend_minor']).'<br>Pérdida modelada: '.self::money($r['plan_loss_minor']).'<br>Escenario base: '.self::money($r['base_net_floor_minor']).'<br>Adverso: '.self::money($r['stress_net_floor_minor']).'</td>';
+            echo '<td>'.esc_html(CommercialCenterSnapshot::PORTFOLIO[$r['portfolio_status']]);
+            if ($r['selection_conflict']) { echo '<p><strong>Conflicto de revisión: no proceder.</strong></p>'; }
+            echo '<details><summary>Ver motivos</summary><p>Política: '.esc_html($r['policy_ref']).'</p><ul>';
+            foreach (array_merge($r['flags'],$r['portfolio_reasons']) as $reason) { echo '<li><code>'.esc_html($reason).'</code></li>'; }
+            echo '</ul></details></td></tr>';
+        }
+        if (!$rows) { echo '<tr><td colspan="5">No hay productos para estos filtros.</td></tr>'; }
+        echo '</tbody></table></div><p>Los resultados previstos no son ventas ni garantías; las cifras de escenarios se redondean hacia abajo al centavo. La selección presupuestaria no anula restricciones comerciales.</p></div>';
+    }
+}

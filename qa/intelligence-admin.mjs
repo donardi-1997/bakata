@@ -48,6 +48,9 @@ try {
   const alertUrl=base+'/wp-admin/admin.php?page=bakata-alert-dashboard';
   assert.equal((await rp.goto(alertUrl))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_alert_dashboard_clear'}})).status(),403);
+  const centerUrl=base+'/wp-admin/admin.php?page=bakata-commercial-center';
+  assert.equal((await rp.goto(centerUrl))?.status(),403);
+  assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_commercial_center_clear'}})).status(),403);
   await restricted.close();
   const admin=await context();
   const page=await login(admin,env.WP_ADMIN_USER,env.WP_ADMIN_PASSWORD);
@@ -123,6 +126,23 @@ try {
   await page.screenshot({path:new URL('intelligence-alert-dashboard.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_alert_notice')==='cleared'),page.locator('#bk_alert_clear').click()]);
   await page.getByRole('heading',{name:'Sin alertas cargadas'}).waitFor();
+  await page.goto(centerUrl);
+  await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_commercial_center_clear'}})).status(),403);
+  await page.locator('#bk-center-file').setInputFiles('/tmp/bakata-commercial-center.json');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='loaded'),page.locator('#bk_center_load').click()]);
+  await page.getByRole('heading',{name:'Resumen comercial'}).waitFor();
+  assert.equal(await page.locator('table.widefat tbody tr').count(),1);
+  assert((await page.locator('table.widefat tbody').innerText()).includes('COP 250.000,00'));
+  assert((await page.locator('table.widefat tbody').innerText()).includes('Escalar'));
+  await page.locator('#bk-center-action').selectOption('hold');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='hold'),page.locator('#bk_center_filter').click()]);
+  await page.getByText('No hay productos para estos filtros.').waitFor();
+  await page.locator('#bk-center-action').selectOption('scale');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='scale'),page.locator('#bk_center_filter').click()]);
+  await page.screenshot({path:new URL('commercial-center.png',reports).pathname,fullPage:true});
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='cleared'),page.locator('#bk_center_clear').click()]);
+  await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
   await admin.close();
   console.log('Intelligence administrator preview passed.');
 } finally {await browser.close();}
