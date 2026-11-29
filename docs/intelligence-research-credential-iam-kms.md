@@ -1,0 +1,16 @@
+# INT-18M.5 — Frontera candidata IAM/KMS (NO-GO)
+
+Generador puro de fragmentos, sin CLI, SDK, plantilla desplegable ni cambios de recursos. Solo cuenta de ejemplo fija 111122223333/us-east-1, nombres fixture, ARN completo de secreto por run/rol, versión exacta y ARN de clave (no alias), roles separados y claves distintas por rol. El generador no elige claves reales ni exige crear una nueva por run. El fragmento de permisos de credenciales permite exclusivamente GetSecretValue sobre su ARN, condiciones VersionId y VersionStage AWSCURRENT y fecha de expiración; kms:Decrypt sobre clave exacta, ViaService Secrets Manager regional, CallerAccount, contexto SecretARN y SecretVersionId y deadline. Fragmento key policy vinculado al ARN del rol (Resource "*" designa la clave a la que se adjunta; no es una política de identidad). Confianza ECS con SourceAccount; no es una política completa de ejecución (pull/logs se diseñan aparte). No permisos de lectura de proveedor, creación, listado, escritura, grants, rotación o administración. No se adjuntan fragmentos a roles existentes ni se agregan task roles. El validador exige igualdad exacta con el diseño; cinco pruebas, incluidas 10 mutaciones y casos negativos de un subconjunto literal, no IAM simulator.
+
+## Bloqueo de integración ECS
+
+GetSecretValue permite solicitar VersionId y VersionStage simultáneamente si apuntan a la misma versión; ambos condition keys están documentados. ECS secrets valueFrom nativo admite version-stage o version-id, no ambos. Por tanto no asumir que la inyección nativa satisface estas condiciones: se marca ecs_native_injection_compatible=false, NO-GO. No cambiar AWSCURRENT a opcional ni usar comodines para hacer pasar un ensayo. Antes de integrar: elegir y revisar mecanismo de entrega que exija ambos parámetros y no exponga credenciales de rol a aplicación, o rediseñar explícitamente el contrato con controles equivalentes y pruebas de rotación; ninguna opción está aprobada. KMS no prueba automáticamente etapa actual. Contexto de cifrado de Secrets Manager identifica SecretARN y SecretVersionId; las llamadas de validación de acceso pueden usar RequestToValidateKeyAccess, por lo que no reutilizar el fragmento de lectura para el emisor. Falta política de emisor, política efectiva de clave y secreto, restricciones de endpoint, boundary/SCP/grants, roles de pull/logs, revisión conjunta de RunTask/PassRole/overrides, origen y acceso de depuración, tiempos de propagación y retirada. El fragmento Allow no es un deny global ni garantiza ausencia de permisos adicionales. La expiración no revoca material previamente leído. Los datos usados en tests no son recursos reales. CI pendiente.
+
+Referencias oficiales consultadas:
+- https://docs.aws.amazon.com/service-authorization/latest/reference/list_secretsmanager.html
+- https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html
+- https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html
+- https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html
+- https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+
+Próximo INT-18M.6: auditoría de frontera completa, resolución de incompatibilidad de entrega y matriz de NO-GO verificable sin recursos.
