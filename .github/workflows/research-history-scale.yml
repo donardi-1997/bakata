@@ -1,0 +1,41 @@
+name: Research synthetic history scale
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/intelligence/intelligence/research_local_history.py'
+      - 'services/intelligence/intelligence/research_local_census.py'
+      - 'services/intelligence/intelligence/research_local_receipts.py'
+      - 'scripts/research_history_benchmark.py'
+      - 'scripts/test-research-history-benchmark.py'
+      - '.github/workflows/research-history-scale.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [10000, 50000, 100000]
+    env:
+      PYTHONPATH: services/intelligence
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify deterministic workload
+        run: python3 scripts/test-research-history-benchmark.py -v
+      - name: Benchmark synthetic history in a fresh private database
+        run: |
+          mkdir -p /tmp/bakata-scale-report
+          python3 scripts/research_history_benchmark.py --size ${{ matrix.size }} > /tmp/bakata-scale-report/history.json
+          cat /tmp/bakata-scale-report/history.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: research-history-scale-${{ matrix.size }}
+          path: /tmp/bakata-scale-report/history.json
+          retention-days: 7
+          if-no-files-found: error

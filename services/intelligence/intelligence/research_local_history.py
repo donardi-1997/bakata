@@ -154,7 +154,14 @@ class LocalHistory:
             raise
 
     def import_census(self,census,*,now):
-        state,digest,first_at,last_at,rows=verified_round(census,now=now)
+        return self._apply_round(*verified_round(census,now=now))
+
+    def _apply_round(self,state,digest,first_at,last_at,rows):
+        """Private comparison core. Normal callers must use import_census.
+
+        Only the isolated synthetic benchmark invokes this directly, on its
+        own disposable database; benchmark rows are not capture evidence.
+        """
         name=state["census"]
         with self._transaction():
             old=self.db.execute("SELECT digest,summary FROM rounds WHERE census=?",(name,)).fetchone()
