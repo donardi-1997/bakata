@@ -162,9 +162,8 @@ def main():
     a=p.parse_args()
     if not re.fullmatch(r"fixture-[a-z0-9-]{1,24}",a.census):
         p.error("Explicit synthetic census name required")
-    if a.command=="init":
-        with closing(LocalReceipts.initialize(a.db)) as r:
-            result=LocalCensus(r,a.census).initialize(max_page=MAX_PAGE)
+    if a.command in ("init","run-window"):
+        p.error("Use intelligence.research_local_managed_censuses for managed writes")
     else:
         with closing(LocalReceipts(a.db)) as r:
             c=LocalCensus(r,a.census)

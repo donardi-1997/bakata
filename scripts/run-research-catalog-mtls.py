@@ -43,7 +43,7 @@ def main():
     token=uuid.uuid4().hex
     window={"window1":"1-2","window2":"3-3","window1-recovery":"1-2","window2-crash":"3-3","window1-missing":"1-2","window2-missing":"3-3"}.get(scenario,"")
     run=("fixture-multi-w0001" if window=="1-2" else "fixture-multi-w0002") if window else "fixture-persistent-ci-"+scenario
-    ledger=temp/"receipts"/("census.sqlite" if window else "capture.sqlite")
+    ledger=temp/"receipts"/("fixture-multi.sqlite" if window else "capture.sqlite")
     if ledger.is_symlink() or ledger.exists()!=(window=="3-3"):
         raise ValueError("Unexpected scenario ledger identity")
     # PKI name unique per hosted run; worker only gets its own files, group 33.

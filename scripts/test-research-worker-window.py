@@ -15,6 +15,7 @@ from intelligence.research_local_history import LocalHistory
 from intelligence.research_local_window_worker import begin_window,authorize,binding
 from intelligence.storage import encode
 from intelligence.research_local_uncertainty import inspect_uncertainty
+from intelligence.research_local_managed_censuses import ManagedCensuses
 
 NAME="fixture-multi"
 CRASH_EXIT=83
@@ -37,12 +38,17 @@ def capture(ledger,run,until,window,nonce,exchange,*,crash=False,missing=False):
     require(json.loads(read_record(ready,4096),object_pairs_hook=unique)=={"run":run,"store":"7"},"Unexpected worker identity")
     durable(path/"coordinator.json",encode({"run":run}).encode())
     require(not any(path.glob("request-*")) and not any(path.glob("response-*")) and not any(path.glob("claim-*")),"Nonempty exchange")
-    with closing(LocalReceipts.initialize(ledger) if first==1 else LocalReceipts(ledger)) as r:
-        c=LocalCensus(r,NAME)
-        if first==1: c.initialize(max_page=3)
+    with closing(ManagedCensuses.initialize(ledger.parent) if first==1 else ManagedCensuses(ledger.parent)) as gate:
+        if first==1: gate.claim(NAME,now=int(time.time()))
+        with gate.active(NAME) as c:
+            capture_active(c,gate,run,until,first,last,nonce,path,deadline,crash,missing)
+
+
+def capture_active(c,gate,run,until,first,last,nonce,path,deadline,crash,missing):
+        r=c.r
         authorization=dict(schema="bakata-fixture-window-v1",mode="synthetic-only",census=NAME,store="7",
                            first=first,last=last,until=until,operator="ci",nonce=nonce)
-        auth,plan=begin_window(c,authorization,now=int(time.time()))
+        auth,plan=gate.begin(c,authorization,now=int(time.time()))
         require(plan["run"]==run,"Unexpected run identity")
         for page in range(first,last+1):
             if page>first: time.sleep(PAUSE_SECONDS)
@@ -179,9 +185,19 @@ def blocked(ledger,window,nonce,run):
                 require(all(h.db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]==0
                             for table in ("rounds","products","events")),"Partial census imported")
             require(review["authorization_expired"],"Expired authorization not tested")
-    with closing(LocalReceipts(ledger)) as r:
-        require(inspect_uncertainty(LocalCensus(r,NAME),now=int(time.time()))["disposition"]=="blocked-no-evidence",
-                "Reopening lost uncertainty")
+    with closing(ManagedCensuses(ledger.parent)) as gate:
+        for action in (lambda:gate.claim("fixture-alternate",now=int(time.time())+600),
+                       lambda:gate.release(NAME,now=int(time.time())+600)):
+            try:
+                action()
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Global admission bypassed uncertainty")
+        require(not (ledger.parent/"fixture-alternate.sqlite").exists(),"Alternate ledger created")
+        with gate.active(NAME) as c:
+            require(inspect_uncertainty(c,now=int(time.time()))["disposition"]=="blocked-no-evidence",
+                    "Reopening lost uncertainty")
     print("Missing evidence remains blocked: 20 committed IDs, 2 evidences, no retry/import even after expiry",flush=True)
 
 
@@ -206,6 +222,9 @@ def verify(ledger,window,nonce,run):
                 require(ids==list(range(1000,1023)),"Global identity mismatch")
             require(summary["state"]=="terminal-page-observed","Missing terminal checkpoint")
         print("Verified independent window checkpoint:",window,"provider_queries=0",flush=True)
+    if window=="3-3":
+        with closing(ManagedCensuses(ledger.parent)) as gate:
+            require(gate.release(NAME,now=int(time.time()))["products"]==23,"Global release failed")
 
 
 def main():

@@ -14,6 +14,8 @@ on:
       - 'scripts/test-research-worker-local.py'
       - 'scripts/test-research-worker-window.py'
       - 'services/intelligence/intelligence/research_local_window_worker.py'
+      - 'services/intelligence/intelligence/research_local_managed_censuses.py'
+      - 'services/intelligence/intelligence/research_local_uncertainty.py'
       - 'services/intelligence/intelligence/research_local_census.py'
       - 'services/intelligence/intelligence/research_local_history.py'
       - 'scripts/test-research-receipts-aws.py'
