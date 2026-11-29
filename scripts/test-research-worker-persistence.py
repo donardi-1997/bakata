@@ -50,6 +50,8 @@ def main():
             raw,digest,version=r._read_evidence(receipt["object_key"],receipt["attempt"],receipt["version_id"])
             assert b"canary" not in raw and digest==receipt["sha256"] and version==receipt["version_id"]
         assert r.status(plan,3)["page"] is None
+        if os.environ.get("BAKATA_RESEARCH_LOCAL_MTLS")=="1":
+            assert (directory/"mtls-pages.json").read_text().strip()=='{"pages":2}'
         for file in Path(exchange).glob("*.json"):
             assert b"ci-only-token-canary" not in file.read_bytes()
         assert len(s3.list_object_versions(Bucket=bucket)["Versions"])==2

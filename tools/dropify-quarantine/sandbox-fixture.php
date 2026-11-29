@@ -107,6 +107,17 @@ add_filter('pre_http_request', static function ($pre, $args, $url) {
             }
             update_option('bk_fixture_policy_passes',(string)((int)get_option('bk_fixture_policy_passes',0)+1),false);
         }
+        if (getenv('BAKATA_RESEARCH_LOCAL_MTLS')==='1') {
+            try {
+                require_once '/opt/bakata/research-lab-catalog.php';
+                $body=bakata_local_fixture_catalog($count);
+                update_option('bk_fixture_mtls_pages',(string)((int)get_option('bk_fixture_mtls_pages',0)+1),false);
+                return ['headers'=>[],'body'=>$body,'response'=>['code'=>200,'message'=>'OK'],'cookies'=>[],'filename'=>null];
+            } catch (Throwable $e) {
+                update_option('bk_fixture_bad_request','1',false);
+                return new WP_Error('bk_fixture_mtls','Authenticated synthetic catalog unavailable.');
+            }
+        }
         $items=[];
         for ($i=0;$i<($count===1?10:3);$i++) {
             $id=1000+($count-1)*10+$i;
