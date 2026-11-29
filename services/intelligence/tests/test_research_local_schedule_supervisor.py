@@ -72,8 +72,15 @@ class SupervisorTests(unittest.TestCase):
         target=self.root/"other"
         target.write_text("untouched")
         (self.root/".scheduler-supervisor.lock").symlink_to(target)
-        with self.assertRaises(OSError): supervised_tick(self.root)
+        # _path rejects the symlink before open(O_NOFOLLOW). Neither
+        # the scheduler nor the child process should be reached.
+        with patch("intelligence.research_local_schedule_supervisor._run") as run:
+            with self.assertRaisesRegex(ValueError,"Absolute private local ledger required"):
+                supervised_tick(self.root)
+            run.assert_not_called()
         self.assertEqual(target.read_text(),"untouched")
+        with closing(LocalSchedule(self.root)) as schedule:
+            self.assertEqual(schedule.events(),[])
         with self.assertRaises(ValueError): _run([],seconds=121)
 
 if __name__=="__main__": unittest.main()

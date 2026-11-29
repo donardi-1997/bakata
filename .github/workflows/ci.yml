@@ -321,12 +321,23 @@ jobs:
           retention-days: 7
       - name: Diagnostic logs
         if: failure()
-        run: docker compose logs --tail=100
+        run: |
+          if [[ -f .env ]]; then
+            docker compose logs --tail=100
+          else
+            echo 'Store environment not initialized; no store logs to collect.'
+          fi
       - name: Clean up
         if: always()
         run: |
-          docker compose down -v
-          docker compose -f services/intelligence/compose.yaml --profile jobs down -v
+          status=0
+          if [[ -f .env ]]; then
+            docker compose down -v || status=1
+          else
+            echo 'Store environment not initialized; skipping store teardown.'
+          fi
+          docker compose -f services/intelligence/compose.yaml --profile jobs down -v || status=1
+          exit "$status"
   deploy_dev:
     needs: checks
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && vars.BAKATA_CD_ENABLED == 'true'
