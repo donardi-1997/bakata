@@ -16,7 +16,7 @@ def main():
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise ValueError("Disposable hosted CI required")
     tag,temp,python,scenario=sys.argv[1:]
-    if scenario not in ("normal","crash","window1","window2","window1-recovery","window2-crash"):
+    if scenario not in ("normal","crash","window1","window2","window1-recovery","window2-crash","window1-missing","window2-missing"):
         raise ValueError("Explicit lab scenario required")
     if not re.fullmatch(r"bk-research-[0-9]+-[0-9]+",tag):
         raise ValueError("Invalid local project")
@@ -41,7 +41,7 @@ def main():
         raise ValueError("Existing fixture image")
     call(docker+["build","--network","none","--file","infra/research-aws/proxy.Dockerfile","--tag",proxy_image,"."],300)
     token=uuid.uuid4().hex
-    window={"window1":"1-2","window2":"3-3","window1-recovery":"1-2","window2-crash":"3-3"}.get(scenario,"")
+    window={"window1":"1-2","window2":"3-3","window1-recovery":"1-2","window2-crash":"3-3","window1-missing":"1-2","window2-missing":"3-3"}.get(scenario,"")
     run=("fixture-multi-w0001" if window=="1-2" else "fixture-multi-w0002") if window else "fixture-persistent-ci-"+scenario
     ledger=temp/"receipts"/("census.sqlite" if window else "capture.sqlite")
     if ledger.is_symlink() or ledger.exists()!=(window=="3-3"):
@@ -82,18 +82,18 @@ def main():
                 args=[str(ledger),run,str(until)]
                 if window:
                     script=[python,str(temp/"coordinator-test/window.py")]
-                    mode="crash" if scenario=="window2-crash" else "capture"
+                    mode="crash" if scenario=="window2-crash" else "missing" if scenario=="window2-missing" else "capture"
                     args=[str(ledger),run,str(until),window,uuid.uuid4().hex]
                 child=subprocess.Popen(base+script+[mode]+args+[str(temp/"exchange")],
                     env=env,cwd=ROOT,start_new_session=True)
-                if scenario not in ("crash","window2-crash"):
+                if scenario not in ("crash","window2-crash","window2-missing"):
                     result=supervise(pair,child,until)
                     print("local paired supervision:",result,flush=True)
                 else:
                     try:
                         supervise(pair,child,until)
                     except RuntimeError as exc:
-                        if str(exc)!="Local capture aborted: coordinator-failed" or child.poll()!=(83 if window else 82):
+                        if str(exc)!="Local capture aborted: coordinator-failed" or child.poll()!={"crash":82,"window2-crash":83,"window2-missing":84}[scenario]:
                             raise
                     else:
                         raise ValueError("Injected coordinator failure was not detected")
@@ -103,9 +103,14 @@ def main():
                 if window:
                     # Recovery gets no exchange and runs after confirmed stop.
                     # Remove both containers first to make transport unavailable.
-                    if scenario=="window2-crash":
+                    if scenario in ("window2-crash","window2-missing"):
                         call(docker+["rm","-fv",worker_id,proxy_id])
-                        call(base+script+["recover"]+args,30)
+                        if scenario=="window2-missing":
+                            import shutil
+                            shutil.rmtree(temp/"exchange")
+                            call(base+script+["blocked"]+args,30)
+                        else:
+                            call(base+script+["recover"]+args,30)
                     else:
                         call(base+script+["verify"]+args,30)
                 else:

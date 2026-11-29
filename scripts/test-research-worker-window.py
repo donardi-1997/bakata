@@ -14,17 +14,19 @@ from intelligence.research_local_census import LocalCensus
 from intelligence.research_local_history import LocalHistory
 from intelligence.research_local_window_worker import begin_window,authorize,binding
 from intelligence.storage import encode
+from intelligence.research_local_uncertainty import inspect_uncertainty
 
 NAME="fixture-multi"
 CRASH_EXIT=83
+MISSING_EXIT=84
 
 
 def require(condition,message):
     if not condition: raise ValueError(message)
 
 
-def capture(ledger,run,until,window,nonce,exchange,*,crash=False):
-    require(not crash or window=="3-3","Crash injection restricted to final window")
+def capture(ledger,run,until,window,nonce,exchange,*,crash=False,missing=False):
+    require(not (crash or missing) or window=="3-3","Crash injection restricted to final window")
     first,last=(1,2) if window=="1-2" else (3,3)
     path=Path(exchange)
     LocalReceipts._path(path/"ready.json")
@@ -53,7 +55,7 @@ def capture(ledger,run,until,window,nonce,exchange,*,crash=False):
             response=wait_file(path/f"response-{page:04d}.json",min(deadline,time.time()+45))
             raw=read_record(response,MAX_BYTES)
             require(b"canary" not in raw,"Unexpected sensitive fixture field")
-            if crash:
+            if crash or missing:
                 # Prove the authenticated worker completed exactly one page
                 # before injecting the coordinator fault. No retry or new IPC.
                 done=wait_file(path/"done.json",deadline)
@@ -61,6 +63,9 @@ def capture(ledger,run,until,window,nonce,exchange,*,crash=False):
                 require(json.loads(read_record(done,4096),object_pairs_hook=unique)=={"run":run,"calls":1},"Unexpected crash fixture completion")
                 require(json.loads(read_record(marker,4096),object_pairs_hook=unique)=={"pages":1},"Missing crash fixture mTLS marker")
                 require(all(b"canary" not in f.read_bytes() for f in path.glob("*.json")),"Unexpected credential in IPC")
+                if missing:
+                    # Response exists only in the disposable exchange.
+                    os._exit(MISSING_EXIT)
                 def crash_after_evidence(plan_arg,page_arg,*args):
                     if plan_arg!=plan or page_arg!=3:
                         raise ValueError("Unexpected crash scope")
@@ -131,6 +136,55 @@ def recover(ledger,window,nonce,run):
     verify(ledger,window,nonce,run)
 
 
+def blocked(ledger,window,nonce,run):
+    """Verify missing evidence remains blocked, including after simulated expiry."""
+    require(window=="3-3","Final window only")
+    with closing(LocalReceipts(ledger)) as r:
+        c=LocalCensus(r,NAME)
+        state=c.status()
+        require(state["rows"]==20 and state["windows"]==1 and state["active"] is not None
+                and state["state"]=="open","Unexpected blocked checkpoint")
+        plan=state["active"]
+        auth=r._read(r._key("7","WINDOW-AUTH#"+nonce))
+        require(auth is not None and plan["run"]==run and binding(auth["authorization"])==auth["sha256"]==plan["source_ref"],
+                "Uncertain authorization mismatch")
+        receipt=r.status(plan,3)["page"]
+        require(receipt["state"]=="reserved","Missing ambiguous reservation")
+        attempt=receipt["attempt"]
+        before=r.db.execute("SELECT * FROM ledger ORDER BY pk,sk").fetchall()
+        evidence=r.db.execute("SELECT key,attempt,version,sha FROM evidence ORDER BY key").fetchall()
+        require(len(evidence)==2,"Unexpected evidence count")
+        with closing(LocalHistory.initialize(ledger.parent/"history.sqlite")) as h:
+            for now in (int(time.time()),max(int(time.time()),plan["until"]+1)):
+                review=inspect_uncertainty(c,now=now)
+                require(review["disposition"]=="blocked-no-evidence" and review["page"]==3
+                        and review["committed_products"]==20 and not review["evidence_verified"]
+                        and not review["import_allowed"] and not review["automatic_retry"],
+                        "Incorrect uncertainty diagnosis")
+                fresh=dict(auth["authorization"],nonce="f"*32,until=now+120)
+                for action in (lambda:c.reserve(3,now=now),
+                               lambda:c.recover(3,attempt,now=now),
+                               lambda:c.close_window(now=now),
+                               lambda:begin_window(c,fresh,now=now),
+                               lambda:h.import_census(c,now=now)):
+                    try:
+                        action()
+                    except ValueError:
+                        pass
+                    else:
+                        raise ValueError("Uncertain census accepted unsafe operation")
+                require(r.db.execute("SELECT * FROM ledger ORDER BY pk,sk").fetchall()==before
+                        and r.db.execute("SELECT key,attempt,version,sha FROM evidence ORDER BY key").fetchall()==evidence,
+                        "Blocked operations changed durable state")
+                require(all(h.db.execute("SELECT COUNT(*) FROM "+table).fetchone()[0]==0
+                            for table in ("rounds","products","events")),"Partial census imported")
+            require(review["authorization_expired"],"Expired authorization not tested")
+    with closing(LocalReceipts(ledger)) as r:
+        require(inspect_uncertainty(LocalCensus(r,NAME),now=int(time.time()))["disposition"]=="blocked-no-evidence",
+                "Reopening lost uncertainty")
+    print("Missing evidence remains blocked: 20 committed IDs, 2 evidences, no retry/import even after expiry",flush=True)
+
+
 def verify(ledger,window,nonce,run):
     with closing(LocalReceipts(ledger)) as r:
         c=LocalCensus(r,NAME)
@@ -159,8 +213,9 @@ def main():
             and (os.getuid(),os.getgid())==(33,33),"Hosted CI identity required")
     mode,ledger,run,until,window,nonce,*extra=sys.argv[1:]
     require(window in ("1-2","3-3") and run==NAME+("-w0001" if window=="1-2" else "-w0002"),"Fixed fixture range required")
-    if mode in ("capture","crash") and len(extra)==1:
-        capture(Path(ledger),run,int(until),window,nonce,extra[0],crash=mode=="crash")
+    if mode in ("capture","crash","missing") and len(extra)==1:
+        capture(Path(ledger),run,int(until),window,nonce,extra[0],crash=mode=="crash",missing=mode=="missing")
+    elif mode=="blocked" and not extra: blocked(Path(ledger),window,nonce,run)
     elif mode=="recover" and not extra: recover(Path(ledger),window,nonce,run)
     elif mode=="verify" and not extra: verify(Path(ledger),window,nonce,run)
     else: raise ValueError("Invalid operation")

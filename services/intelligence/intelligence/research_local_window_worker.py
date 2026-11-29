@@ -153,6 +153,7 @@ def main():
     sub=p.add_subparsers(dest="command",required=True)
     sub.add_parser("init")
     sub.add_parser("status")
+    sub.add_parser("review")
     run=sub.add_parser("run-window")
     for field in ("first","last","until"):
         run.add_argument("--"+field,type=int,required=True)
@@ -168,6 +169,9 @@ def main():
         with closing(LocalReceipts(a.db)) as r:
             c=LocalCensus(r,a.census)
             if a.command=="status": result=c.summary()
+            elif a.command=="review":
+                from .research_local_uncertainty import inspect_uncertainty
+                result=inspect_uncertainty(c,now=int(time.time()))
             else:
                 auth={"schema":"bakata-fixture-window-v1","mode":"synthetic-only","census":a.census,
                     "store":"7","first":a.first,"last":a.last,"until":a.until,"operator":a.operator,"nonce":a.nonce}

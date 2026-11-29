@@ -91,12 +91,12 @@ cp -R "$repo/services/intelligence/intelligence" "$temp/coordinator-test/intelli
 cp "$repo/scripts/test-research-worker-local.py" "$temp/coordinator-test/local.py"
 cp "$repo/scripts/test-research-worker-window.py" "$temp/coordinator-test/window.py"
 chmod -R a+rX "$temp/coordinator-test"
-for scenario in normal crash window1 window2 window1-recovery window2-crash; do
+for scenario in normal crash window1 window2 window1-recovery window2-crash window1-missing window2-missing; do
   docker rm -fv "$worker" "$db" >/dev/null 2>&1 || true
   if [[ -d "$temp/exchange" ]]; then sudo -n rm -rf -- "$temp/exchange"; fi
-  if [[ $scenario != window2 && $scenario != window2-crash && -d "$temp/receipts" ]]; then sudo -n rm -rf -- "$temp/receipts"; fi
+  if [[ $scenario != window2 && $scenario != window2-crash && $scenario != window2-missing && -d "$temp/receipts" ]]; then sudo -n rm -rf -- "$temp/receipts"; fi
   mkdir "$temp/exchange"
-  if [[ $scenario != window2 && $scenario != window2-crash ]]; then mkdir "$temp/receipts"; else sleep 10; fi
+  if [[ $scenario != window2 && $scenario != window2-crash && $scenario != window2-missing ]]; then mkdir "$temp/receipts"; else sleep 10; fi
   sudo -n chown 33:33 "$temp/exchange" "$temp/receipts"
   sudo -n chmod 0700 "$temp/exchange" "$temp/receipts"
   docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
