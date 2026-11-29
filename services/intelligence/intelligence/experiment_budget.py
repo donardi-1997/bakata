@@ -24,14 +24,18 @@ def replay_budget(events):
         if kind == "budget-configured":
             if index != 0 or policy is not None:
                 raise ValueError("Budget policy must be first and immutable")
-            fields(data, ("policy_ref", "direct_spend_minor", "loss_minor"))
+            fields(data, ("policy_ref", "direct_spend_minor", "loss_minor", "evidence_required") if "evidence_required" in data else ("policy_ref", "direct_spend_minor", "loss_minor"))
+            if "evidence_required" in data and type(data["evidence_required"]) is not bool:
+                raise ValueError("Explicit evidence policy boolean required")
             ref(data["policy_ref"])
             for key in ("direct_spend_minor", "loss_minor"):
                 integer(data[key], 0, MAX_MINOR)
             policy = data.copy()
         elif policy is None:
             continue
-        elif kind == "registered":
+        elif kind in ("registered", "registered-linked"):
+            if policy.get("evidence_required",False) and kind != "registered-linked":
+                raise ValueError("Linked commercial evidence required")
             if breaches:
                 raise ValueError("Budget incident requires review; new reservations frozen")
             b = data["baseline"]

@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, feat/commercial-campaign-economics]
+    branches: [main]
 permissions:
   contents: read
 jobs:
