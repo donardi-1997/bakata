@@ -1,0 +1,35 @@
+name: Research local dashboard browser QA
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/intelligence/intelligence/research_local_*.py'
+      - 'services/intelligence/tests/test_research_local_*.py'
+      - 'scripts/fixture-research-dashboard.py'
+      - 'qa/research-dashboard.mjs'
+      - 'qa/package.json'
+      - '.github/workflows/research-dashboard-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install isolated QA browser
+        run: |
+          npm --prefix qa install --ignore-scripts --no-audit --no-fund --package-lock=false
+          qa/node_modules/.bin/playwright install --with-deps chromium
+      - name: Generate and exercise private synthetic HTML
+        env:
+          PYTHONPATH: services/intelligence:services/intelligence/tests
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          python3 scripts/fixture-research-dashboard.py "$fixture"
+          node qa/research-dashboard.mjs "$fixture/panel.html"

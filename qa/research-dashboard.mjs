@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {chromium} from 'playwright';
+
+const browser=await chromium.launch({headless:true});
+try {
+  const context=await browser.newContext({viewport:{width:1280,height:900},offline:true});
+  const page=await context.newPage();
+  const errors=[],requests=[],dialogs=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('console',m=>{if(m.type()==='error') errors.push(m.text());});
+  page.on('request',r=>{if(!r.url().startsWith('file:')) requests.push(r.url());});
+  page.on('dialog',d=>{dialogs.push(d.message()); void d.dismiss();});
+  await context.route(/https?:\/\//,route=>route.abort());
+  await page.goto(pathToFileURL(process.argv[2]).href);
+  const rows=page.locator('tr[data-product]:visible');
+  const count=()=>rows.count();
+  assert.equal(await count(),3);
+  assert.equal(await page.locator('#visible').textContent(),'3 de 3 filas exportadas');
+  assert.equal(await page.getByRole('heading',{name:'Calidad de datos'}).count(),1);
+  assert.equal(await page.locator('img').count(),0);
+  assert.ok((await page.locator('body').textContent()).includes('<img src=x onerror=alert(1)>'));
+  await page.locator('#query').fill('organizador');
+  assert.equal(await count(),1);
+  await rows.first().locator('summary').click();
+  assert.equal(await rows.first().locator('details').getAttribute('open'),'');
+  assert.ok((await rows.first().textContent()).includes('7000 → 8000'));
+  await page.locator('#query').fill('');
+  await page.locator('#presence').selectOption('not-observed');
+  assert.equal(await count(),1);
+  assert.ok((await rows.first().textContent()).includes('Botella'));
+  await page.locator('#query').fill('not a match');
+  assert.equal(await count(),0);
+  await page.locator('#query').fill('');
+  await page.locator('#presence').selectOption('all');
+  assert.equal(await count(),3);
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Page overflows mobile viewport');
+  assert.ok(await page.locator('.scroll').first().evaluate(el=>el.scrollWidth>=el.clientWidth));
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(dialogs,[]);
+  await context.close();
+  console.log('Offline dashboard browser QA passed: filters, history, mobile, escaped payload, no external requests.');
+} finally { await browser.close(); }

@@ -16,6 +16,7 @@ from datetime import datetime,timezone
 from .research_local_receipts import LocalReceipts
 from .research_local_report import read_snapshot,overview,products,timeline
 from .research_receipts import timestamp
+from .research_local_quality import quality
 
 MAX_EXPORT=4*1024*1024
 TIMELINE_LIMIT=10
@@ -123,6 +124,7 @@ def product_row(item,events):
 def render(db,*,now,query="",presence="all",limit=25,offset=0):
     timestamp(now)
     report=overview(db,now=now)
+    diagnostics=quality(db,now=now,summary=report)
     page=products(db,now=now,query=query,presence=presence,limit=limit,offset=offset)
     p=report["products"]
     h=report["history"]
@@ -140,6 +142,15 @@ def render(db,*,now,query="",presence="all",limit=25,offset=0):
         events=timeline(db,item["id"],now=now,limit=TIMELINE_LIMIT)
         rows.append(product_row(item,events))
     body="".join(rows) or '<tr><td colspan="8">No hay productos en esta página.</td></tr>'
+    quality_labels={"missing_sku":"SKU vacío","missing_warehouse":"Bodega vacía","missing_categories":"Sin categorías",
+        "missing_base_price":"Precio base no reportado","missing_suggested_price":"Precio sugerido no reportado",
+        "zero_base_price":"Precio base cero","zero_suggested_price":"Precio sugerido cero",
+        "suggested_below_base":"Sugerido inferior al base","unknown_stock":"Stock no reportado",
+        "unresolved_type":"Tipo no resuelto","stale_observation":"Observación >24 h",
+        "last_presence_not_observed":"Última presencia no observada","duplicate_sku_exact":"SKU exacto repetido"}
+    quality_rows="".join("<tr>"+cell(quality_labels[r["rule"]])+cell(r["count"],"num")
+        +cell("—" if r["percent"] is None else f'{r["percent"]:.2f}%',"num")
+        +cell(", ".join(r["example_ids"]) or "—")+"</tr>" for r in diagnostics["rules"])
     round_rows=[]
     for r in reversed(report["rounds"]):
         s=r["summary"]
@@ -162,6 +173,9 @@ def render(db,*,now,query="",presence="all",limit=25,offset=0):
         '<section><h2>Historial y almacenamiento</h2><p>'+e(latest_note)+'</p><p>'+e(f"{used/1048576:.2f} / {capacity/1048576:.0f} MiB")+' · '+e(f"{100*used/capacity:.1f}%")+'</p>'
         '<progress aria-label="Capacidad histórica utilizada" value="'+str(used)+'" max="'+str(capacity)+'"></progress>'
         '<p class="muted">Rondas: '+str(h["rounds"])+' · Observaciones sin cambios no retenidas: '+str(h["unretained_unchanged"])+'. La causa de faltantes requiere verificar el manifiesto por separado.</p></section>'
+        '<section><h2>Calidad de datos</h2><p>'+e(str(diagnostics["products_with_flags"])+" de "+str(diagnostics["products_scanned"])+" IDs conocidos con al menos una señal.")+'</p>'
+        '<p class="muted">Señales superpuestas sobre la última observación de todos los IDs. No son una puntuación de confiabilidad ni confirman rentabilidad.</p>'
+        '<div class="scroll"><table><thead><tr><th scope="col">Señal</th><th scope="col">IDs</th><th scope="col">Porcentaje</th><th scope="col">Ejemplos (ID)</th></tr></thead><tbody>'+quality_rows+'</tbody></table></div></section>'
         '<section><h2>Productos</h2><p class="muted">'+e(page_note+next_note)+'</p>'
         '<div class="toolbar"><label>Buscar en esta página<input id="query" type="search" maxlength="120" autocomplete="off" placeholder="Nombre, ID o SKU"></label>'
         '<label>Presencia<select id="presence"><option value="all">Todas</option><option value="observed">Observado</option><option value="not-observed">No observado</option></select></label>'
