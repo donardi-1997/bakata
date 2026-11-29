@@ -5,6 +5,9 @@ import re
 import subprocess
 import sys
 import time
+import uuid
+from research_local_watchdog import DockerPair, supervise
+from research_local_watchdog_faults import exercise
 from research_mtls_local import fixture_packages, PROXY_UID
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -12,7 +15,9 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise ValueError("Disposable hosted CI required")
-    tag,temp,python=sys.argv[1:]
+    tag,temp,python,scenario=sys.argv[1:]
+    if scenario not in ("normal","crash"):
+        raise ValueError("Explicit lab scenario required")
     if not re.fullmatch(r"bk-research-[0-9]+-[0-9]+",tag):
         raise ValueError("Invalid local project")
     temp=Path(temp)
@@ -35,10 +40,16 @@ def main():
     if call(docker+["image","inspect",proxy_image],check=False).returncode==0:
         raise ValueError("Existing fixture image")
     call(docker+["build","--network","none","--file","infra/research-aws/proxy.Dockerfile","--tag",proxy_image,"."],300)
-    until=int(time.time())+300
-    run="fixture-persistent-ci"
+    token=uuid.uuid4().hex
+    run="fixture-persistent-ci-"+scenario
+    ledger=temp/"receipts"/"capture.sqlite"
+    if ledger.exists() or ledger.is_symlink():
+        raise ValueError("Fresh scenario ledger required")
     # PKI name unique per hosted run; worker only gets its own files, group 33.
     try:
+        if scenario=="normal":
+            exercise(docker,env,ROOT,proxy_image)
+        until=int(time.time())+300
         with fixture_packages("fixture-"+tag[12:],until) as pki:
             wp=pki/"worker"
             for file in wp.iterdir(): os.chown(file,0,33)
@@ -46,7 +57,7 @@ def main():
             common=["--pull=never","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
                     "--pids-limit","64","--memory","768m","-e",f"BAKATA_RESEARCH_UNTIL={until}"]
             try:
-                call(docker+["run","-d","--name",proxy,"--network",net,"--ip","172.30.254.2",
+                proxy_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=proxy","--name",proxy,"--network",net,"--ip","172.30.254.2",
                     "--user",f"{PROXY_UID}:{PROXY_UID}","--mount",f"type=bind,src={pki/'proxy'},dst=/pki,readonly",
                     "--mount",f"type=bind,src={ROOT/'scripts/research_lab_catalog_proxy.py'},dst=/lab/catalog.py,readonly",
                     "-e","BAKATA_RESEARCH_LOCAL_MTLS=1","--entrypoint","python"]+common+[proxy_image,"-I","/lab/catalog.py"])
@@ -54,18 +65,38 @@ def main():
                     if "local-catalog-proxy-ready" in inspect(["logs",proxy]): break
                     time.sleep(.5)
                 else: raise ValueError("Local proxy not ready")
-                call(docker+["run","-d","--name",worker,"--network","container:"+db,
+                worker_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=worker","--name",worker,"--network","container:"+db,
                     "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
                     "--mount",f"type=bind,src={wp},dst=/run/bakata-lab-pki,readonly",
                     "--mount",f"type=bind,src={ROOT/'scripts/research-lab-catalog.php'},dst=/opt/bakata/research-lab-catalog.php,readonly",
                     "--mount",f"type=bind,src={temp/'exchange'},dst=/exchange",
                     "-e","BAKATA_RESEARCH_FIXTURE=1","-e","BAKATA_RESEARCH_PERSIST=1",
                     "-e","BAKATA_RESEARCH_LOCAL_MTLS=1","-e",f"BAKATA_RESEARCH_RUN={run}"]+common+[image])
-                call(["sudo","-n","-u","#33","-g","#33","--","env","GITHUB_ACTIONS=true",
-                    "RUNNER_ENVIRONMENT=github-hosted","AWS_EC2_METADATA_DISABLED=true","BAKATA_RESEARCH_LOCAL_MTLS=1",
-                    f"PYTHONPATH={temp/'coordinator-test'}",python,str(temp/"coordinator-test/test.py"),
-                    str(temp/"exchange"),run,str(until)],210)
-                if inspect(["wait",worker])!="0": raise ValueError("Worker failed")
+                pair=DockerPair(docker,env,ROOT,token=token,worker=worker_id,proxy=proxy_id)
+                base=["sudo","-n","-u","#33","-g","#33","--","env","GITHUB_ACTIONS=true",
+                    "RUNNER_ENVIRONMENT=github-hosted","AWS_EC2_METADATA_DISABLED=true",
+                    f"PYTHONPATH={temp/'coordinator-test'}"]
+                script=[python,str(temp/"coordinator-test/local.py")]
+                mode="capture" if scenario=="normal" else "crash"
+                args=[str(ledger),run,str(until)]
+                child=subprocess.Popen(base+script+[mode]+args+[str(temp/"exchange")],
+                    env=env,cwd=ROOT,start_new_session=True)
+                if scenario=="normal":
+                    result=supervise(pair,child,until)
+                    print("local paired supervision:",result,flush=True)
+                else:
+                    try:
+                        supervise(pair,child,until)
+                    except RuntimeError as exc:
+                        if str(exc)!="Local capture aborted: coordinator-failed" or child.poll()!=82:
+                            raise
+                    else:
+                        raise ValueError("Injected coordinator failure was not detected")
+                if not all(pair.observe(role).stopped for role in ("worker","proxy")):
+                    raise ValueError("Pair termination not confirmed")
+                # Independent process, no exchange argument, after both containers stopped.
+                verify_mode="verify" if scenario=="normal" else "recover"
+                call(base+script+[verify_mode]+args,30)
             finally:
                 call(docker+["rm","-fv",worker,proxy],check=False)
     finally:

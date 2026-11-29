@@ -11,7 +11,13 @@ on:
       - 'services/intelligence/intelligence/research_credentials.py'
       - 'services/intelligence/intelligence/research_fixture_gate.py'
       - 'scripts/test-research-worker-persistence.py'
+      - 'scripts/test-research-worker-local.py'
+      - 'scripts/test-research-receipts-aws.py'
+      - 'services/intelligence/intelligence/research_local_receipts.py'
       - 'scripts/run-research-catalog-mtls.py'
+      - 'scripts/research_local_watchdog.py'
+      - 'scripts/research_local_watchdog_faults.py'
+      - 'scripts/test-research-local-watchdog.py'
       - 'scripts/research_lab_catalog_proxy.py'
       - 'scripts/test-research-lab-catalog.py'
       - 'scripts/research-lab-catalog.php'
@@ -59,12 +65,15 @@ jobs:
         run: |
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip -o /tmp/dropify-validation/woocommerce.zip
           bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
-      - name: Rehearse CLI-only research worker with authenticated synthetic catalog and Moto
+      - name: Rehearse authenticated local catalog, durable SQLite and coordinator crash
         run: |
           php -l scripts/research-lab-catalog.php
           python3 scripts/test-research-lab-catalog.py -v
+          python3 scripts/test-research-local-watchdog.py -v
           python3 -m venv /tmp/bk-worker-emulator
           /tmp/bk-worker-emulator/bin/pip install 'moto[dynamodb,s3,secretsmanager]>=5.1,<6' 'boto3>=1.36,<2'
+          # Keep AWS receipt semantics covered independently with the in-process emulator.
+          AWS_EC2_METADATA_DISABLED=true PYTHONPATH=services/intelligence /tmp/bk-worker-emulator/bin/python scripts/test-research-receipts-aws.py -v
           BAKATA_RESEARCH_TEST_PYTHON=/tmp/bk-worker-emulator/bin/python bash scripts/test-dropify-research-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
