@@ -16,6 +16,7 @@ import time
 
 from intelligence.research_local_receipts import LocalReceipts
 from intelligence.research_mtls_package import sync_dir
+from intelligence.research_fixture_secret_versions import pair_bindings,binding,digest,load_version
 
 MAX_RUNS=100
 MAX_CHILDREN=4
@@ -107,6 +108,43 @@ class Lifecycle:
         key=self.r._key("7","DELIVERY#"+s["run"])
         if self.r._read(key)!=s: raise ValueError("Delivery record mismatch")
         return s,key
+
+    def pin_versions(self,proxy,worker):
+        s,_=self._owned()
+        now=int(time.time())
+        pair=pair_bindings(proxy,worker,now=now)
+        if s["state"]!="claimed" or self.children or any(
+            (b["descriptor"]["run"],b["descriptor"]["until"])!=(s["run"],s["until"])
+            for b in pair.values()):
+            raise ValueError("Version admission outside delivery claim")
+        key=self.r._key("7","DELIVERY-VERSIONS#"+s["run"])
+        record={"run":s["run"],"until":s["until"],"bindings":pair,
+                "digests":{role:digest(b) for role,b in pair.items()}}
+        self.r._txn(self.r._check(self.key,s),self.r._put(key,None,record))
+
+    def read_version(self,role,reader):
+        s,_=self._owned()
+        now=int(time.time())
+        if role not in ("proxy","worker") or s["state"]!="claimed" or now>=s["until"]:
+            raise ValueError("Fixture secret read blocked")
+        key=self.r._key("7","DELIVERY-VERSIONS#"+s["run"])
+        record=self.r._read(key)
+        if record is None or (record["run"],record["until"])!=(s["run"],s["until"]):
+            raise ValueError("Pinned fixture pair required")
+        pair=pair_bindings(record["bindings"]["proxy"],record["bindings"]["worker"],now=now)
+        if record["digests"]!={r:digest(b) for r,b in pair.items()}:
+            raise ValueError("Fixture binding digest mismatch")
+        b=pair[role]
+        readkey=self.r._key("7","DELIVERY-READ#"+s["run"]+"#"+role)
+        # Consume before invoking the reader. Failure, expiry, timeout or
+        # process loss never authorizes another read of this role/run.
+        self.r._txn(self.r._check(self.key,s),self.r._check(key,record),
+                    self.r._put(readkey,None,{"binding_sha256":digest(b),"state":"consumed"}))
+        raw=load_version(reader,b,now=now)
+        binding(b,now=int(time.time()))
+        if self.status()!=s:
+            raise ValueError("Delivery claim changed during read")
+        return raw
 
     def spawn(self,args,**kwargs):
         # Trusted fixture harness only: no CLI/externally supplied commands.

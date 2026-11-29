@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 from research_mtls_local import fixture_packages,PROXY_UID,WORKER_UID
@@ -25,6 +26,7 @@ sys.path.insert(0,str(ROOT/"services/intelligence"))
 from intelligence.research_mtls_package import SCHEMA,sha
 from intelligence.research_mtls_pair import pair_descriptors
 from research_credential_lifecycle import Lifecycle
+from intelligence.research_fixture_secret_versions import load_version,pair_bindings
 
 ENV={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
 
@@ -105,6 +107,26 @@ def describe(root,role,run,until):
     return d,e
 
 
+def version_binding(d):
+    return {"descriptor":d,"secret_id":"fixture-secret/"+d["run"]+"/"+d["role"],
+            "version":uuid.uuid4().hex}
+
+
+class FixtureReader:
+    """Offline role-scoped fake, not an IAM or Secrets Manager simulator."""
+    def __init__(self,b,e):
+        self.b=b
+        self.raw=json.dumps(e,separators=(",",":")).encode()
+        self.calls=0
+        self.current=b["version"]
+
+    def __call__(self,*,secret_id,version,stage):
+        self.calls+=1
+        if (secret_id,version,stage)!=(self.b["secret_id"],self.current,"AWSCURRENT"):
+            raise ValueError("Synthetic reader denied")
+        return {"secret_id":secret_id,"version":version,"stages":["AWSCURRENT"],"envelope":self.raw}
+
+
 class DeliveryPairTests(unittest.TestCase):
     def setUp(self):
         self.assertEqual(os.getuid(),0)
@@ -119,7 +141,7 @@ class DeliveryPairTests(unittest.TestCase):
         self.package.chmod(0o755)
         self.until=int(time.time())+300
 
-    def deliver(self,label,uid,d,e,*,lifecycle=None,base=None):
+    def deliver(self,label,uid,d,e,*,lifecycle=None,base=None,raw=None):
         dest=(self.root if base is None else base)/label
         dest.mkdir(mode=0o700)
         os.chown(dest,uid,uid)
@@ -131,7 +153,7 @@ class DeliveryPairTests(unittest.TestCase):
         spawn=subprocess.Popen if lifecycle is None else lifecycle.spawn
         p=spawn(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=ENV)
         try:
-            out,err=p.communicate(input=json.dumps(e,separators=(",",":")).encode(),timeout=20)
+            out,err=p.communicate(input=json.dumps(e,separators=(",",":")).encode() if raw is None else raw,timeout=20)
         finally:
             if p.poll() is None:
                 p.kill()
@@ -166,8 +188,14 @@ class DeliveryPairTests(unittest.TestCase):
                 pd=dict(pd,peer="0"*64)
                 pe=dict(pe,files=dict(pe["files"],**{"peer.txt":"0"*64+"\n"}))
                 with self.assertRaises(ValueError): pair_descriptors(pd,wd,now=int(time.time()))
-            proxy=self.deliver(run+"-proxy",PROXY_UID,pd,pe,lifecycle=lifecycle,base=base)
-            worker=self.deliver(run+"-worker",WORKER_UID,wd,we,lifecycle=lifecycle,base=base)
+            pr=wr=None
+            if lifecycle is not None:
+                pb,wb=version_binding(pd),version_binding(wd)
+                lifecycle.pin_versions(pb,wb)
+                pr=lifecycle.read_version("proxy",FixtureReader(pb,pe))
+                wr=lifecycle.read_version("worker",FixtureReader(wb,we))
+            proxy=self.deliver(run+"-proxy",PROXY_UID,pd,pe,lifecycle=lifecycle,base=base,raw=pr)
+            worker=self.deliver(run+"-worker",WORKER_UID,wd,we,lifecycle=lifecycle,base=base,raw=wr)
         self.assertFalse(source.exists())
         return proxy,worker,pd,wd
 
@@ -279,6 +307,70 @@ class DeliveryPairTests(unittest.TestCase):
         with closing(Lifecycle(g.root)) as other:
             with self.assertRaises(ValueError): other.claim("fixture-next",self.until)
             with self.assertRaises(ValueError): other.revoke()
+
+
+    def test_pinned_version_rotation_and_single_read(self):
+        g=self.lifecycle()
+        run="fixture-version"
+        g.claim(run,self.until)
+        with fixture_packages(run,self.until) as source:
+            pd,pe=describe(source,"proxy",run,self.until)
+            wd,we=describe(source,"worker",run,self.until)
+            pb,wb=version_binding(pd),version_binding(wd)
+            g.pin_versions(pb,wb)
+            with self.assertRaises(ValueError): g.pin_versions(pb,wb)
+            reader=FixtureReader(pb,pe)
+            reader.current=uuid.uuid4().hex
+            with self.assertRaisesRegex(ValueError,"no retry"): g.read_version("proxy",reader)
+            reader.current=pb["version"]
+            with self.assertRaises(ValueError): g.read_version("proxy",reader)
+            self.assertEqual(reader.calls,1)
+            worker=FixtureReader(wb,we)
+            self.assertEqual(g.read_version("worker",worker),worker.raw)
+            with self.assertRaises(ValueError): g.read_version("worker",worker)
+            self.assertEqual(worker.calls,1)
+            # No private material written to persistent registry.
+            for _,_,payload in g.r.db.execute("SELECT * FROM ledger"):
+                self.assertNotIn("PRIVATE KEY",payload)
+                self.assertNotIn("envelope",payload)
+        g.revoke()
+        with self.assertRaises(ValueError): g.read_version("proxy",reader)
+
+    def test_cross_role_cross_run_and_expired_version_denied(self):
+        run="fixture-version-a"
+        with fixture_packages(run,self.until) as source:
+            pd,pe=describe(source,"proxy",run,self.until)
+            wd,we=describe(source,"worker",run,self.until)
+            pb,wb=version_binding(pd),version_binding(wd)
+            other=FixtureReader(wb,we)
+            with self.assertRaisesRegex(ValueError,"no retry"): load_version(other,pb,now=int(time.time()))
+            self.assertEqual(other.calls,1)
+            reader=FixtureReader(pb,pe)
+            with self.assertRaises(ValueError): load_version(reader,pb,now=self.until)
+            self.assertEqual(reader.calls,0)
+            with self.assertRaises(ValueError): pair_bindings(pb,dict(wb,secret_id=pb["secret_id"]),now=int(time.time()))
+            with self.assertRaises(ValueError): pair_bindings(pb,dict(wb,version=pb["version"]),now=int(time.time()))
+            with fixture_packages("fixture-version-b",self.until) as source2:
+                d,e=describe(source2,"worker","fixture-version-b",self.until)
+                with self.assertRaises(ValueError): pair_bindings(pb,version_binding(d),now=int(time.time()))
+
+    def test_wrong_response_identity_stage_and_envelope(self):
+        run="fixture-version-response"
+        with fixture_packages(run,self.until) as source:
+            pd,pe=describe(source,"proxy",run,self.until)
+            wd,we=describe(source,"worker",run,self.until)
+            pb=version_binding(pd)
+            reader=FixtureReader(pb,pe)
+            valid=reader(secret_id=pb["secret_id"],version=pb["version"],stage="AWSCURRENT")
+            for bad in (dict(valid,version="0"*32),dict(valid,secret_id="fixture-secret/other/proxy"),
+                        dict(valid,stages=["AWSPREVIOUS"]),dict(valid,stages="AWSCURRENT"),
+                        dict(valid,envelope=json.dumps(we).encode()),dict(valid,extra="unexpected")):
+                calls=[]
+                def read(**kwargs):
+                    calls.append(kwargs)
+                    return bad
+                with self.assertRaisesRegex(ValueError,"no retry"): load_version(read,pb,now=int(time.time()))
+                self.assertEqual(calls,[{"secret_id":pb["secret_id"],"version":pb["version"],"stage":"AWSCURRENT"}])
 
 
 if __name__=="__main__": unittest.main()
