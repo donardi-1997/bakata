@@ -139,6 +139,13 @@ jobs:
         run: |
           python3 scripts/fixture-alert-dashboard.py > /tmp/bakata-alert-dashboard.json
           php scripts/test-alert-dashboard.php < /tmp/bakata-alert-dashboard.json
+      - name: Commercial intelligence center — Python/PHP contract
+        env:
+          PYTHONPATH: services/intelligence
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          python3 scripts/fixture-commercial-center.py > /tmp/bakata-commercial-center.json
+          php scripts/test-commercial-center.php < /tmp/bakata-commercial-center.json
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence
