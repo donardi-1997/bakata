@@ -16,13 +16,15 @@ from intelligence.research_local_window_worker import begin_window,authorize,bin
 from intelligence.storage import encode
 
 NAME="fixture-multi"
+CRASH_EXIT=83
 
 
 def require(condition,message):
     if not condition: raise ValueError(message)
 
 
-def capture(ledger,run,until,window,nonce,exchange):
+def capture(ledger,run,until,window,nonce,exchange,*,crash=False):
+    require(not crash or window=="3-3","Crash injection restricted to final window")
     first,last=(1,2) if window=="1-2" else (3,3)
     path=Path(exchange)
     LocalReceipts._path(path/"ready.json")
@@ -51,7 +53,23 @@ def capture(ledger,run,until,window,nonce,exchange):
             response=wait_file(path/f"response-{page:04d}.json",min(deadline,time.time()+45))
             raw=read_record(response,MAX_BYTES)
             require(b"canary" not in raw,"Unexpected sensitive fixture field")
+            if crash:
+                # Prove the authenticated worker completed exactly one page
+                # before injecting the coordinator fault. No retry or new IPC.
+                done=wait_file(path/"done.json",deadline)
+                marker=wait_file(path/"mtls-pages.json",deadline)
+                require(json.loads(read_record(done,4096),object_pairs_hook=unique)=={"run":run,"calls":1},"Unexpected crash fixture completion")
+                require(json.loads(read_record(marker,4096),object_pairs_hook=unique)=={"pages":1},"Missing crash fixture mTLS marker")
+                require(all(b"canary" not in f.read_bytes() for f in path.glob("*.json")),"Unexpected credential in IPC")
+                def crash_after_evidence(plan_arg,page_arg,*args):
+                    if plan_arg!=plan or page_arg!=3:
+                        raise ValueError("Unexpected crash scope")
+                    # LocalReceipts.persist calls _finish only after durable
+                    # evidence commit and exact readback.
+                    os._exit(CRASH_EXIT)
+                r._finish=crash_after_evidence
             result=c.persist(page,receipt["attempt"],raw,now=int(time.time()))
+            require(not crash,"Expected coordinator crash did not occur")
             require(result["rows"]==(3 if page==3 else 10),"Unexpected fixture count")
         done=wait_file(path/"done.json",deadline)
         require(json.loads(read_record(done,4096),object_pairs_hook=unique)=={"run":run,"calls":last-first+1},"Unexpected completion")
@@ -61,6 +79,56 @@ def capture(ledger,run,until,window,nonce,exchange):
         summary=c.close_window(now=int(time.time()))
         require(summary["unique_ids"]==(20 if first==1 else 23),"Unexpected census cardinality")
         print(encode(summary),flush=True)
+
+
+def recover(ledger,window,nonce,run):
+    """Separate post-stop process. Does not accept exchange or transport."""
+    require(window=="3-3","Final window recovery only")
+    with closing(LocalReceipts(ledger)) as r:
+        c=LocalCensus(r,NAME)
+        state=c.status()
+        require(state["state"]=="open" and state["windows"]==1 and state["rows"]==20
+                and state["next_page"]==3 and state["active"] is not None,"Unexpected interrupted census")
+        plan=state["active"]
+        auth=r._read(r._key("7","WINDOW-AUTH#"+nonce))
+        require(auth is not None and plan["run"]==run and auth["sha256"]==binding(auth["authorization"])==plan["source_ref"],
+                "Recovery authorization mismatch")
+        old=r.status(plan,3)
+        require(old["requires_reconciliation"] and old["run"]["next_page"]==3
+                and old["page"]["state"]=="reserved","Expected durable unresolved reservation")
+        attempt=old["page"]["attempt"]
+        key=r._object_key(plan,3)
+        raw,sha,version=r._read_evidence(key,attempt)
+        before=r.db.execute("SELECT key,attempt,version,sha FROM evidence ORDER BY key").fetchall()
+        require(len(before)==3 and b"canary" not in raw,"Unexpected saved evidence")
+        # Even with saved evidence, an ambiguous reservation cannot be sent again.
+        try:
+            c.reserve(3,now=int(time.time()))
+        except ValueError:
+            pass
+        else:
+            raise ValueError("Ambiguous page was reserved twice")
+        result=c.recover(3,attempt,now=int(time.time()))
+        require(result["state"]=="terminal-page-observed" and result["rows"]==3
+                and result["sha256"]==sha and result["version_id"]==version and result["provider_queries"]==0,
+                "Recovered evidence identity mismatch")
+        require(r._read_evidence(key,attempt,version)==(raw,sha,version)
+                and r.db.execute("SELECT key,attempt,version,sha FROM evidence ORDER BY key").fetchall()==before,
+                "Recovery changed evidence")
+        summary=c.close_window(now=int(time.time()))
+        require(summary["state"]=="terminal-page-observed" and summary["windows_archived"]==2
+                and summary["unique_ids"]==23 and summary["provider_queries"]==0,"Recovery checkpoint mismatch")
+        for action in (lambda:c.recover(3,attempt,now=int(time.time())),
+                       lambda:c.reserve(3,now=int(time.time())),
+                       lambda:c.close_window(now=int(time.time()))):
+            try:
+                action()
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Closed census accepted repeated operation")
+    print("Recovered final window without connector or IPC: exact saved hash/version, 23 IDs, provider_queries=0",flush=True)
+    verify(ledger,window,nonce,run)
 
 
 def verify(ledger,window,nonce,run):
@@ -77,6 +145,9 @@ def verify(ledger,window,nonce,run):
             with closing(LocalHistory.initialize(ledger.parent/"history.sqlite")) as h:
                 result=h.import_census(c,now=int(time.time()))
                 require(result["new"]==23 and result["provider_queries"]==0,"History import mismatch")
+                require(h.import_census(c,now=int(time.time()))==result,"History replay changed summary")
+                require(h.db.execute("SELECT COUNT(*) FROM rounds").fetchone()[0]==1
+                        and h.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]==23,"Duplicate history events")
                 ids=[int(x[0]) for x in h.db.execute("SELECT id FROM products ORDER BY id")]
                 require(ids==list(range(1000,1023)),"Global identity mismatch")
             require(summary["state"]=="terminal-page-observed","Missing terminal checkpoint")
@@ -88,7 +159,9 @@ def main():
             and (os.getuid(),os.getgid())==(33,33),"Hosted CI identity required")
     mode,ledger,run,until,window,nonce,*extra=sys.argv[1:]
     require(window in ("1-2","3-3") and run==NAME+("-w0001" if window=="1-2" else "-w0002"),"Fixed fixture range required")
-    if mode=="capture" and len(extra)==1: capture(Path(ledger),run,int(until),window,nonce,extra[0])
+    if mode in ("capture","crash") and len(extra)==1:
+        capture(Path(ledger),run,int(until),window,nonce,extra[0],crash=mode=="crash")
+    elif mode=="recover" and not extra: recover(Path(ledger),window,nonce,run)
     elif mode=="verify" and not extra: verify(Path(ledger),window,nonce,run)
     else: raise ValueError("Invalid operation")
 
