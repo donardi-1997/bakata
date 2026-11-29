@@ -294,6 +294,12 @@ jobs:
         run: |
           php -l scripts/test-order-preview-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-order-preview-ci.php)"
+      - name: Experiment sales — isolated WooCommerce read-only export
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-experiment-sales-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-experiment-sales-ci.php)"
       - name: Webhook receipts — isolated MariaDB uniqueness tests
         env:
           BAKATA_CI_FIXTURES: '1'

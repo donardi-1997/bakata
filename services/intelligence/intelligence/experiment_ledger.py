@@ -12,6 +12,7 @@ from .experiment_learning import baseline_digest, day, fields, integer, review, 
 from .references import ref
 from .experiment_budget import replay_budget
 from .experiment_evidence import preview, require_sha, validate
+from .experiment_sales import aggregate, digest as sales_digest, validate_sales_history
 
 APP_ID = 0x424B4531
 VERSION = 1
@@ -180,13 +181,16 @@ class ExperimentLedger:
                         raise ValueError("Overlapping product experiments")
                 experiments[eid] = payload.copy()
                 attribution.add(aid)
-            elif event["kind"] == "reconciled":
-                fields(payload, ("experiment_ref","baseline_sha256","actual"))
+            elif event["kind"] in ("reconciled", "reconciled-sales"):
+                fields(payload, ("experiment_ref","baseline_sha256","actual","sales","sales_sha256") if event["kind"]=="reconciled-sales" else ("experiment_ref","baseline_sha256","actual"))
                 eid = ref(payload["experiment_ref"])
                 old = experiments.get(eid)
                 if old is None or old["actual"] is not None or payload["baseline_sha256"] != old["baseline_sha256"]:
                     raise ValueError("Missing, closed or mismatched baseline")
                 actual = payload["actual"]
+                if event["kind"]=="reconciled-sales":
+                    if sales_digest(payload["sales"])!=payload["sales_sha256"] or aggregate(payload["sales"],old["baseline"],at)!=actual:
+                        raise ValueError("Sales batch or aggregate mismatch")
                 if not isinstance(actual, dict) or actual.get("recorded_on") != at.date().isoformat():
                     raise ValueError("Invalid reconciliation date")
                 updated = {**old,"actual":actual}
@@ -199,6 +203,7 @@ class ExperimentLedger:
             else:
                 raise ValueError("Unknown experiment event")
         replay_budget(events)
+        validate_sales_history(events)
         return experiments
 
     def _read(self, now):
@@ -226,6 +231,7 @@ class ExperimentLedger:
             return {"archive_ref":self.archive_ref,"maturity_days":maturity,"revision":len(events),
                     "head_sha256":head,"as_of":now.date().isoformat(),
                     "experiments":sorted(experiments),"events":events,"budget":replay_budget(events),
+                    "sales":validate_sales_history(events),
                     "evidence":{e["data"]["baseline"]["experiment_ref"]:
                         ({"status":"linked-at-registration",
                           "dossier_sha256":e["data"]["evidence"]["dossier_sha256"],
@@ -259,10 +265,10 @@ class ExperimentLedger:
             return {"revision":len(events)+1,"sha256":sha,
                     "spend_authorized":False,"execution_authorized":False}
 
-    def configure_budget(self, expected_revision, *, actor_ref, policy_ref, direct_spend_minor, loss_minor, evidence_required=False):
+    def configure_budget(self, expected_revision, *, actor_ref, policy_ref, direct_spend_minor, loss_minor, evidence_required=False, sales_required=False):
         return self._append(expected_revision,actor_ref,"budget-configured",lambda now, experiments: {
             "policy_ref":policy_ref,"direct_spend_minor":direct_spend_minor,"loss_minor":loss_minor,
-            "evidence_required":evidence_required})
+            "evidence_required":evidence_required,"sales_required":sales_required})
 
     def register(self, expected_revision, *, actor_ref, experiment_ref, product_ref,
                  attribution_ref, starts_on, ends_on, campaign):
@@ -299,6 +305,20 @@ class ExperimentLedger:
             return {"experiment_ref":ref(experiment_ref),"baseline_sha256":expected_baseline_sha256,
                     "actual":{**actual,"recorded_on":now.date().isoformat()}}
         return self._append(expected_revision,actor_ref,"reconciled",payload)
+
+    def reconcile_sales(self, expected_revision, *, actor_ref, experiment_ref, expected_baseline_sha256,
+                        batch, expected_batch_sha256):
+        require_sha(expected_batch_sha256)
+        def payload(now, experiments):
+            eid=ref(experiment_ref)
+            old=experiments.get(eid)
+            if old is None or old["actual"] is not None or old["baseline_sha256"]!=expected_baseline_sha256:
+                raise ValueError("Missing, closed or mismatched baseline")
+            if sales_digest(batch)!=expected_batch_sha256:
+                raise ValueError("Reviewed sales batch changed")
+            return {"experiment_ref":eid,"baseline_sha256":expected_baseline_sha256,
+                    "actual":aggregate(batch,old["baseline"],now),"sales":batch,"sales_sha256":expected_batch_sha256}
+        return self._append(expected_revision,actor_ref,"reconciled-sales",payload)
 
     def learning_input(self, product_ref, *, policy_ref, min_completed):
         """All registered experiments for one product as of trusted clock, no silent truncation."""

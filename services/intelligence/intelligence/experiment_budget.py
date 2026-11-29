@@ -24,9 +24,10 @@ def replay_budget(events):
         if kind == "budget-configured":
             if index != 0 or policy is not None:
                 raise ValueError("Budget policy must be first and immutable")
-            fields(data, ("policy_ref", "direct_spend_minor", "loss_minor", "evidence_required") if "evidence_required" in data else ("policy_ref", "direct_spend_minor", "loss_minor"))
-            if "evidence_required" in data and type(data["evidence_required"]) is not bool:
-                raise ValueError("Explicit evidence policy boolean required")
+            optional = tuple(k for k in ("evidence_required","sales_required") if k in data)
+            fields(data, ("policy_ref","direct_spend_minor","loss_minor")+optional)
+            if any(type(data[k]) is not bool for k in optional):
+                raise ValueError("Explicit policy boolean required")
             ref(data["policy_ref"])
             for key in ("direct_spend_minor", "loss_minor"):
                 integer(data[key], 0, MAX_MINOR)
@@ -52,7 +53,7 @@ def replay_budget(events):
                                  "released_spend_minor":None,"released_loss_minor":None}
             committed_spend += direct
             committed_loss += loss
-        elif kind == "reconciled":
+        elif kind in ("reconciled","reconciled-sales"):
             eid = data["experiment_ref"]
             row = reservations.get(eid)
             if row is None or row["state"] != "reserved" or row["baseline_sha256"] != data["baseline_sha256"]:

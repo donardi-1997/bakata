@@ -24,6 +24,7 @@ require_once __DIR__ . '/src/Inventory/InventoryPreview.php';
 require_once __DIR__ . '/src/Inventory/WooInventoryPreview.php';
 require_once __DIR__ . '/src/Orders/OrderPreview.php';
 require_once __DIR__ . '/src/Orders/WooOrderPreview.php';
+require_once __DIR__ . '/src/Orders/WooExperimentSales.php';
 require_once __DIR__ . '/src/Fulfillment/FulfillmentPreview.php';
 require_once __DIR__ . '/src/Webhooks/SignedEvent.php';
 require_once __DIR__ . '/src/Webhooks/ReceiptLedger.php';
