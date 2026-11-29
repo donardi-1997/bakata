@@ -1,0 +1,125 @@
+{
+  "services": {
+    "proxy": {
+      "image": "${BAKATA_LAB_IMAGE:?required}",
+      "user": "61001:61001",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pids_limit": 32,
+      "mem_limit": "128m",
+      "restart": "no",
+      "entrypoint": [
+        "python",
+        "-I",
+        "/lab/peer.py",
+        "proxy"
+      ],
+      "environment": {
+        "BAKATA_RESEARCH_PROXY_BIND": "172.30.253.2",
+        "BAKATA_RESEARCH_UNTIL": "${BAKATA_LAB_UNTIL:?required}",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${BAKATA_LAB_PROXY_PACKAGE:?required}",
+          "target": "/pki",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${BAKATA_LAB_PEER_SCRIPT:?required}",
+          "target": "/lab/peer.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "networks": {
+        "fixture": {
+          "ipv4_address": "172.30.253.2"
+        }
+      },
+      "stop_grace_period": "5s"
+    },
+    "probe": {
+      "image": "${BAKATA_LAB_IMAGE:?required}",
+      "user": "61002:61002",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pids_limit": 32,
+      "mem_limit": "128m",
+      "restart": "no",
+      "entrypoint": [
+        "python",
+        "-I",
+        "/lab/peer.py",
+        "probe"
+      ],
+      "environment": {
+        "BAKATA_RESEARCH_UNTIL": "${BAKATA_LAB_UNTIL:?required}",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "${BAKATA_LAB_WORKER_PACKAGE:?required}",
+          "target": "/pki",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${BAKATA_LAB_PEER_SCRIPT:?required}",
+          "target": "/lab/peer.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "networks": {
+        "fixture": {
+          "ipv4_address": "172.30.253.3"
+        }
+      },
+      "depends_on": [
+        "proxy"
+      ],
+      "stop_grace_period": "5s"
+    }
+  },
+  "networks": {
+    "fixture": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "172.30.253.0/28"
+          }
+        ]
+      }
+    }
+  }
+}

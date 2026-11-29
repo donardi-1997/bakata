@@ -7,6 +7,8 @@ on:
       - 'infra/research-worker/Dockerfile'
       - 'services/intelligence/Dockerfile'
       - 'scripts/test-research-aws-foundation.py'
+      - 'scripts/research_mtls_local.py'
+      - 'scripts/test-research-mtls-local.py'
       - 'scripts/test-research-proxy-task.py'
       - 'scripts/test-research-image-pins.py'
       - 'scripts/test-research-pair-controller-iam.py'
@@ -29,6 +31,8 @@ jobs:
           python3 scripts/test-research-proxy-task.py -v
           python3 scripts/test-research-image-pins.py -v
           python3 scripts/test-research-pair-controller-iam.py -v
+      - name: Verify real Linux identities and synthetic PKI delivery
+        run: sudo -n /usr/bin/python3 scripts/test-research-mtls-local.py -v
       - name: Validate CloudFormation resource schemas
         run: |
           python3 -m venv /tmp/bk-cfn-lint

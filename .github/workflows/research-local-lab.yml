@@ -1,0 +1,29 @@
+name: Research local Docker lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/research-lab/**'
+      - 'infra/research-aws/proxy.Dockerfile'
+      - 'services/intelligence/intelligence/research_proxy*.py'
+      - 'services/intelligence/intelligence/research_egress.py'
+      - 'scripts/research_mtls_local.py'
+      - 'scripts/research_lab_peer.py'
+      - 'scripts/run-research-local-lab.py'
+      - 'scripts/test-research-local-lab.py'
+      - '.github/workflows/research-local-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Static isolation contract
+        run: python3 scripts/test-research-local-lab.py -v
+      - name: Real synthetic container mTLS rehearsal
+        run: sudo -n /usr/bin/python3 scripts/run-research-local-lab.py

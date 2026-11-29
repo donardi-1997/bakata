@@ -1,0 +1,5 @@
+# Progreso de inteligencia de productos
+
+Base: main 432034a (PR #88). PR #89, emisión y entrega local Linux: dos workflows aprobados, todavía draft. INT-18H.3c.2d.1: laboratorio Docker interno de proxy y probe Python con mTLS efímero, prueba de SAN incorrecto y ausencia de certificado, respuesta sintética exacta y retirada acotada del proyecto. Pendiente comprobación CI de Docker; no se ha validado Fargate. Siguiente: integrar el ensayo WordPress/MariaDB/Moto ya existente, supervisor local y escenarios de fallo. AWS queda fuera del desarrollo local; no desplegar ni consultar Dropi. Alertas de presupuesto a cargo del operador. La fusión en main puede activar deploy_dev; conservar draft hasta revisión.
+
+INT-18H.3c.2d.1: PR #90, tres workflows aprobados incluido Docker mTLS. INT-18H.3c.2d.2: integra el catálogo sintético remoto en el ensayo WordPress/MariaDB/Moto mediante transporte PHP mTLS y reserva previa, sin fallback ni token transmitido; CI pendiente. Próximo: validar fallos, watchdog independiente y pruebas de escala. No AWS ni Dropi.

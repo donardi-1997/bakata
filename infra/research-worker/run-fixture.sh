@@ -38,6 +38,11 @@ if [ "${BAKATA_RESEARCH_PERSIST:-}" = 1 ]; then
     done
     test "$(wpcli option get bk_fixture_http_calls)" = 2
     test "$(wpcli option get bk_fixture_policy_passes)" = 2
+    if [ "${BAKATA_RESEARCH_LOCAL_MTLS:-}" = 1 ]; then
+        test "$(wpcli option get bk_fixture_mtls_pages)" = 2
+        printf '{"pages":2}' > /exchange/.mtls-pages.tmp
+        mv /exchange/.mtls-pages.tmp /exchange/mtls-pages.json
+    fi
     wpcli eval 'foreach(["bk_fixture_unexpected_provider","bk_fixture_bad_request","bk_fixture_unsafe_hook"] as $key) if(get_option($key)!==false) throw new RuntimeException("Unexpected fixture behavior"); if(wp_count_posts("product")->publish || wp_count_posts("product")->draft || wc_orders_count("processing")) throw new RuntimeException("Unexpected mutation");' >&2
     printf '{"run":"%s","calls":2}' "$BAKATA_RESEARCH_RUN" > /exchange/.done.tmp
     mv /exchange/.done.tmp /exchange/done.json
