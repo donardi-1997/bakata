@@ -181,8 +181,10 @@ repository remain opt-in and require digest plus every package binding.
 
 Both ECS role trust policies now include `aws:SourceAccount` and an
 account/region-scoped ECS `aws:SourceArn`; offline mutation tests reject a
-missing confused-deputy condition. This remains a candidate, not a deployed or
-proven AWS runtime. Before
+missing confused-deputy condition. The pair-controller `iam:PassRole` allowlist
+also includes the proxy package-reader task role separately from its execution
+role; the controller must not be enabled unless both exact role ARNs are
+reviewed. This remains a candidate, not a deployed or proven AWS runtime. Before
 registration/launch, validate the external KMS key policy authorizes only this
 role, confirm the ECS-created volume is writable only by UID 65534 and mode
 0700 despite `ReadonlyRootFilesystem`, and exercise one-time materialization

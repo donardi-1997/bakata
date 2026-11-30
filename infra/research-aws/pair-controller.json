@@ -40,6 +40,11 @@
       "Default": "",
       "AllowedPattern": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$"
     },
+    "ProxyTaskRoleArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$"
+    },
     "EnablePairLaunch": {
       "Type": "String",
       "Default": "false",
@@ -174,6 +179,21 @@
             ]
           },
           "AssertDescription": "Reviewed proxy execution role required"
+        },
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "ProxyTaskRoleArn"
+                  },
+                  ""
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Reviewed proxy package-reader task role required"
         },
         {
           "Assert": {
@@ -532,6 +552,9 @@
                     },
                     {
                       "Ref": "ProxyExecutionRoleArn"
+                    },
+                    {
+                      "Ref": "ProxyTaskRoleArn"
                     }
                   ],
                   "Condition": {

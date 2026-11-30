@@ -41,7 +41,8 @@ EXPECTED_STATEMENTS = {
         "Effect": "Allow", "Action": "ecs:ListTasks", "Resource": "*", "Condition": CLUSTER},
     "PassOnlyReviewedTaskRoles": {
         "Effect": "Allow", "Action": "iam:PassRole",
-        "Resource": [{"Ref": "WorkerTaskRoleArn"}, {"Ref": "WorkerExecutionRoleArn"}, {"Ref": "ProxyExecutionRoleArn"}],
+        "Resource": [{"Ref": "WorkerTaskRoleArn"}, {"Ref": "WorkerExecutionRoleArn"},
+                     {"Ref": "ProxyExecutionRoleArn"}, {"Ref": "ProxyTaskRoleArn"}],
         "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}},
     "AppendOnlyPairLedger": {
         "Effect": "Allow",
@@ -69,6 +70,7 @@ EXPECTED_PATTERNS = {
     "WorkerTaskRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "WorkerExecutionRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "ProxyExecutionRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
+    "ProxyTaskRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "CodeBucket": "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
     "CodeKey": "^$|^[A-Za-z0-9/_.-]{1,512}\\.zip$",
     "CodeVersion": "^$|^[A-Za-z0-9._-]{1,1024}$",
