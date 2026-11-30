@@ -1,0 +1,30 @@
+[Unit]
+Description=Bakata marketing projection from private reviewed database
+ConditionPathIsDirectory=/var/lib/bakata-marketing/view
+ConditionPathExists=/var/lib/bakata-marketing/private/reviews.sqlite
+
+[Service]
+Type=oneshot
+User=bakata-ico
+Group=bakata-ico
+SupplementaryGroups=www-data
+EnvironmentFile=/etc/bakata/marketing-publisher.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/home/ubuntu/bakata/services/intelligence
+ExecStart=/usr/bin/python3 -m intelligence.marketing_review_store refresh --ledger /var/lib/bakata-operational/private/experiments.sqlite --reviews /var/lib/bakata-marketing/private/reviews.sqlite --archive-ref ${BAKATA_ICO_ARCHIVE_REF} --experiment-ref ${BAKATA_MKT_EXPERIMENT_REF} --directory /var/lib/bakata-marketing/view
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/bakata-operational/private /var/lib/bakata-marketing/private /var/lib/bakata-marketing/view
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=32
+TimeoutStartSec=90
+Nice=10
