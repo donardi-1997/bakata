@@ -70,6 +70,29 @@ jobs:
           # digest, never this mutable tag.
           docker build --platform linux/amd64 --file infra/research-aws/coordinator.Dockerfile --tag "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}" .
           docker push "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}"
+      - name: Build verified fixture-only worker context
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bakata-research-image
+          curl --fail --silent --show-error --proto '=https' --max-time 45 --max-filesize 1048576 \
+            https://downloads.wordpress.org/plugin/wc-dropi-integration.4.7.3.zip \
+            -o /tmp/bakata-research-image/original.zip
+          echo 'bf23c6b1c5dd640aab3d38e3f370a41fbd60139ac60a1ce5f0347a059e9b6700  /tmp/bakata-research-image/original.zip' | sha256sum -c -
+          python3 scripts/harden-dropify.py /tmp/bakata-research-image/original.zip /tmp/bakata-research-image/catalog.zip --catalog-only
+          candidate_sha="$(sha256sum /tmp/bakata-research-image/catalog.zip | cut -d ' ' -f 1)"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 \
+            https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip \
+            -o /tmp/bakata-research-image/woocommerce.zip
+          python3 scripts/prepare-dropify-research-context.py \
+            /tmp/bakata-research-image/original.zip /tmp/bakata-research-image/catalog.zip \
+            /tmp/bakata-research-image/woocommerce.zip /tmp/bakata-research-image/context \
+            --candidate-sha256 "$candidate_sha"
+      - name: Publish fixture-only worker
+        run: |
+          set -euo pipefail
+          docker build --network none --platform linux/amd64 \
+            --tag "$WORKER_REPOSITORY:fixture-${GITHUB_SHA}" /tmp/bakata-research-image/context
+          docker push "$WORKER_REPOSITORY:fixture-${GITHUB_SHA}"
       - name: Report immutable digests without launching anything
         run: |
           set -euo pipefail
