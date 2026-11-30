@@ -158,6 +158,15 @@ bytes. The new regression covers role rejection, one-read failure and
 exception redaction. It remains a pure, dependency-injected boundary: no AWS
 SDK, secret creation or task runtime is implied by this implementation.
 
+`intelligence.research_proxy_aws_bootstrap` is the reviewed AWS-client adapter
+unit. It validates the `us-east-1` fixture ARN/account/run/role binding and,
+through an injected boto3-compatible client, calls `GetSecretValue` once with
+both selectors. It compares the returned ARN, version and `AWSCURRENT` stage
+before forwarding the bounded UTF-8 package to the same materializer. This
+unit still is not an ECS entrypoint: a separately reviewed, writable-once and
+then sealed proxy package volume and independent worker delivery mechanism are
+required before any AWS task can use it.
+
 Hosted CI evidence:
 
 | Control | Result |
