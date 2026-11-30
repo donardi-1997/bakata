@@ -84,6 +84,12 @@ check(Ingest::snapshot()['review_ref'] === Snapshot::decode($raw)['review_ref'])
 $again = Ingest::receive($request);
 check($again instanceof WP_REST_Response && get_option('bakata_commercial_center_snapshot_v1') === $raw);
 
+$staleBody = str_replace('"as_of":"2026-11-29"', '"as_of":"2026-11-28"', $raw, $replacements);
+check($replacements === 1 && Snapshot::decode($staleBody)['as_of'] < Snapshot::decode($raw)['as_of']);
+$stale = Ingest::receive(requestFor($staleBody, $timestamp, $secret));
+check($stale instanceof WP_Error && $stale->get_error_code() === 'bakata_commercial_center_stale');
+check(get_option('bakata_commercial_center_snapshot_v1') === $raw);
+
 $invalidBody = '{"schema":"invalid"}';
 $invalid = Ingest::receive(requestFor($invalidBody, $timestamp, $secret));
 check($invalid instanceof WP_Error && $invalid->get_error_code() === 'bakata_commercial_center_invalid');
