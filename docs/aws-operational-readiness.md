@@ -235,6 +235,10 @@ the separate-package mTLS contract, not target-AWS secret delivery.
   for Secrets Manager and `$1/customer-managed KMS key-month`, plus request
   charges; avoid creating these until volume and task lifecycle are proven.
   Retaining them after a short experiment can cost more than the Fargate work.
+  Secret deletion has a recovery window (normally at least seven days unless
+  force deletion is chosen, which is not approved); KMS key deletion also has a
+  7–30-day waiting period. Include retained/deletion-pending time in any
+  approval estimate and do not force-delete secrets or keys.
 - Thus an illustrative one-hour two-task test, four interface endpoints
   created/deleted within the hour, plus a month of one secret and one CMK is
   roughly `$1.50` before logs, storage, API/data processing and taxes. A
