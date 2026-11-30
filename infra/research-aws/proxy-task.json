@@ -132,13 +132,18 @@
         "RuntimePlatform": {"CpuArchitecture": "X86_64", "OperatingSystemFamily": "LINUX"},
         "ExecutionRoleArn": {"Fn::GetAtt": ["ProxyExecutionRole", "Arn"]},
         "TaskRoleArn": {"Fn::GetAtt": ["ProxyPackageRole", "Arn"]},
-        "Volumes": [{"Name": "proxy-pki"}],
         "ContainerDefinitions": [{
           "Name": "proxy-fixture", "Image": {"Fn::Sub": "${ProxyRepository.RepositoryUri}@${ProxyImageDigest}"},
           "Essential": true, "User": "65534:65534", "ReadonlyRootFilesystem": true,
-          "LinuxParameters": {"Capabilities": {"Drop": ["ALL"]}},
+          "LinuxParameters": {
+            "Capabilities": {"Drop": ["ALL"]},
+            "Tmpfs": [{
+              "ContainerPath": "/run/bakata-proxy-pki",
+              "Size": 16,
+              "MountOptions": ["rw","nosuid","nodev","noexec","uid=65534","gid=65534","mode=0700"]
+            }]
+          },
           "PortMappings": [{"ContainerPort": 8443, "Protocol": "tcp"}],
-          "MountPoints": [{"SourceVolume": "proxy-pki", "ContainerPath": "/run/bakata-proxy-pki", "ReadOnly": false}],
           "Environment": [
             {"Name": "BAKATA_RESEARCH_PROXY_FIXTURE", "Value": "1"},
             {"Name": "BAKATA_RESEARCH_PROXY_BIND", "Value": "task-private"},

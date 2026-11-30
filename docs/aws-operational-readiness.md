@@ -78,7 +78,7 @@ during this audit.
 |---|---|---|
 | AWS-01–04 | Reported validated; not re-executed in this audit | Preserve existing SSM/OIDC/deploy/backup/restore controls; never deploy production from this branch. |
 | AWS-05 foundation | **GO for dormant foundation only** | Actual stack, encryption, PITR, ECR, Lambda, IAM and no-running-task inventory checked above. Re-audit before every change. |
-| AWS-06 isolated worker | **NO-GO** | Existing worker/MariaDB/coordinator image digests and a private synthetic fixture were tested historically. PR #103 adds an exact-pin proxy Secrets Manager reader, bounded task role, and disabled-by-default proxy ECR publication permission through the restricted OIDC role. Still needs successful CI/review, approved opt-in role/repository configuration and image publication, safe writable/sealed Fargate PKI volume, and independently delivered worker mTLS bundle. Native secret injection remains rejected because it cannot require both `VersionId` and `VersionStage=AWSCURRENT`. No secret/task/endpoint deployment authorized. |
+| AWS-06 isolated worker | **NO-GO** | Existing worker/MariaDB/coordinator image digests and a private synthetic fixture were tested historically. PR #103 adds an exact-pin proxy Secrets Manager reader, bounded task role, and disabled-by-default proxy ECR publication permission through the restricted OIDC role. Still needs successful CI/review, approved opt-in role/repository configuration and image publication, validation of bounded tmpfs PKI behavior on Fargate, and independently delivered worker mTLS bundle. Native secret injection remains rejected because it cannot require both `VersionId` and `VersionStage=AWSCURRENT`. No secret/task/endpoint deployment authorized. |
 | AWS-07 coordinator/watchdog | **NO-GO** | Connect Lambda/ECS/DynamoDB/S3; transactional reservations, exclusion, idempotency, cooldown, deadlines, confirmed stop, SHA-256 receipts and uncertain-state recovery. `watchdog.json` is a candidate, not deployed. RunTask and EventBridge remain disabled. |
 | AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. A new CI rehearsal imports 100,000 fully synthetic catalog rows in 1,000 bounded pages and checks idempotent replay, referential integrity, and pagination. It does not prove provider completeness or transport performance. Displayed/base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
 | AWS-09 ICO preparation | **PARTIAL / NO-GO for activation** | ICO-01–07 changes from merged PR #97 are in `main`; synchronize and review on `openCode`. Validate SQLite privacy/persistence/backups, timers, CPU/RAM limits, reconciliation, supervision and admin center. Activate only merged and validated code; no production job/timer activation from this branch. |
@@ -177,7 +177,7 @@ the environment, materializes into a caller-provided private writable mount,
 then starts the fixture-only proxy. `proxy-task.json` now models a separate
 proxy package task role with exact `GetSecretValue` version/stage conditions,
 an exact KMS key and secret-version encryption context, expiry, non-root
-runtime, read-only root filesystem and a task-scoped PKI volume. The task and
+runtime, read-only root filesystem and a 16-MiB memory-backed PKI tmpfs. The task and
 repository remain opt-in and require digest plus every package binding.
 
 Both ECS role trust policies now include `aws:SourceAccount` and an
@@ -185,12 +185,15 @@ account/region-scoped ECS `aws:SourceArn`; offline mutation tests reject a
 missing confused-deputy condition. The pair-controller `iam:PassRole` allowlist
 also includes the proxy package-reader task role separately from its execution
 role; the controller must not be enabled unless both exact role ARNs are
-reviewed. This remains a candidate, not a deployed or proven AWS runtime. Before
-registration/launch, validate the external KMS key policy authorizes only this
-role, confirm the ECS-created volume is writable only by UID 65534 and mode
-0700 despite `ReadonlyRootFilesystem`, and exercise one-time materialization
-and cleanup on Fargate. Do not create the synthetic secret/key or enable paid
-endpoints as part of static validation.
+reviewed. The PKI destination uses Fargate Linux `tmpfs`, announced as
+supported on 2026-01-06, at `/run/bakata-proxy-pki` with
+`uid=65534,gid=65534,mode=0700`, plus `noexec`, `nosuid`, and `nodev`; there is
+no bind volume or persistent private-key storage. This remains a candidate,
+not a deployed or proven runtime: CI must validate the schema and a future
+bounded Fargate test must confirm actual mount ownership/mode, one-time
+materialization and cleanup. Before registration/launch, also validate the
+external KMS key policy authorizes only this role. Do not create the synthetic
+secret/key or enable paid endpoints as part of static validation.
 
 Hosted CI evidence:
 
@@ -198,7 +201,7 @@ Hosted CI evidence:
 |---|---|
 | Proxy bootstrap exact-pin/redaction regression | Passed in [credential validation run 46335671030](https://github.com/donardi-1997/bakata/actions/runs/46335671030) |
 | Separate UID mTLS proxy/probe rehearsal on an internal Docker network | Passed in [local-lab run 46335868704](https://github.com/donardi-1997/bakata/actions/runs/46335868704) |
-| AWS proxy adapter, exact selectors, bounded SDK retries, proxy task IAM, and confused-deputy offline checks | Passed at `64408ab` in [AWS foundation run 46337325136](https://github.com/donardi-1997/bakata/actions/runs/46337325136) and [credential validation run 46337325178](https://github.com/donardi-1997/bakata/actions/runs/46337325178); full Foundation checks still pending at last observation |
+| AWS proxy adapter, exact selectors, bounded SDK retries, proxy task IAM, and confused-deputy offline checks | Passed at `64408ab` in [AWS foundation run 46337325136](https://github.com/donardi-1997/bakata/actions/runs/46337325136) and [credential validation run 46337325178](https://github.com/donardi-1997/bakata/actions/runs/46337325178); new tmpfs and OIDC publication candidates await CI |
 | Credential-delivery workflow syntax | Fixed malformed path/run indentation; adds AWS adapter regression coverage. New run pending. |
 
 The local lab has no AWS credentials, provider token, public port or provider

@@ -11,5 +11,4 @@ RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no
 COPY services/intelligence/intelligence/ /opt/bakata/intelligence/
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 65534:65534
-VOLUME ["/run/bakata-proxy-pki"]
 ENTRYPOINT ["python","-m","intelligence.research_proxy_aws_bootstrap"]

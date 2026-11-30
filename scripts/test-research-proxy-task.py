@@ -125,6 +125,11 @@ class ProxyTaskTemplateTest(unittest.TestCase):
         self.assertTrue(container["ReadonlyRootFilesystem"])
         self.assertEqual(container["User"], "65534:65534")
         self.assertEqual(container["LinuxParameters"]["Capabilities"]["Drop"], ["ALL"])
+        self.assertEqual(container["LinuxParameters"]["Tmpfs"],[{
+            "ContainerPath":"/run/bakata-proxy-pki",
+            "Size":16,
+            "MountOptions":["rw","nosuid","nodev","noexec","uid=65534","gid=65534","mode=0700"],
+        }])
         environment={x["Name"]:x["Value"] for x in container["Environment"]}
         self.assertEqual(environment["BAKATA_RESEARCH_PROXY_FIXTURE"],"1")
         self.assertEqual(environment["BAKATA_RESEARCH_PROXY_BIND"],"task-private")
@@ -133,10 +138,10 @@ class ProxyTaskTemplateTest(unittest.TestCase):
         self.assertEqual(environment["BAKATA_PROXY_PACKAGE_ROOT"],"/run/bakata-proxy-pki")
         self.assertIn("${ProxyPackageRun}",environment["BAKATA_PROXY_PACKAGE_DESCRIPTOR"]["Fn::Sub"])
         self.assertNotIn("Secrets", container)
-        self.assertEqual(task["Volumes"],[{"Name":"proxy-pki"}])
+        self.assertNotIn("Volumes",task)
         self.assertNotIn("Command", container)
         self.assertNotIn("EntryPoint", container)
-        self.assertEqual(container["MountPoints"],[{"SourceVolume":"proxy-pki","ContainerPath":"/run/bakata-proxy-pki","ReadOnly":False}])
+        self.assertNotIn("MountPoints",container)
 
     def test_foundation_proxy_network_is_separate(self):
         foundation = json.loads((ROOT / "infra/research-aws/foundation.json").read_text(encoding="utf-8-sig"))
