@@ -119,5 +119,7 @@ if __name__=="__main__":
             probe()
         else:
             raise ValueError("Unknown fixture role")
-    except Exception:
-        raise SystemExit("Synthetic lab peer failed") from None
+    except Exception as exc:
+        # The class is sufficient for diagnosing disposable-lab startup
+        # failures; never render an exception message, path, certificate or key.
+        raise SystemExit("Synthetic lab peer failed: "+type(exc).__name__) from None
