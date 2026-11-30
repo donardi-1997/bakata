@@ -1,0 +1,124 @@
+# Bakatá AWS operational readiness
+
+Updated 2026-11-29. Scope: `us-east-1`, isolated research environment only.
+This document is the persistent checklist and evidence ledger for AWS-01–AWS-11.
+It does not authorize production changes, provider traffic, or new spending.
+
+## Current decision
+
+**NO-GO for managed research runs and any Dropify/Dropi traffic.** The dormant
+foundation is deployed and its baseline was audited read-only. The fixture
+network, persistent task definitions, proxy, secrets, images, coordinator
+integration, watchdog, and cost alerts are not ready/active. No task is running
+and no task definition or worker image is currently registered. The local
+operator workflow and commercial import code are substantially implemented,
+but local test execution needs a working Python/Docker toolchain.
+
+Production `bakata.store` is a separate Lightsail instance. Do not attach it to
+the research VPC, use its database, or copy production data into research.
+`openCode` is the only development branch for this work; do not merge to `main`
+without explicit authorization.
+
+## Account and live inventory (read-only, 2026-11-29)
+
+| Check | Observed result |
+|---|---|
+| STS | Account `765761474007`, principal `arn:aws:iam::765761474007:user/adrianpractica`, region `us-east-1` |
+| Lightsail | `bakata-dev-2gb` is `running`, bundle `small_3_0`: 2 vCPU, 2 GiB RAM, 60 GB disk, $12/month. This is production and was not changed. |
+| Foundation stack | `bakata-research-foundation`, `CREATE_COMPLETE`, 10 resources |
+| Stack opt-ins | `EnableFixtureNetwork=false`, `EnableFixturePersistence=false`, `EnableProxyFixture=false`; image digests and managed prefix lists empty |
+| ECS | One ACTIVE research cluster; 0 running/pending tasks, 0 services; no active task definitions with the foundation family prefix |
+| VPC endpoints | Only `vpce-050ace8b846bcaebf`, S3 Gateway, `available`. No Interface endpoints were returned. The conditional research VPC/endpoints are not created. |
+| ECR | Three foundation repositories, immutable tags, scan-on-push, AES256. Worker repository has no images. |
+| S3 evidence bucket | AES256, versioning enabled, all four public-access-block settings enabled; bucket policy denies non-TLS. |
+| DynamoDB ledger | `ACTIVE`, on-demand, SSE enabled, deletion protection enabled, PITR `ENABLED` (35-day recovery period). |
+| Coordinator Lambda | `Active`, Python 3.12, 5-second timeout, 128 MiB; reserved concurrency is explicitly 0. Its role has only `OwnLogsOnly`, no attached policies. |
+| Secrets/KMS | No matching research secrets and no Bakatá KMS aliases returned. |
+| Observability | No Bakatá CloudWatch metric alarms returned. Account Budgets currently contains `ai-cv-rag-budget` at $5/month; it is not a research budget. |
+| CI / ICO | PR #97 is merged to `main` (`b92d3c3`). No other open PRs were returned at audit time. |
+
+The stack is retained and not cost-free: DynamoDB PITR, S3 versions/objects,
+ECR storage, and CloudWatch log ingestion/storage can incur charges. Empty ECR
+repositories and the idle Lambda/cluster have no running compute; this does
+not establish that the retained data services cost zero. The single S3 Gateway
+endpoint has no hourly endpoint charge. No resource was created or deleted
+during this audit.
+
+## Architecture and controls already present
+
+- `infra/research-aws/foundation.json` is the dormant CloudFormation foundation.
+  It retains the three ECR repositories, private versioned evidence bucket, and
+  PITR DynamoDB ledger. It has no provider calls, event schedule, active ECS
+  service, or live task launch.
+- Worker task-role policy is conditional on persistent fixture enablement and
+  partitions access to the fixture store/prefix. The coordinator placeholder
+  cannot call `ecs:RunTask`, read secrets, or access evidence/ledger.
+- `infra/research-worker/` and `services/intelligence/intelligence/` contain
+  the fixture worker, credential gates, local census/history/retention,
+  receipts, watchdog state machines, proxy/mTLS, and commercial import code.
+  The AWS recipes and known limitations are documented under
+  `docs/intelligence-research-*`.
+- Docker inputs are digest-pinned in the documented build path. A digest is
+  not itself proof of review, provenance, SBOM, or signature.
+- The local census and managed-recovery runbooks explicitly prohibit replay of
+  uncertain work and require operator reconciliation. These are not evidence
+  that the AWS watchdog is deployed or tested.
+
+## Persistent TODO and GO/NO-GO matrix
+
+| Item | Status | Remaining work / gate |
+|---|---|---|
+| AWS-01–04 | Reported validated; not re-executed in this audit | Preserve existing SSM/OIDC/deploy/backup/restore controls; never deploy production from this branch. |
+| AWS-05 foundation | **GO for dormant foundation only** | Actual stack, encryption, PITR, ECR, Lambda, IAM and no-running-task inventory checked above. Re-audit before every change. |
+| AWS-06 isolated worker | **NO-GO** | Build/review images, publish by digest, resolve ECS Secrets Manager version contract, validate KMS/secret/IAM, mTLS/proxy and network isolation. Current CI notes the ECS `VersionId` + `VersionStage` `valueFrom` incompatibility; do not weaken either pin. Requires approval before enabling paid interface endpoints/Fargate. |
+| AWS-07 coordinator/watchdog | **NO-GO** | Connect Lambda/ECS/DynamoDB/S3; transactional reservations, exclusion, idempotency, cooldown, deadlines, confirmed stop, SHA-256 receipts and uncertain-state recovery. `watchdog.json` is a candidate, not deployed. RunTask and EventBridge remain disabled. |
+| AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. Run synthetic scale through 100,000 products and record results in supported CI. Prove completeness semantics; a base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
+| AWS-09 ICO preparation | **PARTIAL / NO-GO for activation** | ICO-01–07 changes from merged PR #97 are in `main`; synchronize and review on `openCode`. Validate SQLite privacy/persistence/backups, timers, CPU/RAM limits, reconciliation, supervision and admin center. Activate only merged and validated code; no production job/timer activation from this branch. |
+| AWS-10 observability/cost | **NO-GO** | Add reviewed AWS budget/CloudWatch/Lightsail alarms and alert destinations only after thresholds/recipients are approved. Current Bakatá alarms absent; existing $5 AI budget is unrelated. No billing engine. |
+| Recovery | **PARTIAL / NO-GO for integrated AWS restore** | Local receipts/recovery exist; verify S3 version/hash restore, pre-migration backup, image digests and health gates. Run full restore with synthetic data in isolation only after spend approval. |
+| AWS-11 integrated tests | **NO-GO** | Complete CI and synthetic AWS tests for IAM isolation, credentials, worker, coordinator/watchdog, performance and recovery; publish evidence and final matrix. No live provider credentials. |
+
+## Cost envelope and approval boundaries
+
+- Known fixed baseline: Lightsail `bakata-dev-2gb` $12/month, already active
+  for production and not incremental research spend.
+- Dormant research stack: no running Fargate task and no Interface endpoints
+  observed. Variable data charges still apply to DynamoDB PITR/storage,
+  S3/versioned evidence, ECR image storage and CloudWatch logs.
+- Proposed private-network experiment: three Interface endpoints (ECR API,
+  ECR Docker, Logs) have hourly/AZ charges even while idle, in addition to
+  Fargate runtime, image/log/evidence storage and DynamoDB requests/PITR. The
+  worker plus proxy can require two simultaneous tasks. This document does
+  **not** treat the historical estimate as a quote; fetch current `us-east-1`
+  rates and estimate duration/cleanup before requesting a hard spend cap.
+- No NAT Gateway, EC2, RDS, permanent Interface endpoint, task run, secret
+  creation, budget, alarm, or provider request is authorized by this checklist.
+  Ask for explicit cost cap/window and alert recipients before any action that
+  could create incremental spend or external effects.
+- Temporary resources must be checked for stopped tasks and removed after a
+  run only when the reviewed cleanup plan is confirmed. Keep retained evidence
+  and document its ongoing cost; do not empty/delete retained resources by
+  default.
+
+## Validation record and next actions
+
+1. `aws sts get-caller-identity --region us-east-1` succeeded for the account
+   and principal listed above.
+2. `aws cloudformation describe-stacks` and `describe-stack-resources` showed
+   `CREATE_COMPLETE` and the ten baseline resources.
+3. Read-only ECS, endpoint, ECR, S3, DynamoDB, Lambda, IAM, Secrets Manager,
+   KMS, CloudWatch and Budgets queries produced the inventory above.
+4. `openCode` was fast-forwarded from the previously reviewed head to
+   `origin/main` (`b92d3c3`, merge of PR #97); no changes from that PR were
+   cherry-picked or rewritten.
+5. Local Python, Docker and `cfn-lint` executables are unavailable in the
+   current Windows environment; local test execution is therefore blocked.
+   CI is the supported validation path. The Foundation checks workflow for
+   `b92d3c3` was `in_progress` when checked; earlier `openCode` run
+   `46309456011` completed successfully on `3b3b72f`.
+
+Next safe steps: add/run the 100k synthetic benchmark in CI; resolve the
+ECS secret-version contract without broadening IAM; add offline AWS-06–11
+invariant/integration tests; obtain owner approval for a bounded AWS spend
+window before any billable integration test; keep the research stack dormant
+until each GO gate has test evidence.
