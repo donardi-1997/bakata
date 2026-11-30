@@ -1,0 +1,29 @@
+[Unit]
+Description=Bakata reviewed marketing portfolio
+ConditionPathIsDirectory=/var/lib/bakata-marketing/portfolio-view
+
+[Service]
+Type=oneshot
+User=bakata-ico
+Group=bakata-ico
+SupplementaryGroups=www-data
+EnvironmentFile=/etc/bakata/marketing-portfolio.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/home/ubuntu/bakata/services/intelligence
+ExecStart=/usr/bin/python3 -m intelligence.marketing_portfolio_publish --ledger /var/lib/bakata-operational/private/experiments.sqlite --archive-ref ${BAKATA_ICO_ARCHIVE_REF} --reviews-directory /var/lib/bakata-marketing/private/portfolio --experiments ${BAKATA_MKT_EXPERIMENTS} --directory /var/lib/bakata-marketing/portfolio-view
+UMask=0077
+NoNewPrivileges=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/bakata-operational/private /var/lib/bakata-marketing/private/portfolio /var/lib/bakata-marketing/portfolio-view
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=32
+TimeoutStartSec=90
+Nice=10
