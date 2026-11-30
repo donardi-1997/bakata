@@ -70,9 +70,9 @@ during this audit.
 |---|---|---|
 | AWS-01–04 | Reported validated; not re-executed in this audit | Preserve existing SSM/OIDC/deploy/backup/restore controls; never deploy production from this branch. |
 | AWS-05 foundation | **GO for dormant foundation only** | Actual stack, encryption, PITR, ECR, Lambda, IAM and no-running-task inventory checked above. Re-audit before every change. |
-| AWS-06 isolated worker | **NO-GO** | Build/review images, publish by digest, resolve ECS Secrets Manager version contract, validate KMS/secret/IAM, mTLS/proxy and network isolation. Current CI notes the ECS `VersionId` + `VersionStage` `valueFrom` incompatibility; do not weaken either pin. Requires approval before enabling paid interface endpoints/Fargate. |
+| AWS-06 isolated worker | **NO-GO** | Build/review images, publish by digest, validate KMS/secret/IAM, mTLS/proxy and network isolation. ECS native Secrets Manager `valueFrom` cannot preserve the required `VersionId` **and** `VersionStage=AWSCURRENT` request, while every container sharing an ECS task role can access its task-role credential endpoint. The native injection and same-task-role delivery designs are therefore explicitly rejected; do not weaken either pin. A reviewed, separately isolated delivery boundary is required before any live design. Requires approval before enabling paid interface endpoints/Fargate. |
 | AWS-07 coordinator/watchdog | **NO-GO** | Connect Lambda/ECS/DynamoDB/S3; transactional reservations, exclusion, idempotency, cooldown, deadlines, confirmed stop, SHA-256 receipts and uncertain-state recovery. `watchdog.json` is a candidate, not deployed. RunTask and EventBridge remain disabled. |
-| AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. Run synthetic scale through 100,000 products and record results in supported CI. Prove completeness semantics; a base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
+| AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. Synthetic scale through 100,000 products passed in CI; it does not prove provider completeness or transport performance. Prove completeness semantics; a base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
 | AWS-09 ICO preparation | **PARTIAL / NO-GO for activation** | ICO-01–07 changes from merged PR #97 are in `main`; synchronize and review on `openCode`. Validate SQLite privacy/persistence/backups, timers, CPU/RAM limits, reconciliation, supervision and admin center. Activate only merged and validated code; no production job/timer activation from this branch. |
 | AWS-10 observability/cost | **NO-GO** | Add reviewed AWS budget/CloudWatch/Lightsail alarms and alert destinations only after thresholds/recipients are approved. Current Bakatá alarms absent; existing $5 AI budget is unrelated. No billing engine. |
 | Recovery | **PARTIAL / NO-GO for integrated AWS restore** | Local receipts/recovery exist; verify S3 version/hash restore, pre-migration backup, image digests and health gates. Run full restore with synthetic data in isolation only after spend approval. |
@@ -116,6 +116,17 @@ during this audit.
    CI is the supported validation path. The Foundation checks workflow for
    `b92d3c3` was `in_progress` when checked; earlier `openCode` run
    `46309456011` completed successfully on `3b3b72f`.
+6. Manual CI run [`46327135786`](https://github.com/donardi-1997/bakata/actions/runs/46327135786)
+   passed all offline AWS checks: dormant-foundation invariants, proxy task and
+   digest-pin contract, real Linux identity/synthetic PKI delivery, and
+   `cfn-lint` schemas for `us-east-1`. It made no AWS API changes.
+7. Manual CI run [`46327138686`](https://github.com/donardi-1997/bakata/actions/runs/46327138686)
+   passed the isolated 10k/50k/100k synthetic history matrix. The downloaded
+   100k artifact recorded three 100,000-row rounds, 105,000 unique product
+   IDs, 310,000 events, 233,476,096-byte SQLite state, peak RSS 108,728 KiB,
+   42,868–65,963 import rows/s, `provider_queries: 0`, and
+   `capture_verified: false`. It used a fresh temporary database and is not
+   capture evidence or a claim of external-catalog completeness.
 
 Next safe steps: add/run the 100k synthetic benchmark in CI; resolve the
 ECS secret-version contract without broadening IAM; add offline AWS-06–11
