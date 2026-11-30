@@ -146,6 +146,15 @@ jobs:
         run: |
           python3 scripts/fixture-commercial-center.py > /tmp/bakata-commercial-center.json
           php scripts/test-commercial-center.php < /tmp/bakata-commercial-center.json
+      - name: Operational intelligence center — Python/PHP contract
+        env:
+          PYTHONPATH: services/intelligence
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          python3 scripts/fixture-operational-center.py > /tmp/bakata-operational-center.json
+          php scripts/test-operational-center.php < /tmp/bakata-operational-center.json
+          php scripts/test-operational-published-view.php < /tmp/bakata-operational-center.json
+          docker compose -f compose.yaml -f compose.operational.yaml config --quiet
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence

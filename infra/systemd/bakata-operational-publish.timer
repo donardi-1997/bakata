@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Bakata operational view every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=bakata-operational-publish.service
+
+[Install]
+WantedBy=timers.target

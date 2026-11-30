@@ -13,6 +13,11 @@ MAX_CONFIG_BYTES = 524288
 
 def evaluate(ledger, config):
     """A single consistent ledger snapshot; never trust caller-supplied learning or balances."""
+    return evaluate_snapshot(ledger.snapshot(),config)
+
+
+def evaluate_snapshot(s, config, *, require_all=True):
+    """Trusted internal snapshot; scoped use only by lifecycle review."""
     if len(canonical(config).encode("ascii")) > MAX_CONFIG_BYTES:
         raise ValueError("Evaluation configuration exceeds capacity")
     fields(config, ("schedule_ref","policy_ref","interval_days","first_due","products"))
@@ -20,7 +25,6 @@ def evaluate(ledger, config):
     ref(config["policy_ref"])
     integer(config["interval_days"],1,30)
     first=day(config["first_due"])
-    s=ledger.snapshot()
     now=day(s["as_of"])
     if now<first:
         return None
@@ -52,7 +56,7 @@ def evaluate(ledger, config):
             histories[eid]["actual"]=data["actual"]
             outcomes[eid]=event["kind"]
     missing=sorted({x["baseline"]["product_ref"] for x in histories.values()}-set(inputs))
-    if missing:
+    if missing and require_all:
         raise ValueError("Configuration omits registered products")
     budget=s["budget"]
     available_spend=budget.get("available_spend_minor",0)
