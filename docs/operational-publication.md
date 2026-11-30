@@ -1,6 +1,6 @@
 # ICO-07 automatic publication (opt-in, Linux single host)
 
-Replaces browser file uploads with a minimized projection published by the trusted local ICO operator every five minutes. JSON remains an internal interchange format, not a manual task. No public API, PHP execution of Python, access from WordPress to SQLite/config, credential sharing, network calls or changes to decisions. Existing manual mode remains only when auto mode is not enabled. Auto mode never falls back to an old per-user upload, and rejects manual upload/clear endpoints (409).
+Replaces browser file uploads with a minimized projection published by the trusted local ICO operator every five minutes. JSON remains an internal interchange format, not a manual task. No public API, PHP execution of Python, access from WordPress to SQLite/config, credential sharing, network calls or changes to decisions. Existing manual mode remains only when auto mode is not enabled. Auto mode never falls back to an old per-user upload, and rejects manual upload/clear endpoints (409); the CI panel contract now verifies both endpoint rejection and no transient fallback when the projection is missing.
 
 ## Prepare on a reviewed host (do not execute on production automatically)
 
