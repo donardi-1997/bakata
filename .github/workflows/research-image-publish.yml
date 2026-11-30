@@ -1,0 +1,78 @@
+name: Publish reviewed research fixture images
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_synthetic_only:
+        description: "Type SYNTHETIC to permit a fixture-only image publication."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/openCode' && inputs.confirm_synthetic_only == 'SYNTHETIC'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      AWS_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ROLE_ARN: ${{ vars.BAKATA_RESEARCH_IMAGE_PUBLISHER_ROLE_ARN }}
+      WORKER_REPOSITORY: ${{ vars.BAKATA_RESEARCH_WORKER_REPOSITORY }}
+      DATABASE_REPOSITORY: ${{ vars.BAKATA_RESEARCH_DATABASE_REPOSITORY }}
+      COORDINATOR_REPOSITORY: ${{ vars.BAKATA_RESEARCH_COORDINATOR_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require fixed targets
+        run: |
+          set -euo pipefail
+          test -n "$AWS_ROLE_ARN"
+          for repository in "$WORKER_REPOSITORY" "$DATABASE_REPOSITORY" "$COORDINATOR_REPOSITORY"; do
+            [[ "$repository" =~ ^[0-9]{12}\.dkr\.ecr\.us-east-1\.amazonaws\.com/bakata-research-foundation- ]]
+          done
+      - name: Assume the restricted image-publisher role
+        uses: aws-actions/configure-aws-credentials@a03048d8750a4c09dd1eb8bc29e7e4055d1f9b3f # v5.1.0
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: research-image-${{ github.run_id }}
+          role-duration-seconds: 3600
+      - name: Authenticate only to foundation ECR
+        id: ecr
+        run: |
+          set -euo pipefail
+          registry="${WORKER_REPOSITORY%%/*}"
+          test "$registry" = "${DATABASE_REPOSITORY%%/*}"
+          test "$registry" = "${COORDINATOR_REPOSITORY%%/*}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+      - name: Publish pinned database base by manifest digest
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 mariadb:11.4
+          source_digest="$(docker image inspect mariadb:11.4 --format '{{index .RepoDigests 0}}' | sed 's/.*@//')"
+          tag="fixture-${source_digest#sha256:}"
+          docker tag mariadb:11.4 "$DATABASE_REPOSITORY:$tag"
+          docker push "$DATABASE_REPOSITORY:$tag"
+          digest="$(aws ecr describe-images --repository-name "${DATABASE_REPOSITORY#*/}" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "Published database fixture as ECR digest $digest"
+      - name: Publish digest-pinned coordinator
+        run: |
+          set -euo pipefail
+          # The Dockerfile pins every Python distribution by hash. Network is
+          # needed only to download those immutable inputs during this hosted
+          # build; the published image is subsequently addressed only by ECR
+          # digest, never this mutable tag.
+          docker build --platform linux/amd64 --file infra/research-aws/coordinator.Dockerfile --tag "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}" .
+          docker push "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}"
+      - name: Report immutable digests without launching anything
+        run: |
+          set -euo pipefail
+          for repository in "$WORKER_REPOSITORY" "$DATABASE_REPOSITORY" "$COORDINATOR_REPOSITORY"; do
+            aws ecr describe-images --repository-name "${repository#*/}" --query 'imageDetails[].{digest:imageDigest,tags:imageTags}' --output json
+          done
