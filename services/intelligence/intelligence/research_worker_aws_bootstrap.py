@@ -14,6 +14,7 @@ from pathlib import Path
 import time
 
 from .research_mtls_package import MAX_RAW, descriptor, materialize
+from .research_secret_stages import has_exact_current_stage
 
 
 _ARN = re.compile(
@@ -80,7 +81,7 @@ def read_and_materialize(client, binding, root, *, clock):
         if (
             response.get("ARN") != binding.arn
             or response.get("VersionId") != binding.version
-            or "AWSCURRENT" not in response.get("VersionStages", [])
+            or not has_exact_current_stage(response)
             or "SecretBinary" in response
             or not isinstance(raw, str)
             or not 0 < len(raw.encode("utf-8")) <= MAX_RAW

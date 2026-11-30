@@ -8,17 +8,32 @@ It does not authorize production changes, provider traffic, or new spending.
 
 **NO-GO for managed research runs and any Dropify/Dropi traffic.** The dormant
 foundation remains deployed; the current read-only spot check found no running
-tasks or services and only the pre-existing S3 Gateway endpoint. PR #103
-(`openCode`) is implementing/reviewing the proxy package-reader runtime and
-least-privilege task roles. The worker-side independent mTLS delivery, AWS
+tasks or services and only the pre-existing S3 Gateway endpoint. Merged PR #103
+provides dormant proxy/worker package readers and candidate least-privilege task
+roles; the exact-version readers remain offline libraries, not a deployed
+runtime. The worker-side independent mTLS delivery, AWS
 pair orchestration/watchdog integration, restore proof, and approved
 observability remain incomplete. No secret, interface endpoint, or AWS proxy
 task was created by this work.
 
 Production `bakata.store` is a separate Lightsail instance. Do not attach it to
 the research VPC, use its database, or copy production data into research.
-`openCode` is the only development branch for this work; do not merge to `main`
+Keep research changes on scoped initiative branches; do not merge to `main`
 without explicit authorization.
+
+## Offline credential-stage regression (2026-11-30)
+
+All three exact-version readers (generic research credential, proxy package,
+worker package) now require `VersionStages` to be a list of strings containing
+the exact `AWSCURRENT` label. This rejects malformed values such as the string
+`not-AWSCURRENT`, substring-like labels, and mixed-type lists. The regression
+does not change AWS-06 status: no IAM, secret, task, or endpoint was exercised.
+Local targeted verification passed 18 tests with mocked clients. GitHub Actions
+Foundation checks, research credential validation, fixture materializer, local
+lab, and catalog-package checks passed for PR #106; `deploy_dev` was skipped.
+No AWS calls, credentials, or billable cloud resources were used. AWS test cost
+observed: USD 0; GitHub Actions billing was not independently queried, and this
+is not an estimate of future live validation.
 
 ## Account and live inventory (read-only, 2026-11-29; spot checks refreshed 2026-11-30)
 
