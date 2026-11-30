@@ -55,6 +55,10 @@ require_once __DIR__ . '/src/Intelligence/OperationalCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/OperationalPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/OperationalCenterPanel.php';
 Intelligence\OperationalCenterPanel::register();
+require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
+Intelligence\MarketingCenterPanel::register();
 
 // Export only visible catalog rows from the existing authenticated Dropify screen.
 // No connector methods, token lookup, HTTP requests or catalog changes.

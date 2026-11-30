@@ -1,0 +1,12 @@
+# Explicit opt-in; use only alongside compose.yaml.
+services:
+  wordpress:
+    environment:
+      BAKATA_MARKETING_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-marketing/view
+        target: /run/bakata-marketing-view
+        read_only: true
+        bind:
+          create_host_path: false
