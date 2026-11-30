@@ -158,6 +158,17 @@ bytes. The new regression covers role rejection, one-read failure and
 exception redaction. It remains a pure, dependency-injected boundary: no AWS
 SDK, secret creation or task runtime is implied by this implementation.
 
+Hosted CI evidence:
+
+| Control | Result |
+|---|---|
+| Proxy bootstrap exact-pin/redaction regression | Passed in [credential validation run 46335671030](https://github.com/donardi-1997/bakata/actions/runs/46335671030) |
+| Separate UID mTLS proxy/probe rehearsal on an internal Docker network | Passed in [local-lab run 46335868704](https://github.com/donardi-1997/bakata/actions/runs/46335868704) |
+
+The local lab has no AWS credentials, provider token, public port or provider
+connection; its proxy uses the existing loopback synthetic response. It proves
+the separate-package mTLS contract, not target-AWS secret delivery.
+
 ## Cost envelope and approval boundaries
 
 - Known fixed baseline: Lightsail `bakata-dev-2gb` $12/month, already active
