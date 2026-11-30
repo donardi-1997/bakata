@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh private Bakata marketing portfolio every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=bakata-marketing-portfolio.service
+
+[Install]
+WantedBy=timers.target
