@@ -4,7 +4,7 @@ Objetivo: ningún operador descarga, edita, carga o monta archivos JSON por cada
 
 ## Fuente persistente
 
-ReviewStore de intelligence.marketing_review_store guarda revisiones aceptadas de un experimento en una base SQLite privada independiente (0600, propietario del proceso, archivo regular, sin hardlinks). Identidad archive_ref + experiment_ref inmutable, hasta 32 revisiones, 2 MiB de entradas por revisión, DB limitada a 80 MiB. Cadena SHA-256, triggers append-only, revisión optimista y transacciones SQLite. No es firma ni defensa contra administrador privilegiado. Los datos incluyen pseudónimos y evidencias privadas: no montar la base en WordPress, no incluirla en repositorio, respetar retención y acceso mínimo. Sin API pública.
+ReviewStore de intelligence.marketing_review_store guarda revisiones aceptadas de un experimento en una base SQLite privada independiente (directorio padre 0700 del UID de servicio; archivo 0600, propietario del proceso, regular y sin hardlinks; creación exclusiva y no-follow cuando esté disponible). Identidad archive_ref + experiment_ref inmutable, hasta 32 revisiones, 2 MiB de entradas por revisión, DB limitada a 80 MiB. Cadena SHA-256, triggers append-only, revisión optimista y transacciones SQLite. No es firma ni defensa contra administrador privilegiado. Los datos incluyen pseudónimos y evidencias privadas: no montar la base en WordPress, no incluirla en repositorio, respetar retención y acceso mínimo. Sin API pública.
 
 Una vez por experimento, el servicio local de confianza inicializa la base con referencias reales revisadas:
 

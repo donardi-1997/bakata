@@ -77,6 +77,16 @@ class MarketingReviewStoreTests(unittest.TestCase):
         self.path.chmod(0o644)
         with self.assertRaises(ValueError):ReviewStore(self.path,archive_ref="marketing",experiment_ref="exp-1")
 
+    def test_store_requires_private_parent_directory(self):
+        self.prepare()
+        self.root.chmod(0o750)
+        with self.assertRaisesRegex(ValueError,"directory must be private"):
+            ReviewStore(self.path,archive_ref="marketing",experiment_ref="exp-1")
+        self.path.unlink()
+        with self.assertRaisesRegex(ValueError,"directory must be private"):
+            ReviewStore.initialize(self.path,archive_ref="marketing",experiment_ref="exp-1")
+        self.assertFalse(self.path.exists())
+
     def test_archive_rejects_mutation_and_mount_leak(self):
         self.prepare()
         self.save()

@@ -31,7 +31,16 @@ SCHEMA={
 }
 
 
+def _private_directory(path):
+    """Require a service-owned 0700-or-stricter directory for mutable state."""
+    s=path.lstat()
+    if (not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.geteuid()
+            or stat.S_IMODE(s.st_mode)&0o077):
+        raise ValueError("Review database directory must be private and service-owned")
+
+
 def _private_file(path):
+    _private_directory(path.parent)
     s=path.lstat()
     if (not stat.S_ISREG(s.st_mode) or s.st_uid!=os.geteuid()
             or stat.S_IMODE(s.st_mode)!=0o600 or s.st_nlink!=1):
@@ -67,7 +76,9 @@ class ReviewStore:
     def initialize(cls,path,*,archive_ref,experiment_ref):
         scope=(ref(archive_ref),ref(experiment_ref))
         path=path_of(path)
-        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        _private_directory(path.parent)
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|getattr(os,"O_NOFOLLOW",0)|
+                   getattr(os,"O_CLOEXEC",0),0o600)
         os.close(fd)
         with closing(_connect(path)) as db:
             db.execute("BEGIN IMMEDIATE")
