@@ -1,18 +1,19 @@
 # Bakatá AWS operational readiness
 
-Updated 2026-11-29. Scope: `us-east-1`, isolated research environment only.
+Updated 2026-11-30. Scope: `us-east-1`, isolated research environment only.
 This document is the persistent checklist and evidence ledger for AWS-01–AWS-11.
 It does not authorize production changes, provider traffic, or new spending.
 
 ## Current decision
 
 **NO-GO for managed research runs and any Dropify/Dropi traffic.** The dormant
-foundation is deployed and its baseline was audited read-only. The fixture
-network, persistent task definitions, proxy, secrets, images, coordinator
-integration, watchdog, and cost alerts are not ready/active. No task is running
-and no task definition or worker image is currently registered. The local
-operator workflow and commercial import code are substantially implemented,
-but local test execution needs a working Python/Docker toolchain.
+foundation remains deployed; the current read-only spot check found no running
+tasks or services and only the pre-existing S3 Gateway endpoint. PR #103
+(`openCode`) is implementing/reviewing the proxy package-reader runtime and
+least-privilege task roles. The worker-side independent mTLS delivery, AWS
+pair orchestration/watchdog integration, restore proof, and approved
+observability remain incomplete. No secret, interface endpoint, or AWS proxy
+task was created by this work.
 
 Production `bakata.store` is a separate Lightsail instance. Do not attach it to
 the research VPC, use its database, or copy production data into research.
@@ -27,15 +28,15 @@ without explicit authorization.
 | Lightsail | `bakata-dev-2gb` is `running`, bundle `small_3_0`: 2 vCPU, 2 GiB RAM, 60 GB disk, $12/month. This is production and was not changed. |
 | Foundation stack | `bakata-research-foundation`, `CREATE_COMPLETE`, 10 resources |
 | Stack opt-ins | `EnableFixtureNetwork=false`, `EnableFixturePersistence=false`, `EnableProxyFixture=false`; image digests and managed prefix lists empty |
-| ECS | One ACTIVE research cluster; 0 running/pending tasks, 0 services; no active task definitions with the foundation family prefix |
-| VPC endpoints | Only `vpce-050ace8b846bcaebf`, S3 Gateway, `available`. No Interface endpoints were returned. The conditional research VPC/endpoints are not created. |
+| ECS (spot check 2026-11-30) | `list-tasks --desired-status RUNNING` returned `[]`; `describe-services` returned `[]`. |
+| VPC endpoints (spot check 2026-11-30) | Only `vpce-050ace8b846bcaebf`, S3 Gateway, `available`; no Interface endpoints. |
 | ECR | Three foundation repositories, immutable tags, scan-on-push, AES256. Worker repository has no images. |
 | S3 evidence bucket | AES256, versioning enabled, all four public-access-block settings enabled; bucket policy denies non-TLS. |
 | DynamoDB ledger | `ACTIVE`, on-demand, SSE enabled, deletion protection enabled, PITR `ENABLED` (35-day recovery period). |
 | Coordinator Lambda | `Active`, Python 3.12, 5-second timeout, 128 MiB; reserved concurrency is explicitly 0. Its role has only `OwnLogsOnly`, no attached policies. |
 | Secrets/KMS | No matching research secrets and no Bakatá KMS aliases returned. |
 | Observability | No Bakatá CloudWatch metric alarms returned. Account Budgets currently contains `ai-cv-rag-budget` at $5/month; it is not a research budget. |
-| CI / ICO | PR #97 is merged to `main` (`b92d3c3`). No other open PRs were returned at audit time. |
+| CI / ICO | PR #97 is merged to `main` (`b92d3c3`). PR #103 is open from `openCode` with owner-enabled auto-merge; checks are being rerun after correcting two test/guardrail failures. |
 
 The stack is retained and not cost-free: DynamoDB PITR, S3 versions/objects,
 ECR storage, and CloudWatch log ingestion/storage can incur charges. Empty ECR
@@ -77,11 +78,11 @@ during this audit.
 |---|---|---|
 | AWS-01–04 | Reported validated; not re-executed in this audit | Preserve existing SSM/OIDC/deploy/backup/restore controls; never deploy production from this branch. |
 | AWS-05 foundation | **GO for dormant foundation only** | Actual stack, encryption, PITR, ECR, Lambda, IAM and no-running-task inventory checked above. Re-audit before every change. |
-| AWS-06 isolated worker | **NO-GO** | Build/review images, publish by digest, validate KMS/secret/IAM, mTLS/proxy and network isolation. ECS native Secrets Manager `valueFrom` cannot preserve the required `VersionId` **and** `VersionStage=AWSCURRENT` request, while every container sharing an ECS task role can access its task-role credential endpoint. The native injection and same-task-role delivery designs are therefore explicitly rejected; do not weaken either pin. A reviewed, separately isolated delivery boundary is required before any live design. Requires approval before enabling paid interface endpoints/Fargate. |
+| AWS-06 isolated worker | **NO-GO** | Existing worker/MariaDB/coordinator image digests and a private synthetic fixture were tested historically. PR #103 adds an exact-pin proxy Secrets Manager reader and bounded role/template candidate; still needs review, successful CI, proxy image publication, safe writable/sealed Fargate PKI volume, and independently delivered worker mTLS bundle. Native secret injection remains rejected because it cannot require both `VersionId` and `VersionStage=AWSCURRENT`. No secret/task/endpoint deployment authorized. |
 | AWS-07 coordinator/watchdog | **NO-GO** | Connect Lambda/ECS/DynamoDB/S3; transactional reservations, exclusion, idempotency, cooldown, deadlines, confirmed stop, SHA-256 receipts and uncertain-state recovery. `watchdog.json` is a candidate, not deployed. RunTask and EventBridge remain disabled. |
-| AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. Synthetic scale through 100,000 products passed in CI; it does not prove provider completeness or transport performance. Prove completeness semantics; a base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
+| AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. Hosted CI validated 100,000 synthetic product/event workloads, not an end-to-end 100k page crawl, provider completeness, or transport performance. Prove completeness semantics; displayed/base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
 | AWS-09 ICO preparation | **PARTIAL / NO-GO for activation** | ICO-01–07 changes from merged PR #97 are in `main`; synchronize and review on `openCode`. Validate SQLite privacy/persistence/backups, timers, CPU/RAM limits, reconciliation, supervision and admin center. Activate only merged and validated code; no production job/timer activation from this branch. |
-| AWS-10 observability/cost | **NO-GO** | Add reviewed AWS budget/CloudWatch/Lightsail alarms and alert destinations only after thresholds/recipients are approved. Current Bakatá alarms absent; existing $5 AI budget is unrelated. No billing engine. |
+| AWS-10 observability/cost | **PARTIAL / NO-GO for alerting** | `bakata-research-synthetic-budget` exists at USD 10/month without notifications, in addition to unrelated `ai-cv-rag-budget` at USD 5/month. No research CloudWatch alarms or Lightsail alarms. Do not add notification destinations without recipient approval. No billing engine. |
 | Recovery | **PARTIAL / NO-GO for integrated AWS restore** | Local receipts/recovery exist; verify S3 version/hash restore, pre-migration backup, image digests and health gates. Run full restore with synthetic data in isolation only after spend approval. |
 | AWS-11 integrated tests | **NO-GO** | Complete CI and synthetic AWS tests for IAM isolation, credentials, worker, coordinator/watchdog, performance and recovery; publish evidence and final matrix. No live provider credentials. |
 
@@ -132,6 +133,7 @@ logs remain subject to storage/PITR/log costs.
 | Fixture worker ECR | `sha256:accc8de9f5d8b15c6a5fae79c032b9ebb334350d4196a7c2c7d9c92bc9303da8` |
 | Fixture MariaDB ECR | `sha256:e8adf582fc78c68ec9e27563077cd50d9860358078be2af3c1d8ea12ba6ed9af` |
 | Fixture coordinator ECR | `sha256:1b33184958b8c191325c16f8d8d0343024c38b4ed05c6e076422312ce1a0e066` |
+| AWS proxy ECR | Not published; `proxy-aws.Dockerfile` remains a candidate |
 | Budget | `bakata-research-synthetic-budget`, USD 10/month, `us-east-1`, no subscriber by owner decision |
 
 ## Proxy-network prerequisite (not deployed)
@@ -145,7 +147,7 @@ avoid a CloudFormation circular dependency. `aws cloudformation
 validate-template` accepted this revision.
 
 This is only a network prerequisite. It does **not** make AWS-06 GO: the
-separate proxy still needs a reviewed secret-bootstrap runtime that calls
+separate proxy needs a proven secret-bootstrap runtime that calls
 `GetSecretValue` with both exact `VersionId` and `VersionStage=AWSCURRENT`,
 plus an independently delivered worker mTLS client bundle. ECS native secret
 injection remains rejected for the pinned supplier-credential contract.
@@ -158,14 +160,14 @@ bytes. The new regression covers role rejection, one-read failure and
 exception redaction. It remains a pure, dependency-injected boundary: no AWS
 SDK, secret creation or task runtime is implied by this implementation.
 
-`intelligence.research_proxy_aws_bootstrap` is the reviewed AWS-client adapter
+`intelligence.research_proxy_aws_bootstrap` is the candidate AWS-client adapter
 unit. It validates the `us-east-1` fixture ARN/account/run/role binding and,
 through an injected boto3-compatible client, calls `GetSecretValue` once with
 both selectors. It compares the returned ARN, version and `AWSCURRENT` stage
 before forwarding the bounded UTF-8 package to the same materializer. This
-unit still is not an ECS entrypoint: a separately reviewed, writable-once and
-then sealed proxy package volume and independent worker delivery mechanism are
-required before any AWS task can use it.
+unit has an ECS entrypoint but is not deployable until a writable-once, sealed
+proxy package volume and independent worker delivery mechanism are reviewed
+and proven.
 
 The adapter now has a guarded process entrypoint and a distinct candidate
 `proxy-aws.Dockerfile`. The SDK client is regional with connect/read timeouts
@@ -177,7 +179,10 @@ an exact KMS key and secret-version encryption context, expiry, non-root
 runtime, read-only root filesystem and a task-scoped PKI volume. The task and
 repository remain opt-in and require digest plus every package binding.
 
-This remains a candidate, not a deployed or proven AWS runtime. Before
+Both ECS role trust policies now include `aws:SourceAccount` and an
+account/region-scoped ECS `aws:SourceArn`; offline mutation tests reject a
+missing confused-deputy condition. This remains a candidate, not a deployed or
+proven AWS runtime. Before
 registration/launch, validate the external KMS key policy authorizes only this
 role, confirm the ECS-created volume is writable only by UID 65534 and mode
 0700 despite `ReadonlyRootFilesystem`, and exercise one-time materialization
@@ -209,7 +214,9 @@ the separate-package mTLS contract, not target-AWS secret delivery.
   **not** treat the historical estimate as a quote; fetch current `us-east-1`
   rates and estimate duration/cleanup before requesting a hard spend cap.
 - No NAT Gateway, EC2, RDS, permanent Interface endpoint, task run, secret
-  creation, budget, alarm, or provider request is authorized by this checklist.
+  creation, additional budget, alarm destination, or provider request is
+  authorized by this checklist. The existing USD 10 test budget has no
+  notification subscriber.
   Ask for explicit cost cap/window and alert recipients before any action that
   could create incremental spend or external effects.
 - Temporary resources must be checked for stopped tasks and removed after a

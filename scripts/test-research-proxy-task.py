@@ -107,7 +107,12 @@ class ProxyTaskTemplateTest(unittest.TestCase):
         self.assertNotEqual(statements[1]["Resource"], "*")
         self.assertNotEqual(statements[2]["Resource"], "*")
         trust = self.resources["ProxyExecutionRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
-        self.assertEqual(trust, [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}])
+        self.assertEqual(len(trust),1)
+        self.assertEqual(trust[0]["Principal"],{"Service":"ecs-tasks.amazonaws.com"})
+        self.assertEqual(trust[0]["Action"],"sts:AssumeRole")
+        self.assertEqual(trust[0]["Condition"]["StringEquals"]["aws:SourceAccount"],{"Ref":"AWS::AccountId"})
+        self.assertEqual(trust[0]["Condition"]["ArnLike"]["aws:SourceArn"],
+                         {"Fn::Sub":"arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"})
 
     def test_inert_and_isolated_definition(self):
         self.assertEqual({r["Type"] for r in self.resources.values()}, {"AWS::ECR::Repository", "AWS::Logs::LogGroup", "AWS::IAM::Role", "AWS::ECS::TaskDefinition"})

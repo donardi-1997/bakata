@@ -212,6 +212,15 @@ def network_violations(foundation, proxy):
     package_role=proxy["Resources"].get("ProxyPackageRole",{}).get("Properties",{})
     if proxy_task.get("TaskRoleArn") != {"Fn::GetAtt":["ProxyPackageRole","Arn"]}:
         found.append("proxy task package-reader role is missing or unexpected")
+    for name in ("ProxyExecutionRole","ProxyPackageRole"):
+        trust=proxy["Resources"].get(name,{}).get("Properties",{}).get("AssumeRolePolicyDocument",{}).get("Statement",[])
+        if (
+            len(trust)!=1
+            or trust[0].get("Principal")!={"Service":"ecs-tasks.amazonaws.com"}
+            or trust[0].get("Condition",{}).get("StringEquals",{}).get("aws:SourceAccount")!={"Ref":"AWS::AccountId"}
+            or "ArnLike" not in trust[0].get("Condition",{})
+        ):
+            found.append(name+" trust lacks ECS confused-deputy conditions")
     package_statements=[
         s for policy in package_role.get("Policies",[])
         for s in policy.get("PolicyDocument",{}).get("Statement",[])
