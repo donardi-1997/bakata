@@ -22,24 +22,10 @@
       "Type": "String",
       "Default": "false",
       "AllowedValues": ["false","true"]
-    },
-    "ProxyRepositoryArn": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^arn:aws:ecr:us-east-1:[0-9]{12}:repository/bakata-research-foundation-proxy-fixture$"
     }
   },
   "Conditions": {
     "ProxyImagePublisherEnabled": {"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]}
-  },
-  "Rules": {
-    "ProxyRepositoryRequiredWhenEnabled": {
-      "RuleCondition": {"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]},
-      "Assertions": [{
-        "Assert":{"Fn::Not":[{"Fn::Equals":[{"Ref":"ProxyRepositoryArn"},""]}]},
-        "AssertDescription":"Exact reviewed proxy repository ARN required when proxy publication is enabled."
-      }]
-    }
   },
   "Resources": {
     "ImagePublisherRole": {
@@ -103,7 +89,7 @@
                     {
                       "Fn::If": [
                         "ProxyImagePublisherEnabled",
-                        {"Ref":"ProxyRepositoryArn"},
+                        {"Fn::Sub":"arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/bakata-research-foundation-proxy-fixture"},
                         {"Ref":"AWS::NoValue"}
                       ]
                     }

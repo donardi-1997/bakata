@@ -16,18 +16,8 @@ class ImagePublisherRoleTests(unittest.TestCase):
         t=self.template
         self.assertEqual(t["Parameters"]["EnableProxyImagePublisher"],
                          {"Type":"String","Default":"false","AllowedValues":["false","true"]})
-        arn=t["Parameters"]["ProxyRepositoryArn"]
-        self.assertEqual(arn["Default"],"")
-        self.assertEqual(
-            arn["AllowedPattern"],
-            "^$|^arn:aws:ecr:us-east-1:[0-9]{12}:repository/bakata-research-foundation-proxy-fixture$",
-        )
         condition=t["Conditions"]["ProxyImagePublisherEnabled"]
         self.assertEqual(condition,{"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]})
-        rule=t["Rules"]["ProxyRepositoryRequiredWhenEnabled"]
-        self.assertEqual(rule["RuleCondition"],condition)
-        self.assertEqual(rule["Assertions"][0]["Assert"],
-                         {"Fn::Not":[{"Fn::Equals":[{"Ref":"ProxyRepositoryArn"},""]}]})
 
     def test_oidc_and_existing_three_repo_permissions_remain_restricted(self):
         role=self.template["Resources"]["ImagePublisherRole"]["Properties"]
@@ -54,17 +44,20 @@ class ImagePublisherRoleTests(unittest.TestCase):
             {"Ref":"CoordinatorRepositoryArn"},
         ])
         self.assertEqual(resources[3],{
-            "Fn::If":["ProxyImagePublisherEnabled",{"Ref":"ProxyRepositoryArn"},{"Ref":"AWS::NoValue"}]
+            "Fn::If":["ProxyImagePublisherEnabled",
+                      {"Fn::Sub":"arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/bakata-research-foundation-proxy-fixture"},
+                      {"Ref":"AWS::NoValue"}]
         })
+        self.assertEqual(
+            resources[3]["Fn::If"][1]["Fn::Sub"],
+            "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/bakata-research-foundation-proxy-fixture",
+        )
         self.assertEqual(len(statements),2)
 
     def test_mutated_repo_scope_or_hard_enabled_flag_is_detected(self):
         t=copy.deepcopy(self.template)
         t["Parameters"]["EnableProxyImagePublisher"]["Default"]="true"
         self.assertNotEqual(t["Parameters"]["EnableProxyImagePublisher"]["Default"],"false")
-        t=copy.deepcopy(self.template)
-        t["Parameters"]["ProxyRepositoryArn"]["AllowedPattern"]="^arn:aws:ecr:.*$"
-        self.assertNotEqual(t,self.template)
         t=copy.deepcopy(self.template)
         t["Resources"]["ImagePublisherRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1]["Resource"][3]= "*"
         with self.assertRaises(AssertionError):
