@@ -150,6 +150,14 @@ separate proxy still needs a reviewed secret-bootstrap runtime that calls
 plus an independently delivered worker mTLS client bundle. ECS native secret
 injection remains rejected for the pinned supplier-credential contract.
 
+`intelligence.research_proxy_bootstrap` now defines the offline bootstrap
+boundary. It accepts only a proxy-role fixture binding, performs one injected
+reader call through the existing exact-version/current-stage contract, and
+materializes the resulting mTLS package without returning or logging secret
+bytes. The new regression covers role rejection, one-read failure and
+exception redaction. It remains a pure, dependency-injected boundary: no AWS
+SDK, secret creation or task runtime is implied by this implementation.
+
 ## Cost envelope and approval boundaries
 
 - Known fixed baseline: Lightsail `bakata-dev-2gb` $12/month, already active
