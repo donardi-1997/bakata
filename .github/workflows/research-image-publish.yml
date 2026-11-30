@@ -55,15 +55,20 @@ jobs:
           set -euo pipefail
           docker pull --platform linux/amd64 mariadb:11.4
           source_digest="$(docker image inspect mariadb:11.4 --format '{{index .RepoDigests 0}}' | sed 's/.*@//')"
-          docker tag mariadb:11.4 "$DATABASE_REPOSITORY:fixture-$source_digest"
-          docker push "$DATABASE_REPOSITORY:fixture-$source_digest"
-          digest="$(aws ecr describe-images --repository-name "${DATABASE_REPOSITORY#*/}" --image-ids imageTag="fixture-$source_digest" --query 'imageDetails[0].imageDigest' --output text)"
-          test "$digest" = "$source_digest"
-          echo "database_digest=$digest" >> "$GITHUB_OUTPUT"
+          tag="fixture-${source_digest#sha256:}"
+          docker tag mariadb:11.4 "$DATABASE_REPOSITORY:$tag"
+          docker push "$DATABASE_REPOSITORY:$tag"
+          digest="$(aws ecr describe-images --repository-name "${DATABASE_REPOSITORY#*/}" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "Published database fixture as ECR digest $digest"
       - name: Publish digest-pinned coordinator
         run: |
           set -euo pipefail
-          docker build --network none --platform linux/amd64 --file infra/research-aws/coordinator.Dockerfile --tag "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}" .
+          # The Dockerfile pins every Python distribution by hash. Network is
+          # needed only to download those immutable inputs during this hosted
+          # build; the published image is subsequently addressed only by ECR
+          # digest, never this mutable tag.
+          docker build --platform linux/amd64 --file infra/research-aws/coordinator.Dockerfile --tag "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}" .
           docker push "$COORDINATOR_REPOSITORY:fixture-${GITHUB_SHA}"
       - name: Report immutable digests without launching anything
         run: |

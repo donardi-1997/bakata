@@ -63,6 +63,13 @@ during this audit.
 - The local census and managed-recovery runbooks explicitly prohibit replay of
   uncertain work and require operator reconciliation. These are not evidence
   that the AWS watchdog is deployed or tested.
+- The bounded synthetic-test authorization is **USD 10**. The separately
+  deployed `bakata-research-image-publisher` stack contains only
+  `BakataResearchImagePublisher`, an OIDC role restricted to the `openCode`
+  ref of this repository and `PutImage`/layer-upload operations on the three
+  existing foundation ECR repositories. It cannot create infrastructure,
+  execute ECS tasks, read secrets, access S3/DynamoDB, or query a provider.
+  Repository variables contain only repository URIs and that role ARN.
 
 ## Persistent TODO and GO/NO-GO matrix
 
