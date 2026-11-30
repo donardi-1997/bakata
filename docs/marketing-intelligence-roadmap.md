@@ -88,8 +88,8 @@ Tests unitarios, integración y evidencia CI antes de fusión; solo datos sinté
 ## Estado
 
 - [x] Diseño del bloque y mapa de dependencias IC/ICO.
-- [x] MKT-01 contrato y seis pruebas unitarias locales; CI acumulativo pendiente. Ver [contrato](marketing-attribution.md).
-- [ ] MKT-02 evidencia publicitaria.
+- [x] MKT-01 contrato y seis pruebas unitarias; CI acumulativo superado (46339880861). Ver [contrato](marketing-attribution.md).
+- [x] MKT-02 métricas offline y siete pruebas nuevas; CI acumulativo pendiente. Ver [contrato](marketing-metrics.md).
 - [ ] MKT-03 atribución y conciliación.
 - [ ] MKT-04 evaluación.
 - [ ] MKT-05 centro privado.
