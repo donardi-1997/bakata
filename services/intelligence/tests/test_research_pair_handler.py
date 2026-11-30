@@ -139,7 +139,9 @@ class PairHandlerTests(unittest.TestCase):
             self.run_handler({"action": "launch", "role": "proxy"}, env)
         fake.run_error = None
         # Validate the newly used DescribeTaskDefinition request shape as well.
-        self.ecs.describe_task_definition(taskDefinition=config().worker_definition)
+        self.ecs.describe_task_definition(
+            taskDefinition=environment()["BAKATA_WORKER_DEFINITION"]
+        )
         self.now = self.UNTIL
         self.run_handler({"action": "supervise"}, environment())
         self.assertEqual(sorted(set(checked)), ["DescribeTasks", "DescribeTaskDefinition",
