@@ -77,8 +77,8 @@ during this audit.
 | Item | Status | Remaining work / gate |
 |---|---|---|
 | AWS-01–04 | Reported validated; not re-executed in this audit | Preserve existing SSM/OIDC/deploy/backup/restore controls; never deploy production from this branch. |
-| AWS-05 foundation | **GO for dormant foundation only** | Actual stack, encryption, PITR, ECR, Lambda, IAM and no-running-task inventory checked above. Re-audit before every change. |
-| AWS-06 isolated worker | **NO-GO** | Existing worker/MariaDB/coordinator image digests and a private synthetic fixture were tested historically. PR #103 adds an exact-pin proxy Secrets Manager reader, bounded task role, and disabled-by-default proxy ECR publication permission through the restricted OIDC role. Still needs successful CI/review, approved opt-in role/repository configuration and image publication, validation of bounded tmpfs PKI behavior on Fargate, and independently delivered worker mTLS bundle. Native secret injection remains rejected because it cannot require both `VersionId` and `VersionStage=AWSCURRENT`. No secret/task/endpoint deployment authorized. |
+| AWS-05 foundation | **GO for dormant foundation only** | Re-audited read-only on 2026-11-30 in account `765761474007`, `us-east-1`: stack `UPDATE_COMPLETE`, 10 stack resources, all fixture/proxy/persistence parameters false, zero running ECS tasks, and only the pre-existing S3 Gateway endpoint. Storage/IAM/ECR details are recorded below; re-audit before any change. |
+| AWS-06 isolated worker | **NO-GO** | The deployed stack contains no task definition; the dormant combined fixture definition in source puts worker, MariaDB and coordinator containers under one task role and shares `/exchange`. The pair controller now accepts only a `worker-isolated` task-definition family and overrides only its `worker` container, so it rejects the previous combined family. A secure target must be a single-container worker task with database and coordinator moved to separate networked tasks; otherwise every sidecar inherits the worker role. The isolated task family, replacement network protocol and trusted per-run package provisioner do not yet exist. The exact-version reader/client remains an offline library and is not wired into the PHP worker image. No worker package IAM policy, secret, task or endpoint is enabled/created. |
 | AWS-07 coordinator/watchdog | **NO-GO** | Connect Lambda/ECS/DynamoDB/S3; transactional reservations, exclusion, idempotency, cooldown, deadlines, confirmed stop, SHA-256 receipts and uncertain-state recovery. `watchdog.json` is a candidate, not deployed. RunTask and EventBridge remain disabled. |
 | AWS-08 census/import | **PARTIAL / NO-GO for live source** | Local Dropify pagination, checkpointing, deduplication, incremental captures, history and commercial import exist. A new CI rehearsal imports 100,000 fully synthetic catalog rows in 1,000 bounded pages and checks idempotent replay, referential integrity, and pagination. It does not prove provider completeness or transport performance. Displayed/base price is not actual cost. No real Dropi/Dropify query without specific authorization. |
 | AWS-09 ICO preparation | **PARTIAL / NO-GO for activation** | ICO-01–07 changes from merged PR #97 are in `main`; synchronize and review on `openCode`. Validate SQLite privacy/persistence/backups, timers, CPU/RAM limits, reconciliation, supervision and admin center. Activate only merged and validated code; no production job/timer activation from this branch. |
@@ -136,6 +136,44 @@ logs remain subject to storage/PITR/log costs.
 | AWS proxy ECR | Not published; `proxy-aws.Dockerfile` remains a candidate |
 | Proxy publication | OIDC role template now has an opt-in permission limited to the deterministic proxy repository; manual workflow remains gated by `SYNTHETIC`. Not deployed or used. |
 | Budget | `bakata-research-synthetic-budget`, USD 10/month, `us-east-1`, no subscriber by owner decision |
+
+## Read-only AWS foundation audit (2026-11-30, `us-east-1`)
+
+Verified via STS as account `765761474007`. `bakata-research-foundation` is
+`UPDATE_COMPLETE`; `list-stack-resources` returned 10 resources. Parameters
+`EnableFixtureNetwork`, `EnableFixturePersistence` and `EnableProxyFixture` are
+all `false`. ECS `list-tasks --desired-status RUNNING` returned `taskArns: []`.
+The only VPC endpoint is the existing S3 Gateway endpoint
+`vpce-050ace8b846bcaebf` (`available`); no paid interface endpoints were found.
+
+| Area | Observed configuration / evidence |
+|---|---|
+| DynamoDB | `bakata-research-foundation-CaptureLedger-1LBBQ6HVLFOF7` ACTIVE; SSE KMS enabled with AWS-managed key `ee52b6c7-de88-4655-82e3-7cf623074888`; PITR ENABLED, 35-day recovery window; deletion protection is declared in the deployed template. |
+| S3 evidence bucket | `bakata-research-foundation-evidencebucket-dybqiq8jdlts`; SSE-S3 AES256; versioning enabled; all four public-access-block settings true; bucket policy reports not public; only lifecycle rule aborts incomplete multipart uploads after 7 days (no evidence expiry configured). |
+| ECR | Three retained repositories; AES256 encryption, immutable tags and scan-on-push enabled. Worker digest `sha256:accc8de9…9303da8`; coordinator has two digests including `sha256:1b331849…1a0e066`; MariaDB `sha256:e8adf582…ed9af`. `describe-images` returned null scan status for current stored manifests; do not infer successful vulnerability scans from repository configuration alone. |
+| Lambda | `bakata-research-foundation-coordinator` Active, Python 3.12, 5-second timeout, 128 MiB, `ReservedConcurrentExecutions=0` (no invocation capacity). Role has only inline `OwnLogsOnly`; no attached managed policies. The stack's deployed inline function is the disabled stub. |
+| IAM / KMS | Only the foundation Lambda role exists among roles matching the stack prefix. No worker package secret-reader/KMS policy or task role is deployed because the opt-in task definitions are absent. DynamoDB's AWS-managed key is enabled; no customer-managed worker-package key was observed. |
+| Budget | `bakata-research-synthetic-budget` USD 10/month, no notification subscribers. |
+
+The dormant combined task definition in the repository is **not** deployed
+(the live stack contains no task-definition resource). Its worker and
+coordinator containers share both `FixtureTaskRole` and the local `/exchange`
+volume. Removed the inert `EnableWorkerPackageBinding`/worker-selector
+parameters and coordinator environment placeholders from `foundation.json`:
+they implied a deployable binding but no safe role boundary existed. The pair
+controller and watchdog now require the future `worker-isolated` task family
+and the controller overrides only the `worker` container; the legacy
+`persistent-fixture` definition is rejected. Before persisting the worker
+launch claim, the controller now calls `DescribeTaskDefinition` and checks the
+exact worker task/execution role ARNs, ACTIVE Fargate/awsvpc settings, exactly
+one essential non-privileged `worker` container and a foundation ECR image
+addressed by digest; the policy permits description only of the reviewed
+worker definition. A negative regression proves a worker-plus-coordinator
+sidecar definition is rejected before a worker launch claim. This still does
+not implement the new network protocol or exact per-run package provisioning.
+Database and coordinator must not share that worker task role.
+The standalone exact-version bootstrap library is retained for future
+integration; no IAM grant or runtime wiring is claimed.
 
 ## Proxy-network prerequisite (not deployed)
 
@@ -226,6 +264,7 @@ Hosted CI evidence:
 | AWS proxy adapter, exact selectors, bounded SDK retries, proxy task IAM, and confused-deputy offline checks | Passed on `be91088` in [AWS foundation validation run 46340064931](https://github.com/donardi-1997/bakata/actions/runs/46340064931) and [credential validation run 46340065641](https://github.com/donardi-1997/bakata/actions/runs/46340065641), including CloudFormation lint. |
 | Credential-delivery workflow and Linux synthetic mTLS separation tests | Passed on `be91088` in [credential-delivery run 46340065101](https://github.com/donardi-1997/bakata/actions/runs/46340065101). |
 | Worker exact-version reader and mTLS client library | Offline regression suite passed in [credential validation run 46340065641](https://github.com/donardi-1997/bakata/actions/runs/46340065641). Worker task IAM/entrypoint and AWS delivery remain NO-GO. |
+| Latest dormant-foundation, template, readiness and credential-delivery checks | Passed on `a03d49a` in [AWS foundation run 46344055682](https://github.com/donardi-1997/bakata/actions/runs/46344055682), [credential-delivery run 46344055816](https://github.com/donardi-1997/bakata/actions/runs/46344055816) and [readiness run 46344055713](https://github.com/donardi-1997/bakata/actions/runs/46344055713). The former validates the existing combined fixture only; it is not an AWS worker handshake. |
 
 The local lab has no AWS credentials, provider token, public port or provider
 connection; its proxy uses the existing loopback synthetic response. It proves

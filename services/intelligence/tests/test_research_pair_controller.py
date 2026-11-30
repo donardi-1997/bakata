@@ -20,7 +20,9 @@ def config(**changes):
     values = dict(
         cluster=BASE + "cluster/bakata-research-ci",
         proxy_definition=BASE + "task-definition/bakata-research-ci-proxy-fixture:1",
-        worker_definition=BASE + "task-definition/bakata-research-ci-persistent-fixture:1",
+        worker_definition=BASE + "task-definition/bakata-research-ci-worker-isolated:1",
+        worker_task_role="arn:aws:iam::" + ACCOUNT + ":role/research-worker",
+        worker_execution_role="arn:aws:iam::" + ACCOUNT + ":role/research-execution",
         proxy_subnet="subnet-" + "a" * 17, proxy_security_group="sg-" + "a" * 17,
         worker_subnet="subnet-" + "b" * 17, worker_security_group="sg-" + "b" * 17)
     values.update(changes)
@@ -35,6 +37,24 @@ class FakeECS:
         self.tasks, self.calls, self.tokens = {}, [], {}
         self.run_error = self.stop_error = self.stop_only = None
         self.describe_override = {}
+        self.task_definition_override = None
+
+    def describe_task_definition(self, taskDefinition):
+        self.calls.append(("describe-definition", taskDefinition))
+        definition = {
+            "taskDefinitionArn": taskDefinition,
+            "status": "ACTIVE",
+            "networkMode": "awsvpc",
+            "requiresCompatibilities": ["FARGATE"],
+            "taskRoleArn": "arn:aws:iam::" + ACCOUNT + ":role/research-worker",
+            "executionRoleArn": "arn:aws:iam::" + ACCOUNT + ":role/research-execution",
+            "containerDefinitions": [{
+                "name": "worker", "essential": True,
+                "image": ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/"
+                         "bakata-research-foundation-worker@sha256:" + "a" * 64,
+            }],
+        }
+        return {"taskDefinition": self.task_definition_override or definition}
 
     def run_task(self, **kw):
         self.calls.append(("run", kw["taskDefinition"]))
@@ -117,7 +137,7 @@ class PairControllerTests(unittest.TestCase):
         kw = self.ecs.tasks[worker]["_kw"]
         self.assertEqual(kw["networkConfiguration"]["awsvpcConfiguration"]["securityGroups"], ["sg-" + "b" * 17])
         self.assertEqual(kw["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"], "DISABLED")
-        self.assertEqual([o["name"] for o in kw["overrides"]["containerOverrides"]], ["worker", "coordinator"])
+        self.assertEqual([o["name"] for o in kw["overrides"]["containerOverrides"]], ["worker"])
         self.assertEqual(self.ctl.supervise()["state"], "running")
         self.assertEqual(self.ecs.count("stop"), 0)
         self.now = UNTIL
@@ -484,7 +504,7 @@ class PairControllerTests(unittest.TestCase):
     def test_configuration_and_enablement(self):
         for changes in ({"worker_security_group": "sg-" + "a" * 17},
                         {"proxy_definition": BASE + "task-definition/bakata-research-ci-persistent-fixture:1"},
-                        {"worker_definition": BASE + "task-definition/other:1"},
+                        {"worker_definition": BASE + "task-definition/bakata-research-ci-persistent-fixture:1"},
                         {"cluster": "arn:aws:ecs:us-west-2:" + ACCOUNT + ":cluster/bakata-research-ci"},
                         {"proxy_subnet": "subnet-public"}):
             with self.subTest(changes), self.assertRaises(ValueError):
@@ -497,6 +517,29 @@ class PairControllerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PairController(object(), self.ecs, config(), clock=lambda: NOW, enabled=True)
         self.assertEqual(self.ecs.calls, [])
+
+    def test_worker_definition_must_be_single_container_and_role_bound(self):
+        proxy = self.ctl.launch("proxy")
+        self.ecs.task_definition_override = {
+            "taskDefinitionArn": config().worker_definition,
+            "status": "ACTIVE", "networkMode": "awsvpc",
+            "requiresCompatibilities": ["FARGATE"],
+            "taskRoleArn": config().worker_task_role,
+            "executionRoleArn": config().worker_execution_role,
+            "containerDefinitions": [
+                {"name": "worker", "essential": True,
+                 "image": ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/"
+                         "bakata-research-foundation-worker@sha256:" + "a" * 64},
+                {"name": "coordinator", "essential": True,
+                 "image": ACCOUNT + ".dkr.ecr.us-east-1.amazonaws.com/"
+                         "bakata-research-foundation-coordinator@sha256:" + "b" * 64},
+            ],
+        }
+        with self.assertRaisesRegex(ValueError, "isolated digest-pinned task"):
+            self.ctl.launch("worker")
+        self.assertNotIn("claim-launch:worker", self.events())
+        self.assertEqual(self.ecs.count("run"), 1)  # only the proxy was launched
+        self.assertEqual(self.ecs.tasks[proxy]["lastStatus"], "RUNNING")
 
 
 if __name__ == "__main__":

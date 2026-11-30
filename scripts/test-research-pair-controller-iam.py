@@ -31,6 +31,9 @@ EXPECTED_STATEMENTS = {
     "NeverExecuteCommand": {
         "Effect": "Deny", "Action": "ecs:RunTask", "Resource": "*",
         "Condition": {"StringEquals": {"ecs:enable-execute-command": "true"}}},
+    "DescribeReviewedWorkerTaskDefinition": {
+        "Effect": "Allow", "Action": "ecs:DescribeTaskDefinition",
+        "Resource": {"Ref": "WorkerTaskDefinitionArn"}},
     "TagOnlyAtLaunch": {
         "Effect": "Allow", "Action": "ecs:TagResource", "Resource": TASKS,
         "Condition": {"StringEquals": {"ecs:CreateAction": "RunTask"}}},
@@ -65,7 +68,7 @@ EXPECTED_TRUST = {"Version": "2012-10-17", "Statement": [{
     "Condition": {"StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}}}}]}
 EXPECTED_PATTERNS = {
     "ClusterArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:cluster/bakata-research-[A-Za-z0-9_-]{1,80}$",
-    "WorkerTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-persistent-fixture:[1-9][0-9]*$",
+    "WorkerTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-worker-isolated:[1-9][0-9]*$",
     "ProxyTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-proxy-fixture:[1-9][0-9]*$",
     "WorkerTaskRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "WorkerExecutionRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
@@ -103,6 +106,8 @@ EXPECTED_FUNCTION = {
         "BAKATA_CLUSTER": {"Ref": "ClusterArn"},
         "BAKATA_PROXY_DEFINITION": {"Ref": "ProxyTaskDefinitionArn"},
         "BAKATA_WORKER_DEFINITION": {"Ref": "WorkerTaskDefinitionArn"},
+        "BAKATA_WORKER_TASK_ROLE": {"Ref": "WorkerTaskRoleArn"},
+        "BAKATA_WORKER_EXECUTION_ROLE": {"Ref": "WorkerExecutionRoleArn"},
         "BAKATA_PROXY_SUBNET": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_PROXY_SUBNET"]}},
         "BAKATA_PROXY_SECURITY_GROUP": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_PROXY_SECURITY_GROUP"]}},
         "BAKATA_WORKER_SUBNET": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_WORKER_SUBNET"]}},

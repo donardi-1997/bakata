@@ -7,7 +7,7 @@ from intelligence.research_supervisor import supervise
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
         self.config = FixtureLaunchConfig(BASE+"cluster/bakata-research-ci",
-            BASE+"task-definition/bakata-research-ci-persistent-fixture:1",
+            BASE+"task-definition/bakata-research-ci-worker-isolated:1",
             "subnet-"+"a"*17, "sg-"+"b"*17, "bakata-research-ci-launches")
         self.ddb, self.ecs = Ledger(), Mock()
         self.until = NOW+300

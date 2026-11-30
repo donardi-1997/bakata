@@ -37,57 +37,6 @@
       "Default": "",
       "AllowedPattern": "^$|^sha256:[0-9a-f]{64}$"
     },
-    "EnableWorkerPackageBinding": {
-      "Type": "String",
-      "Default": "false",
-      "AllowedValues": ["false", "true"],
-      "Description": "Opt-in exact-version synthetic worker mTLS package binding; never launches a task."
-    },
-    "WorkerPackageSecretArn": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:bakata/research/fixture/fixture-[a-z0-9-]{1,40}/worker-[A-Za-z0-9]{6}$"
-    },
-    "WorkerPackageVersionId": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^[A-Za-z0-9-]{32,64}$"
-    },
-    "WorkerPackageKmsKeyArn": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^arn:aws:kms:us-east-1:[0-9]{12}:key/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
-    },
-    "WorkerPackageRun": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^fixture-[a-z0-9-]{1,40}$"
-    },
-    "WorkerPackageUntil": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^[0-9]{10}$"
-    },
-    "WorkerPackageExpiresAt": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
-    },
-    "WorkerPackageCaSha256": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^[a-f0-9]{64}$"
-    },
-    "WorkerPackageLeafSha256": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^[a-f0-9]{64}$"
-    },
-    "WorkerPackagePeerHost": {
-      "Type": "String",
-      "Default": "",
-      "AllowedPattern": "^$|^proxy\\.fixture-[a-z0-9-]{1,40}\\.invalid$"
-    },
     "EnableProxyFixture": {
       "Type": "String",
       "Default": "false",
@@ -256,22 +205,6 @@
           "AssertDescription": "Explicit reviewed DynamoManagedPrefixList required"
         }
       ]
-    },
-    "WorkerPackageRequiresPair": {
-      "RuleCondition": {"Fn::Equals": [{"Ref": "EnableWorkerPackageBinding"}, "true"]},
-      "Assertions": [
-        {"Assert": {"Fn::Equals": [{"Ref": "EnableFixturePersistence"}, "true"]}, "AssertDescription": "Persistent fixture task is required for the worker package."},
-        {"Assert": {"Fn::Equals": [{"Ref": "EnableProxyFixture"}, "true"]}, "AssertDescription": "Private proxy fixture is required for the worker package."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageSecretArn"}, ""]}]}, "AssertDescription": "Exact worker secret ARN is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageVersionId"}, ""]}]}, "AssertDescription": "Exact worker secret VersionId is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageKmsKeyArn"}, ""]}]}, "AssertDescription": "Exact worker package KMS key is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageRun"}, ""]}]}, "AssertDescription": "Worker package run is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageUntil"}, ""]}]}, "AssertDescription": "Worker package deadline is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageExpiresAt"}, ""]}]}, "AssertDescription": "Worker package IAM expiry is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageCaSha256"}, ""]}]}, "AssertDescription": "Worker package CA pin is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackageLeafSha256"}, ""]}]}, "AssertDescription": "Worker package leaf pin is required."},
-        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "WorkerPackagePeerHost"}, ""]}]}, "AssertDescription": "Worker package proxy hostname is required."}
-      ]
     }
   },
   "Conditions": {
@@ -311,12 +244,6 @@
             "true"
           ]
         }
-      ]
-    },
-    "WorkerPackageBindingEnabled": {
-      "Fn::And": [
-        {"Condition": "PersistentFixtureEnabled"},
-        {"Fn::Equals": [{"Ref": "EnableWorkerPackageBinding"}, "true"]}
       ]
     }
   },
@@ -1383,14 +1310,7 @@
                 "Drop": [
                   "ALL"
                 ]
-              },
-              "Tmpfs": [
-                {
-                  "ContainerPath": "/run/bakata-worker-pki",
-                  "Size": 16,
-                  "MountOptions": ["rw", "nosuid", "nodev", "noexec", "uid=33", "gid=33", "mode=0700"]
-                }
-              ]
+              }
             },
             "DependsOn": [
               {
@@ -1423,32 +1343,6 @@
                 "Name": "AWS_REGION",
                 "Value": {
                   "Ref": "AWS::Region"
-                }
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_ENABLED",
-                "Value": {"Ref": "EnableWorkerPackageBinding"}
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_ACCOUNT",
-                "Value": {"Ref": "AWS::AccountId"}
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_ARN",
-                "Value": {"Ref": "WorkerPackageSecretArn"}
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_VERSION",
-                "Value": {"Ref": "WorkerPackageVersionId"}
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_ROOT",
-                "Value": "/run/bakata-worker-pki"
-              },
-              {
-                "Name": "BAKATA_WORKER_PACKAGE_DESCRIPTOR",
-                "Value": {
-                  "Fn::Sub": "{\"schema\":\"bakata-fixture-mtls-package-v1\",\"run\":\"${WorkerPackageRun}\",\"role\":\"worker\",\"until\":${WorkerPackageUntil},\"ca_sha256\":\"${WorkerPackageCaSha256}\",\"leaf_sha256\":\"${WorkerPackageLeafSha256}\",\"peer\":\"${WorkerPackagePeerHost}\"}"
                 }
               }
             ],

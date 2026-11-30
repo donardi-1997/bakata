@@ -13,7 +13,7 @@ class ReadinessTests(unittest.TestCase):
     def test_baseline_no_go(self):
         report=audit.inspect()
         self.assertEqual(report["static_errors"],[])
-        self.assertEqual(len(report["static_checks"]),9)
+        self.assertEqual(len(report["static_checks"]),8)
         self.assertEqual(report["decision"],"NO-GO")
         self.assertFalse(report["live_authorized"])
 

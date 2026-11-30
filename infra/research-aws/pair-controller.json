@@ -18,7 +18,7 @@
     "WorkerTaskDefinitionArn": {
       "Type": "String",
       "Default": "",
-      "AllowedPattern": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-persistent-fixture:[1-9][0-9]*$"
+      "AllowedPattern": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-worker-isolated:[1-9][0-9]*$"
     },
     "ProxyTaskDefinitionArn": {
       "Type": "String",
@@ -448,6 +448,14 @@
                   }
                 },
                 {
+                  "Sid": "DescribeReviewedWorkerTaskDefinition",
+                  "Effect": "Allow",
+                  "Action": "ecs:DescribeTaskDefinition",
+                  "Resource": {
+                    "Ref": "WorkerTaskDefinitionArn"
+                  }
+                },
+                {
                   "Sid": "NeverExecuteCommand",
                   "Effect": "Deny",
                   "Action": "ecs:RunTask",
@@ -662,6 +670,12 @@
             },
             "BAKATA_WORKER_DEFINITION": {
               "Ref": "WorkerTaskDefinitionArn"
+            },
+            "BAKATA_WORKER_TASK_ROLE": {
+              "Ref": "WorkerTaskRoleArn"
+            },
+            "BAKATA_WORKER_EXECUTION_ROLE": {
+              "Ref": "WorkerExecutionRoleArn"
             },
             "BAKATA_PROXY_SUBNET": {
               "Fn::ImportValue": {

@@ -5,8 +5,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 TEMPLATES={
-    "foundation.json": {"EnableFixtureNetwork","EnableFixturePersistence","EnableProxyFixture",
-                        "EnableWorkerPackageBinding"},
+    "foundation.json": {"EnableFixtureNetwork","EnableFixturePersistence","EnableProxyFixture"},
     "proxy-task.json":{"EnableProxyRepository","EnableProxyTask"},
     "pair-controller.json":{"EnablePairController","EnablePairLaunch"},
     "watchdog.json":{"EnableWatchdog"},
