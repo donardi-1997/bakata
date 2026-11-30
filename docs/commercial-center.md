@@ -18,7 +18,7 @@ Upload via administrator-only POST with nonce; no public endpoint or media attac
 
 `POST /wp-json/bakata/v1/commercial-center` accepts only the minimized IC-07 export after strict schema validation and HMAC verification. Configure `BAKATA_COMMERCIAL_CENTER_HMAC_KEY` in trusted `wp-config.php`/secret injection (at least 32 bytes); it is never accepted from the request or committed here. Headers are `X-Bakata-Timestamp` (Unix seconds, ±300 seconds) and `X-Bakata-Signature` (`v1=` plus lowercase hex HMAC-SHA256 over `bakata-commercial-center-v1\n{timestamp}\n{sha256(exact_body)}`). The endpoint writes the export to a non-autoloaded WordPress option; it does not connect to or expose the private producer database. Repeated identical posts are idempotent. Older `as_of` dates are rejected. The dashboard prefers this persistent source and labels it as producer-authenticated, not human-reviewed.
 
-The Python delivery client is an explicit one-shot stdin-to-HTTPS command, with TLS validation, 5-second timeout, no redirects, bounded request/response size, and no automatic retry. With a trusted endpoint/key injected only into the producer environment, the pipeline is:
+The Python delivery client is an explicit one-shot stdin-to-HTTPS command, with TLS validation, 5-second timeout, no redirects, bounded request/response size, and no automatic retry. It accepts canonical JSON with or without the single trailing line feed emitted by the producer CLI; the exact bytes (including that line feed) are signed. With a trusted endpoint/key injected only into the producer environment, the pipeline is:
 
 ```sh
 python3 -m intelligence.commercial_center < /private/center-input.json | python3 -m intelligence.commercial_center_delivery

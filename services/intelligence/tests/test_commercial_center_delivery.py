@@ -62,8 +62,12 @@ class CommercialCenterDeliveryTests(unittest.TestCase):
         data["spend_authorized"] = True
         with self.assertRaises(ValueError):
             signed_headers(encode(data).encode("ascii"), SECRET, TIMESTAMP)
+        self.assertEqual(
+            signed_headers(self.body + b"\n", SECRET, TIMESTAMP)["X-Bakata-Timestamp"],
+            str(TIMESTAMP),
+        )  # commercial_center's CLI emits one newline; PHP strips it before canonical validation.
         with self.assertRaises(ValueError):
-            signed_headers(self.body + b"\n", SECRET, TIMESTAMP)
+            signed_headers(self.body + b"\n\n", SECRET, TIMESTAMP)
         duplicate = self.body.replace(b'"schema":', b'"schema":"ignored","schema":', 1)
         with self.assertRaises(ValueError):
             signed_headers(duplicate, SECRET, TIMESTAMP)

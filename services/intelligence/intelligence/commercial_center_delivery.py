@@ -27,11 +27,12 @@ def signed_headers(body: bytes, secret: str, timestamp: int | None = None) -> di
         raise ValueError("Invalid signing timestamp")
 
     try:
-        data = json.loads(body.decode("ascii"), object_pairs_hook=unique_object)
+        canonical_body = body[:-1] if body.endswith(b"\n") else body
+        data = json.loads(canonical_body.decode("ascii"), object_pairs_hook=unique_object)
         canonical = encode(data).encode("ascii")
     except (UnicodeDecodeError, ValueError, TypeError, RecursionError, OverflowError) as exc:
         raise ValueError("Invalid commercial center export") from exc
-    if not isinstance(data, dict) or canonical != body or data.get("schema") != _SCHEMA:
+    if not isinstance(data, dict) or canonical != canonical_body or data.get("schema") != _SCHEMA:
         raise ValueError("Expected canonical commercial center export")
     if any(data.get(flag) is not False for flag in (
         "evidence_authenticated", "spend_authorized", "execution_authorized", "woo_mutation"
