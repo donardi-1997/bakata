@@ -69,7 +69,7 @@ def probe():
         try:
             with socket.create_connection((PROXY_IP,8443),timeout=1):
                 break
-        except ConnectionRefusedError:
+        except OSError:
             if time.time()>=ready_by:
                 raise
             time.sleep(.2)
