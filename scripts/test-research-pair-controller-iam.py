@@ -260,21 +260,8 @@ def network_violations(foundation, proxy):
     ]
     if package_statements!=expected_package_statements:
         found.append("proxy package-reader permissions are not exact and bounded")
-    worker_package=foundation["Resources"].get("WorkerPackagePolicy",{})
-    worker_props=worker_package.get("Properties",{})
-    worker_statements=worker_props.get("PolicyDocument",{}).get("Statement",[])
-    if (worker_package.get("Condition")!="WorkerPackageBindingEnabled"
-        or worker_props.get("Roles") != [{"Ref":"FixtureTaskRole"}]
-        or len(worker_statements)!=2
-        or worker_statements[0].get("Action")!="secretsmanager:GetSecretValue"
-        or worker_statements[0].get("Resource")!={"Ref":"WorkerPackageSecretArn"}
-        or worker_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionId")!={"Ref":"WorkerPackageVersionId"}
-        or worker_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionStage")!="AWSCURRENT"
-        or worker_statements[1].get("Action")!="kms:Decrypt"
-        or worker_statements[1].get("Resource")!={"Ref":"WorkerPackageKmsKeyArn"}
-        or worker_statements[1].get("Condition",{}).get("StringEquals",{}).get("kms:EncryptionContext:SecretARN")!={"Ref":"WorkerPackageSecretArn"}
-        or worker_statements[1].get("Condition",{}).get("StringEquals",{}).get("kms:EncryptionContext:SecretVersionId")!={"Ref":"WorkerPackageVersionId"}):
-        found.append("worker package policy is not opt-in and bound to its exact secret version")
+    if "WorkerPackagePolicy" in foundation["Resources"]:
+        found.append("worker package permissions share task credentials with the coordinator container")
     worker_statements = [s for p in res["FixtureTaskRole"]["Properties"]["Policies"]
                          for s in p["PolicyDocument"]["Statement"]]
     worker_actions = {a for s in worker_statements
@@ -437,8 +424,6 @@ class PairControllerIamTests(unittest.TestCase):
                 {"Effect": "Allow", "Action": "ecs:RunTask", "Resource": "*"})),
             "worker role reads package secret": foundation(lambda r: r["FixtureTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].append(
                 {"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue", "kms:Decrypt"], "Resource": "*"})),
-            "worker package policy reads proxy secret": foundation(lambda r: r["WorkerPackagePolicy"]["Properties"]["PolicyDocument"]["Statement"][0].update(
-                Resource={"Ref":"ProxyPackageSecretArn"})),
         }
         for name, f in cases.items():
             with self.subTest(name):

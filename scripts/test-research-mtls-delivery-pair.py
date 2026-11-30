@@ -37,7 +37,7 @@ import hashlib,hmac,os,pathlib,socket,ssl,sys,time
 sys.path.insert(0,sys.argv[1])
 from intelligence.research_proxy_auth import server_context
 own,other=map(pathlib.Path,sys.argv[2:4])
-role,uid,fd,until,mode,raw_package=sys.argv[4:]
+role,uid,fd,until,mode,raw_package,proxy_pin=sys.argv[4:]
 uid,fd,until=int(uid),int(fd),int(until)
 package=__import__("json").loads(raw_package) if raw_package else None
 assert os.getuid()==os.geteuid()==os.getgid()==os.getegid()==uid
@@ -90,7 +90,7 @@ try:
             else:
                 if mode!="no-cert":
                     from intelligence.research_worker_aws_bootstrap import verify_proxy_pin
-                    verify_proxy_pin(tls,package["leaf_sha256"])
+                    verify_proxy_pin(tls,proxy_pin)
                 tls.sendall(b"fixture-probe")
                 if tls.recv(32)!=b"fixture-ok":
                     raise ValueError("fixture not accepted")
@@ -206,7 +206,7 @@ class DeliveryPairTests(unittest.TestCase):
         self.assertFalse(source.exists())
         return proxy,worker,pd,wd
 
-    def probe(self,proxy,worker,worker_descriptor,*,mode="normal",lifecycle=None):
+    def probe(self,proxy,worker,proxy_descriptor,worker_descriptor,*,mode="normal",lifecycle=None):
         children=[]
         spawn=subprocess.Popen if lifecycle is None else lifecycle.spawn
         # Create the actual single duplex channel, no network listener.
@@ -216,7 +216,8 @@ class DeliveryPairTests(unittest.TestCase):
                                             (worker,proxy,"worker",WORKER_UID,b)):
                 args=as_role(uid)+[sys.executable,"-I","-c",CHILD,str(self.package),str(own),str(other),
                                    role,str(uid),str(sock.fileno()),str(self.until),mode,
-                                   json.dumps(worker_descriptor,separators=(",",":")) if role=="worker" else ""]
+                                   json.dumps(worker_descriptor,separators=(",",":")) if role=="worker" else "",
+                                   proxy_descriptor["leaf_sha256"]]
                 children.append(spawn(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,pass_fds=(sock.fileno(),),env=ENV))
             a.close()
@@ -239,21 +240,21 @@ class DeliveryPairTests(unittest.TestCase):
 
     def test_valid_pair_materialized_then_real_tls(self):
         p,w,_,wd=self.issue("fixture-delivery-a")
-        self.assertEqual(self.probe(p,w,wd),["accepted","accepted"])
+        self.assertEqual(self.probe(p,w,pd,wd),["accepted","accepted"])
 
     def test_cross_run_and_client_identity_denied(self):
         p,w,pd,wd=self.issue("fixture-delivery-a")
         p2,w2,pd2,wd2=self.issue("fixture-delivery-b")
         for other in (dict(wd2,run=pd["run"]),dict(wd,until=wd["until"]-1),dict(wd,leaf_sha256=pd["leaf_sha256"])):
             with self.assertRaises(ValueError): pair_descriptors(pd,other,now=int(time.time()))
-        self.assertEqual(self.probe(p,w2,wd2),["denied","denied"])
+        self.assertEqual(self.probe(p,w2,pd2,wd2),["denied","denied"])
         for mode in ("wrong-name","no-cert"):
-            result=self.probe(p,w,wd,mode=mode)
+            result=self.probe(p,w,pd,wd,mode=mode)
             self.assertNotIn("accepted",result)
 
     def test_runtime_pin_denial(self):
         p,w,_,wd=self.issue("fixture-delivery-pin",wrong_pin=True)
-        self.assertEqual(self.probe(p,w,wd),["pin-denied","denied"])
+        self.assertEqual(self.probe(p,w,pd,wd),["pin-denied","denied"])
 
 
     def lifecycle(self):
@@ -268,7 +269,7 @@ class DeliveryPairTests(unittest.TestCase):
         run="fixture-lifecycle"
         base=g.claim(run,self.until)
         p,w,_,wd=self.issue(run,lifecycle=g,base=base)
-        self.assertEqual(self.probe(p,w,wd,lifecycle=g),["accepted","accepted"])
+        self.assertEqual(self.probe(p,w,pd,wd,lifecycle=g),["accepted","accepted"])
         with self.assertRaises(ValueError): g.claim("fixture-other",self.until)
         self.assertEqual(g.revoke()["state"],"closed")
         self.assertFalse(base.exists())

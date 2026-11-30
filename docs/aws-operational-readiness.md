@@ -202,20 +202,20 @@ the exact `VersionId` together with `AWSCURRENT` once, and materializes through
 the existing sealed-package validator. Its mTLS client validates the proxy
 hostname/CA and exact proxy leaf DER pin, and closes the connection on pin
 failure. Offline regression tests cover role/ARN separation, selector use,
-fail-closed response handling, and pin rejection. The dormant foundation now
-has an opt-in worker package binding: the exact worker ARN, VersionId, current
-stage, KMS key/encryption context, expiry and descriptor are supplied as
-reviewed stack parameters; its separate conditional IAM policy is attached
-only to the persistent worker task role. The coordinator entrypoint bootstraps
-and validates the worker client package before running the coordinator. It
-remains **NO-GO**: the pair-controller currently accepts only a role in its
-invocation and places only run/deadline in task overrides, so a run must be
-bound to the exact task definition/parameters by trusted provisioning. ECS
-task-role credentials are shared by containers in one task, including the
-coordinator sidecar. The runtime still lacks a controller-supplied private
-proxy address and an actual worker-to-proxy socket handshake. Do not enable
-the parameters or launch until per-run provisioning, endpoint handoff,
-cross-role denial and real Linux handshake tests pass.
+fail-closed response handling, and pin rejection. The dormant foundation has
+disabled-by-default package-binding parameters, but **does not attach worker
+package permissions to the current ECS task role**. The combined persistent
+task definition runs worker and coordinator containers under one task role,
+and ECS shares those credentials across containers. An IAM policy there would
+expose the worker package to the coordinator, so that unsafe policy and
+entrypoint integration were removed. The exact-version reader/client remains
+an offline library only. The pair-controller currently accepts only a role in
+its invocation and places only run/deadline in task overrides; safe activation
+requires a distinct worker-only task definition and role (or another
+independently enforced credential boundary), trusted per-run binding, a
+controller-supplied private proxy address, cross-role denial, and real Linux
+handshake tests. Do not enable the parameters or launch until those
+prerequisites pass.
 
 Hosted CI evidence:
 

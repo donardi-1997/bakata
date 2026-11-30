@@ -88,24 +88,9 @@ class FoundationTests(unittest.TestCase):
         params=self.t["Parameters"]
         self.assertEqual(params["EnableWorkerPackageBinding"]["Default"],"false")
         self.assertEqual(params["EnableWorkerPackageBinding"]["AllowedValues"],["false","true"])
-        self.assertEqual(self.r["WorkerPackagePolicy"]["Condition"],"WorkerPackageBindingEnabled")
-        policy=self.props("WorkerPackagePolicy")
-        self.assertEqual(policy["Roles"],[{"Ref":"FixtureTaskRole"}])
-        statements=policy["PolicyDocument"]["Statement"]
-        self.assertEqual([s["Action"] for s in statements],[
-            "secretsmanager:GetSecretValue","kms:Decrypt"])
-        secret=statements[0]
-        self.assertEqual(secret["Resource"],{"Ref":"WorkerPackageSecretArn"})
-        self.assertEqual(secret["Condition"]["StringEquals"]["secretsmanager:VersionId"],
-                         {"Ref":"WorkerPackageVersionId"})
-        self.assertEqual(secret["Condition"]["StringEquals"]["secretsmanager:VersionStage"],
-                         "AWSCURRENT")
-        kms=statements[1]
-        self.assertEqual(kms["Resource"],{"Ref":"WorkerPackageKmsKeyArn"})
-        self.assertEqual(kms["Condition"]["StringEquals"]["kms:EncryptionContext:SecretARN"],
-                         {"Ref":"WorkerPackageSecretArn"})
-        self.assertEqual(kms["Condition"]["StringEquals"]["kms:EncryptionContext:SecretVersionId"],
-                         {"Ref":"WorkerPackageVersionId"})
+        self.assertNotIn("WorkerPackagePolicy",self.r)
+        self.assertEqual(self.t["Conditions"]["WorkerPackageBindingEnabled"]["Fn::And"][1],
+                         {"Fn::Equals":[{"Ref":"EnableWorkerPackageBinding"},"true"]})
         coordinator=next(c for c in self.props("PersistentFixtureTask")["ContainerDefinitions"]
                         if c["Name"]=="coordinator")
         env={item["Name"]:item["Value"] for item in coordinator["Environment"]}

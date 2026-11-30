@@ -1149,48 +1149,6 @@
         ]
       }
     },
-    "WorkerPackagePolicy": {
-      "Type": "AWS::IAM::Policy",
-      "Condition": "WorkerPackageBindingEnabled",
-      "Properties": {
-        "PolicyName": "ReadOnePinnedWorkerPackage",
-        "Roles": [{"Ref": "FixtureTaskRole"}],
-        "PolicyDocument": {
-          "Version": "2012-10-17",
-          "Statement": [
-            {
-              "Sid": "ReadExactCurrentWorkerPackage",
-              "Effect": "Allow",
-              "Action": "secretsmanager:GetSecretValue",
-              "Resource": {"Ref": "WorkerPackageSecretArn"},
-              "Condition": {
-                "StringEquals": {
-                  "secretsmanager:VersionId": {"Ref": "WorkerPackageVersionId"},
-                  "secretsmanager:VersionStage": "AWSCURRENT",
-                  "aws:ResourceAccount": {"Ref": "AWS::AccountId"}
-                },
-                "DateLessThan": {"aws:CurrentTime": {"Ref": "WorkerPackageExpiresAt"}}
-              }
-            },
-            {
-              "Sid": "DecryptOnlyThisWorkerSecretVersionThroughSecretsManager",
-              "Effect": "Allow",
-              "Action": "kms:Decrypt",
-              "Resource": {"Ref": "WorkerPackageKmsKeyArn"},
-              "Condition": {
-                "StringEquals": {
-                  "kms:ViaService": {"Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"},
-                  "kms:CallerAccount": {"Ref": "AWS::AccountId"},
-                  "kms:EncryptionContext:SecretARN": {"Ref": "WorkerPackageSecretArn"},
-                  "kms:EncryptionContext:SecretVersionId": {"Ref": "WorkerPackageVersionId"}
-                },
-                "DateLessThan": {"aws:CurrentTime": {"Ref": "WorkerPackageExpiresAt"}}
-              }
-            }
-          ]
-        }
-      }
-    },
     "DynamoEndpoint": {
       "Type": "AWS::EC2::VPCEndpoint",
       "Condition": "PersistentFixtureEnabled",
