@@ -85,6 +85,55 @@ during this audit.
 | Recovery | **PARTIAL / NO-GO for integrated AWS restore** | Local receipts/recovery exist; verify S3 version/hash restore, pre-migration backup, image digests and health gates. Run full restore with synthetic data in isolation only after spend approval. |
 | AWS-11 integrated tests | **NO-GO** | Complete CI and synthetic AWS tests for IAM isolation, credentials, worker, coordinator/watchdog, performance and recovery; publish evidence and final matrix. No live provider credentials. |
 
+## Temporary Fargate fixture evidence (2026-11-29)
+
+The owner approved a maximum synthetic-test budget of USD 10. The `bakata-research-foundation`
+stack was temporarily updated with its existing private-network/persistence
+options and the reviewed ECR digests. It created no Internet Gateway, NAT,
+public IP or ECS service. The route table contained only `local`, S3 gateway
+prefix-list and DynamoDB gateway prefix-list routes. The temporary interface
+endpoints were ECR API, ECR Docker and CloudWatch Logs.
+
+The first manual task omitted the runtime `BAKATA_RESEARCH_RUN` and
+`BAKATA_RESEARCH_UNTIL` overrides required by both the worker and coordinator.
+It stopped with worker/coordinator exit 1, database exit 0; the coordinator
+failed closed with `Fixture coordinator blocked; reconcile durable ledger. No
+automatic retry.` This was an invocation error, not a retryable execution.
+
+The corrected one-shot task (`e0b945916dcf44bda21bef2beb828d58`) supplied a
+new fixture run ID and a ten-minute maximum deadline through explicit worker
+and coordinator overrides. Its final observation was:
+
+| Container | Exit | Final status |
+|---|---:|---|
+| database | 0 | STOPPED |
+| worker | 0 | STOPPED |
+| coordinator | 0 | STOPPED |
+
+It persisted two fixture pages only. DynamoDB records include
+`RUN#fixture-fargate-20261129200449` and pages `0001`/`0002`; evidence objects
+are versioned beneath `fixture-research/v1/7/fixture-fargate-20261129200449/`.
+For page 0001, S3 version `mIl10vLmEgoFFFuNY9LERCeY1gt_DElO` and DynamoDB
+both record SHA-256
+`ed707ff33fb8fb365c81da83c2895b9e6ec9173c51dbb0504b706b11da96a63c`.
+The flow made no provider query and did not import/publish commercial data.
+
+After confirming `desiredStatus=STOPPED`, `lastStatus=STOPPED` and zero
+running tasks, the stack was returned to all three opt-ins `false`. The
+temporary VPC/subnets/security groups and Interface endpoints were deleted.
+The only endpoint later listed was the pre-existing S3 Gateway
+`vpce-050ace8b846bcaebf`; retained ECR images, evidence bucket, ledger and
+logs remain subject to storage/PITR/log costs.
+
+## Current image and budget inventory
+
+| Resource | Verified digest / setting |
+|---|---|
+| Fixture worker ECR | `sha256:accc8de9f5d8b15c6a5fae79c032b9ebb334350d4196a7c2c7d9c92bc9303da8` |
+| Fixture MariaDB ECR | `sha256:e8adf582fc78c68ec9e27563077cd50d9860358078be2af3c1d8ea12ba6ed9af` |
+| Fixture coordinator ECR | `sha256:1b33184958b8c191325c16f8d8d0343024c38b4ed05c6e076422312ce1a0e066` |
+| Budget | `bakata-research-synthetic-budget`, USD 10/month, `us-east-1`, no subscriber by owner decision |
+
 ## Cost envelope and approval boundaries
 
 - Known fixed baseline: Lightsail `bakata-dev-2gb` $12/month, already active
