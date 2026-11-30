@@ -52,6 +52,56 @@ class MarketingReviewStoreTests(unittest.TestCase):
             other.close()
         self.assertEqual(sorted(p.name for p in self.root.iterdir()),["reviews.sqlite","view"])
 
+    def test_preview_is_read_only_and_exact_acceptance(self):
+        self.prepare()
+        args=dict(metrics_batch=self.metrics,attribution=self.attribution,policy=self.policy())
+        candidate=self.store.preview(self.ledger,**args)
+        self.assertEqual(candidate,self.store.preview(self.ledger,**args))
+        self.assertEqual(candidate["review_revision"],0)
+        self.assertFalse(candidate["review_authorized"])
+        self.assertFalse(candidate["projection"]["spend_authorized"])
+        self.assertFalse(candidate["projection"]["execution_authorized"])
+        self.assertNotIn(self.keys[0],json.dumps(candidate))
+        self.assertIsNone(self.store.latest())
+        self.assertEqual(list(self.view.iterdir()),[])
+        accepted=self.store.accept_preview(self.ledger,0,**args,reviewer_ref="reviewer",
+                                           preview_sha256=candidate["preview_sha256"])
+        self.assertEqual(accepted["config_sha256"],candidate["config_sha256"])
+        self.assertEqual(accepted["revision"],1)
+        with self.assertRaisesRegex(ValueError,"Stale review revision"):
+            self.store.accept_preview(self.ledger,0,**args,reviewer_ref="reviewer",
+                                      preview_sha256=candidate["preview_sha256"])
+        with self.assertRaisesRegex(ValueError,"Review preview changed"):
+            self.store.accept_preview(self.ledger,1,**args,reviewer_ref="reviewer",
+                                      preview_sha256=candidate["preview_sha256"])
+        self.assertEqual(self.store.latest()["revision"],1)
+
+    def test_preview_rejects_changed_inputs_and_malformed_digest(self):
+        self.prepare()
+        args=dict(metrics_batch=self.metrics,attribution=self.attribution,policy=self.policy())
+        candidate=self.store.preview(self.ledger,**args)
+        changed=dict(args,policy=dict(self.policy(),min_paid_orders=3))
+        with self.assertRaisesRegex(ValueError,"Review preview changed"):
+            self.store.accept_preview(self.ledger,0,**changed,reviewer_ref="reviewer",
+                                      preview_sha256=candidate["preview_sha256"])
+        for bad in (None,True,"x"*64,"a"*63,"A"*64):
+            with self.subTest(bad=bad),self.assertRaisesRegex(ValueError,"Invalid preview digest"):
+                self.store.accept_preview(self.ledger,0,**args,reviewer_ref="reviewer",
+                                          preview_sha256=bad)
+        self.assertIsNone(self.store.latest())
+        self.assertEqual(list(self.view.iterdir()),[])
+
+    def test_preview_blocks_changed_ledger(self):
+        self.prepare()
+        args=dict(metrics_batch=self.metrics,attribution=self.attribution,policy=self.policy())
+        candidate=self.store.preview(self.ledger,**args)
+        self.ledger.enroll_product(3,actor_ref="owner",product_ref="other",
+                                   decision_ref="other-enroll",discovery_ref="discovery")
+        with self.assertRaises(ValueError):
+            self.store.accept_preview(self.ledger,0,**args,reviewer_ref="reviewer",
+                                      preview_sha256=candidate["preview_sha256"])
+        self.assertIsNone(self.store.latest())
+
     def test_invalid_or_stale_review_never_replaces_previous(self):
         self.prepare()
         self.save()
