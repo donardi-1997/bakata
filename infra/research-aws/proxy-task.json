@@ -43,7 +43,7 @@
       "Condition": "ProxyRepositoryEnabled",
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
-      "Properties": {"ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": true}, "EncryptionConfiguration": {"EncryptionType": "AES256"}}
+      "Properties": {"RepositoryName": "bakata-research-foundation-proxy-fixture", "ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": true}, "EncryptionConfiguration": {"EncryptionType": "AES256"}}
     },
     "ProxyLogs": {
       "Type": "AWS::Logs::LogGroup",

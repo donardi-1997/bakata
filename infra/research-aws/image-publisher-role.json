@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Bakata research: GitHub OIDC role that can publish only reviewed fixture images to the three existing foundation ECR repositories.",
+  "Description": "Bakata research: GitHub OIDC role that can publish only reviewed fixture images to explicitly allowlisted ECR repositories.",
   "Parameters": {
     "GitHubOidcProviderArn": {
       "Type": "String",
@@ -17,6 +17,28 @@
     "CoordinatorRepositoryArn": {
       "Type": "String",
       "AllowedPattern": "^arn:aws:ecr:us-east-1:[0-9]{12}:repository/.+$"
+    },
+    "EnableProxyImagePublisher": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": ["false","true"]
+    },
+    "ProxyRepositoryArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^arn:aws:ecr:us-east-1:[0-9]{12}:repository/bakata-research-foundation-proxy-fixture$"
+    }
+  },
+  "Conditions": {
+    "ProxyImagePublisherEnabled": {"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]}
+  },
+  "Rules": {
+    "ProxyRepositoryRequiredWhenEnabled": {
+      "RuleCondition": {"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]},
+      "Assertions": [{
+        "Assert":{"Fn::Not":[{"Fn::Equals":[{"Ref":"ProxyRepositoryArn"},""]}]},
+        "AssertDescription":"Exact reviewed proxy repository ARN required when proxy publication is enabled."
+      }]
     }
   },
   "Resources": {
@@ -77,6 +99,13 @@
                     },
                     {
                       "Ref": "CoordinatorRepositoryArn"
+                    },
+                    {
+                      "Fn::If": [
+                        "ProxyImagePublisherEnabled",
+                        {"Ref":"ProxyRepositoryArn"},
+                        {"Ref":"AWS::NoValue"}
+                      ]
                     }
                   ]
                 }

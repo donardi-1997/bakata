@@ -62,6 +62,7 @@ def validate_invariants(template):
     for name, resource in resources.items():
         expected = "ProxyRepositoryEnabled" if name == "ProxyRepository" else "ProxyTaskEnabled"
         assert resource.get("Condition") == expected
+    assert resources["ProxyRepository"]["Properties"]["RepositoryName"] == "bakata-research-foundation-proxy-fixture"
     for name, output in outputs.items():
         expected = "ProxyRepositoryEnabled" if name == "ProxyRepositoryUri" else "ProxyTaskEnabled"
         assert output.get("Condition") == expected
