@@ -196,6 +196,18 @@ materialization and cleanup. Before registration/launch, also validate the
 external KMS key policy authorizes only this role. Do not create the synthetic
 secret/key or enable paid endpoints as part of static validation.
 
+An initial worker-side library now independently binds only a
+`.../worker-<suffix>` secret ARN, requires a `role=worker` descriptor, requests
+the exact `VersionId` together with `AWSCURRENT` once, and materializes through
+the existing sealed-package validator. Its mTLS client validates the proxy
+hostname/CA and exact proxy leaf DER pin, and closes the connection on pin
+failure. Offline regression tests cover role/ARN separation, selector use,
+fail-closed response handling, and pin rejection. This is **not yet a deployable
+worker bootstrap**: the persistent fixture task has not been given a separate
+worker-package secret/KMS policy, and its application entrypoint does not yet
+call this client. Do not add permissions or launch until those integration
+changes and the real Linux handshake tests pass.
+
 Hosted CI evidence:
 
 | Control | Result |
@@ -204,6 +216,7 @@ Hosted CI evidence:
 | Separate UID mTLS proxy/probe rehearsal on an internal Docker network | Passed in [local-lab run 46335868704](https://github.com/donardi-1997/bakata/actions/runs/46335868704) |
 | AWS proxy adapter, exact selectors, bounded SDK retries, proxy task IAM, and confused-deputy offline checks | Passed at `64408ab` in [AWS foundation run 46337325136](https://github.com/donardi-1997/bakata/actions/runs/46337325136) and [credential validation run 46337325178](https://github.com/donardi-1997/bakata/actions/runs/46337325178); new tmpfs and OIDC publication candidates await CI |
 | Credential-delivery workflow syntax | Fixed malformed path/run indentation; adds AWS adapter regression coverage. New run pending. |
+| Worker exact-version reader and mTLS client library | Added offline tests and CI hooks; hosted result pending. Worker task IAM/entrypoint and AWS delivery remain NO-GO. |
 
 The local lab has no AWS credentials, provider token, public port or provider
 connection; its proxy uses the existing loopback synthetic response. It proves
