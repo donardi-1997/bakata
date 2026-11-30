@@ -208,8 +208,25 @@ def network_violations(foundation, proxy):
     if any(r["Type"] == "AWS::EC2::SecurityGroupEgress" and r["Properties"].get("GroupId") in proxy_sg
            for r in res.values()):
         found.append("separate proxy egress rule")
-    if "TaskRoleArn" in proxy["Resources"]["ProxyTask"]["Properties"]:
-        found.append("proxy task has an application role")
+    proxy_task=proxy["Resources"]["ProxyTask"]["Properties"]
+    package_role=proxy["Resources"].get("ProxyPackageRole",{}).get("Properties",{})
+    if proxy_task.get("TaskRoleArn") != {"Fn::GetAtt":["ProxyPackageRole","Arn"]}:
+        found.append("proxy task package-reader role is missing or unexpected")
+    package_statements=[
+        s for policy in package_role.get("Policies",[])
+        for s in policy.get("PolicyDocument",{}).get("Statement",[])
+    ]
+    if (
+        {s.get("Action") for s in package_statements}
+        != {"secretsmanager:GetSecretValue","kms:Decrypt"}
+        or any(s.get("Effect")!="Allow" for s in package_statements)
+        or package_statements[0].get("Resource")!={"Ref":"ProxyPackageSecretArn"}
+        or package_statements[1].get("Resource")!={"Ref":"ProxyPackageKmsKeyArn"}
+        or package_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionStage")!="AWSCURRENT"
+        or package_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionId")!={"Ref":"ProxyPackageVersionId"}
+        or package_statements[1].get("Condition",{}).get("StringEquals",{}).get("kms:EncryptionContext:SecretVersionId")!={"Ref":"ProxyPackageVersionId"}
+    ):
+        found.append("proxy package-reader permissions are not exact and bounded")
     worker_statements = [s for p in res["FixtureTaskRole"]["Properties"]["Policies"]
                          for s in p["PolicyDocument"]["Statement"]]
     worker_actions = {a for s in worker_statements

@@ -101,9 +101,9 @@ class AwsProxyBootstrapTests(unittest.TestCase):
                     with patch("intelligence.research_proxy.main",new=AsyncMock(side_effect=proxy_main)) as start:
                         from intelligence.research_proxy_aws_bootstrap import run_from_environment
                         run_from_environment()
+                        self.assertEqual(os.environ["BAKATA_RESEARCH_PROXY_ENABLED"],"1")
+                        self.assertEqual(os.environ["BAKATA_PROXY_CLIENT_SHA256"],PACKAGE["peer"])
         start.assert_awaited_once()
-        self.assertEqual(os.environ["BAKATA_RESEARCH_PROXY_ENABLED"],"1")
-        self.assertEqual(os.environ["BAKATA_PROXY_CLIENT_SHA256"],PACKAGE["peer"])
 
 
 if __name__=="__main__":
