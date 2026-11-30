@@ -1,0 +1,99 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Bakata research: GitHub OIDC role that can publish only reviewed fixture images to the three existing foundation ECR repositories.",
+  "Parameters": {
+    "GitHubOidcProviderArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"
+    },
+    "WorkerRepositoryArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:ecr:us-east-1:[0-9]{12}:repository/.+$"
+    },
+    "DatabaseRepositoryArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:ecr:us-east-1:[0-9]{12}:repository/.+$"
+    },
+    "CoordinatorRepositoryArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:ecr:us-east-1:[0-9]{12}:repository/.+$"
+    }
+  },
+  "Resources": {
+    "ImagePublisherRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "BakataResearchImagePublisher",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GitHubOidcProviderArn"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": "repo:donardi-1997/bakata:ref:refs/heads/openCode"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "PublishOnlyToFoundationRepositories",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "GetEcrAuthorizationToken",
+                  "Effect": "Allow",
+                  "Action": "ecr:GetAuthorizationToken",
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "PublishReviewedLayersOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:PutImage",
+                    "ecr:UploadLayerPart"
+                  ],
+                  "Resource": [
+                    {
+                      "Ref": "WorkerRepositoryArn"
+                    },
+                    {
+                      "Ref": "DatabaseRepositoryArn"
+                    },
+                    {
+                      "Ref": "CoordinatorRepositoryArn"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "ImagePublisherRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ImagePublisherRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}
