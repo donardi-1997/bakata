@@ -185,8 +185,9 @@ account/region-scoped ECS `aws:SourceArn`; offline mutation tests reject a
 missing confused-deputy condition. The pair-controller `iam:PassRole` allowlist
 also includes the proxy package-reader task role separately from its execution
 role; the controller must not be enabled unless both exact role ARNs are
-reviewed. The PKI destination uses Fargate Linux `tmpfs`, announced as
-supported on 2026-01-06, at `/run/bakata-proxy-pki` with
+reviewed. The PKI destination uses Fargate Linux `tmpfs`, [announced by AWS on
+2026-01-06](https://aws.amazon.com/about-aws/whats-new/2026/01/amazon-ecs-tmpfs-mounts-aws-fargate-managed-instances/),
+at `/run/bakata-proxy-pki` with
 `uid=65534,gid=65534,mode=0700`, plus `noexec`, `nosuid`, and `nodev`; there is
 no bind volume or persistent private-key storage. This remains a candidate,
 not a deployed or proven runtime: CI must validate the schema and a future
