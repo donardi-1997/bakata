@@ -127,6 +127,14 @@ during this audit.
    42,868–65,963 import rows/s, `provider_queries: 0`, and
    `capture_verified: false`. It used a fresh temporary database and is not
    capture evidence or a claim of external-catalog completeness.
+8. Manual CI run [`46327299621`](https://github.com/donardi-1997/bakata/actions/runs/46327299621)
+   passed the isolated 10k/50k/100k five-round retention matrix. Its 100k
+   artifact verified that the source remained unchanged, with 520,000 events
+   before compaction, 154,286 removed, 365,714 retained, a 30.275% reduction
+   in the copied SQLite database (388,722,688 to 271,036,416 bytes), 16.335331
+   seconds compaction time, `provider_queries: 0`, and
+   `capture_verified: false`. This validates a disposable local copy only; it
+   is not an S3 restore test or a provider capture.
 
 Next safe steps: add/run the 100k synthetic benchmark in CI; resolve the
 ECS secret-version contract without broadening IAM; add offline AWS-06–11
