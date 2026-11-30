@@ -164,25 +164,67 @@ class ReviewStore:
             item,_=self._read()
             return item
 
-    def accept(self,ledger,expected_revision,*,metrics_batch,attribution,policy,reviewer_ref):
+    def _config(self,ledger,metrics_batch,attribution,policy):
         if not isinstance(ledger,ExperimentLedger) or ledger.archive_ref!=self.scope[0]:
             raise ValueError("Matching verified ledger required")
-        integer(expected_revision,0,MAX_REVIEWS)
-        ref(reviewer_ref)
         raw=canonical(dict(metrics_batch=metrics_batch,attribution=attribution,policy=policy))
         if len(raw.encode("ascii"))>MAX_CONFIG_BYTES:
             raise ValueError("Review input exceeds capacity")
-        # Validate the exact serialized values that will be persisted.
-        config=json.loads(raw,object_pairs_hook=_object,parse_constant=_constant)
+        # Use detached, exact serialized values for validation and persistence.
+        return raw,json.loads(raw,object_pairs_hook=_object,parse_constant=_constant)
+
+    def _preview(self,ledger,config,raw,revision,head):
+        view=export(ledger,**config)
+        if (view["archive_ref"],view["experiment_ref"])!=self.scope:
+            raise ValueError("Reviewed experiment scope mismatch")
+        candidate=dict(schema="bakata-marketing-review-preview-v1",
+                       review_revision=revision,review_head_sha256=head,
+                       config_sha256=digest(raw),projection=view)
+        return {**candidate,"preview_sha256":digest(canonical(candidate)),
+                "review_authorized":False}
+
+    def preview(self,ledger,*,metrics_batch,attribution,policy):
+        """Read-only candidate; hash binds exact evidence, ledger and review head.
+
+        Neither the digest nor this method authenticates a reviewer. Keep this
+        result in the trusted service; no browser endpoint is provided.
+        """
+        raw,config=self._config(ledger,metrics_batch,attribution,policy)
+        with self.transaction():
+            previous,head=self._read()
+            rev=previous["revision"] if previous else 0
+            return self._preview(ledger,config,raw,rev,head)
+
+    def accept_preview(self,ledger,expected_revision,*,metrics_batch,attribution,
+                       policy,reviewer_ref,preview_sha256):
+        """Trusted caller only; independently authenticate and authorize first."""
+        if (type(preview_sha256) is not str or len(preview_sha256)!=64
+                or any(c not in "0123456789abcdef" for c in preview_sha256)):
+            raise ValueError("Invalid preview digest")
+        return self._accept(ledger,expected_revision,metrics_batch=metrics_batch,
+                            attribution=attribution,policy=policy,
+                            reviewer_ref=reviewer_ref,preview_sha256=preview_sha256)
+
+    def accept(self,ledger,expected_revision,*,metrics_batch,attribution,policy,reviewer_ref):
+        """Existing trusted-producer path; not for a human review interface."""
+        return self._accept(ledger,expected_revision,metrics_batch=metrics_batch,
+                            attribution=attribution,policy=policy,
+                            reviewer_ref=reviewer_ref,preview_sha256=None)
+
+    def _accept(self,ledger,expected_revision,*,metrics_batch,attribution,policy,
+                reviewer_ref,preview_sha256):
+        integer(expected_revision,0,MAX_REVIEWS)
+        ref(reviewer_ref)
+        raw,config=self._config(ledger,metrics_batch,attribution,policy)
         with self.transaction(write=True):
             previous,head=self._read()
             rev=previous["revision"] if previous else 0
             if expected_revision!=rev:
                 raise ValueError("Stale review revision")
-            view=export(ledger,**config)
-            if (view["archive_ref"],view["experiment_ref"])!=self.scope:
-                raise ValueError("Reviewed experiment scope mismatch")
-            sha=digest(raw)
+            candidate=self._preview(ledger,config,raw,rev,head)
+            if preview_sha256 is not None and candidate["preview_sha256"]!=preview_sha256:
+                raise ValueError("Review preview changed")
+            sha=candidate["config_sha256"]
             if previous and previous["config_sha256"]==sha and previous["reviewer_ref"]==reviewer_ref:
                 return {"status":"already-reviewed","revision":rev,"config_sha256":sha}
             if rev>=MAX_REVIEWS:
