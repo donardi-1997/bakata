@@ -28,9 +28,12 @@ worker package) now require `VersionStages` to be a list of strings containing
 the exact `AWSCURRENT` label. This rejects malformed values such as the string
 `not-AWSCURRENT`, substring-like labels, and mixed-type lists. The regression
 does not change AWS-06 status: no IAM, secret, task, or endpoint was exercised.
-Local targeted verification passed 18 tests with mocked clients; no AWS calls,
-credentials, GitHub Actions run, or billable resources were used. AWS test cost
-observed: USD 0; this is not an estimate of future live validation.
+Local targeted verification passed 18 tests with mocked clients. GitHub Actions
+Foundation checks, research credential validation, fixture materializer, local
+lab, and catalog-package checks passed for PR #106; `deploy_dev` was skipped.
+No AWS calls, credentials, or billable cloud resources were used. AWS test cost
+observed: USD 0; GitHub Actions billing was not independently queried, and this
+is not an estimate of future live validation.
 
 ## Account and live inventory (read-only, 2026-11-29; spot checks refreshed 2026-11-30)
 
