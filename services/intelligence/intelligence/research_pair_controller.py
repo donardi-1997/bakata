@@ -27,8 +27,8 @@ from .research_pair_dynamo_ledger import DynamoLedger
 from .research_pair_ledger import Conflict, Ledger
 
 ROLES = ("proxy", "worker")
-_CONTAINERS = {"proxy": ("proxy-fixture",), "worker": ("worker", "coordinator")}
-_FAMILY = {"proxy": "proxy-fixture", "worker": "persistent-fixture"}
+_CONTAINERS = {"proxy": ("proxy-fixture",), "worker": ("worker",)}
+_FAMILY = {"proxy": "proxy-fixture", "worker": "worker-isolated"}
 _STARTING = {"PROVISIONING", "PENDING", "ACTIVATING"}
 _DRAINING = _STARTING | {"RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING"}
 PLATFORM = "1.4.0"
@@ -77,6 +77,8 @@ class PairConfig:
     cluster: str
     proxy_definition: str
     worker_definition: str
+    worker_task_role: str
+    worker_execution_role: str
     proxy_subnet: str
     proxy_security_group: str
     worker_subnet: str
@@ -87,7 +89,8 @@ class PairConfig:
                               self.cluster) if isinstance(self.cluster, str) else None)
         if match is None:
             raise ValueError("Reviewed research cluster required")
-        base = f"arn:aws:ecs:us-east-1:{match.group(1)}:task-definition/bakata-research-[A-Za-z0-9_-]{{1,80}}-"
+        account = match.group(1)
+        base = f"arn:aws:ecs:us-east-1:{account}:task-definition/bakata-research-[A-Za-z0-9_-]{{1,80}}-"
         for role in ROLES:
             definition = getattr(self, role + "_definition")
             if not isinstance(definition, str) or not re.fullmatch(base + _FAMILY[role] + r":[1-9][0-9]*", definition):
@@ -96,6 +99,12 @@ class PairConfig:
             if (not isinstance(subnet, str) or not re.fullmatch(r"subnet-[0-9a-f]{17}", subnet)
                 or not isinstance(group, str) or not re.fullmatch(r"sg-[0-9a-f]{17}", group)):
                 raise ValueError("Reviewed private fixture network required")
+        for field in ("worker_task_role", "worker_execution_role"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not re.fullmatch(
+                rf"arn:aws:iam::{account}:role/[A-Za-z0-9+=,.@_-]{{1,64}}", value
+            ):
+                raise ValueError("Reviewed worker %s required" % field.replace("_", " "))
         if self.proxy_security_group == self.worker_security_group:
             # Ingress to the proxy must be expressible as "from the worker SG only".
             raise ValueError("Worker and proxy security groups must differ")
@@ -226,6 +235,38 @@ class PairController:
         return [{"name": "BAKATA_RESEARCH_RUN", "value": state.run},
                 {"name": "BAKATA_RESEARCH_UNTIL", "value": str(state.until)}]
 
+    def _validate_worker_definition(self):
+        """Fail closed unless the pinned worker task has exactly one app container."""
+        response = _dict(self.ecs.describe_task_definition(
+            taskDefinition=self.config.worker_definition
+        ))
+        task = _dict(response.get("taskDefinition"))
+        containers = _list(task.get("containerDefinitions"), 20)
+        compatibilities = _list(task.get("requiresCompatibilities"), 4)
+        account = self.config.cluster.split(":")[4]
+        image = containers[0].get("image") if len(containers) == 1 else None
+        if (
+            task.get("taskDefinitionArn") != self.config.worker_definition
+            or task.get("status") != "ACTIVE"
+            or task.get("networkMode") != "awsvpc"
+            or "FARGATE" not in compatibilities
+            or task.get("taskRoleArn") != self.config.worker_task_role
+            or task.get("executionRoleArn") != self.config.worker_execution_role
+            or len(containers) != 1
+            or containers[0].get("name") != "worker"
+            or containers[0].get("essential") is not True
+            or containers[0].get("privileged") is True
+            or not isinstance(image, str)
+            or re.fullmatch(
+                rf"{account}\.dkr\.ecr\.us-east-1\.amazonaws\.com/"
+                r"bakata-research-foundation-[a-z0-9-]+@sha256:[a-f0-9]{64}",
+                image,
+            ) is None
+            or containers[0].get("secrets")
+            or containers[0].get("repositoryCredentials")
+        ):
+            raise ValueError("Worker task definition is not an isolated digest-pinned task")
+
     # -- launch ---------------------------------------------------------
     def launch(self, role):
         self._require_enabled()
@@ -241,6 +282,7 @@ class PairController:
                 raise ValueError("Bound live proxy required")
             if self._describe(state, "proxy", proxy.identity) != "running":
                 raise ValueError("Proxy not RUNNING")
+            self._validate_worker_definition()
         self._require_time_for_effect()
         # The reducer refuses a second claim for the same role; Conflict means no claim.
         self.ledger.append(revision, {"type": "claim-launch", "role": role, "at": now})
@@ -285,6 +327,8 @@ class PairController:
         launch that already stopped cannot be found here and needs a human.
         """
         self._require_enabled()
+        if role == "worker":
+            self._validate_worker_definition()
         _revision, state, _events = self._state()
         member = getattr(state, role)
         if not member.launch_claimed or member.identity is not None:

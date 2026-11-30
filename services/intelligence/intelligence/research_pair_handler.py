@@ -20,6 +20,8 @@ ENV = {
     "cluster": "BAKATA_CLUSTER",
     "proxy_definition": "BAKATA_PROXY_DEFINITION",
     "worker_definition": "BAKATA_WORKER_DEFINITION",
+    "worker_task_role": "BAKATA_WORKER_TASK_ROLE",
+    "worker_execution_role": "BAKATA_WORKER_EXECUTION_ROLE",
     "proxy_subnet": "BAKATA_PROXY_SUBNET",
     "proxy_security_group": "BAKATA_PROXY_SECURITY_GROUP",
     "worker_subnet": "BAKATA_WORKER_SUBNET",

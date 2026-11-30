@@ -36,7 +36,7 @@ class Ledger:
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.config = FixtureLaunchConfig(BASE+"cluster/bakata-research-ci",
-            BASE+"task-definition/bakata-research-ci-persistent-fixture:1",
+            BASE+"task-definition/bakata-research-ci-worker-isolated:1",
             "subnet-"+"a"*17, "sg-"+"b"*17, "bakata-research-ci-launches")
         self.ddb, self.ecs = Ledger(), Mock()
         self.task = BASE+"task/bakata-research-ci/"+"a"*32
@@ -70,7 +70,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(args["networkConfiguration"]["awsvpcConfiguration"], {
             "subnets":[self.config.subnet], "securityGroups":[self.config.security_group],
             "assignPublicIp":"DISABLED"})
-        self.assertEqual([x["name"] for x in args["overrides"]["containerOverrides"]], ["worker","coordinator"])
+        self.assertEqual([x["name"] for x in args["overrides"]["containerOverrides"]], ["worker"])
         for item in args["overrides"]["containerOverrides"]:
             self.assertEqual(item["environment"], [{"name":"BAKATA_RESEARCH_RUN","value":"fixture-ci"},
                 {"name":"BAKATA_RESEARCH_UNTIL","value":str(NOW+300)}])

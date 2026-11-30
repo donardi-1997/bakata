@@ -40,7 +40,7 @@ class WatchdogTests(unittest.TestCase):
         self.now=1795748400
         base="arn:aws:ecs:us-east-1:123456789012:"
         self.binding=FixtureTaskBinding(base+"cluster/bakata-research-ci",base+"task/bakata-research-ci/"+"a"*32,
-            base+"task-definition/bakata-research-ci-persistent-fixture:1","fixture-ci",self.now)
+            base+"task-definition/bakata-research-ci-worker-isolated:1","fixture-ci",self.now)
         b=self.binding
         self.task={"taskArn":b.task,"clusterArn":b.cluster,"taskDefinitionArn":b.definition,"launchType":"FARGATE",
                    "lastStatus":"RUNNING","desiredStatus":"RUNNING","tags":[{"key":"bakata:purpose","value":"research-fixture"},
@@ -86,7 +86,7 @@ class WatchdogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             FixtureTaskBinding(b.cluster.replace("bakata-research-ci","production"),b.task,b.definition,b.run,b.until)
         with self.assertRaises(ValueError):
-            FixtureTaskBinding(b.cluster,b.task,b.definition.replace("persistent-fixture","live"),b.run,b.until)
+            FixtureTaskBinding(b.cluster,b.task,b.definition.replace("worker-isolated","persistent-fixture"),b.run,b.until)
 
 
 if __name__=="__main__":

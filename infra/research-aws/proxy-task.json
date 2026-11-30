@@ -1,17 +1,35 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Fixture-only proxy task registration; no service, task launch, credentials or network resources.",
+  "Description": "Opt-in fixture proxy task with an exact-version/current-stage mTLS package reader; no service or task launch.",
   "Parameters": {
     "EnableProxyRepository": {"Type": "String", "Default": "false", "AllowedValues": ["true", "false"]},
     "EnableProxyTask": {"Type": "String", "Default": "false", "AllowedValues": ["true", "false"]},
-    "ProxyImageDigest": {"Type": "String", "Default": "", "AllowedPattern": "^$|^sha256:[a-f0-9]{64}$"}
+    "ProxyImageDigest": {"Type": "String", "Default": "", "AllowedPattern": "^$|^sha256:[a-f0-9]{64}$"},
+    "ProxyPackageSecretArn": {"Type": "String", "Default": "", "AllowedPattern": "^$|^arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:bakata/research/fixture/fixture-[a-z0-9-]{1,40}/proxy-[A-Za-z0-9]{6}$"},
+    "ProxyPackageVersionId": {"Type": "String", "Default": "", "AllowedPattern": "^$|^[A-Za-z0-9-]{32,64}$"},
+    "ProxyPackageKmsKeyArn": {"Type": "String", "Default": "", "AllowedPattern": "^$|^arn:aws:kms:us-east-1:[0-9]{12}:key/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"},
+    "ProxyPackageRun": {"Type": "String", "Default": "", "AllowedPattern": "^$|^fixture-[a-z0-9-]{1,40}$"},
+    "ProxyPackageUntil": {"Type": "String", "Default": "", "AllowedPattern": "^$|^[0-9]{10}$"},
+    "ProxyPackageExpiresAt": {"Type": "String", "Default": "", "AllowedPattern": "^$|^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "ProxyPackageCaSha256": {"Type": "String", "Default": "", "AllowedPattern": "^$|^[a-f0-9]{64}$"},
+    "ProxyPackageLeafSha256": {"Type": "String", "Default": "", "AllowedPattern": "^$|^[a-f0-9]{64}$"},
+    "ProxyPackagePeerPin": {"Type": "String", "Default": "", "AllowedPattern": "^$|^[a-f0-9]{64}$"}
   },
   "Rules": {
     "DigestRequired": {
       "RuleCondition": {"Fn::Equals": [{"Ref": "EnableProxyTask"}, "true"]},
       "Assertions": [
         {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyImageDigest"}, ""]}]}, "AssertDescription": "A reviewed fixture image digest is required."},
-        {"Assert": {"Fn::Equals": [{"Ref": "EnableProxyRepository"}, "true"]}, "AssertDescription": "Enable the proxy repository before registering its task."}
+        {"Assert": {"Fn::Equals": [{"Ref": "EnableProxyRepository"}, "true"]}, "AssertDescription": "Enable the proxy repository before registering its task."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageSecretArn"}, ""]}]}, "AssertDescription": "Exact synthetic package secret ARN is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageVersionId"}, ""]}]}, "AssertDescription": "Exact current secret version is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageKmsKeyArn"}, ""]}]}, "AssertDescription": "Exact package KMS key ARN is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageRun"}, ""]}]}, "AssertDescription": "Synthetic package run is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageUntil"}, ""]}]}, "AssertDescription": "Bounded package deadline is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageExpiresAt"}, ""]}]}, "AssertDescription": "Package IAM expiry is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageCaSha256"}, ""]}]}, "AssertDescription": "Pinned synthetic CA digest is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackageLeafSha256"}, ""]}]}, "AssertDescription": "Pinned proxy certificate digest is required."},
+        {"Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ProxyPackagePeerPin"}, ""]}]}, "AssertDescription": "Pinned worker peer certificate digest is required."}
       ]
     }
   },
@@ -25,7 +43,7 @@
       "Condition": "ProxyRepositoryEnabled",
       "DeletionPolicy": "Retain",
       "UpdateReplacePolicy": "Retain",
-      "Properties": {"ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": true}, "EncryptionConfiguration": {"EncryptionType": "AES256"}}
+      "Properties": {"RepositoryName": "bakata-research-foundation-proxy-fixture", "ImageTagMutability": "IMMUTABLE", "ImageScanningConfiguration": {"ScanOnPush": true}, "EncryptionConfiguration": {"EncryptionType": "AES256"}}
     },
     "ProxyLogs": {
       "Type": "AWS::Logs::LogGroup",
@@ -36,12 +54,73 @@
       "Type": "AWS::IAM::Role",
       "Condition": "ProxyTaskEnabled",
       "Properties": {
-        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]},
+        "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{
+          "Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole",
+          "Condition": {
+            "StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}},
+            "ArnLike": {"aws:SourceArn": {"Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"}}
+          }
+        }]},
         "Policies": [{"PolicyName": "PullProxyAndWriteOwnLogs", "PolicyDocument": {"Version": "2012-10-17", "Statement": [
           {"Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
           {"Effect": "Allow", "Action": ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], "Resource": {"Fn::GetAtt": ["ProxyRepository", "Arn"]}},
           {"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": {"Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ProxyLogs}:log-stream:*"}}
         ]}}]
+      }
+    },
+    "ProxyPackageRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "ProxyTaskEnabled",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+            "Condition": {
+              "StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}},
+              "ArnLike": {"aws:SourceArn": {"Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"}}
+            }
+          }]
+        },
+        "Policies": [{
+          "PolicyName": "ReadOnePinnedProxyPackage",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "ReadExactCurrentSyntheticPackage",
+                "Effect": "Allow",
+                "Action": "secretsmanager:GetSecretValue",
+                "Resource": {"Ref": "ProxyPackageSecretArn"},
+                "Condition": {
+                  "StringEquals": {
+                    "secretsmanager:VersionId": {"Ref": "ProxyPackageVersionId"},
+                    "secretsmanager:VersionStage": "AWSCURRENT",
+                    "aws:ResourceAccount": {"Ref": "AWS::AccountId"}
+                  },
+                  "DateLessThan": {"aws:CurrentTime": {"Ref": "ProxyPackageExpiresAt"}}
+                }
+              },
+              {
+                "Sid": "DecryptOnlyThisSecretVersionThroughSecretsManager",
+                "Effect": "Allow",
+                "Action": "kms:Decrypt",
+                "Resource": {"Ref": "ProxyPackageKmsKeyArn"},
+                "Condition": {
+                  "StringEquals": {
+                    "kms:ViaService": {"Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"},
+                    "kms:CallerAccount": {"Ref": "AWS::AccountId"},
+                    "kms:EncryptionContext:SecretARN": {"Ref": "ProxyPackageSecretArn"},
+                    "kms:EncryptionContext:SecretVersionId": {"Ref": "ProxyPackageVersionId"}
+                  },
+                  "DateLessThan": {"aws:CurrentTime": {"Ref": "ProxyPackageExpiresAt"}}
+                }
+              }
+            ]
+          }
+        }]
       }
     },
     "ProxyTask": {
@@ -52,12 +131,29 @@
         "RequiresCompatibilities": ["FARGATE"], "NetworkMode": "awsvpc", "Cpu": "256", "Memory": "512",
         "RuntimePlatform": {"CpuArchitecture": "X86_64", "OperatingSystemFamily": "LINUX"},
         "ExecutionRoleArn": {"Fn::GetAtt": ["ProxyExecutionRole", "Arn"]},
+        "TaskRoleArn": {"Fn::GetAtt": ["ProxyPackageRole", "Arn"]},
         "ContainerDefinitions": [{
           "Name": "proxy-fixture", "Image": {"Fn::Sub": "${ProxyRepository.RepositoryUri}@${ProxyImageDigest}"},
           "Essential": true, "User": "65534:65534", "ReadonlyRootFilesystem": true,
-          "LinuxParameters": {"Capabilities": {"Drop": ["ALL"]}},
+          "LinuxParameters": {
+            "Capabilities": {"Drop": ["ALL"]},
+            "Tmpfs": [{
+              "ContainerPath": "/run/bakata-proxy-pki",
+              "Size": 16,
+              "MountOptions": ["rw","nosuid","nodev","noexec","uid=65534","gid=65534","mode=0700"]
+            }]
+          },
           "PortMappings": [{"ContainerPort": 8443, "Protocol": "tcp"}],
-          "Environment": [{"Name": "BAKATA_RESEARCH_PROXY_FIXTURE", "Value": "1"}],
+          "Environment": [
+            {"Name": "BAKATA_RESEARCH_PROXY_FIXTURE", "Value": "1"},
+            {"Name": "BAKATA_RESEARCH_PROXY_BIND", "Value": "task-private"},
+            {"Name": "BAKATA_PROXY_PACKAGE_ACCOUNT", "Value": {"Ref": "AWS::AccountId"}},
+            {"Name": "BAKATA_PROXY_PACKAGE_ARN", "Value": {"Ref": "ProxyPackageSecretArn"}},
+            {"Name": "BAKATA_PROXY_PACKAGE_VERSION", "Value": {"Ref": "ProxyPackageVersionId"}},
+            {"Name": "BAKATA_PROXY_PACKAGE_ROOT", "Value": "/run/bakata-proxy-pki"},
+            {"Name": "BAKATA_RESEARCH_UNTIL", "Value": {"Ref": "ProxyPackageUntil"}},
+            {"Name": "BAKATA_PROXY_PACKAGE_DESCRIPTOR", "Value": {"Fn::Sub": "{\"schema\":\"bakata-fixture-mtls-package-v1\",\"run\":\"${ProxyPackageRun}\",\"role\":\"proxy\",\"until\":${ProxyPackageUntil},\"ca_sha256\":\"${ProxyPackageCaSha256}\",\"leaf_sha256\":\"${ProxyPackageLeafSha256}\",\"peer\":\"${ProxyPackagePeerPin}\"}"}}
+          ],
           "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": {"Ref": "ProxyLogs"}, "awslogs-region": {"Ref": "AWS::Region"}, "awslogs-stream-prefix": "proxy-fixture"}}
         }]
       }
@@ -66,6 +162,7 @@
   "Outputs": {
     "ProxyRepositoryUri": {"Condition": "ProxyRepositoryEnabled", "Value": {"Fn::GetAtt": ["ProxyRepository", "RepositoryUri"]}},
     "ProxyTaskDefinition": {"Condition": "ProxyTaskEnabled", "Value": {"Ref": "ProxyTask"}},
-    "ProxyExecutionRoleArn": {"Condition": "ProxyTaskEnabled", "Value": {"Fn::GetAtt": ["ProxyExecutionRole", "Arn"]}}
+    "ProxyExecutionRoleArn": {"Condition": "ProxyTaskEnabled", "Value": {"Fn::GetAtt": ["ProxyExecutionRole", "Arn"]}},
+    "ProxyPackageRoleArn": {"Condition": "ProxyTaskEnabled", "Value": {"Fn::GetAtt": ["ProxyPackageRole", "Arn"]}}
   }
 }

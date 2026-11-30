@@ -24,7 +24,7 @@ class FixtureTaskBinding:
         account,cluster=match.groups()
         base=f"arn:aws:ecs:us-east-1:{account}:"
         if (not isinstance(self.task,str) or not re.fullmatch(re.escape(base+"task/"+cluster+"/")+r"[0-9a-f]{32}",self.task)
-            or not isinstance(self.definition,str) or not re.fullmatch(re.escape(base+"task-definition/")+r"bakata-research-[A-Za-z0-9_-]{1,80}-persistent-fixture:[1-9][0-9]*",self.definition)
+            or not isinstance(self.definition,str) or not re.fullmatch(re.escape(base+"task-definition/")+r"bakata-research-[A-Za-z0-9_-]{1,80}-worker-isolated:[1-9][0-9]*",self.definition)
             or not isinstance(self.run,str) or not re.fullmatch(r"fixture-[A-Za-z0-9_-]{1,56}",self.run)):
             raise ValueError("Reviewed fixture task identity required")
         timestamp(self.until)

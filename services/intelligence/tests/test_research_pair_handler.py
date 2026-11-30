@@ -21,6 +21,8 @@ def environment(**changes):
            "BAKATA_PAIR_TABLE": TABLE, "BAKATA_PAIR_NONCE": "0" * 32,
            "BAKATA_CLUSTER": c.cluster, "BAKATA_PROXY_DEFINITION": c.proxy_definition,
            "BAKATA_WORKER_DEFINITION": c.worker_definition,
+           "BAKATA_WORKER_TASK_ROLE": c.worker_task_role,
+           "BAKATA_WORKER_EXECUTION_ROLE": c.worker_execution_role,
            "BAKATA_PROXY_SUBNET": c.proxy_subnet, "BAKATA_PROXY_SECURITY_GROUP": c.proxy_security_group,
            "BAKATA_WORKER_SUBNET": c.worker_subnet, "BAKATA_WORKER_SECURITY_GROUP": c.worker_security_group}
     env.update(changes)
@@ -118,7 +120,7 @@ class PairHandlerTests(unittest.TestCase):
         class ValidatingECS:
             def __getattr__(self, name):
                 method = getattr(fake, name)
-                if name not in ("run_task", "describe_tasks", "list_tasks", "stop_task"):
+                if name not in ("run_task", "describe_task_definition", "describe_tasks", "list_tasks", "stop_task"):
                     return method
                 operation = model.operation_model("".join(p.title() for p in name.split("_")))
 
@@ -136,9 +138,14 @@ class PairHandlerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_handler({"action": "launch", "role": "proxy"}, env)
         fake.run_error = None
+        # Validate the newly used DescribeTaskDefinition request shape as well.
+        self.ecs.describe_task_definition(
+            taskDefinition=environment()["BAKATA_WORKER_DEFINITION"]
+        )
         self.now = self.UNTIL
         self.run_handler({"action": "supervise"}, environment())
-        self.assertEqual(sorted(set(checked)), ["DescribeTasks", "ListTasks", "RunTask", "StopTask"])
+        self.assertEqual(sorted(set(checked)), ["DescribeTaskDefinition", "DescribeTasks",
+                                                "ListTasks", "RunTask", "StopTask"])
 
     def test_lambda_entrypoint_uses_invocation_time(self):
         from unittest import mock

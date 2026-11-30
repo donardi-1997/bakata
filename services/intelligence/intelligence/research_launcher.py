@@ -85,7 +85,7 @@ class FixtureLauncher:
                     "subnets": [c.subnet], "securityGroups": [c.security_group],
                     "assignPublicIp": "DISABLED"}},
                 overrides={"containerOverrides": [
-                    {"name": name, "environment": env} for name in ("worker", "coordinator")]},
+                    {"name": "worker", "environment": env}]},
                 tags=tags)
             if result.get("failures") or len(result.get("tasks", [])) != 1:
                 raise ValueError("Uncertain launch")

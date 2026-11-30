@@ -84,6 +84,21 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(statements[2]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
         self.assertEqual(statements[2]["Action"],"s3:PutObject")
 
+    def test_worker_package_binding_is_not_exposed_on_shared_task_role(self):
+        params=self.t["Parameters"]
+        self.assertFalse(any(name.startswith("WorkerPackage") or name=="EnableWorkerPackageBinding"
+                             for name in params))
+        self.assertNotIn("WorkerPackagePolicy",self.r)
+        self.assertNotIn("WorkerPackageBindingEnabled",self.t["Conditions"])
+        coordinator=next(c for c in self.props("PersistentFixtureTask")["ContainerDefinitions"]
+                        if c["Name"]=="coordinator")
+        env={item["Name"]:item["Value"] for item in coordinator["Environment"]}
+        self.assertFalse(any(name.startswith("BAKATA_WORKER_PACKAGE_") for name in env))
+        self.assertFalse(any("secretsmanager:GetSecretValue" in str(policy)
+                             or "kms:Decrypt" in str(policy)
+                             for resource in self.r.values()
+                             for policy in resource.get("Properties",{}).get("Policies",[])))
+
     def test_synthetic_proxy_network(self):
         self.assertEqual(self.t["Parameters"]["EnableProxyFixture"]["Default"],"false")
         for name in ("ProxyFixtureWorkerSubnet","ProxyFixtureSubnet"):

@@ -47,8 +47,18 @@ def run():
                          BAKATA_LAB_PEER_SCRIPT=str(PEER))
                 try:
                     command(compose+["config","--quiet"],lab,15)
-                    command(compose+["up","--no-build","--pull","never","--abort-on-container-exit",
-                        "--exit-code-from","probe"],lab,90)
+                    command(compose+["up","-d","--no-build","--pull","never","proxy"],lab,30)
+                    ready_by=time.time()+15
+                    while True:
+                        logs=subprocess.check_output(compose+["logs","proxy"],cwd=ROOT,env=lab,
+                                                     timeout=5,text=True)
+                        if "fixture-proxy-ready" in logs:
+                            break
+                        if time.time()>=ready_by:
+                            raise ValueError("Synthetic proxy listener did not become ready")
+                        time.sleep(.2)
+                    command(compose+["up","--no-build","--pull","never","--no-deps",
+                        "--abort-on-container-exit","--exit-code-from","probe","probe"],lab,90)
                 finally:
                     command(compose+["down","--volumes","--remove-orphans","--timeout","5"],lab,30)
         finally:
