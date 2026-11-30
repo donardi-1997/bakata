@@ -157,6 +157,8 @@ async def main():
         raise ValueError("Synthetic proxy disabled")
     from .research_proxy_auth import authenticated_handler, server_context
     host=os.environ["BAKATA_RESEARCH_PROXY_BIND"]
+    if host=="task-private":
+        host=socket.gethostbyname(socket.gethostname())
     ip=ipaddress.ip_address(host)
     if ip.version!=4 or not any(ip in ipaddress.ip_network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
         raise ValueError("Private IPv4 bind required")

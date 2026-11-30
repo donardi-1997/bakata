@@ -34,7 +34,16 @@ def validate_invariants(template):
     assert parameters["ProxyImageDigest"]["AllowedPattern"] == "^$|^sha256:[a-f0-9]{64}$"
     rule = template["Rules"]["DigestRequired"]
     def accepted(repo, task, digest):
-        params = {"EnableProxyRepository": repo, "EnableProxyTask": task, "ProxyImageDigest": digest}
+        params = {
+            "EnableProxyRepository": repo, "EnableProxyTask": task, "ProxyImageDigest": digest,
+            "ProxyPackageSecretArn":"arn:aws:secretsmanager:us-east-1:123456789012:secret:bakata/research/fixture/fixture-test/proxy-Ab1234",
+            "ProxyPackageVersionId":"a"*32,
+            "ProxyPackageKmsKeyArn":"arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012",
+            "ProxyPackageRun":"fixture-test","ProxyPackageUntil":"1796001289",
+            "ProxyPackageExpiresAt":"2026-11-30T02:00:00Z",
+            "ProxyPackageCaSha256":"b"*64,"ProxyPackageLeafSha256":"c"*64,
+            "ProxyPackagePeerPin":"d"*64,
+        }
         if not re.fullmatch(parameters["ProxyImageDigest"]["AllowedPattern"], digest):
             return False
         return not evaluate(rule["RuleCondition"], params, conditions) or all(
@@ -48,8 +57,8 @@ def validate_invariants(template):
         assert accepted(repo, task, value) == expected
     resources = template["Resources"]
     outputs = template["Outputs"]
-    assert set(resources) == {"ProxyRepository", "ProxyLogs", "ProxyExecutionRole", "ProxyTask"}
-    assert set(outputs) == {"ProxyRepositoryUri", "ProxyTaskDefinition", "ProxyExecutionRoleArn"}
+    assert set(resources) == {"ProxyRepository", "ProxyLogs", "ProxyExecutionRole", "ProxyPackageRole", "ProxyTask"}
+    assert set(outputs) == {"ProxyRepositoryUri", "ProxyTaskDefinition", "ProxyExecutionRoleArn", "ProxyPackageRoleArn"}
     for name, resource in resources.items():
         expected = "ProxyRepositoryEnabled" if name == "ProxyRepository" else "ProxyTaskEnabled"
         assert resource.get("Condition") == expected
@@ -63,7 +72,14 @@ def validate_invariants(template):
     statements = resources["ProxyExecutionRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
     assert statements[1]["Resource"] == {"Fn::GetAtt": ["ProxyRepository", "Arn"]}
     assert statements[2]["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ProxyLogs}:log-stream:*"}
-    assert "TaskRoleArn" not in resources["ProxyTask"]["Properties"]
+    assert resources["ProxyTask"]["Properties"]["TaskRoleArn"] == {"Fn::GetAtt":["ProxyPackageRole","Arn"]}
+    package_statements=resources["ProxyPackageRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    assert [s["Action"] for s in package_statements]==["secretsmanager:GetSecretValue","kms:Decrypt"]
+    assert package_statements[0]["Resource"]=={"Ref":"ProxyPackageSecretArn"}
+    assert package_statements[0]["Condition"]["StringEquals"]["secretsmanager:VersionId"]=={"Ref":"ProxyPackageVersionId"}
+    assert package_statements[0]["Condition"]["StringEquals"]["secretsmanager:VersionStage"]=="AWSCURRENT"
+    assert package_statements[1]["Resource"]=={"Ref":"ProxyPackageKmsKeyArn"}
+    assert package_statements[1]["Condition"]["StringEquals"]["kms:EncryptionContext:SecretVersionId"]=={"Ref":"ProxyPackageVersionId"}
 
 
 class ProxyTaskTemplateTest(unittest.TestCase):
@@ -79,7 +95,7 @@ class ProxyTaskTemplateTest(unittest.TestCase):
 
     def test_separate_execution_role_and_no_application_permissions(self):
         task = self.resources["ProxyTask"]["Properties"]
-        self.assertNotIn("TaskRoleArn", task)
+        self.assertEqual(task["TaskRoleArn"], {"Fn::GetAtt": ["ProxyPackageRole", "Arn"]})
         self.assertEqual(task["ExecutionRoleArn"], {"Fn::GetAtt": ["ProxyExecutionRole", "Arn"]})
         statements = self.resources["ProxyExecutionRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         actions = {action for statement in statements for action in ([statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"])}
@@ -103,12 +119,18 @@ class ProxyTaskTemplateTest(unittest.TestCase):
         self.assertTrue(container["ReadonlyRootFilesystem"])
         self.assertEqual(container["User"], "65534:65534")
         self.assertEqual(container["LinuxParameters"]["Capabilities"]["Drop"], ["ALL"])
-        self.assertEqual(container["Environment"], [{"Name": "BAKATA_RESEARCH_PROXY_FIXTURE", "Value": "1"}])
+        environment={x["Name"]:x["Value"] for x in container["Environment"]}
+        self.assertEqual(environment["BAKATA_RESEARCH_PROXY_FIXTURE"],"1")
+        self.assertEqual(environment["BAKATA_RESEARCH_PROXY_BIND"],"task-private")
+        self.assertEqual(environment["BAKATA_PROXY_PACKAGE_ARN"],{"Ref":"ProxyPackageSecretArn"})
+        self.assertEqual(environment["BAKATA_PROXY_PACKAGE_VERSION"],{"Ref":"ProxyPackageVersionId"})
+        self.assertEqual(environment["BAKATA_PROXY_PACKAGE_ROOT"],"/run/bakata-proxy-pki")
+        self.assertIn("${ProxyPackageRun}",environment["BAKATA_PROXY_PACKAGE_DESCRIPTOR"]["Fn::Sub"])
         self.assertNotIn("Secrets", container)
-        self.assertNotIn("Volumes", task)
+        self.assertEqual(task["Volumes"],[{"Name":"proxy-pki"}])
         self.assertNotIn("Command", container)
         self.assertNotIn("EntryPoint", container)
-        self.assertNotIn("MountPoints", container)
+        self.assertEqual(container["MountPoints"],[{"SourceVolume":"proxy-pki","ContainerPath":"/run/bakata-proxy-pki","ReadOnly":False}])
 
     def test_foundation_proxy_network_is_separate(self):
         foundation = json.loads((ROOT / "infra/research-aws/foundation.json").read_text(encoding="utf-8-sig"))

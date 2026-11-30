@@ -171,10 +171,18 @@ The adapter now has a guarded process entrypoint and a distinct candidate
 `proxy-aws.Dockerfile`. The SDK client is regional with connect/read timeouts
 and `total_max_attempts=1`; the entrypoint reads only non-secret bindings from
 the environment, materializes into a caller-provided private writable mount,
-then starts the fixture-only proxy. This does not yet meet the runtime volume
-contract in Fargate: ownership/mode and one-time package delivery must be
-proven for the selected ECS volume before registering or launching that task.
-Therefore the AWS proxy task remains disabled and no AWS task was started.
+then starts the fixture-only proxy. `proxy-task.json` now models a separate
+proxy package task role with exact `GetSecretValue` version/stage conditions,
+an exact KMS key and secret-version encryption context, expiry, non-root
+runtime, read-only root filesystem and a task-scoped PKI volume. The task and
+repository remain opt-in and require digest plus every package binding.
+
+This remains a candidate, not a deployed or proven AWS runtime. Before
+registration/launch, validate the external KMS key policy authorizes only this
+role, confirm the ECS-created volume is writable only by UID 65534 and mode
+0700 despite `ReadonlyRootFilesystem`, and exercise one-time materialization
+and cleanup on Fargate. Do not create the synthetic secret/key or enable paid
+endpoints as part of static validation.
 
 Hosted CI evidence:
 
