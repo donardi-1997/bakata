@@ -45,6 +45,8 @@ class AwsProxyBootstrapTests(unittest.TestCase):
     def test_mismatches_and_client_exception_fail_closed_without_retry(self):
         for changed in (
             {"ARN":ARN+"x"},{"VersionId":"b"*32},{"VersionStages":["AWSPREVIOUS"]},
+            {"VersionStages":"not-AWSCURRENT"},{"VersionStages":["AWSCURRENT-evil"]},
+            {"VersionStages":None},{"VersionStages":[1,"AWSCURRENT"]},
             {"SecretBinary":b"x"},{"SecretString":None},
         ):
             with self.subTest(changed=changed):

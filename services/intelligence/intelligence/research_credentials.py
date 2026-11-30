@@ -8,6 +8,7 @@ import json
 import re
 
 from .dropify_catalog import unique
+from .research_secret_stages import has_exact_current_stage
 
 ARN_PATTERN=r"arn:aws:secretsmanager:us-east-1:([0-9]{12}):secret:bakata/research/dropify/[A-Za-z0-9_-]{1,64}-[A-Za-z0-9]{6}"
 VERSION_PATTERN=r"[A-Za-z0-9-]{32,64}"
@@ -61,7 +62,7 @@ def load_pinned(client,binding):
     try:
         response=client.get_secret_value(SecretId=binding.arn,VersionId=binding.version,VersionStage="AWSCURRENT")
         if (response.get("ARN")!=binding.arn or response.get("VersionId")!=binding.version
-            or "AWSCURRENT" not in response.get("VersionStages",[])
+            or not has_exact_current_stage(response)
             or "SecretBinary" in response):
             raise ValueError()
         return parse_secret(response.get("SecretString"),binding.store)

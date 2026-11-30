@@ -33,6 +33,8 @@ class CredentialTests(unittest.TestCase):
 
     def test_mismatch_never_falls_back(self):
         for changes in [{"ARN":self.arn+"x"},{"VersionId":"b"*32},{"VersionStages":["AWSPREVIOUS"]},
+                        {"VersionStages":"not-AWSCURRENT"},{"VersionStages":["AWSCURRENT-evil"]},
+                        {"VersionStages":None},{"VersionStages":[1,"AWSCURRENT"]},
                         {"SecretBinary":b"x"},{"SecretString":self.raw.replace('"7"','"8"')}]:
             client=Mock()
             client.get_secret_value.return_value=dict(self.response,**changes)
