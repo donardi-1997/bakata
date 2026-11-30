@@ -20,7 +20,7 @@ the research VPC, use its database, or copy production data into research.
 `openCode` is the only development branch for this work; do not merge to `main`
 without explicit authorization.
 
-## Account and live inventory (read-only, 2026-11-29)
+## Account and live inventory (read-only, 2026-11-29; spot checks refreshed 2026-11-30)
 
 | Check | Observed result |
 |---|---|
@@ -203,10 +203,18 @@ the existing sealed-package validator. Its mTLS client validates the proxy
 hostname/CA and exact proxy leaf DER pin, and closes the connection on pin
 failure. Offline regression tests cover role/ARN separation, selector use,
 fail-closed response handling, and pin rejection. This is **not yet a deployable
-worker bootstrap**: the persistent fixture task has not been given a separate
-worker-package secret/KMS policy, and its application entrypoint does not yet
-call this client. Do not add permissions or launch until those integration
-changes and the real Linux handshake tests pass.
+worker bootstrap**: the persistent fixture task has not been given a worker
+package secret/KMS policy, and its application entrypoint does not yet call
+this client. The pair-controller currently accepts only a role in its
+invocation and places only run/deadline in task overrides; the package
+ARN/version must come from an independently authorized per-run binding, not
+caller-provided secret selectors. ECS task-role credentials are shared by
+containers in one task, so the coordinator sidecar would also receive any
+worker-package permission. The safe next design must bind the exact worker
+package/version to the trusted run record, add only that worker ARN and KMS
+encryption context to the worker task role, and keep the proxy task role
+restricted to its distinct proxy ARN. Do not add permissions or launch until
+these integration changes and the real Linux handshake tests pass.
 
 Hosted CI evidence:
 

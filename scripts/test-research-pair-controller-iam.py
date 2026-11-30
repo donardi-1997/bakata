@@ -267,6 +267,8 @@ def network_violations(foundation, proxy):
     if (any(a.startswith(("ecs:", "iam:", "lambda:", "sts:")) or "*" in a for a in worker_actions)
         or any("NotAction" in s or "NotResource" in s for s in worker_statements)):
         found.append("worker task role can control tasks or roles")
+    if worker_actions & {"secretsmanager:GetSecretValue", "kms:Decrypt"}:
+        found.append("persistent worker task role has unreviewed package-secret access")
     if any(s.get("Effect") == "Allow" and s.get("Resource") in ("*", ["*"]) for s in worker_statements):
         found.append("worker task role has a wildcard resource")
     if res["FixtureTaskRole"]["Properties"].get("ManagedPolicyArns"):
@@ -418,6 +420,8 @@ class PairControllerIamTests(unittest.TestCase):
                 {"Effect": "Allow", "NotAction": "s3:GetObject", "Resource": "arn:aws:s3:::x/*"})),
             "worker role controls tasks": foundation(lambda r: r["FixtureTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].append(
                 {"Effect": "Allow", "Action": "ecs:RunTask", "Resource": "*"})),
+            "worker role reads package secret": foundation(lambda r: r["FixtureTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].append(
+                {"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue", "kms:Decrypt"], "Resource": "*"})),
         }
         for name, f in cases.items():
             with self.subTest(name):
