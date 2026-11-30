@@ -144,7 +144,7 @@ class PairHandlerTests(unittest.TestCase):
         )
         self.now = self.UNTIL
         self.run_handler({"action": "supervise"}, environment())
-        self.assertEqual(sorted(set(checked)), ["DescribeTasks", "DescribeTaskDefinition",
+        self.assertEqual(sorted(set(checked)), ["DescribeTaskDefinition", "DescribeTasks",
                                                 "ListTasks", "RunTask", "StopTask"])
 
     def test_lambda_entrypoint_uses_invocation_time(self):
