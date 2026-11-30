@@ -27,4 +27,22 @@ try{
   ck(V::read($path,$now)['status']==='invalid');
 }finally{unlink($path);}
 ck(V::read($path)['status']==='missing');
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminPanel.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketingCenterPanel.php';
+function current_user_can(string $cap):bool {return $GLOBALS['allowed']&&$cap==='manage_options';}
+function wp_die(string $message,string $title,array $args):never {throw new LogicException((string)$args['response']);}
+function add_action(string $hook,array $callback,int $priority=10):void {$GLOBALS['hooks'][]=$hook;}
+function add_submenu_page(...$args):void {$GLOBALS['menu']=$args;}
+$GLOBALS['allowed']=false;$GLOBALS['hooks']=[];
+use Bakata\Core\Intelligence\MarketingCenterPanel as P;
+P::register();ck($GLOBALS['hooks']===['admin_menu']);
+P::menu();ck($GLOBALS['menu'][3]==='manage_options');
+try{P::render();throw new RuntimeException('subscriber allowed');}
+catch(LogicException $e){ck($e->getMessage()==='403');}
+$GLOBALS['allowed']=true;putenv('BAKATA_MARKETING_AUTO=0');
+ob_start();P::render();$html=ob_get_clean();
+ck(str_contains($html,'Publicación privada no habilitada.'));
+ck(!str_contains($html,'Resultado del experimento'));
+
 echo "Marketing center contract passed\n";
