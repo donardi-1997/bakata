@@ -93,7 +93,7 @@ Tests unitarios, integración y evidencia CI antes de fusión; solo datos sinté
 - [x] MKT-03 proyección offline de ventas ICO-04 revisadas; seis pruebas de integración, CI superado (46342355794). Ver [contrato](marketing-reconciliation.md).
 - [x] MKT-04 evaluación descriptiva por campaña/variante; cinco pruebas de integración, CI superado (46343370428). Ver [contrato](marketing-evaluation.md).
 - [x] MKT-05 centro privado de un experimento, publicador one-shot y contrato Python/PHP; CI superado (46344501159). Ver [contrato](marketing-center.md).
-- [ ] MKT-06 adaptadores: implementación inicial Meta fixture-only y siete pruebas añadidas, CI pendiente; transporte real y revisión de proveedor pendientes. Ver [contrato](marketing-meta-adapter.md).
-- [ ] MKT-07 piloto.
+- [ ] MKT-06 adaptadores: implementación inicial Meta fixture-only y siete pruebas, CI superado (46345665287); transporte real y revisión de proveedor pendientes. Ver [contrato](marketing-meta-adapter.md).
+- [ ] MKT-07 piloto: puerta de revisión offline y seis pruebas de integración añadidas, CI pendiente. Piloto real NO-GO. Ver [contrato y runbook](marketing-pilot.md).
 
 Referencias internas: docs/campaign-economics.md, docs/experiment-portfolio.md, docs/experiment-learning.md, docs/commercial-action.md, docs/operational-experiment-budget.md, docs/operational-experiment-evidence.md, docs/operational-experiment-sales.md, docs/operational-product-lifecycle.md, docs/operational-publication.md.
