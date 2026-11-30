@@ -113,6 +113,28 @@ class ProxyTaskTemplateTest(unittest.TestCase):
     def test_foundation_proxy_network_is_separate(self):
         foundation = json.loads((ROOT / "infra/research-aws/foundation.json").read_text(encoding="utf-8-sig"))
         resources = foundation["Resources"]
+        worker_egress = resources["WorkerSecurityGroup"]["Properties"]["SecurityGroupEgress"]
+        self.assertEqual(worker_egress, [{
+            "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+            "DestinationSecurityGroupId": {"Ref": "EndpointSecurityGroup"},
+        }])
+        self.assertNotIn("CidrIp", worker_egress[0])
+        self.assertEqual(resources["FixtureEndpointIngress"]["Condition"], "FixtureNetworkEnabled")
+        self.assertEqual(resources["FixtureEndpointIngress"]["Properties"], {
+            "GroupId": {"Ref": "EndpointSecurityGroup"},
+            "SourceSecurityGroupId": {"Ref": "WorkerSecurityGroup"},
+            "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+        })
+        secrets_endpoint = resources["SecretsManagerEndpoint"]
+        self.assertEqual(secrets_endpoint["Condition"], "ProxyFixtureEnabled")
+        self.assertEqual(secrets_endpoint["Properties"]["VpcEndpointType"], "Interface")
+        self.assertEqual(
+            secrets_endpoint["Properties"]["ServiceName"],
+            {"Fn::Sub": "com.amazonaws.${AWS::Region}.secretsmanager"},
+        )
+        self.assertEqual(secrets_endpoint["Properties"]["SubnetIds"], [{"Ref": "ProxyFixtureSubnet"}])
+        self.assertEqual(secrets_endpoint["Properties"]["SecurityGroupIds"], [{"Ref": "EndpointSecurityGroup"}])
+        self.assertTrue(secrets_endpoint["Properties"]["PrivateDnsEnabled"])
         for name in ("ProxyFixtureSubnet", "ProxyFixtureWorkerSubnet", "ProxyFixtureSecurityGroup", "ProxyFixtureWorkerSecurityGroup"):
             self.assertEqual(resources[name]["Condition"], "ProxyFixtureEnabled")
         ingress = resources["ProxyFixtureIngress"]["Properties"]

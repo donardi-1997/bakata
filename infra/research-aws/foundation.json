@@ -514,7 +514,7 @@
     "WorkerSecurityGroup": {
       "Type": "AWS::EC2::SecurityGroup",
       "Properties": {
-        "GroupDescription": "Fixture task: no ingress, TLS egress in isolated VPC",
+        "GroupDescription": "Fixture task: no ingress; AWS private endpoints only",
         "VpcId": {
           "Ref": "ResearchVpc"
         },
@@ -523,7 +523,9 @@
             "IpProtocol": "tcp",
             "FromPort": 443,
             "ToPort": 443,
-            "CidrIp": "0.0.0.0/0"
+            "DestinationSecurityGroupId": {
+              "Ref": "EndpointSecurityGroup"
+            }
           }
         ]
       },
@@ -535,19 +537,24 @@
         "GroupDescription": "Private AWS endpoints, fixture task only",
         "VpcId": {
           "Ref": "ResearchVpc"
-        },
-        "SecurityGroupIngress": [
-          {
-            "IpProtocol": "tcp",
-            "FromPort": 443,
-            "ToPort": 443,
-            "SourceSecurityGroupId": {
-              "Ref": "WorkerSecurityGroup"
-            }
-          }
-        ]
+        }
       },
       "Condition": "FixtureNetworkEnabled"
+    },
+    "FixtureEndpointIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Condition": "FixtureNetworkEnabled",
+      "Properties": {
+        "GroupId": {
+          "Ref": "EndpointSecurityGroup"
+        },
+        "SourceSecurityGroupId": {
+          "Ref": "WorkerSecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 443,
+        "ToPort": 443
+      }
     },
     "S3Endpoint": {
       "Type": "AWS::EC2::VPCEndpoint",
@@ -799,6 +806,30 @@
         "PrivateDnsEnabled": true
       },
       "Condition": "FixtureNetworkEnabled"
+    },
+    "SecretsManagerEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "ProxyFixtureEnabled",
+      "Properties": {
+        "VpcId": {
+          "Ref": "ResearchVpc"
+        },
+        "VpcEndpointType": "Interface",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.secretsmanager"
+        },
+        "SubnetIds": [
+          {
+            "Ref": "ProxyFixtureSubnet"
+          }
+        ],
+        "SecurityGroupIds": [
+          {
+            "Ref": "EndpointSecurityGroup"
+          }
+        ],
+        "PrivateDnsEnabled": true
+      }
     },
     "FixtureTask": {
       "Type": "AWS::ECS::TaskDefinition",
