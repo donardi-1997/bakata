@@ -44,6 +44,15 @@ class ReviewAuthorization:
         self._key = key
         self._scopes = frozenset(scopes)
 
+    def require_scope(self, reviewer_ref, scope):
+        """Check trusted session principal eligibility before showing evidence."""
+        reviewer = ref(reviewer_ref)
+        if type(scope) is not tuple or len(scope) != 2:
+            raise ValueError("Invalid review scope")
+        archive, experiment = (ref(value) for value in scope)
+        if (reviewer, archive, experiment) not in self._scopes:
+            raise ValueError("Review grant scope denied")
+
     def _verify(self, grant, signature, scope):
         if type(grant) is not dict or set(grant) != FIELDS or not _hex(signature):
             raise ValueError("Invalid review grant")
