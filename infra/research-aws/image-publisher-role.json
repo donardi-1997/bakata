@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Bakata research: GitHub OIDC role that can publish only reviewed fixture images to the three existing foundation ECR repositories.",
+  "Description": "Bakata research: GitHub OIDC role that can publish only reviewed fixture images to explicitly allowlisted ECR repositories.",
   "Parameters": {
     "GitHubOidcProviderArn": {
       "Type": "String",
@@ -17,7 +17,15 @@
     "CoordinatorRepositoryArn": {
       "Type": "String",
       "AllowedPattern": "^arn:aws:ecr:us-east-1:[0-9]{12}:repository/.+$"
+    },
+    "EnableProxyImagePublisher": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": ["false","true"]
     }
+  },
+  "Conditions": {
+    "ProxyImagePublisherEnabled": {"Fn::Equals":[{"Ref":"EnableProxyImagePublisher"},"true"]}
   },
   "Resources": {
     "ImagePublisherRole": {
@@ -77,6 +85,13 @@
                     },
                     {
                       "Ref": "CoordinatorRepositoryArn"
+                    },
+                    {
+                      "Fn::If": [
+                        "ProxyImagePublisherEnabled",
+                        {"Fn::Sub":"arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/bakata-research-foundation-proxy-fixture"},
+                        {"Ref":"AWS::NoValue"}
+                      ]
                     }
                   ]
                 }

@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = [
     "infra/research-aws/proxy.Dockerfile",
+    "infra/research-aws/proxy-aws.Dockerfile",
     "infra/research-aws/coordinator.Dockerfile",
     "infra/research-worker/Dockerfile",
     "services/intelligence/Dockerfile",

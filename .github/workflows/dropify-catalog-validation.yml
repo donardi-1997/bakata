@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'scripts/*dropify*'
+      - 'scripts/benchmark-dropify-catalog.py'
+      - 'services/intelligence/intelligence/dropify_catalog.py'
+      - 'services/intelligence/tests/test_dropify_catalog.py'
       - 'tools/dropify-quarantine/**'
       - 'infra/research-worker/**'
       - 'services/intelligence/intelligence/research_worker.py'
@@ -46,6 +49,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Rehearse 100k-row synthetic commercial catalog pagination and replay
+        env:
+          PYTHONPATH: services/intelligence
+        run: python3 scripts/benchmark-dropify-catalog.py
       - name: Obtain exact public WordPress distribution (not provider data)
         shell: bash
         run: |

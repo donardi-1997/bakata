@@ -24,6 +24,7 @@ jobs:
       WORKER_REPOSITORY: ${{ vars.BAKATA_RESEARCH_WORKER_REPOSITORY }}
       DATABASE_REPOSITORY: ${{ vars.BAKATA_RESEARCH_DATABASE_REPOSITORY }}
       COORDINATOR_REPOSITORY: ${{ vars.BAKATA_RESEARCH_COORDINATOR_REPOSITORY }}
+      PROXY_REPOSITORY: ${{ vars.BAKATA_RESEARCH_PROXY_REPOSITORY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -35,6 +36,9 @@ jobs:
           for repository in "$WORKER_REPOSITORY" "$DATABASE_REPOSITORY" "$COORDINATOR_REPOSITORY"; do
             [[ "$repository" =~ ^[0-9]{12}\.dkr\.ecr\.us-east-1\.amazonaws\.com/bakata-research-foundation- ]]
           done
+          if [[ -n "$PROXY_REPOSITORY" ]]; then
+            [[ "$PROXY_REPOSITORY" =~ ^[0-9]{12}\.dkr\.ecr\.us-east-1\.amazonaws\.com/bakata-research-foundation-proxy-fixture$ ]]
+          fi
       - name: Assume the restricted image-publisher role
         uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
         with:
@@ -49,6 +53,9 @@ jobs:
           registry="${WORKER_REPOSITORY%%/*}"
           test "$registry" = "${DATABASE_REPOSITORY%%/*}"
           test "$registry" = "${COORDINATOR_REPOSITORY%%/*}"
+          if [[ -n "$PROXY_REPOSITORY" ]]; then
+            test "$registry" = "${PROXY_REPOSITORY%%/*}"
+          fi
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
       - name: Publish pinned database base by manifest digest
         run: |
@@ -93,9 +100,19 @@ jobs:
           docker build --network none --platform linux/amd64 \
             --tag "$WORKER_REPOSITORY:fixture-${GITHUB_SHA}" /tmp/bakata-research-image/context
           docker push "$WORKER_REPOSITORY:fixture-${GITHUB_SHA}"
+      - name: Publish digest-pinned AWS proxy when its repository is explicitly configured
+        if: env.PROXY_REPOSITORY != ''
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --file infra/research-aws/proxy-aws.Dockerfile \
+            --tag "$PROXY_REPOSITORY:fixture-${GITHUB_SHA}" .
+          docker push "$PROXY_REPOSITORY:fixture-${GITHUB_SHA}"
       - name: Report immutable digests without launching anything
         run: |
           set -euo pipefail
           for repository in "$WORKER_REPOSITORY" "$DATABASE_REPOSITORY" "$COORDINATOR_REPOSITORY"; do
             aws ecr describe-images --repository-name "${repository#*/}" --query 'imageDetails[].{digest:imageDigest,tags:imageTags}' --output json
           done
+          if [[ -n "$PROXY_REPOSITORY" ]]; then
+            aws ecr describe-images --repository-name "${PROXY_REPOSITORY#*/}" --query 'imageDetails[].{digest:imageDigest,tags:imageTags}' --output json
+          fi

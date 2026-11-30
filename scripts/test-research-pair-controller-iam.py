@@ -31,6 +31,9 @@ EXPECTED_STATEMENTS = {
     "NeverExecuteCommand": {
         "Effect": "Deny", "Action": "ecs:RunTask", "Resource": "*",
         "Condition": {"StringEquals": {"ecs:enable-execute-command": "true"}}},
+    "DescribeReviewedWorkerTaskDefinition": {
+        "Effect": "Allow", "Action": "ecs:DescribeTaskDefinition",
+        "Resource": {"Ref": "WorkerTaskDefinitionArn"}},
     "TagOnlyAtLaunch": {
         "Effect": "Allow", "Action": "ecs:TagResource", "Resource": TASKS,
         "Condition": {"StringEquals": {"ecs:CreateAction": "RunTask"}}},
@@ -41,7 +44,8 @@ EXPECTED_STATEMENTS = {
         "Effect": "Allow", "Action": "ecs:ListTasks", "Resource": "*", "Condition": CLUSTER},
     "PassOnlyReviewedTaskRoles": {
         "Effect": "Allow", "Action": "iam:PassRole",
-        "Resource": [{"Ref": "WorkerTaskRoleArn"}, {"Ref": "WorkerExecutionRoleArn"}, {"Ref": "ProxyExecutionRoleArn"}],
+        "Resource": [{"Ref": "WorkerTaskRoleArn"}, {"Ref": "WorkerExecutionRoleArn"},
+                     {"Ref": "ProxyExecutionRoleArn"}, {"Ref": "ProxyTaskRoleArn"}],
         "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}},
     "AppendOnlyPairLedger": {
         "Effect": "Allow",
@@ -64,11 +68,12 @@ EXPECTED_TRUST = {"Version": "2012-10-17", "Statement": [{
     "Condition": {"StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}}}}]}
 EXPECTED_PATTERNS = {
     "ClusterArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:cluster/bakata-research-[A-Za-z0-9_-]{1,80}$",
-    "WorkerTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-persistent-fixture:[1-9][0-9]*$",
+    "WorkerTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-worker-isolated:[1-9][0-9]*$",
     "ProxyTaskDefinitionArn": "^$|^arn:aws:ecs:us-east-1:[0-9]{12}:task-definition/bakata-research-[A-Za-z0-9_-]{1,80}-proxy-fixture:[1-9][0-9]*$",
     "WorkerTaskRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "WorkerExecutionRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "ProxyExecutionRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
+    "ProxyTaskRoleArn": "^$|^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$",
     "CodeBucket": "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
     "CodeKey": "^$|^[A-Za-z0-9/_.-]{1,512}\\.zip$",
     "CodeVersion": "^$|^[A-Za-z0-9._-]{1,1024}$",
@@ -101,6 +106,8 @@ EXPECTED_FUNCTION = {
         "BAKATA_CLUSTER": {"Ref": "ClusterArn"},
         "BAKATA_PROXY_DEFINITION": {"Ref": "ProxyTaskDefinitionArn"},
         "BAKATA_WORKER_DEFINITION": {"Ref": "WorkerTaskDefinitionArn"},
+        "BAKATA_WORKER_TASK_ROLE": {"Ref": "WorkerTaskRoleArn"},
+        "BAKATA_WORKER_EXECUTION_ROLE": {"Ref": "WorkerExecutionRoleArn"},
         "BAKATA_PROXY_SUBNET": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_PROXY_SUBNET"]}},
         "BAKATA_PROXY_SECURITY_GROUP": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_PROXY_SECURITY_GROUP"]}},
         "BAKATA_WORKER_SUBNET": {"Fn::ImportValue": {"Fn::Sub": "${FoundationStackName}-" + NETWORK_IMPORTS["BAKATA_WORKER_SUBNET"]}},
@@ -208,8 +215,58 @@ def network_violations(foundation, proxy):
     if any(r["Type"] == "AWS::EC2::SecurityGroupEgress" and r["Properties"].get("GroupId") in proxy_sg
            for r in res.values()):
         found.append("separate proxy egress rule")
-    if "TaskRoleArn" in proxy["Resources"]["ProxyTask"]["Properties"]:
-        found.append("proxy task has an application role")
+    proxy_task=proxy["Resources"]["ProxyTask"]["Properties"]
+    package_role=proxy["Resources"].get("ProxyPackageRole",{}).get("Properties",{})
+    if proxy_task.get("TaskRoleArn") != {"Fn::GetAtt":["ProxyPackageRole","Arn"]}:
+        found.append("proxy task package-reader role is missing or unexpected")
+    for name in ("ProxyExecutionRole","ProxyPackageRole"):
+        trust=proxy["Resources"].get(name,{}).get("Properties",{}).get("AssumeRolePolicyDocument",{}).get("Statement",[])
+        expected_trust=[{
+            "Effect":"Allow",
+            "Principal":{"Service":"ecs-tasks.amazonaws.com"},
+            "Action":"sts:AssumeRole",
+            "Condition":{
+                "StringEquals":{"aws:SourceAccount":{"Ref":"AWS::AccountId"}},
+                "ArnLike":{"aws:SourceArn":{"Fn::Sub":"arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"}},
+            },
+        }]
+        if trust!=expected_trust:
+            found.append(name+" trust lacks ECS confused-deputy conditions")
+    package_statements=[
+        s for policy in package_role.get("Policies",[])
+        for s in policy.get("PolicyDocument",{}).get("Statement",[])
+    ]
+    expected_package_statements=[
+        {
+            "Sid":"ReadExactCurrentSyntheticPackage","Effect":"Allow",
+            "Action":"secretsmanager:GetSecretValue","Resource":{"Ref":"ProxyPackageSecretArn"},
+            "Condition":{
+                "StringEquals":{
+                    "secretsmanager:VersionId":{"Ref":"ProxyPackageVersionId"},
+                    "secretsmanager:VersionStage":"AWSCURRENT",
+                    "aws:ResourceAccount":{"Ref":"AWS::AccountId"},
+                },
+                "DateLessThan":{"aws:CurrentTime":{"Ref":"ProxyPackageExpiresAt"}},
+            },
+        },
+        {
+            "Sid":"DecryptOnlyThisSecretVersionThroughSecretsManager","Effect":"Allow",
+            "Action":"kms:Decrypt","Resource":{"Ref":"ProxyPackageKmsKeyArn"},
+            "Condition":{
+                "StringEquals":{
+                    "kms:ViaService":{"Fn::Sub":"secretsmanager.${AWS::Region}.amazonaws.com"},
+                    "kms:CallerAccount":{"Ref":"AWS::AccountId"},
+                    "kms:EncryptionContext:SecretARN":{"Ref":"ProxyPackageSecretArn"},
+                    "kms:EncryptionContext:SecretVersionId":{"Ref":"ProxyPackageVersionId"},
+                },
+                "DateLessThan":{"aws:CurrentTime":{"Ref":"ProxyPackageExpiresAt"}},
+            },
+        },
+    ]
+    if package_statements!=expected_package_statements:
+        found.append("proxy package-reader permissions are not exact and bounded")
+    if "WorkerPackagePolicy" in foundation["Resources"]:
+        found.append("worker package permissions share task credentials with the coordinator container")
     worker_statements = [s for p in res["FixtureTaskRole"]["Properties"]["Policies"]
                          for s in p["PolicyDocument"]["Statement"]]
     worker_actions = {a for s in worker_statements
@@ -217,6 +274,8 @@ def network_violations(foundation, proxy):
     if (any(a.startswith(("ecs:", "iam:", "lambda:", "sts:")) or "*" in a for a in worker_actions)
         or any("NotAction" in s or "NotResource" in s for s in worker_statements)):
         found.append("worker task role can control tasks or roles")
+    if worker_actions & {"secretsmanager:GetSecretValue", "kms:Decrypt"}:
+        found.append("persistent worker task role has unreviewed package-secret access")
     if any(s.get("Effect") == "Allow" and s.get("Resource") in ("*", ["*"]) for s in worker_statements):
         found.append("worker task role has a wildcard resource")
     if res["FixtureTaskRole"]["Properties"].get("ManagedPolicyArns"):
@@ -368,6 +427,8 @@ class PairControllerIamTests(unittest.TestCase):
                 {"Effect": "Allow", "NotAction": "s3:GetObject", "Resource": "arn:aws:s3:::x/*"})),
             "worker role controls tasks": foundation(lambda r: r["FixtureTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].append(
                 {"Effect": "Allow", "Action": "ecs:RunTask", "Resource": "*"})),
+            "worker role reads package secret": foundation(lambda r: r["FixtureTaskRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"].append(
+                {"Effect": "Allow", "Action": ["secretsmanager:GetSecretValue", "kms:Decrypt"], "Resource": "*"})),
         }
         for name, f in cases.items():
             with self.subTest(name):
