@@ -216,27 +216,49 @@ def network_violations(foundation, proxy):
         found.append("proxy task package-reader role is missing or unexpected")
     for name in ("ProxyExecutionRole","ProxyPackageRole"):
         trust=proxy["Resources"].get(name,{}).get("Properties",{}).get("AssumeRolePolicyDocument",{}).get("Statement",[])
-        if (
-            len(trust)!=1
-            or trust[0].get("Principal")!={"Service":"ecs-tasks.amazonaws.com"}
-            or trust[0].get("Condition",{}).get("StringEquals",{}).get("aws:SourceAccount")!={"Ref":"AWS::AccountId"}
-            or "ArnLike" not in trust[0].get("Condition",{})
-        ):
+        expected_trust=[{
+            "Effect":"Allow",
+            "Principal":{"Service":"ecs-tasks.amazonaws.com"},
+            "Action":"sts:AssumeRole",
+            "Condition":{
+                "StringEquals":{"aws:SourceAccount":{"Ref":"AWS::AccountId"}},
+                "ArnLike":{"aws:SourceArn":{"Fn::Sub":"arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"}},
+            },
+        }]
+        if trust!=expected_trust:
             found.append(name+" trust lacks ECS confused-deputy conditions")
     package_statements=[
         s for policy in package_role.get("Policies",[])
         for s in policy.get("PolicyDocument",{}).get("Statement",[])
     ]
-    if (
-        {s.get("Action") for s in package_statements}
-        != {"secretsmanager:GetSecretValue","kms:Decrypt"}
-        or any(s.get("Effect")!="Allow" for s in package_statements)
-        or package_statements[0].get("Resource")!={"Ref":"ProxyPackageSecretArn"}
-        or package_statements[1].get("Resource")!={"Ref":"ProxyPackageKmsKeyArn"}
-        or package_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionStage")!="AWSCURRENT"
-        or package_statements[0].get("Condition",{}).get("StringEquals",{}).get("secretsmanager:VersionId")!={"Ref":"ProxyPackageVersionId"}
-        or package_statements[1].get("Condition",{}).get("StringEquals",{}).get("kms:EncryptionContext:SecretVersionId")!={"Ref":"ProxyPackageVersionId"}
-    ):
+    expected_package_statements=[
+        {
+            "Sid":"ReadExactCurrentSyntheticPackage","Effect":"Allow",
+            "Action":"secretsmanager:GetSecretValue","Resource":{"Ref":"ProxyPackageSecretArn"},
+            "Condition":{
+                "StringEquals":{
+                    "secretsmanager:VersionId":{"Ref":"ProxyPackageVersionId"},
+                    "secretsmanager:VersionStage":"AWSCURRENT",
+                    "aws:ResourceAccount":{"Ref":"AWS::AccountId"},
+                },
+                "DateLessThan":{"aws:CurrentTime":{"Ref":"ProxyPackageExpiresAt"}},
+            },
+        },
+        {
+            "Sid":"DecryptOnlyThisSecretVersionThroughSecretsManager","Effect":"Allow",
+            "Action":"kms:Decrypt","Resource":{"Ref":"ProxyPackageKmsKeyArn"},
+            "Condition":{
+                "StringEquals":{
+                    "kms:ViaService":{"Fn::Sub":"secretsmanager.${AWS::Region}.amazonaws.com"},
+                    "kms:CallerAccount":{"Ref":"AWS::AccountId"},
+                    "kms:EncryptionContext:SecretARN":{"Ref":"ProxyPackageSecretArn"},
+                    "kms:EncryptionContext:SecretVersionId":{"Ref":"ProxyPackageVersionId"},
+                },
+                "DateLessThan":{"aws:CurrentTime":{"Ref":"ProxyPackageExpiresAt"}},
+            },
+        },
+    ]
+    if package_statements!=expected_package_statements:
         found.append("proxy package-reader permissions are not exact and bounded")
     worker_statements = [s for p in res["FixtureTaskRole"]["Properties"]["Policies"]
                          for s in p["PolicyDocument"]["Statement"]]

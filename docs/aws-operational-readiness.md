@@ -217,6 +217,35 @@ the separate-package mTLS contract, not target-AWS secret delivery.
   worker plus proxy can require two simultaneous tasks. This document does
   **not** treat the historical estimate as a quote; fetch current `us-east-1`
   rates and estimate duration/cleanup before requesting a hard spend cap.
+- Indicative `us-east-1` planning math (USD, rates checked 2026-11-30; not a
+  quote): AWS publishes Linux/x86 Fargate at `$0.04048/vCPU-hour` and
+  `$0.004445/GiB-hour`; the current one-vCPU/two-GiB fixture task is about
+  `$0.04937/hour`, and the 0.25-vCPU/0.5-GiB proxy is about
+  `$0.01234/hour`. A simultaneous pair is approximately `$0.06171/hour`
+  (`$0.0103` for ten minutes), before image-pull time rounding, logs, S3,
+  DynamoDB, secrets, KMS, and data.
+- Each interface endpoint bills per endpoint ENI/AZ-hour even without traffic.
+  Using the published `$0.01/endpoint-AZ-hour` planning rate, the 3 historical
+  endpoints cost `$0.03/hour` or `$21.90` per 730-hour month in one AZ; adding
+  the required Secrets Manager endpoint makes that `$0.04/hour` / `$29.20 per
+  month`. A temporary creation/deletion consumes at least one partial
+  endpoint-hour per endpoint. S3/DynamoDB Gateway endpoints have no endpoint
+  hourly fee. Endpoint data processing is separately priced.
+- Conditional new secret/key planning allowance: roughly `$0.40/secret-month`
+  for Secrets Manager and `$1/customer-managed KMS key-month`, plus request
+  charges; avoid creating these until volume and task lifecycle are proven.
+  Retaining them after a short experiment can cost more than the Fargate work.
+- Thus an illustrative one-hour two-task test, four interface endpoints
+  created/deleted within the hour, plus a month of one secret and one CMK is
+  roughly `$1.50` before logs, storage, API/data processing and taxes. A
+  ten-hour endpoint window instead makes this roughly `$2.42`. These are
+  simple list-rate estimates, not an authorization or guarantee that all
+  spend fits the USD 10 test ceiling.
+- Public list-price references: [AWS Fargate pricing](https://aws.amazon.com/fargate/pricing/),
+  [AWS PrivateLink pricing](https://aws.amazon.com/privatelink/pricing/),
+  [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/),
+  [KMS pricing](https://aws.amazon.com/kms/pricing/), and
+  [S3/DynamoDB gateway endpoint pricing](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html).
 - No NAT Gateway, EC2, RDS, permanent Interface endpoint, task run, secret
   creation, additional budget, alarm destination, or provider request is
   authorized by this checklist. The existing USD 10 test budget has no
@@ -262,7 +291,11 @@ the separate-package mTLS contract, not target-AWS secret delivery.
    in the copied SQLite database (388,722,688 to 271,036,416 bytes), 16.335331
    seconds compaction time, `provider_queries: 0`, and
    `capture_verified: false`. This validates a disposable local copy only; it
-   is not an S3 restore test or a provider capture.
+    is not an S3 restore test or a provider capture.
+9. A new synthetic catalog scale rehearsal (`scripts/benchmark-dropify-catalog.py`)
+   now imports 100,000 fixture products across 1,000 pages and checks replay,
+   foreign keys and bounded pagination. It emits `provider_queries: 0` and
+   `capture_verified: false`; hosted CI run is pending for commit `de556ef`.
 
 Next safe steps: complete proxy ECR publication through restricted OIDC;
 implement and test independently delivered worker mTLS material; prove safe
