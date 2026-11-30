@@ -134,6 +134,22 @@ logs remain subject to storage/PITR/log costs.
 | Fixture coordinator ECR | `sha256:1b33184958b8c191325c16f8d8d0343024c38b4ed05c6e076422312ce1a0e066` |
 | Budget | `bakata-research-synthetic-budget`, USD 10/month, `us-east-1`, no subscriber by owner decision |
 
+## Proxy-network prerequisite (not deployed)
+
+The dormant foundation now expresses the private Secrets Manager interface
+endpoint needed by the separate proxy task when `EnableProxyFixture=true`.
+The worker base security group no longer has a `0.0.0.0/0` egress rule: its
+only TCP egress is port 443 to the private endpoint security group. The
+endpoint's worker ingress is a separate security-group-ingress resource to
+avoid a CloudFormation circular dependency. `aws cloudformation
+validate-template` accepted this revision.
+
+This is only a network prerequisite. It does **not** make AWS-06 GO: the
+separate proxy still needs a reviewed secret-bootstrap runtime that calls
+`GetSecretValue` with both exact `VersionId` and `VersionStage=AWSCURRENT`,
+plus an independently delivered worker mTLS client bundle. ECS native secret
+injection remains rejected for the pinned supplier-credential contract.
+
 ## Cost envelope and approval boundaries
 
 - Known fixed baseline: Lightsail `bakata-dev-2gb` $12/month, already active
