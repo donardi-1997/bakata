@@ -167,6 +167,15 @@ unit still is not an ECS entrypoint: a separately reviewed, writable-once and
 then sealed proxy package volume and independent worker delivery mechanism are
 required before any AWS task can use it.
 
+The adapter now has a guarded process entrypoint and a distinct candidate
+`proxy-aws.Dockerfile`. The SDK client is regional with connect/read timeouts
+and `total_max_attempts=1`; the entrypoint reads only non-secret bindings from
+the environment, materializes into a caller-provided private writable mount,
+then starts the fixture-only proxy. This does not yet meet the runtime volume
+contract in Fargate: ownership/mode and one-time package delivery must be
+proven for the selected ECS volume before registering or launching that task.
+Therefore the AWS proxy task remains disabled and no AWS task was started.
+
 Hosted CI evidence:
 
 | Control | Result |
