@@ -13,6 +13,7 @@ from .references import ref
 from .experiment_budget import replay_budget
 from .experiment_evidence import preview, require_sha, validate
 from .experiment_sales import aggregate, digest as sales_digest, validate_sales_history
+from .product_lifecycle import replay_lifecycle, product_evaluation, hash_value
 
 APP_ID = 0x424B4531
 VERSION = 1
@@ -156,7 +157,9 @@ class ExperimentLedger:
                 raise ValueError("Invalid event chronology")
             last = at
             payload = event["data"]
-            if event["kind"] == "budget-configured":
+            if event["kind"] in ("lifecycle-enrolled","lifecycle-transition"):
+                pass  # Validated by lifecycle replay below.
+            elif event["kind"] == "budget-configured":
                 # Budget-specific rules are replayed below inside the same transaction.
                 pass
             elif event["kind"] in ("registered", "registered-linked"):
@@ -204,6 +207,7 @@ class ExperimentLedger:
                 raise ValueError("Unknown experiment event")
         replay_budget(events)
         validate_sales_history(events)
+        replay_lifecycle(events,self.archive_ref,maturity,as_of)
         return experiments
 
     def _read(self, now):
@@ -232,6 +236,7 @@ class ExperimentLedger:
                     "head_sha256":head,"as_of":now.date().isoformat(),
                     "experiments":sorted(experiments),"events":events,"budget":replay_budget(events),
                     "sales":validate_sales_history(events),
+                    "lifecycle":replay_lifecycle(events,self.archive_ref,maturity,now),
                     "evidence":{e["data"]["baseline"]["experiment_ref"]:
                         ({"status":"linked-at-registration",
                           "dossier_sha256":e["data"]["evidence"]["dossier_sha256"],
@@ -319,6 +324,21 @@ class ExperimentLedger:
             return {"experiment_ref":eid,"baseline_sha256":expected_baseline_sha256,
                     "actual":aggregate(batch,old["baseline"],now),"sales":batch,"sales_sha256":expected_batch_sha256}
         return self._append(expected_revision,actor_ref,"reconciled-sales",payload)
+
+    def enroll_product(self, expected_revision, *, actor_ref, product_ref, decision_ref, discovery_ref):
+        return self._append(expected_revision,actor_ref,"lifecycle-enrolled",lambda now, _: {
+            "product_ref":ref(product_ref),"decision_ref":ref(decision_ref),"discovery_ref":ref(discovery_ref)})
+
+    def lifecycle_preview(self, product_ref, config):
+        s=self.snapshot()
+        evaluation=product_evaluation(s,config,ref(product_ref))
+        return {"evaluation":evaluation,"evaluation_sha256":hash_value(evaluation)}
+
+    def transition_product(self, expected_revision, *, actor_ref, product_ref, decision_ref, reason_ref,
+                           action, config=None, expected_evaluation_sha256=None):
+        return self._append(expected_revision,actor_ref,"lifecycle-transition",lambda now, _: {
+            "product_ref":ref(product_ref),"decision_ref":ref(decision_ref),"reason_ref":ref(reason_ref),
+            "action":action,"config":config,"evaluation_sha256":expected_evaluation_sha256})
 
     def learning_input(self, product_ref, *, policy_ref, min_completed):
         """All registered experiments for one product as of trusted clock, no silent truncation."""
