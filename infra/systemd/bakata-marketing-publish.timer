@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh private Bakata marketing view every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=bakata-marketing-publish.service
+
+[Install]
+WantedBy=timers.target
