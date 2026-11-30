@@ -5,8 +5,10 @@ import stat
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import test_marketing_evaluation as fixture
+from intelligence import marketing_review_store
 from intelligence.marketing_review_store import ReviewStore, refresh
 
 
@@ -86,6 +88,16 @@ class MarketingReviewStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"directory must be private"):
             ReviewStore.initialize(self.path,archive_ref="marketing",experiment_ref="exp-1")
         self.assertFalse(self.path.exists())
+
+    def test_failed_initialization_removes_only_its_partial_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            root.chmod(0o700)
+            path=root/"reviews.sqlite"
+            with patch.object(marketing_review_store,"SCHEMA",{"invalid":"NOT SQL"}):
+                with self.assertRaises(sqlite3.OperationalError):
+                    ReviewStore.initialize(path,archive_ref="marketing",experiment_ref="exp-1")
+            self.assertFalse(path.exists())
 
     def test_archive_rejects_mutation_and_mount_leak(self):
         self.prepare()

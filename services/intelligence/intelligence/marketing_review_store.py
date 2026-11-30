@@ -79,16 +79,31 @@ class ReviewStore:
         _private_directory(path.parent)
         fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|getattr(os,"O_NOFOLLOW",0)|
                    getattr(os,"O_CLOEXEC",0),0o600)
+        identity=os.fstat(fd)
         os.close(fd)
-        with closing(_connect(path)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            for sql in SCHEMA.values():
-                db.execute(sql)
-            db.execute("INSERT INTO scope VALUES (?,?)",scope)
-            db.execute(f"PRAGMA application_id={APP_ID}")
-            db.execute("PRAGMA user_version=1")
-            db.execute("COMMIT")
-        return cls(path,archive_ref=archive_ref,experiment_ref=experiment_ref)
+        try:
+            with closing(_connect(path)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                for sql in SCHEMA.values():
+                    db.execute(sql)
+                db.execute("INSERT INTO scope VALUES (?,?)",scope)
+                db.execute(f"PRAGMA application_id={APP_ID}")
+                db.execute("PRAGMA user_version=1")
+                db.execute("COMMIT")
+            return cls(path,archive_ref=archive_ref,experiment_ref=experiment_ref)
+        except BaseException:
+            # Only remove the inode exclusively created above; never clean up a
+            # replacement path or a database that existed before this call.
+            try:
+                current=path.lstat()
+                if (stat.S_ISREG(current.st_mode) and current.st_dev==identity.st_dev
+                        and current.st_ino==identity.st_ino):
+                    path.unlink()
+            except OSError:
+                # Preserve the initialization failure; a read-only or failing
+                # filesystem may prevent best-effort removal.
+                pass
+            raise
 
     def __init__(self,path,*,archive_ref,experiment_ref):
         self.path=path_of(path)
