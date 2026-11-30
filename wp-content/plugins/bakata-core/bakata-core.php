@@ -36,6 +36,7 @@ require_once __DIR__ . '/src/Intelligence/DropifyPreview.php';
 require_once __DIR__ . '/src/Intelligence/DropifyDiagnostics.php';
 
 require_once __DIR__ . '/src/Intelligence/CatalogReviewSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/CatalogReviewPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CatalogReviewPanel.php';
 
 require_once __DIR__ . '/src/Intelligence/ProfitabilitySnapshot.php';

@@ -35,6 +35,7 @@ final class CatalogReviewPanel
         self::guard();
         if (($_SERVER['REQUEST_METHOD']??'')!=='POST') { wp_die('Método no permitido.','',['response'=>405]); }
         check_admin_referer($action,'bk_catalog_nonce');
+        if (CatalogReviewPublishedView::enabled()) { wp_die('Modo automático activo.','',['response'=>409]); }
     }
 
     public static function upload(): void
@@ -71,6 +72,9 @@ final class CatalogReviewPanel
     public static function current(): ?array
     {
         self::guard();
+        if (CatalogReviewPublishedView::enabled()) {
+            return CatalogReviewPublishedView::read()['data'];
+        }
         $data=null;
         $raw=get_transient(self::key());
         if (is_string($raw)) {
@@ -82,29 +86,43 @@ final class CatalogReviewPanel
     public static function render(): void
     {
         self::guard();
-        $data=self::current();
+        $auto=CatalogReviewPublishedView::enabled();
+        $published=$auto?CatalogReviewPublishedView::read():null;
+        $data=$auto?$published['data']:self::current();
         $labels=['positive'=>'Stock reportado positivo','zero'=>'Cero reportado','unknown'=>'Desconocido'];
         $notices=['loaded'=>'Vista de catálogo cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de catálogo eliminada.'];
         echo '<div class="wrap"><h1>Revisión de catálogo</h1><p>Exploración offline de una página archivada. Sin consulta al proveedor, aprobación, importación ni publicación.</p>';
         $notice=self::param('bk_catalog_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
-        echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'">';
-        echo '<input type="hidden" name="action" value="bakata_catalog_review_load">';
-        wp_nonce_field('bakata_catalog_review_load','bk_catalog_nonce',false);
-        echo '<label for="bk-catalog-file">Exportación archivada JSON (máximo 256 KiB)</label> <input id="bk-catalog-file" name="snapshot" type="file" accept=".json,application/json" required> ';
-        submit_button('Cargar catálogo','primary','bk_catalog_load',false);
-        echo '</form><p>Vista individual durante 15 minutos. El archivo no se publica ni se incorpora a la biblioteca multimedia.</p>';
-        if ($data===null) { echo '<h2>Sin catálogo cargado</h2><p>Usa la exportación offline del archivo BridgeArchive.</p></div>'; return; }
+        if (!$auto) {
+            echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'">';
+            echo '<input type="hidden" name="action" value="bakata_catalog_review_load">';
+            wp_nonce_field('bakata_catalog_review_load','bk_catalog_nonce',false);
+            echo '<label for="bk-catalog-file">Exportación archivada JSON (máximo 256 KiB)</label> <input id="bk-catalog-file" name="snapshot" type="file" accept=".json,application/json" required> ';
+            submit_button('Cargar catálogo','primary','bk_catalog_load',false);
+            echo '</form><p>Vista individual durante 15 minutos. El archivo no se publica ni se incorpora a la biblioteca multimedia.</p>';
+        } else {
+            $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
+            echo '<p><strong>'.esc_html($messages[$published['status']]).'</strong>';
+            if ($published['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at'])); }
+            echo ' · Refresca para consultar la última publicación.</p>';
+        }
+        if ($data===null) { echo '<h2>Sin catálogo cargado</h2><p>'.esc_html($auto?'La fuente automática no tiene una proyección válida.':'Usa la exportación offline del archivo BridgeArchive.').'</p></div>'; return; }
         $s=$data['snapshot'];
         $dossier=ProfitabilityPanel::current($data);
         ProfitabilityPanel::form($dossier);
         $at=strtotime($s['captured_at']);
         $age=time()-$at;
         $fresh=$age>=0 && $age<=86400;
-        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="bakata_catalog_review_clear">';
-        wp_nonce_field('bakata_catalog_review_clear','bk_catalog_nonce',false);
-        submit_button('Eliminar vista de catálogo','secondary','bk_catalog_clear',false);
-        echo '</form><h2>Captura archivada</h2><p>Tienda local: <strong>'.esc_html($s['store_id']).'</strong> · Página '.esc_html((string)$s['page']).' · Offset '.esc_html((string)$s['offset']).' · UTC: '.esc_html($s['captured_at']).'</p>';
+        if (!$auto) {
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="bakata_catalog_review_clear">';
+            wp_nonce_field('bakata_catalog_review_clear','bk_catalog_nonce',false);
+            submit_button('Eliminar vista de catálogo','secondary','bk_catalog_clear',false);
+            echo '</form>';
+        } else {
+            echo '<p>Fuente automática local de solo lectura; el archivo fuente permanece privado fuera de WordPress.</p>';
+        }
+        echo '<h2>Captura archivada</h2><p>Tienda local: <strong>'.esc_html($s['store_id']).'</strong> · Página '.esc_html((string)$s['page']).' · Offset '.esc_html((string)$s['offset']).' · UTC: '.esc_html($s['captured_at']).'</p>';
         echo '<p role="status">'.esc_html($fresh?'Captura dentro de 24 horas; no certifica disponibilidad actual.':'Captura antigua o con reloj adelantado; requiere revisión antes de uso comercial.').'</p>';
         echo '<details><summary>Procedencia declarada</summary><p>SHA-256 original archivado: <code>'.esc_html($data['source_page_sha256']).'</code><br>Operador: '.esc_html($data['operator_ref']).'<br>Referencia de aprobación: '.esc_html($s['approval_ref']).'<br>Digest de búsqueda: <code>'.esc_html($s['query_sha256']).'</code></p><p>La carga valida formato y coherencia, no autentica el archivo ni certifica permiso o evidencia.</p></details>';
         $counts=array_fill_keys(array_keys($labels),0);
