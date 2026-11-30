@@ -164,6 +164,14 @@ jobs:
           php scripts/test-marketing-center.php < /tmp/bakata-marketing-center.json
           docker compose -f compose.yaml -f compose.marketing.yaml config --quiet
           docker compose -f compose.yaml -f compose.operational.yaml -f compose.marketing.yaml config --quiet
+      - name: Marketing portfolio — private projection contract
+        env:
+          PYTHONPATH: services/intelligence
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          python3 scripts/fixture-marketing-portfolio.py > /tmp/bakata-marketing-portfolio.json
+          php scripts/test-marketing-portfolio.php < /tmp/bakata-marketing-portfolio.json
+          docker compose -f compose.yaml -f compose.operational.yaml -f compose.marketing.yaml -f compose.marketing-portfolio.yaml config --quiet
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence
