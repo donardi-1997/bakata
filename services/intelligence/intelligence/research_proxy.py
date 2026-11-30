@@ -188,6 +188,7 @@ async def main():
         server=await asyncio.start_server(handler,host,8443,limit=HEADER_LIMIT,backlog=2,
             ssl=ctx,ssl_handshake_timeout=3,ssl_shutdown_timeout=1)
         async with server:
+            print("fixture-proxy-ready",flush=True)
             await asyncio.sleep(max(0,proxy.until-time.time()))
 
 

@@ -64,18 +64,6 @@ def probe():
         raise ValueError("Synthetic SAN required")
     until=deadline()
     valid = client_context(certificate=True)
-    # Startup only: wait for a completed mTLS handshake, never retry an actual
-    # CONNECT request. A raw TCP socket can succeed while asyncio is still
-    # constructing the TLS listener.
-    ready_by=min(until,time.time()+15)
-    while True:
-        try:
-            with connect(valid,name):
-                break
-        except (OSError,ssl.SSLError):
-            if time.time()>=ready_by:
-                raise
-            time.sleep(.2)
     reject(valid, "wrong.fixture.invalid")
     reject(client_context(certificate=False),name)
     if time.time()>=until:
