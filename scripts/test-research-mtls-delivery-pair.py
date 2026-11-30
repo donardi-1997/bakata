@@ -239,7 +239,7 @@ class DeliveryPairTests(unittest.TestCase):
                 p.communicate(timeout=5)
 
     def test_valid_pair_materialized_then_real_tls(self):
-        p,w,_,wd=self.issue("fixture-delivery-a")
+        p,w,pd,wd=self.issue("fixture-delivery-a")
         self.assertEqual(self.probe(p,w,pd,wd),["accepted","accepted"])
 
     def test_cross_run_and_client_identity_denied(self):
@@ -253,7 +253,7 @@ class DeliveryPairTests(unittest.TestCase):
             self.assertNotIn("accepted",result)
 
     def test_runtime_pin_denial(self):
-        p,w,_,wd=self.issue("fixture-delivery-pin",wrong_pin=True)
+        p,w,pd,wd=self.issue("fixture-delivery-pin",wrong_pin=True)
         self.assertEqual(self.probe(p,w,pd,wd),["pin-denied","denied"])
 
 
@@ -268,7 +268,7 @@ class DeliveryPairTests(unittest.TestCase):
         g=self.lifecycle()
         run="fixture-lifecycle"
         base=g.claim(run,self.until)
-        p,w,_,wd=self.issue(run,lifecycle=g,base=base)
+        p,w,pd,wd=self.issue(run,lifecycle=g,base=base)
         self.assertEqual(self.probe(p,w,pd,wd,lifecycle=g),["accepted","accepted"])
         with self.assertRaises(ValueError): g.claim("fixture-other",self.until)
         self.assertEqual(g.revoke()["state"],"closed")
