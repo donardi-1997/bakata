@@ -155,6 +155,15 @@ jobs:
           php scripts/test-operational-center.php < /tmp/bakata-operational-center.json
           php scripts/test-operational-published-view.php < /tmp/bakata-operational-center.json
           docker compose -f compose.yaml -f compose.operational.yaml config --quiet
+      - name: Marketing center — private projection contract
+        env:
+          PYTHONPATH: services/intelligence
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          python3 scripts/fixture-marketing-center.py > /tmp/bakata-marketing-center.json
+          php scripts/test-marketing-center.php < /tmp/bakata-marketing-center.json
+          docker compose -f compose.yaml -f compose.marketing.yaml config --quiet
+          docker compose -f compose.yaml -f compose.operational.yaml -f compose.marketing.yaml config --quiet
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence
