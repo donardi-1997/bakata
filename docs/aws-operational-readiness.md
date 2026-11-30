@@ -195,6 +195,8 @@ Hosted CI evidence:
 |---|---|
 | Proxy bootstrap exact-pin/redaction regression | Passed in [credential validation run 46335671030](https://github.com/donardi-1997/bakata/actions/runs/46335671030) |
 | Separate UID mTLS proxy/probe rehearsal on an internal Docker network | Passed in [local-lab run 46335868704](https://github.com/donardi-1997/bakata/actions/runs/46335868704) |
+| AWS proxy adapter, exact selectors, bounded SDK retries, proxy task IAM, and confused-deputy offline checks | Passed at `64408ab` in [AWS foundation run 46337325136](https://github.com/donardi-1997/bakata/actions/runs/46337325136) and [credential validation run 46337325178](https://github.com/donardi-1997/bakata/actions/runs/46337325178); full Foundation checks still pending at last observation |
+| Credential-delivery workflow syntax | Fixed malformed path/run indentation; adds AWS adapter regression coverage. New run pending. |
 
 The local lab has no AWS credentials, provider token, public port or provider
 connection; its proxy uses the existing loopback synthetic response. It proves
@@ -260,8 +262,9 @@ the separate-package mTLS contract, not target-AWS secret delivery.
    `capture_verified: false`. This validates a disposable local copy only; it
    is not an S3 restore test or a provider capture.
 
-Next safe steps: add/run the 100k synthetic benchmark in CI; resolve the
-ECS secret-version contract without broadening IAM; add offline AWS-06–11
-invariant/integration tests; obtain owner approval for a bounded AWS spend
-window before any billable integration test; keep the research stack dormant
-until each GO gate has test evidence.
+Next safe steps: complete proxy ECR publication through restricted OIDC;
+implement and test independently delivered worker mTLS material; prove safe
+Fargate volume ownership/sealing; finish AWS pair controller/watchdog and
+recovery validations; obtain owner approval for a bounded AWS spend window
+before any billable integration test; keep the research stack dormant until
+each GO gate has evidence.
