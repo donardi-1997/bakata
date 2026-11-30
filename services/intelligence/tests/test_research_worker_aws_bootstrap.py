@@ -1,5 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+import json
+import os
 
 from intelligence.research_worker_aws_bootstrap import (
     WorkerPackageBinding,
@@ -117,6 +119,33 @@ class AwsWorkerBootstrapTests(unittest.TestCase):
         self.assertEqual(open_connection.call_args.kwargs["server_hostname"], PACKAGE["peer"])
         writer.close.assert_called_once()
         writer.wait_closed.assert_awaited_once()
+
+    def test_runtime_entrypoint_bootstraps_exact_package_before_worker(self):
+        env={
+            "BAKATA_WORKER_PACKAGE_ENABLED":"true",
+            "BAKATA_WORKER_PACKAGE_ACCOUNT":"123456789012",
+            "BAKATA_WORKER_PACKAGE_ARN":ARN,
+            "BAKATA_WORKER_PACKAGE_VERSION":VERSION,
+            "BAKATA_WORKER_PACKAGE_DESCRIPTOR":json.dumps(PACKAGE),
+            "BAKATA_WORKER_PACKAGE_ROOT":"/run/bakata-worker-pki",
+            "BAKATA_RESEARCH_RUN":PACKAGE["run"],
+            "BAKATA_RESEARCH_UNTIL":str(PACKAGE["until"]),
+        }
+        with patch.dict(os.environ,env,clear=True), \
+             patch("intelligence.research_worker_aws_bootstrap.secrets_manager_client",
+                   return_value=self.client), \
+             patch("intelligence.research_worker_aws_bootstrap.read_and_materialize") as materialize, \
+             patch("intelligence.research_worker_aws_bootstrap.client_context",
+                   return_value=(object(),PACKAGE["peer"])) as context, \
+             patch("intelligence.research_worker.main") as worker_main:
+            from intelligence.research_worker_aws_bootstrap import run_from_environment
+            run_from_environment()
+            self.assertEqual(os.environ["BAKATA_WORKER_MTLS_ENABLED"],"1")
+            self.assertEqual(os.environ["BAKATA_WORKER_PROXY_HOST"],PACKAGE["peer"])
+            self.assertEqual(os.environ["BAKATA_WORKER_PROXY_PIN"],PACKAGE["leaf_sha256"])
+        materialize.assert_called_once()
+        context.assert_called_once()
+        worker_main.assert_called_once()
 
 
 if __name__ == "__main__":

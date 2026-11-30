@@ -37,8 +37,9 @@ import hashlib,hmac,os,pathlib,socket,ssl,sys,time
 sys.path.insert(0,sys.argv[1])
 from intelligence.research_proxy_auth import server_context
 own,other=map(pathlib.Path,sys.argv[2:4])
-role,uid,fd,until,mode=sys.argv[4:]
+role,uid,fd,until,mode,raw_package=sys.argv[4:]
 uid,fd,until=int(uid),int(fd),int(until)
+package=__import__("json").loads(raw_package) if raw_package else None
 assert os.getuid()==os.geteuid()==os.getgid()==os.getegid()==uid
 assert not os.getgroups()
 status=pathlib.Path("/proc/self/status").read_text()
@@ -62,11 +63,14 @@ if role=="proxy":
     ctx=server_context(cert=str(own/"leaf.pem"),key=str(own/"leaf.key"),ca=str(own/"ca.pem"))
     ctx.verify_flags|=ssl.VERIFY_X509_STRICT
 else:
-    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-    ctx.verify_flags|=ssl.VERIFY_X509_STRICT
-    ctx.load_verify_locations(cafile=str(own/"ca.pem"))
-    if mode!="no-cert": ctx.load_cert_chain(str(own/"leaf.pem"),str(own/"leaf.key"))
+    if mode=="no-cert":
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+        ctx.verify_flags|=ssl.VERIFY_X509_STRICT
+        ctx.load_verify_locations(cafile=str(own/"ca.pem"))
+    else:
+        from intelligence.research_worker_aws_bootstrap import client_context,verify_proxy_pin
+        ctx,peer=client_context(own.parent,package,now=int(time.time()))
     if mode=="wrong-name": peer="wrong.invalid"
 try:
     with socket.socket(fileno=fd) as sock:
@@ -84,6 +88,9 @@ try:
                     raise ValueError("unexpected fixture message")
                 tls.sendall(b"fixture-ok")
             else:
+                if mode!="no-cert":
+                    from intelligence.research_worker_aws_bootstrap import verify_proxy_pin
+                    verify_proxy_pin(tls,package["leaf_sha256"])
                 tls.sendall(b"fixture-probe")
                 if tls.recv(32)!=b"fixture-ok":
                     raise ValueError("fixture not accepted")
@@ -199,7 +206,7 @@ class DeliveryPairTests(unittest.TestCase):
         self.assertFalse(source.exists())
         return proxy,worker,pd,wd
 
-    def probe(self,proxy,worker,*,mode="normal",lifecycle=None):
+    def probe(self,proxy,worker,worker_descriptor,*,mode="normal",lifecycle=None):
         children=[]
         spawn=subprocess.Popen if lifecycle is None else lifecycle.spawn
         # Create the actual single duplex channel, no network listener.
@@ -208,7 +215,8 @@ class DeliveryPairTests(unittest.TestCase):
             for own,other,role,uid,sock in ((proxy,worker,"proxy",PROXY_UID,a),
                                             (worker,proxy,"worker",WORKER_UID,b)):
                 args=as_role(uid)+[sys.executable,"-I","-c",CHILD,str(self.package),str(own),str(other),
-                                   role,str(uid),str(sock.fileno()),str(self.until),mode]
+                                   role,str(uid),str(sock.fileno()),str(self.until),mode,
+                                   json.dumps(worker_descriptor,separators=(",",":")) if role=="worker" else ""]
                 children.append(spawn(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE,pass_fds=(sock.fileno(),),env=ENV))
             a.close()
@@ -230,22 +238,22 @@ class DeliveryPairTests(unittest.TestCase):
                 p.communicate(timeout=5)
 
     def test_valid_pair_materialized_then_real_tls(self):
-        p,w,_,_=self.issue("fixture-delivery-a")
-        self.assertEqual(self.probe(p,w),["accepted","accepted"])
+        p,w,_,wd=self.issue("fixture-delivery-a")
+        self.assertEqual(self.probe(p,w,wd),["accepted","accepted"])
 
     def test_cross_run_and_client_identity_denied(self):
         p,w,pd,wd=self.issue("fixture-delivery-a")
         p2,w2,pd2,wd2=self.issue("fixture-delivery-b")
         for other in (dict(wd2,run=pd["run"]),dict(wd,until=wd["until"]-1),dict(wd,leaf_sha256=pd["leaf_sha256"])):
             with self.assertRaises(ValueError): pair_descriptors(pd,other,now=int(time.time()))
-        self.assertEqual(self.probe(p,w2),["denied","denied"])
+        self.assertEqual(self.probe(p,w2,wd2),["denied","denied"])
         for mode in ("wrong-name","no-cert"):
-            result=self.probe(p,w,mode=mode)
+            result=self.probe(p,w,wd,mode=mode)
             self.assertNotIn("accepted",result)
 
     def test_runtime_pin_denial(self):
-        p,w,_,_=self.issue("fixture-delivery-pin",wrong_pin=True)
-        self.assertEqual(self.probe(p,w),["pin-denied","denied"])
+        p,w,_,wd=self.issue("fixture-delivery-pin",wrong_pin=True)
+        self.assertEqual(self.probe(p,w,wd),["pin-denied","denied"])
 
 
     def lifecycle(self):
@@ -259,8 +267,8 @@ class DeliveryPairTests(unittest.TestCase):
         g=self.lifecycle()
         run="fixture-lifecycle"
         base=g.claim(run,self.until)
-        p,w,_,_=self.issue(run,lifecycle=g,base=base)
-        self.assertEqual(self.probe(p,w,lifecycle=g),["accepted","accepted"])
+        p,w,_,wd=self.issue(run,lifecycle=g,base=base)
+        self.assertEqual(self.probe(p,w,wd,lifecycle=g),["accepted","accepted"])
         with self.assertRaises(ValueError): g.claim("fixture-other",self.until)
         self.assertEqual(g.revoke()["state"],"closed")
         self.assertFalse(base.exists())

@@ -6,6 +6,8 @@ accepts proxy-role descriptors and never returns package bytes to its caller.
 from dataclasses import dataclass
 import hashlib
 import hmac
+import json
+import os
 import re
 import ssl
 from pathlib import Path
@@ -148,3 +150,43 @@ async def open_proxy_connection(host, port, root, package, *, clock=time.time):
         writer.close()
         await writer.wait_closed()
         raise
+
+
+def run_from_environment():
+    """Materialize the task-bound worker package before starting coordination."""
+    from .research_worker import main as worker_main
+
+    if os.environ.get("BAKATA_WORKER_PACKAGE_ENABLED") != "true":
+        worker_main()
+        return
+    try:
+        account = os.environ["BAKATA_WORKER_PACKAGE_ACCOUNT"]
+        arn = os.environ["BAKATA_WORKER_PACKAGE_ARN"]
+        version = os.environ["BAKATA_WORKER_PACKAGE_VERSION"]
+        package = json.loads(os.environ["BAKATA_WORKER_PACKAGE_DESCRIPTOR"])
+        root = Path(os.environ["BAKATA_WORKER_PACKAGE_ROOT"])
+        run = os.environ["BAKATA_RESEARCH_RUN"]
+        until = int(os.environ["BAKATA_RESEARCH_UNTIL"])
+        binding = WorkerPackageBinding(arn, version, account, package)
+        if package.get("run") != run or package.get("until") != until:
+            raise ValueError()
+        read_and_materialize(
+            secrets_manager_client(), binding, root, clock=time.time
+        )
+        client_context(root, package, now=int(time.time()))
+        bundle = root / "bundle"
+        os.environ.update({
+            "BAKATA_WORKER_MTLS_ENABLED": "1",
+            "BAKATA_WORKER_CERT_FILE": str(bundle / "leaf.pem"),
+            "BAKATA_WORKER_KEY_FILE": str(bundle / "leaf.key"),
+            "BAKATA_WORKER_CA_FILE": str(bundle / "ca.pem"),
+            "BAKATA_WORKER_PROXY_HOST": package["peer"],
+            "BAKATA_WORKER_PROXY_PIN": package["leaf_sha256"],
+        })
+    except Exception:
+        raise SystemExit("Pinned worker bootstrap blocked; no retry") from None
+    worker_main()
+
+
+if __name__ == "__main__":
+    run_from_environment()

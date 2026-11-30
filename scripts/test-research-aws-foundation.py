@@ -84,6 +84,38 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(statements[2]["Condition"]["StringEquals"]["s3:if-none-match"],"*")
         self.assertEqual(statements[2]["Action"],"s3:PutObject")
 
+    def test_worker_package_binding_is_opt_in_and_exact(self):
+        params=self.t["Parameters"]
+        self.assertEqual(params["EnableWorkerPackageBinding"]["Default"],"false")
+        self.assertEqual(params["EnableWorkerPackageBinding"]["AllowedValues"],["false","true"])
+        self.assertEqual(self.r["WorkerPackagePolicy"]["Condition"],"WorkerPackageBindingEnabled")
+        policy=self.props("WorkerPackagePolicy")
+        self.assertEqual(policy["Roles"],[{"Ref":"FixtureTaskRole"}])
+        statements=policy["PolicyDocument"]["Statement"]
+        self.assertEqual([s["Action"] for s in statements],[
+            "secretsmanager:GetSecretValue","kms:Decrypt"])
+        secret=statements[0]
+        self.assertEqual(secret["Resource"],{"Ref":"WorkerPackageSecretArn"})
+        self.assertEqual(secret["Condition"]["StringEquals"]["secretsmanager:VersionId"],
+                         {"Ref":"WorkerPackageVersionId"})
+        self.assertEqual(secret["Condition"]["StringEquals"]["secretsmanager:VersionStage"],
+                         "AWSCURRENT")
+        kms=statements[1]
+        self.assertEqual(kms["Resource"],{"Ref":"WorkerPackageKmsKeyArn"})
+        self.assertEqual(kms["Condition"]["StringEquals"]["kms:EncryptionContext:SecretARN"],
+                         {"Ref":"WorkerPackageSecretArn"})
+        self.assertEqual(kms["Condition"]["StringEquals"]["kms:EncryptionContext:SecretVersionId"],
+                         {"Ref":"WorkerPackageVersionId"})
+        coordinator=next(c for c in self.props("PersistentFixtureTask")["ContainerDefinitions"]
+                        if c["Name"]=="coordinator")
+        env={item["Name"]:item["Value"] for item in coordinator["Environment"]}
+        self.assertEqual(env["BAKATA_WORKER_PACKAGE_ENABLED"],{"Ref":"EnableWorkerPackageBinding"})
+        self.assertEqual(env["BAKATA_WORKER_PACKAGE_ARN"],{"Ref":"WorkerPackageSecretArn"})
+        self.assertEqual(env["BAKATA_WORKER_PACKAGE_VERSION"],{"Ref":"WorkerPackageVersionId"})
+        self.assertIn("${WorkerPackageRun}",env["BAKATA_WORKER_PACKAGE_DESCRIPTOR"]["Fn::Sub"])
+        self.assertEqual(coordinator["LinuxParameters"]["Tmpfs"][0]["ContainerPath"],
+                         "/run/bakata-worker-pki")
+
     def test_synthetic_proxy_network(self):
         self.assertEqual(self.t["Parameters"]["EnableProxyFixture"]["Default"],"false")
         for name in ("ProxyFixtureWorkerSubnet","ProxyFixtureSubnet"):

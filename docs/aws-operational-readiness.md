@@ -202,19 +202,20 @@ the exact `VersionId` together with `AWSCURRENT` once, and materializes through
 the existing sealed-package validator. Its mTLS client validates the proxy
 hostname/CA and exact proxy leaf DER pin, and closes the connection on pin
 failure. Offline regression tests cover role/ARN separation, selector use,
-fail-closed response handling, and pin rejection. This is **not yet a deployable
-worker bootstrap**: the persistent fixture task has not been given a worker
-package secret/KMS policy, and its application entrypoint does not yet call
-this client. The pair-controller currently accepts only a role in its
-invocation and places only run/deadline in task overrides; the package
-ARN/version must come from an independently authorized per-run binding, not
-caller-provided secret selectors. ECS task-role credentials are shared by
-containers in one task, so the coordinator sidecar would also receive any
-worker-package permission. The safe next design must bind the exact worker
-package/version to the trusted run record, add only that worker ARN and KMS
-encryption context to the worker task role, and keep the proxy task role
-restricted to its distinct proxy ARN. Do not add permissions or launch until
-these integration changes and the real Linux handshake tests pass.
+fail-closed response handling, and pin rejection. The dormant foundation now
+has an opt-in worker package binding: the exact worker ARN, VersionId, current
+stage, KMS key/encryption context, expiry and descriptor are supplied as
+reviewed stack parameters; its separate conditional IAM policy is attached
+only to the persistent worker task role. The coordinator entrypoint bootstraps
+and validates the worker client package before running the coordinator. It
+remains **NO-GO**: the pair-controller currently accepts only a role in its
+invocation and places only run/deadline in task overrides, so a run must be
+bound to the exact task definition/parameters by trusted provisioning. ECS
+task-role credentials are shared by containers in one task, including the
+coordinator sidecar. The runtime still lacks a controller-supplied private
+proxy address and an actual worker-to-proxy socket handshake. Do not enable
+the parameters or launch until per-run provisioning, endpoint handoff,
+cross-role denial and real Linux handshake tests pass.
 
 Hosted CI evidence:
 
