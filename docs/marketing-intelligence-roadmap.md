@@ -91,8 +91,8 @@ Tests unitarios, integración y evidencia CI antes de fusión; solo datos sinté
 - [x] MKT-01 contrato y seis pruebas unitarias; CI acumulativo superado (46339880861). Ver [contrato](marketing-attribution.md).
 - [x] MKT-02 métricas offline y siete pruebas nuevas; CI acumulativo superado (46341313867). Ver [contrato](marketing-metrics.md).
 - [x] MKT-03 proyección offline de ventas ICO-04 revisadas; seis pruebas de integración, CI superado (46342355794). Ver [contrato](marketing-reconciliation.md).
-- [x] MKT-04 evaluación descriptiva por campaña/variante; cinco pruebas de integración añadidas, CI pendiente. Ver [contrato](marketing-evaluation.md).
-- [ ] MKT-05 centro privado.
+- [x] MKT-04 evaluación descriptiva por campaña/variante; cinco pruebas de integración, CI superado (46343370428). Ver [contrato](marketing-evaluation.md).
+- [x] MKT-05 centro privado de un experimento, publicador one-shot y contrato Python/PHP; CI pendiente. Ver [contrato](marketing-center.md).
 - [ ] MKT-06 adaptadores.
 - [ ] MKT-07 piloto.
 
