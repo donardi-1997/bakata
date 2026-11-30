@@ -22,6 +22,7 @@ final class OperationalCenterPanel
         self::guard();
         if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
         check_admin_referer($action,'bk_operational_nonce');
+        if (OperationalPublishedView::enabled()) wp_die('Modo automático activo.','',['response'=>409]);
     }
     private static function key(): string { return 'bk_operational_center_'.get_current_user_id(); }
     private static function redirect(string $notice): void {
@@ -44,22 +45,33 @@ final class OperationalCenterPanel
     }
     public static function clear(): void { self::post(self::CLEAR); delete_transient(self::key()); self::redirect('cleared'); }
     public static function render(): void {
-        self::guard(); $d=null; $raw=get_transient(self::key());
-        if (is_string($raw)) try { $d=OperationalCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; }
+        self::guard(); $d=null; $auto=OperationalPublishedView::enabled();
+        if ($auto) { $published=OperationalPublishedView::read(); $d=$published['data']; }
+        else { $raw=get_transient(self::key()); if (is_string($raw)) try { $d=OperationalCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
         echo '<div class="wrap"><h1>Centro operativo Bakatá</h1><p>Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.</p>';
         $notices=['loaded'=>'Vista operativa cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista operativa eliminada.'];
         $notice=self::param('bk_operational_notice');
         if (isset($notices[$notice])) echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>';
+        if (!$auto) {
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
         wp_nonce_field(self::LOAD,'bk_operational_nonce',false);
         echo '<label for="bk-operational-file">Exportación ICO JSON (máximo 256 KiB)</label> <input id="bk-operational-file" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista','primary','bk_operational_load',false);
         echo '</form><p>Vista individual de 15 minutos. No cargar datos personales ni secretos.</p>';
+        } else {
+            $messages=['fresh'=>'Vista automática actualizada.','missing'=>'Sin publicación automática disponible.','stale'=>'Publicación automática vencida.','invalid'=>'Publicación automática inválida.'];
+            echo '<p><strong>'.esc_html($messages[$published['status']]).'</strong> ';
+            if ($published['published_at']!==null) echo 'Última actualización UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at']));
+            echo ' · Refresca esta página para consultar la última publicación.</p>';
+        }
         if ($d===null) { echo '<h2>Sin vista operativa cargada</h2></div>'; return; }
+        if (!$auto) {
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_operational_nonce',false);
         submit_button('Eliminar vista','secondary','bk_operational_clear',false);
-        echo '</form><h2>Presupuesto experimental</h2><p>Revisión UTC: '.esc_html($d['as_of']).' · Archivo: '.esc_html($d['archive_ref']).' · Revisión #'.esc_html((string)$d['revision']).'</p>';
+        echo '</form>';
+        }
+        echo '<h2>Presupuesto experimental</h2><p>Revisión UTC: '.esc_html($d['as_of']).' · Archivo: '.esc_html($d['archive_ref']).' · Revisión #'.esc_html((string)$d['revision']).'</p>';
         if ($d['as_of']!==gmdate('Y-m-d')) echo '<p><strong>Instantánea de otra fecha UTC. No utilizar para aprobar operaciones.</strong></p>';
         $b=$d['budget'];
         $labels=['review-only-unbudgeted'=>'Sin presupuesto configurado','budget-review-ready'=>'Presupuesto para revisión','frozen-for-review'=>'Presupuesto congelado'];

@@ -52,6 +52,7 @@ require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterPanel.php';
 Intelligence\CommercialCenterPanel::register();
 require_once __DIR__ . '/src/Intelligence/OperationalCenterSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/OperationalPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/OperationalCenterPanel.php';
 Intelligence\OperationalCenterPanel::register();
 

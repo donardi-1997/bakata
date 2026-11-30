@@ -1,0 +1,12 @@
+# Explicit opt-in; use alongside compose.yaml, never alone.
+services:
+  wordpress:
+    environment:
+      BAKATA_OPERATIONAL_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-operational/view
+        target: /run/bakata-operational-view
+        read_only: true
+        bind:
+          create_host_path: false
