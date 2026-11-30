@@ -3,6 +3,8 @@ declare(strict_types=1);
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCenterSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/OperationalCenterSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/OperationalPublishedView.php';
+final class TestAdminPanelStub { public const CAPABILITY='manage_options'; }
+class_alias(TestAdminPanelStub::class,'Bakata\Core\Intelligence\AdminPanel');
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/OperationalCenterPanel.php';
 use Bakata\Core\Intelligence\OperationalPublishedView as V;
 use Bakata\Core\Intelligence\OperationalCenterPanel as P;
