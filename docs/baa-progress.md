@@ -5,7 +5,7 @@ Estado: implementación offline y segura por defecto. No hay credenciales, solic
 | Bloque | Estado | Evidencia | Pendientes reales |
 |---|---|---|---|
 | BAA-01 | Implementado | `Analytics/Event.php`, `Preview.php`, `test-analytics-foundation.php` | validar CI y revisión del PR #125 |
-| BAA-02 | Implementado base | `Consent.php`, `Runtime.php`, banner granular y revocación | revisión legal, prueba browser |
+| BAA-02 | Implementado base | `Consent.php`, `Runtime.php`, banner granular y revocación; `test-analytics-privacy.php` | revisión legal, prueba browser |
 | BAA-03 | Implementado opt-in | `Runtime.php`, `DataLayer.php`, configuración GA4/GTM y Consent Mode | IDs reales y validación de conversiones |
 | BAA-04 | Implementado opt-in | gate Clarity y bloqueo por defecto | validar masking/configuración |
 | BAA-05 | Implementado base | gate Meta Pixel y separación advertising | CAPI oficial, token y prueba dedup |
@@ -14,7 +14,7 @@ Estado: implementación offline y segura por defecto. No hay credenciales, solic
 | BAA-08 | Implementado contrato | `SyncJob.php`, paginación y límites | OAuth/API accounts y scheduler |
 | BAA-09 | Implementado base | configuración bajo Bakatá Intelligence y charts existentes | agregación de KPIs persistidos |
 | BAA-10 | Implementado | `Recommendations.php`, evidencia observada y prioridad | calibrar umbrales con datos reales |
-| BAA-11 | Implementado base | gates, allowlists, deduplicación y permisos | E2E Playwright, retención/erasure y observabilidad |
+| BAA-11 | Implementado base | gates, allowlists, deduplicación, permisos y prueba sin requests pre-consentimiento | E2E Playwright, retención/erasure y observabilidad |
 
 ## Criterios verificados
 
