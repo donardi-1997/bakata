@@ -155,6 +155,7 @@ jobs:
             echo "== $t"
             php -d zend.assertions=1 "$t"
           done
+          for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
