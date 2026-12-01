@@ -22,7 +22,8 @@ if ($Costs) {
     $costArgs = @('--costs', "/costs/$(Split-Path -Leaf $costFile)")
 }
 docker run --rm -u 1000:1000 @mounts -w /tmp -e PYTHONPATH=/src $image python -m intelligence.market_run `
-    --db /out/market.sqlite --candidates /research/catalog/product-candidates.json --limit $Limit @costArgs `
+    --db /out/market.sqlite --commercial-db /out/commercial.sqlite `
+    --candidates /research/catalog/product-candidates.json --limit $Limit @costArgs `
     --out "/out/report-$stamp.json"
 if ($LASTEXITCODE -ne 0) { throw 'Market run failed; previous publication kept.' }
 docker run --rm -u 1000:1000 @mounts -w /tmp -e PYTHONPATH=/src $image python -m intelligence.market_report `

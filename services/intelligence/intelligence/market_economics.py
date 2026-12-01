@@ -6,8 +6,11 @@ unknown the result says which input is missing. Amounts are COP minor units.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import math
 from statistics import median
+
+from .scoring import UnitEconomics
 
 
 @dataclass(frozen=True)
@@ -34,15 +37,34 @@ def quantiles(prices: list[int]) -> dict | None:
             "p75": q(0.75), "max": values[-1]}
 
 
-def scenario(price: int, costs: Costs) -> dict:
-    variable = price * costs.variable_fee_bps // 10000
-    contribution = (price - costs.supplier_cost_minor - costs.shipping_minor - costs.fixed_fee_minor
-                    - costs.return_reserve_minor - variable)
-    result = {"price_minor": price, "contribution_minor": contribution,
-              "margin_pct": round(100 * contribution / price, 2),
-              "max_cpa_minor": max(contribution, 0),
-              "breakeven_roas": round(price / contribution, 2) if contribution > 0 else None}
-    return result
+SCENARIO_KEY = ("market-scenario", "unbound", "unbound")
+
+
+def unit_economics(price: int, costs: Costs, key=SCENARIO_KEY) -> UnitEconomics:
+    """Delegate to the shared scoring engine so rounding matches Bakatá Core pricing."""
+    return UnitEconomics(key, "market-price-scenario", datetime.now(timezone.utc), "COP", price,
+                         costs.supplier_cost_minor, costs.shipping_minor, costs.fixed_fee_minor,
+                         costs.return_reserve_minor, 0, costs.variable_fee_bps)
+
+
+def scenario(price: int, costs: Costs, key=SCENARIO_KEY) -> dict:
+    economics = unit_economics(price, costs, key)
+    contribution = economics.contribution_minor
+    return {"price_minor": price, "contribution_minor": contribution,
+            "margin_pct": float(round(economics.margin_pct, 2)),
+            "max_cpa_minor": max(contribution, 0),
+            "breakeven_roas": round(price / contribution, 2) if contribution > 0 else None}
+
+
+def min_viable_price(costs: Costs) -> int:
+    """Lowest price whose shared-engine contribution is not negative (before advertising)."""
+    fixed = costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor + costs.return_reserve_minor
+    price = max(1, math.ceil(fixed / (1 - costs.variable_fee_bps / 10000)))
+    while unit_economics(price, costs).contribution_minor < 0:
+        price += 1
+    while price > 1 and unit_economics(price - 1, costs).contribution_minor >= 0:
+        price -= 1
+    return price
 
 
 def evaluate(market_prices: list[int], costs: Costs) -> dict:
@@ -51,12 +73,9 @@ def evaluate(market_prices: list[int], costs: Costs) -> dict:
            "competitive_price_minor": stats["median"] if stats else None, "scenarios": None}
     if costs.missing():
         return out
-    fixed = (costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor + costs.return_reserve_minor)
-    rate = costs.variable_fee_bps / 10000
-    if rate >= 1:
+    if not 0 <= costs.variable_fee_bps < 10000:
         raise ValueError("Variable fees must be below 100%")
-    # Lowest price whose contribution is not negative (breakeven before advertising).
-    out["min_viable_price_minor"] = math.ceil(fixed / (1 - rate))
+    out["min_viable_price_minor"] = min_viable_price(costs)
     if stats:
         out["scenarios"] = {k: scenario(stats[k], costs) for k in ("p25", "median", "p75")}
     return out

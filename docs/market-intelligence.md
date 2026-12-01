@@ -15,6 +15,14 @@ Fecha: 2026-12-01. Objetivo: responder cada semana, solo con evidencia verificab
 | `market_store.py` | SQLite propio (`application_id` BKMK): ejecuciones, búsquedas (recibos con hash), listados por ejecución y decisiones de emparejamiento. |
 | `market_run.py` / `market_report.py` | Ejecución semanal y reporte Markdown en español. |
 
+## Integración con componentes existentes
+
+- **Archivo comercial y procedencia** (`storage.CommercialStore`): con `--commercial-db`, cada ejecución ingiere los candidatos como captura `AUTHORIZED_CSV` del archivo de investigación (#117) y los listados emparejados como captura `PUBLIC_LISTINGS` (tipo nuevo en `sources.py`/`commercial.py`, contrato estricto de 5 campos), una por fuente y ejecución, con `approval_ref` `owner-public-low-volume-2026-12-01` y caducidad de 90 días. El hash de cada respuesta cruda queda en `searches` del archivo de mercado.
+- **Revisión de equivalencias** (`matching.compare` + `approve_pair` vía `CommercialStore.record_equivalence`): los pares probables/confirmados entran en `review_queue`. `python -m intelligence.market_review --db ... list` los muestra; `approve` exige evidencia explícita del candidato (GTIN o marca+modelo, referencia de evidencia) y `--variants-confirmed`. Una similitud de título nunca se aprueba; un GTIN distinto se rechaza. En la ejecución siguiente el par aprobado se informa como **confirmado** (`reviewed_equivalence`).
+- **Motor de rentabilidad** (`scoring.UnitEconomics`): contribución y margen se calculan con el motor compartido (deducción variable redondeada hacia arriba, igual que Bakatá Core). El precio mínimo viable es el menor precio con contribución ≥ 0 según ese motor.
+- **JSON-LD en ejecuciones**: para coincidencias probables sin GTIN se lee la ficha del producto (máx. 10 por fuente y ejecución, con robots y ritmo) y se toman GTIN/marca solo si hay un único `Product`; el precio nunca se toma de la ficha.
+- **Scheduler existente (`jobs.JobQueue`) no reutilizado, por decisión de seguridad**: su esquema restringe `kind='fixture-snapshot'`, `succeed()` solo acepta ese resultado y su servicio corre con `network_mode: none`. Usarlo para consultas públicas exigiría relajar esas restricciones o dar red al contenedor aislado. La programación semanal usa `scripts/market-weekly.ps1`; las ejecuciones y sus recibos quedan en `runs`/`searches`.
+
 ## Fuentes evaluadas (observación 2026-12-01)
 
 | Fuente | Estado | Motivo verificable |

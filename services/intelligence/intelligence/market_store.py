@@ -6,7 +6,14 @@ import json
 import sqlite3
 
 APPLICATION_ID = 0x424B4D4B  # "BKMK"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS review_queue(candidate_id TEXT NOT NULL, source TEXT NOT NULL, external_id TEXT NOT NULL,
+  candidate_key TEXT NOT NULL, listing_key TEXT NOT NULL, market_state TEXT NOT NULL, score REAL NOT NULL,
+  listing_brand TEXT, listing_gtin TEXT, evidence_ref TEXT NOT NULL, queued_run INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','approved')), review_id TEXT,
+  PRIMARY KEY(candidate_id, source, external_id));
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT,
   sources TEXT NOT NULL, candidates INTEGER NOT NULL, status TEXT NOT NULL);
@@ -33,14 +40,36 @@ def open_store(path: str) -> sqlite3.Connection:
     db.execute("PRAGMA foreign_keys=ON")
     app, version = db.execute("PRAGMA application_id").fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0]
     if (app, version) == (0, 0) and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + SCHEMA_V2)
         db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        db.commit()
+    elif (app, version) == (APPLICATION_ID, 1):
+        db.executescript(SCHEMA_V2)          # additive migration: review queue
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         db.commit()
     elif (app, version) != (APPLICATION_ID, SCHEMA_VERSION):
         db.close()
         raise ValueError("Not a Bakatá market archive")
     return db
+
+
+def queue_review(db, run_id, candidate_id, listing, candidate_key, listing_key, decision, evidence_ref) -> None:
+    """Insert or refresh a pending review; approved rows are never reset."""
+    with db:
+        db.execute("""INSERT INTO review_queue VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',NULL)
+            ON CONFLICT(candidate_id, source, external_id) DO UPDATE SET
+              candidate_key=excluded.candidate_key, listing_key=excluded.listing_key,
+              market_state=excluded.market_state, score=excluded.score, listing_brand=excluded.listing_brand,
+              listing_gtin=excluded.listing_gtin, evidence_ref=excluded.evidence_ref, queued_run=excluded.queued_run
+            WHERE review_queue.status='pending'""",
+                   (candidate_id, listing.source, listing.external_id, json.dumps(list(candidate_key)),
+                    json.dumps(list(listing_key)), decision.state, decision.score, listing.brand, listing.gtin,
+                    evidence_ref, run_id))
+
+
+def approved_pairs(db) -> set[tuple[str, str, str]]:
+    return set(db.execute("SELECT candidate_id, source, external_id FROM review_queue WHERE status='approved'").fetchall())
 
 
 def begin_run(db, sources: list[str], candidates: int) -> int:

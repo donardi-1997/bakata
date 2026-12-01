@@ -72,7 +72,9 @@ def _clean_url(url: str, host: str) -> str | None:
     parts = urlsplit(url if url.startswith("http") else f"https://{host}{url}")
     if parts.scheme != "https" or parts.hostname != host:
         return None
-    return urlunsplit(("https", host, parts.path, "", ""))[:2048]
+    # Percent-encode non-ASCII path characters (e.g. "caramañola") without double-encoding.
+    path = quote(parts.path, safe="/%-._~!$&'()*+,;=:@")
+    return urlunsplit(("https", host, path, "", ""))[:2048]
 
 
 def search_url(source: MarketSource, query: str) -> str:
@@ -186,6 +188,35 @@ def parse_shopify_catalog(source: MarketSource, data) -> list[MarketListing]:
                                   max(compare) if price and compare and max(compare) > price else None,
                                   any(available) if available else None, None))
     return rows
+
+
+def enrich_from_json_ld(listing: MarketListing, fetcher: PoliteFetcher) -> tuple[SearchResult, MarketListing]:
+    """Read the listing's own product page and add GTIN/brand only from a single JSON-LD Product.
+
+    Prices are never taken from the page (the search/catalog response stays the price source),
+    and an existing GTIN is never replaced.
+    """
+    from dataclasses import replace
+    from .listing import extract_listings
+    try:
+        response = fetcher.get(listing.url)
+    except Blocked as error:
+        return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "blocked", str(error), None, ()), listing
+    digest = hashlib.sha256(response.body).hexdigest()
+    if response.status != 200:
+        return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "http_error",
+                            f"http {response.status}", digest, ()), listing
+    try:
+        found = extract_listings(response.body)
+    except ValueError as error:
+        return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "unparseable", str(error), digest, ()), listing
+    if len(found) != 1:
+        return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "ok",
+                            f"{len(found)} JSON-LD products; not used", digest, ()), listing
+    page = found[0]
+    enriched = replace(listing, gtin=listing.gtin or page.gtin, brand=listing.brand or page.brand)
+    detail = f"gtin={'yes' if page.gtin else 'no'} brand={'yes' if page.brand else 'no'}"
+    return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "ok", detail, digest, ()), enriched
 
 
 PARSERS = {"vtex-search": parse_vtex, "shopify-suggest": parse_shopify, "woocommerce-store-api": parse_woocommerce,

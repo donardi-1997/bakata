@@ -119,7 +119,9 @@ class CatalogTests(unittest.TestCase):
             db = open_store(str(Path(tmp) / "m.sqlite"))
             report = run(db, candidates, [CAT], fetcher(web), {})
             self.assertEqual([c["matched"] for c in report["candidates"]], [1, 1, 1])
-            self.assertEqual(db.execute("SELECT count(*) FROM searches").fetchone()[0], 1)
+            # One catalogue page plus one cached JSON-LD read for the probable listing (not one per candidate).
+            self.assertEqual(db.execute("SELECT query FROM searches ORDER BY rowid").fetchall(),
+                             [("catalog:1",), ("jsonld:7",)])
             # Unrelated catalogue items are not stored as match decisions.
             self.assertEqual(db.execute("SELECT count(*) FROM matches WHERE external_id='8'").fetchone()[0], 0)
             markdown = render(report)
@@ -127,6 +129,23 @@ class CatalogTests(unittest.TestCase):
             self.assertIn("desconocido", markdown)          # margin/CPA/ROAS without costs
             self.assertNotIn("None", markdown)
             db.close()
+
+
+class JsonLdEnrichmentTests(unittest.TestCase):
+    def test_gtin_and_brand_from_product_page_but_never_price(self):
+        from intelligence.market_adapters import MarketListing, enrich_from_json_ld
+        listing = MarketListing("sh", "9", "Termo", "https://sh.example.co/products/t", None, None, "V", "COP",
+                                4769100, None, True, None)
+        page = ('<script type="application/ld+json">{"@type":"Product","name":"Termo","gtin13":"7702004003508",'
+                '"brand":{"name":"Imusa"},"offers":{"@type":"Offer","price":"1","priceCurrency":"COP"}}</script>')
+        f = PoliteFetcher(open=lambda u, t: Response(200, "text/html", page.encode()) if u == listing.url
+                          else Response(404, "", b""), clock=lambda: 0.0, sleep=lambda s: None)
+        result, enriched = enrich_from_json_ld(listing, f)
+        self.assertEqual((enriched.gtin, enriched.brand, enriched.price_minor), ("07702004003508", "Imusa", 4769100))
+        self.assertEqual((result.query, result.status), ("jsonld:9", "ok"))
+        two = page + page.replace("Termo", "Otro")
+        f = PoliteFetcher(open=lambda u, t: Response(200, "text/html", two.encode()), clock=lambda: 0.0, sleep=lambda s: None)
+        self.assertIsNone(enrich_from_json_ld(listing, f)[1].gtin)   # ambiguous page: nothing taken
 
 
 class EconomicsTests(unittest.TestCase):
@@ -146,6 +165,16 @@ class EconomicsTests(unittest.TestCase):
         self.assertEqual(s["breakeven_roas"], round(5700000 / s["contribution_minor"], 2))
         self.assertEqual(out["min_viable_price_minor"], 4166667)
         self.assertIsNone(evaluate([], costs)["scenarios"])
+
+    def test_rounding_matches_shared_scoring_engine(self):
+        from intelligence.market_economics import min_viable_price, unit_economics
+        costs = Costs(1000001, 0, 0, 0, 333)   # variable deduction is rounded up by UnitEconomics
+        s = evaluate([3000001], costs)["scenarios"]["median"]
+        self.assertEqual(s["contribution_minor"], unit_economics(3000001, costs).contribution_minor)
+        self.assertEqual(s["contribution_minor"], 3000001 - 1000001 - (3000001 * 333 + 9999) // 10000)
+        p = min_viable_price(costs)
+        self.assertGreaterEqual(unit_economics(p, costs).contribution_minor, 0)
+        self.assertLess(unit_economics(p - 1, costs).contribution_minor, 0)
 
     def test_quantiles_and_saturation(self):
         self.assertEqual(quantiles([4, 1, 3, 2])["median"], 2)
@@ -184,7 +213,9 @@ class RunTests(unittest.TestCase):
             self.assertEqual([(l["source"], l["price_change_pct"]) for l in changed], [("vt", -10.0)])
             self.assertEqual(db.execute("SELECT count(*) FROM listings WHERE run_id=1").fetchone()[0], 3)
             self.assertEqual(db.execute("SELECT status FROM runs ORDER BY id").fetchall(), [("completed",), ("completed",)])
-            self.assertEqual(db.execute("SELECT count(*) FROM searches WHERE body_sha256 IS NOT NULL").fetchone()[0], 4)
+            # 2 searches per run, plus one JSON-LD read per run for the Shopify listing without GTIN.
+            self.assertEqual(db.execute("SELECT count(*) FROM searches WHERE body_sha256 IS NOT NULL").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT count(*) FROM searches WHERE query LIKE 'jsonld:%'").fetchone()[0], 2)
             db.close()
 
     def test_foreign_database_is_refused_and_costs_csv(self):

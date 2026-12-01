@@ -15,12 +15,19 @@ import json
 from pathlib import Path
 import sys
 
-from .market_adapters import fetch_catalog, search
+from contextlib import closing
+import sqlite3
+
+from .market_adapters import enrich_from_json_ld, fetch_catalog, search
+
+JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
+from .market_ingest import evidence_ref, ingest_candidates, ingest_listings, registry, utc_now
 from .market_sources import SOURCES, usable
-from .market_store import (begin_run, finish_run, open_store, previous_observation, record_match,
-                           record_search)
-from .market_matching import CONFIRMED, PROBABLE, match, tokens
+from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_observation, queue_review,
+                           record_match, record_search)
+from .market_matching import CONFIRMED, PROBABLE, Match, match, tokens
+from .storage import CommercialStore
 from .store_probe import PoliteFetcher
 
 PRIORITY = {"alta": 0, "media": 1, "baja": 2}
@@ -62,16 +69,47 @@ def query_for(name: str) -> str:
     return " ".join(tokens(name)[:6])
 
 
-def run(db, candidates, sources, fetcher, costs) -> dict:
+def _ingest(db, commercial, reg, run_id, started, candidates, pairs, first_seen) -> dict:
+    """Store candidates and matched listings in CommercialStore and queue pairs for review."""
+    now = utc_now()
+    candidate_keys = ingest_candidates(commercial, reg, candidates, started)
+    by_source: dict[str, list] = {}
+    for _, listing, _, _ in pairs:
+        by_source.setdefault(listing.source, []).append(listing)
+    listing_keys = {}
+    for source, listings in by_source.items():
+        at, url = first_seen[source]
+        for external_id, key in ingest_listings(commercial, reg, source, url, listings, at, now).items():
+            listing_keys[(source, external_id)] = key
+    queued = 0
+    for candidate_id, listing, decision, ref in pairs:
+        key = listing_keys.get((listing.source, listing.external_id))
+        if key is not None:
+            queue_review(db, run_id, candidate_id, listing, candidate_keys[candidate_id], key, decision, ref)
+            queued += 1
+    return {"candidates": len(candidate_keys), "listings": len(listing_keys), "queued_for_review": queued}
+
+
+def run(db, candidates, sources, fetcher, costs, commercial=None) -> dict:
     run_id = begin_run(db, [s.source for s in sources], len(candidates))
+    started = utc_now()
     status = "failed"
+    reviewed = approved_pairs(db)
+    pairs, first_seen = [], {}
+    enriched_budget, enriched_cache = {}, {}
+
+    def seen(result):
+        if result.status == "ok" and result.source not in first_seen:
+            first_seen[result.source] = (utc_now(), result.url)
+
     try:
         catalogs, catalog_status = [], {}
         for source in [s for s in sources if s.kind == "shopify-catalog"]:
             pages = fetch_catalog(source, fetcher)
             for page in pages:
                 record_search(db, run_id, page)
-                catalogs.extend(page.listings)
+                seen(page)
+                catalogs.extend((listing, evidence_ref(page)) for listing in page.listings)
             catalog_status[source.source] = pages[-1].status if pages else "empty"
         report = []
         for candidate in candidates:
@@ -81,16 +119,30 @@ def run(db, candidates, sources, fetcher, costs) -> dict:
             for source in [s for s in sources if s.kind != "shopify-catalog"]:
                 result = search(source, query, fetcher)
                 record_search(db, run_id, result)
+                seen(result)
                 searches[source.source] = result.status
-                found.extend((listing, True) for listing in result.listings)
-            found.extend((listing, False) for listing in catalogs)
-            for listing, from_search in found:
+                found.extend((listing, True, evidence_ref(result)) for listing in result.listings)
+            found.extend((listing, False, ref) for listing, ref in catalogs)
+            for listing, from_search, ref in found:
                     decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin)
+                    if (candidate["id"], listing.source, listing.external_id) in reviewed:
+                        # Human-approved equivalence recorded via CommercialStore.record_equivalence.
+                        decision = Match(CONFIRMED, 1.0, ("reviewed_equivalence",))
                     if from_search or decision.score >= 0.45:
                         record_match(db, run_id, candidate["id"], listing.source, listing.external_id, decision)
                     if decision.state not in (CONFIRMED, PROBABLE):
                         rejected += from_search or decision.score >= 0.45
                         continue
+                    if listing.gtin is None and enriched_budget.get(listing.source, 0) < JSON_LD_PER_SOURCE:
+                        key = (listing.source, listing.external_id)
+                        if key not in enriched_cache:
+                            enriched_budget[listing.source] = enriched_budget.get(listing.source, 0) + 1
+                            page_result, enriched_cache[key] = enrich_from_json_ld(listing, fetcher)
+                            record_search(db, run_id, page_result)
+                        listing = enriched_cache[key]
+                        decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin) \
+                            if decision.reasons != ("reviewed_equivalence",) else decision
+                    pairs.append((candidate["id"], listing, decision, ref))
                     previous = previous_observation(db, run_id, listing.source, listing.external_id)
                     change = None
                     if previous and previous[0] and listing.price_minor and previous[0] != listing.price_minor:
@@ -112,8 +164,12 @@ def run(db, candidates, sources, fetcher, costs) -> dict:
                            "sources_with_match": len({m["source"] for m in matched}),
                            "competition": saturation(len(matched), len(sellers), len({m["source"] for m in matched})),
                            "economics": economics, "listings": matched})
+        archive = None
+        if commercial is not None:
+            archive = _ingest(db, commercial, registry(sources, started), run_id, started, candidates, pairs, first_seen)
         status = "completed"
         return {"run_id": run_id, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "commercial_archive": archive,
                 "sources": [s.source for s in sources],
                 "blocked_sources": [{"source": s.source, "status": s.status, "reason": s.reason}
                                     for s in SOURCES if s.status != "usable"],
@@ -130,6 +186,7 @@ def main(argv=None) -> None:
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--sources", nargs="*", help="Subset of usable source names")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--commercial-db", help="Existing or new CommercialStore archive for provenance and reviews")
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 60:
         parser.error("Limit must be 1-60 candidates per run")
@@ -140,7 +197,12 @@ def main(argv=None) -> None:
                             max_requests=max(s.max_queries_per_run for s in sources) + 2)
     db = open_store(args.db)
     try:
-        report = run(db, load_candidates(args.candidates, args.limit), sources, fetcher, load_costs(args.costs))
+        candidates, costs = load_candidates(args.candidates, args.limit), load_costs(args.costs)
+        if args.commercial_db:
+            with closing(sqlite3.connect(args.commercial_db, timeout=5)) as cdb:
+                report = run(db, candidates, sources, fetcher, costs, CommercialStore(cdb))
+        else:
+            report = run(db, candidates, sources, fetcher, costs)
     finally:
         db.close()
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
