@@ -1,0 +1,442 @@
+<?php
+declare(strict_types=1);
+
+namespace Bakata\Core\WhatsApp;
+
+final readonly class HttpResponse
+{
+    /** @param array<string,string> $headers */
+    public function __construct(public int $status, public string $body, public array $headers = []) {}
+}
+
+/** Network failure or timeout: the remote outcome is unknown. */
+final class TransportException extends \RuntimeException {}
+
+interface HttpTransport
+{
+    /** @param array<string,string> $headers */
+    public function request(string $method, string $url, array $headers, ?string $body, int $timeout): HttpResponse;
+}
+
+final class WpHttpTransport implements HttpTransport
+{
+    public function request(string $method, string $url, array $headers, ?string $body, int $timeout): HttpResponse
+    {
+        $response = wp_remote_request($url, ['method' => $method, 'headers' => $headers, 'body' => $body,
+            'timeout' => $timeout, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 6 * 1024 * 1024]);
+        if (is_wp_error($response)) {
+            throw new TransportException('HTTP transport failure: ' . $response->get_error_code());
+        }
+        return new HttpResponse((int) wp_remote_retrieve_response_code($response), (string) wp_remote_retrieve_body($response));
+    }
+}
+
+/** Deterministic transport for tests and offline simulation; records every request. */
+final class FakeTransport implements HttpTransport
+{
+    /** @var list<array{method:string,url:string,headers:array<string,string>,body:?string}> */
+    public array $requests = [];
+    /** @var list<HttpResponse|\Throwable> */
+    private array $queue = [];
+
+    public function push(HttpResponse|\Throwable $next): self { $this->queue[] = $next; return $this; }
+
+    public function request(string $method, string $url, array $headers, ?string $body, int $timeout): HttpResponse
+    {
+        $this->requests[] = compact('method', 'url', 'headers', 'body');
+        $next = array_shift($this->queue) ?? new HttpResponse(500, '{"error":{"code":1,"message":"no fixture"}}');
+        if ($next instanceof \Throwable) {
+            throw $next;
+        }
+        return $next;
+    }
+}
+
+final class MetaApiException extends \RuntimeException
+{
+    public function __construct(string $message, public readonly int $httpStatus, public readonly int $metaCode,
+                                public readonly bool $retryable)
+    {
+        parent::__construct($message, $metaCode);
+    }
+
+    /** Classify per Cloud API error codes: throttling and transient errors retry; policy/user errors do not. */
+    public static function classify(int $http, int $code): bool
+    {
+        if (in_array($code, [130429, 131000, 131016, 131056, 133004, 2, 4, 80007], true)) {
+            return true;
+        }
+        if (in_array($code, [100, 190, 131026, 131047, 131049, 131050, 131051, 131052, 131053, 131062, 132000,
+                             132001, 132005, 132007, 132012, 132015, 132016, 133010, 368], true)) {
+            return false;
+        }
+        return $http === 429 || $http >= 500;
+    }
+}
+
+final readonly class SendResult
+{
+    public function __construct(public string $wamid, public ?string $userId, public ?string $waId) {}
+}
+
+/** Official WhatsApp Cloud API client (graph.facebook.com). No other connector is supported. */
+final class CloudApi
+{
+    public function __construct(private readonly Config $config, private readonly HttpTransport $http) {}
+
+    private function base(): string
+    {
+        return 'https://graph.facebook.com/' . $this->config->get('graph_version') . '/';
+    }
+
+    /** @return array<string,string> */
+    private function headers(): array
+    {
+        $token = $this->config->secret('ACCESS_TOKEN');
+        if ($token === null) {
+            throw new \LogicException('WhatsApp access token is not configured.');
+        }
+        return ['Authorization' => 'Bearer ' . $token, 'Content-Type' => 'application/json'];
+    }
+
+    /** @return array<string,mixed> */
+    private function call(string $method, string $path, ?array $json = null, int $timeout = 15): array
+    {
+        $body = $json === null ? null : json_encode($json, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $response = $this->http->request($method, $this->base() . $path, $this->headers(), $body, $timeout);
+        $data = json_decode($response->body, true);
+        if ($response->status < 200 || $response->status >= 300 || !is_array($data)) {
+            $code = is_array($data) ? (int) ($data['error']['code'] ?? 0) : 0;
+            $message = is_array($data) ? (string) ($data['error']['message'] ?? 'Meta API error') : 'Invalid Meta API response';
+            throw new MetaApiException(mb_substr($message, 0, 300), $response->status, $code,
+                MetaApiException::classify($response->status, $code));
+        }
+        return $data;
+    }
+
+    /** @param array<string,mixed> $payload built by MessageBuilder */
+    public function send(array $payload): SendResult
+    {
+        $phoneId = (string) $this->config->get('phone_number_id');
+        if (($payload['messaging_product'] ?? null) !== 'whatsapp' || $phoneId === '') {
+            throw new \InvalidArgumentException('Invalid message payload or phone number id.');
+        }
+        $data = $this->call('POST', rawurlencode($phoneId) . '/messages', $payload);
+        $wamid = $data['messages'][0]['id'] ?? null;
+        if (!is_string($wamid) || $wamid === '') {
+            throw new MetaApiException('Missing message id in response', 200, 0, false);
+        }
+        $contact = $data['contacts'][0] ?? [];
+        return new SendResult($wamid, isset($contact['user_id']) ? (string) $contact['user_id'] : null,
+            isset($contact['wa_id']) ? (string) $contact['wa_id'] : null);
+    }
+
+    public function markRead(string $wamid): void
+    {
+        $this->call('POST', rawurlencode((string) $this->config->get('phone_number_id')) . '/messages',
+            ['messaging_product' => 'whatsapp', 'status' => 'read', 'message_id' => $wamid]);
+    }
+
+    /** @return array{url:string,mime_type:string,sha256:string,file_size:int} */
+    public function media(string $mediaId): array
+    {
+        if (preg_match('/\A\d{5,30}\z/', $mediaId) !== 1) {
+            throw new \InvalidArgumentException('Invalid media id.');
+        }
+        $data = $this->call('GET', $mediaId);
+        return ['url' => (string) ($data['url'] ?? ''), 'mime_type' => (string) ($data['mime_type'] ?? ''),
+            'sha256' => (string) ($data['sha256'] ?? ''), 'file_size' => (int) ($data['file_size'] ?? 0)];
+    }
+
+    /** Download media bytes from Meta's CDN with the bearer token, bounded and integrity-checked. */
+    public function download(array $media, int $maxBytes = 16 * 1024 * 1024): string
+    {
+        $host = parse_url($media['url'], PHP_URL_HOST);
+        if (!is_string($host) || !preg_match('/(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com|whatsapp\.net)\z/', $host)
+            || $media['file_size'] > $maxBytes) {
+            throw new \InvalidArgumentException('Refusing media URL or size.');
+        }
+        $response = $this->http->request('GET', $media['url'], ['Authorization' => $this->headers()['Authorization']], null, 30);
+        if ($response->status !== 200 || strlen($response->body) > $maxBytes) {
+            throw new MetaApiException('Media download failed', $response->status, 0, $response->status >= 500);
+        }
+        if ($media['sha256'] !== '' && !hash_equals($media['sha256'], hash('sha256', $response->body))) {
+            throw new MetaApiException('Media integrity mismatch', 200, 0, false);
+        }
+        return $response->body;
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function templates(int $limit = 100): array
+    {
+        $waba = (string) $this->config->get('waba_id');
+        if ($waba === '') {
+            throw new \LogicException('WhatsApp Business Account id is not configured.');
+        }
+        $data = $this->call('GET', rawurlencode($waba) . '/message_templates?limit=' . max(1, min(250, $limit))
+            . '&fields=name,language,status,category,components,quality_score,id');
+        return array_values(array_filter($data['data'] ?? [], 'is_array'));
+    }
+
+    /** @param array<string,mixed> $definition validated by TemplateCatalog */
+    public function createTemplate(array $definition): string
+    {
+        $data = $this->call('POST', rawurlencode((string) $this->config->get('waba_id')) . '/message_templates', $definition);
+        return (string) ($data['id'] ?? '');
+    }
+}
+
+/** Builds Cloud API message payloads; recipients are a phone number (`to`) or a BSUID (`recipient`). */
+final class MessageBuilder
+{
+    /** @return array<string,string> */
+    public static function recipient(?string $phone, ?string $bsuid): array
+    {
+        if ($phone !== null && preg_match('/\A\d{8,15}\z/', $phone) === 1) {
+            return ['to' => $phone];
+        }
+        if ($bsuid !== null && Phone::isBsuid($bsuid)) {
+            return ['recipient' => $bsuid];
+        }
+        throw new \InvalidArgumentException('A valid phone number or BSUID is required.');
+    }
+
+    /** @param array<string,string> $to */
+    public static function text(array $to, string $body, string $opaque): array
+    {
+        $body = trim($body);
+        if ($body === '' || mb_strlen($body) > 4096) {
+            throw new \InvalidArgumentException('Text body must be 1-4096 characters.');
+        }
+        return ['messaging_product' => 'whatsapp', 'recipient_type' => 'individual'] + $to
+            + ['type' => 'text', 'text' => ['body' => $body, 'preview_url' => false], 'biz_opaque_callback_data' => self::opaque($opaque)];
+    }
+
+    /** @param array<string,string> $to @param list<string> $bodyParams */
+    public static function template(array $to, string $name, string $language, array $bodyParams, string $opaque,
+                                    array $buttonPayloads = []): array
+    {
+        if (preg_match('/\A[a-z0-9_]{1,512}\z/', $name) !== 1 || preg_match('/\A[a-z]{2}(_[A-Z]{2})?\z/', $language) !== 1) {
+            throw new \InvalidArgumentException('Invalid template name or language.');
+        }
+        $components = [];
+        if ($bodyParams !== []) {
+            $components[] = ['type' => 'body', 'parameters' => array_map(static fn($p) => ['type' => 'text',
+                'text' => mb_substr(trim((string) preg_replace('/\s+/', ' ', (string) $p)), 0, 1024)], array_values($bodyParams))];
+        }
+        foreach (array_values($buttonPayloads) as $index => $payload) {
+            $components[] = ['type' => 'button', 'sub_type' => 'quick_reply', 'index' => (string) $index,
+                'parameters' => [['type' => 'payload', 'payload' => mb_substr((string) $payload, 0, 256)]]];
+        }
+        $template = ['name' => $name, 'language' => ['code' => $language]];
+        if ($components !== []) {
+            $template['components'] = $components;
+        }
+        return ['messaging_product' => 'whatsapp', 'recipient_type' => 'individual'] + $to
+            + ['type' => 'template', 'template' => $template, 'biz_opaque_callback_data' => self::opaque($opaque)];
+    }
+
+    /** Interactive reply buttons (service window only). @param array<string,string> $to @param array<string,string> $buttons id=>title */
+    public static function buttons(array $to, string $body, array $buttons, string $opaque): array
+    {
+        if ($buttons === [] || count($buttons) > 3) {
+            throw new \InvalidArgumentException('1-3 reply buttons are required.');
+        }
+        $rows = [];
+        foreach ($buttons as $id => $title) {
+            if (preg_match('/\A[a-z0-9_:.-]{1,256}\z/', (string) $id) !== 1 || mb_strlen($title) < 1 || mb_strlen($title) > 20) {
+                throw new \InvalidArgumentException('Invalid button.');
+            }
+            $rows[] = ['type' => 'reply', 'reply' => ['id' => (string) $id, 'title' => $title]];
+        }
+        return ['messaging_product' => 'whatsapp', 'recipient_type' => 'individual'] + $to
+            + ['type' => 'interactive', 'interactive' => ['type' => 'button', 'body' => ['text' => mb_substr($body, 0, 1024)],
+                'action' => ['buttons' => $rows]], 'biz_opaque_callback_data' => self::opaque($opaque)];
+    }
+
+    private static function opaque(string $value): string
+    {
+        if (preg_match('/\A[A-Za-z0-9._:-]{1,512}\z/', $value) !== 1) {
+            throw new \InvalidArgumentException('Invalid opaque callback data.');
+        }
+        return $value;
+    }
+}
+
+/** Webhook authentication primitives exactly as documented by Meta. */
+final class WebhookSecurity
+{
+    /** GET handshake: returns the challenge to echo, or null to reject. */
+    public static function handshake(?string $mode, ?string $token, ?string $challenge, ?string $expected): ?string
+    {
+        if ($mode !== 'subscribe' || $expected === null || $expected === '' || !is_string($token)
+            || !hash_equals($expected, $token) || !is_string($challenge) || preg_match('/\A[A-Za-z0-9_-]{1,128}\z/', $challenge) !== 1) {
+            return null;
+        }
+        return $challenge;
+    }
+
+    /** X-Hub-Signature-256: "sha256=" + HMAC-SHA256(raw body, App Secret). */
+    public static function validSignature(string $rawBody, ?string $header, ?string $appSecret): bool
+    {
+        if ($appSecret === null || $appSecret === '' || !is_string($header) || !str_starts_with($header, 'sha256=')) {
+            return false;
+        }
+        $given = strtolower(substr($header, 7));
+        return preg_match('/\A[0-9a-f]{64}\z/', $given) === 1
+            && hash_equals(hash_hmac('sha256', $rawBody, $appSecret), $given);
+    }
+}
+
+/**
+ * Normalizes `whatsapp_business_account` webhooks into typed events.
+ * Identity is the BSUID (`user_id`); phone numbers may be absent and are hashed by callers.
+ */
+final class EventNormalizer
+{
+    public const MAX_BYTES = 3 * 1024 * 1024;
+    private const TYPES = ['text', 'button', 'interactive', 'image', 'audio', 'video', 'document', 'sticker',
+        'location', 'contacts', 'reaction', 'order', 'system', 'unsupported'];
+
+    /** @return list<array<string,mixed>> each has 'kind' and a stable 'key' for deduplication */
+    public static function normalize(string $raw): array
+    {
+        if (strlen($raw) > self::MAX_BYTES) {
+            throw new \InvalidArgumentException('Webhook payload too large.');
+        }
+        $data = json_decode($raw, true, 64);
+        if (!is_array($data) || ($data['object'] ?? null) !== 'whatsapp_business_account' || !is_array($data['entry'] ?? null)) {
+            throw new \InvalidArgumentException('Not a WhatsApp Business Account webhook.');
+        }
+        $events = [];
+        foreach (array_slice($data['entry'], 0, 1000) as $entry) {
+            foreach (array_slice(is_array($entry['changes'] ?? null) ? $entry['changes'] : [], 0, 1000) as $change) {
+                $field = (string) ($change['field'] ?? '');
+                $value = is_array($change['value'] ?? null) ? $change['value'] : [];
+                $phoneId = (string) ($value['metadata']['phone_number_id'] ?? '');
+                if ($field === 'messages') {
+                    $profiles = [];
+                    foreach (is_array($value['contacts'] ?? null) ? $value['contacts'] : [] as $contact) {
+                        $id = (string) ($contact['user_id'] ?? $contact['wa_id'] ?? '');
+                        $profiles[$id] = ['name' => self::text($contact['profile']['name'] ?? null, 120),
+                            'username' => self::text($contact['profile']['username'] ?? null, 64),
+                            'wa_id' => self::digits($contact['wa_id'] ?? null)];
+                    }
+                    foreach (is_array($value['messages'] ?? null) ? $value['messages'] : [] as $message) {
+                        $event = self::message($message, $profiles, $phoneId);
+                        if ($event !== null) { $events[] = $event; }
+                    }
+                    foreach (is_array($value['statuses'] ?? null) ? $value['statuses'] : [] as $status) {
+                        $event = self::status($status, $phoneId);
+                        if ($event !== null) { $events[] = $event; }
+                    }
+                } elseif ($field === 'message_template_status_update') {
+                    $name = (string) ($value['message_template_name'] ?? '');
+                    if ($name !== '') {
+                        $events[] = ['kind' => 'template_status', 'name' => $name,
+                            'language' => (string) ($value['message_template_language'] ?? ''),
+                            'status' => strtoupper((string) ($value['event'] ?? '')),
+                            'reason' => self::text($value['reason'] ?? null, 200),
+                            'key' => 'tpl:' . hash('sha256', $name . '|' . ($value['message_template_id'] ?? '') . '|'
+                                . ($value['event'] ?? '') . '|' . ($entry['time'] ?? ''))];
+                    }
+                } elseif ($field === 'user_preferences') {
+                    foreach (is_array($value['user_preferences'] ?? null) ? $value['user_preferences'] : [] as $pref) {
+                        $bsuid = (string) ($pref['user_id'] ?? '');
+                        $phone = self::digits($pref['wa_id'] ?? null);
+                        $choice = strtolower((string) ($pref['value'] ?? ''));
+                        if (($bsuid !== '' || $phone !== null) && in_array($choice, ['stop', 'resume'], true)) {
+                            $events[] = ['kind' => 'preference', 'bsuid' => $bsuid !== '' ? $bsuid : null, 'phone' => $phone,
+                                'category' => (string) ($pref['category'] ?? 'marketing_messages'), 'value' => $choice,
+                                'timestamp' => (int) ($pref['timestamp'] ?? 0),
+                                'key' => 'pref:' . hash('sha256', $bsuid . '|' . $phone . '|' . $choice . '|' . ($pref['timestamp'] ?? ''))];
+                        }
+                    }
+                }
+            }
+        }
+        return $events;
+    }
+
+    private static function text(mixed $value, int $max): ?string
+    {
+        if (!is_string($value)) { return null; }
+        $value = trim((string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value));
+        return $value === '' ? null : mb_substr($value, 0, $max);
+    }
+
+    private static function digits(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/\A\d{8,15}\z/', $value) === 1 ? $value : null;
+    }
+
+    /** @param array<string,array<string,?string>> $profiles */
+    private static function message(mixed $m, array $profiles, string $phoneId): ?array
+    {
+        if (!is_array($m) || !is_string($m['id'] ?? null) || $m['id'] === '') {
+            return null;
+        }
+        $type = in_array($m['type'] ?? '', self::TYPES, true) ? (string) $m['type'] : 'unsupported';
+        $bsuid = (string) ($m['from_user_id'] ?? '');
+        $phone = self::digits($m['from'] ?? null);
+        $profile = $profiles[$bsuid] ?? ($phone !== null ? ($profiles[$phone] ?? []) : []);
+        $phone ??= $profile['wa_id'] ?? null;
+        if ($bsuid === '' && $phone === null) {
+            return null;
+        }
+        $event = ['kind' => 'message', 'wamid' => mb_substr($m['id'], 0, 191), 'bsuid' => $bsuid !== '' ? $bsuid : null,
+            'phone' => $phone, 'name' => $profile['name'] ?? null, 'username' => $profile['username'] ?? null,
+            'timestamp' => (int) ($m['timestamp'] ?? 0), 'type' => $type, 'phone_number_id' => $phoneId,
+            'text' => null, 'reply_id' => null, 'reply_title' => null, 'media' => null,
+            'context_wamid' => self::text($m['context']['id'] ?? null, 191), 'key' => 'msg:' . $m['id']];
+        switch ($type) {
+            case 'text':
+                $event['text'] = self::text($m['text']['body'] ?? null, 4096);
+                break;
+            case 'button':
+                $event['reply_id'] = self::text($m['button']['payload'] ?? null, 256);
+                $event['reply_title'] = self::text($m['button']['text'] ?? null, 256);
+                $event['text'] = $event['reply_title'];
+                break;
+            case 'interactive':
+                $reply = $m['interactive']['button_reply'] ?? $m['interactive']['list_reply'] ?? [];
+                $event['reply_id'] = self::text($reply['id'] ?? null, 256);
+                $event['reply_title'] = self::text($reply['title'] ?? null, 256);
+                $event['text'] = $event['reply_title'];
+                break;
+            case 'image': case 'audio': case 'video': case 'document': case 'sticker':
+                $media = is_array($m[$type] ?? null) ? $m[$type] : [];
+                $event['media'] = ['id' => self::text($media['id'] ?? null, 64), 'mime_type' => self::text($media['mime_type'] ?? null, 100),
+                    'sha256' => self::text($media['sha256'] ?? null, 128), 'voice' => ($media['voice'] ?? false) === true];
+                $event['text'] = self::text($media['caption'] ?? null, 1024);
+                break;
+            case 'location':
+                $event['text'] = self::text(trim(($m['location']['name'] ?? '') . ' ' . ($m['location']['address'] ?? '')), 500);
+                break;
+            case 'system':
+                $event['text'] = self::text($m['system']['body'] ?? null, 500);
+                $event['system_new_bsuid'] = self::text($m['system']['user_id'] ?? null, 140);
+                break;
+        }
+        return $event;
+    }
+
+    private static function status(mixed $s, string $phoneId): ?array
+    {
+        $states = ['sent', 'delivered', 'read', 'failed', 'played'];
+        if (!is_array($s) || !is_string($s['id'] ?? null) || !in_array($s['status'] ?? '', $states, true)) {
+            return null;
+        }
+        $errors = [];
+        foreach (is_array($s['errors'] ?? null) ? array_slice($s['errors'], 0, 5) : [] as $error) {
+            $errors[] = ['code' => (int) ($error['code'] ?? 0), 'title' => self::text($error['title'] ?? null, 200)];
+        }
+        $pricing = is_array($s['pricing'] ?? null) ? $s['pricing'] : [];
+        return ['kind' => 'status', 'wamid' => mb_substr($s['id'], 0, 191), 'status' => $s['status'],
+            'timestamp' => (int) ($s['timestamp'] ?? 0), 'bsuid' => self::text($s['recipient_user_id'] ?? null, 140),
+            'phone' => self::digits($s['recipient_id'] ?? null), 'opaque' => self::text($s['biz_opaque_callback_data'] ?? null, 512),
+            'errors' => $errors, 'pricing_category' => self::text($pricing['category'] ?? null, 40),
+            'pricing_type' => self::text($pricing['type'] ?? null, 40), 'phone_number_id' => $phoneId,
+            'key' => 'st:' . $s['id'] . ':' . $s['status']];
+    }
+}
