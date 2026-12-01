@@ -151,6 +151,13 @@ jobs:
           php scripts/test-market-panel.php < /tmp/bakata-market.json
           php scripts/test-admin-charts.php
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
+      - name: Conversational commerce (BCC) — offline unit and contract tests
+        run: |
+          for t in scripts/test-whatsapp-foundation.php scripts/test-bcc-*.php; do
+            echo "== $t"
+            php -d zend.assertions=1 "$t"
+          done
+          for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence

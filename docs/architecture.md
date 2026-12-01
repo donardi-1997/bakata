@@ -59,3 +59,7 @@ El [ADR 001](provider-evaluation.md) registra Dropi Colombia como candidato prio
 ## Analítica de navegación y comercio
 
 [BAA-01](analytics-foundation.md) define eventos normalizados y previsualización offline con exclusión y consentimiento denegados por defecto. No activa etiquetas, persistencia ni recolección real.
+
+## WhatsApp / conversational commerce
+
+[BCC-01 foundation](whatsapp-foundation.md): simulation-only contracts and receipt design in Bakatá Core; no live provider, database migration or message dispatch enabled.
