@@ -1,0 +1,82 @@
+"""SQLite archive of market runs: receipts, listings and match decisions."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import sqlite3
+
+APPLICATION_ID = 0x424B4D4B  # "BKMK"
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT,
+  sources TEXT NOT NULL, candidates INTEGER NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS searches(run_id INTEGER NOT NULL REFERENCES runs(id), source TEXT NOT NULL,
+  query TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, body_sha256 TEXT,
+  at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS listings(run_id INTEGER NOT NULL REFERENCES runs(id), source TEXT NOT NULL,
+  external_id TEXT NOT NULL, observed_at TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, brand TEXT,
+  gtin TEXT, seller TEXT, currency TEXT, price_minor INTEGER, list_price_minor INTEGER, available INTEGER,
+  stock_reported INTEGER, PRIMARY KEY(run_id, source, external_id));
+CREATE TABLE IF NOT EXISTS matches(run_id INTEGER NOT NULL REFERENCES runs(id), candidate_id TEXT NOT NULL,
+  source TEXT NOT NULL, external_id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('confirmed','probable','rejected')),
+  score REAL NOT NULL, reasons TEXT NOT NULL, PRIMARY KEY(run_id, candidate_id, source, external_id));
+CREATE INDEX IF NOT EXISTS listings_identity ON listings(source, external_id, observed_at);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def open_store(path: str) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=5)
+    db.execute("PRAGMA foreign_keys=ON")
+    app, version = db.execute("PRAGMA application_id").fetchone()[0], db.execute("PRAGMA user_version").fetchone()[0]
+    if (app, version) == (0, 0) and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+        db.executescript(SCHEMA)
+        db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        db.commit()
+    elif (app, version) != (APPLICATION_ID, SCHEMA_VERSION):
+        db.close()
+        raise ValueError("Not a Bakatá market archive")
+    return db
+
+
+def begin_run(db, sources: list[str], candidates: int) -> int:
+    with db:
+        cur = db.execute("INSERT INTO runs(started_at, sources, candidates, status) VALUES(?,?,?, 'running')",
+                         (now(), json.dumps(sources), candidates))
+    return cur.lastrowid
+
+
+def finish_run(db, run_id: int, status: str) -> None:
+    with db:
+        db.execute("UPDATE runs SET finished_at=?, status=? WHERE id=?", (now(), status, run_id))
+
+
+def record_search(db, run_id: int, result) -> None:
+    at = now()
+    with db:
+        db.execute("INSERT INTO searches VALUES(?,?,?,?,?,?,?,?)",
+                   (run_id, result.source, result.query, result.url, result.status, result.detail,
+                    result.body_sha256, at))
+        for row in result.listings:
+            # The same listing may answer several queries in one run; keep the first observation.
+            db.execute("INSERT OR IGNORE INTO listings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (run_id, row.source, row.external_id, at, row.title, row.url, row.brand, row.gtin,
+                        row.seller, row.currency, row.price_minor, row.list_price_minor,
+                        None if row.available is None else int(row.available), row.stock_reported))
+
+
+def record_match(db, run_id: int, candidate_id: str, source: str, external_id: str, decision) -> None:
+    with db:
+        db.execute("INSERT OR REPLACE INTO matches VALUES(?,?,?,?,?,?,?)",
+                   (run_id, candidate_id, source, external_id, decision.state, decision.score,
+                    json.dumps(list(decision.reasons))))
+
+
+def previous_observation(db, run_id: int, source: str, external_id: str):
+    return db.execute("""SELECT price_minor, available, observed_at FROM listings
+        WHERE source=? AND external_id=? AND run_id<? ORDER BY run_id DESC LIMIT 1""",
+                      (source, external_id, run_id)).fetchone()

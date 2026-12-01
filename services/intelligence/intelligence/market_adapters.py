@@ -1,0 +1,190 @@
+"""Low-volume search adapters for public market sources.
+
+Each adapter builds one search URL, fetches it through ``PoliteFetcher`` (robots,
+pacing, size cap) and normalizes the response into ``MarketListing`` rows.
+Missing facts stay ``None``. Bodies are not stored; only a SHA-256 receipt.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+from urllib.parse import quote, urlsplit, urlunsplit
+
+from .listing import gtin
+from .market_sources import MarketSource
+from .store_probe import Blocked, PoliteFetcher
+
+MAX_RESULTS = 10
+
+
+@dataclass(frozen=True)
+class MarketListing:
+    source: str
+    external_id: str
+    title: str
+    url: str
+    brand: str | None
+    gtin: str | None
+    seller: str | None
+    currency: str | None
+    price_minor: int | None
+    list_price_minor: int | None
+    available: bool | None
+    stock_reported: int | None
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    source: str
+    query: str
+    url: str
+    status: str            # ok | blocked | http_error | unparseable
+    detail: str
+    body_sha256: str | None
+    listings: tuple[MarketListing, ...]
+
+
+def _minor(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        amount = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    minor = amount * 100
+    if amount <= 0 or minor != minor.to_integral_value() or minor > 10**15:
+        return None
+    return int(minor)
+
+
+def _text(value, limit=300):
+    if not isinstance(value, str):
+        return None
+    value = " ".join(value.split())
+    return value[:limit] if value else None
+
+
+def _clean_url(url: str, host: str) -> str | None:
+    if not isinstance(url, str):
+        return None
+    parts = urlsplit(url if url.startswith("http") else f"https://{host}{url}")
+    if parts.scheme != "https" or parts.hostname != host:
+        return None
+    return urlunsplit(("https", host, parts.path, "", ""))[:2048]
+
+
+def search_url(source: MarketSource, query: str) -> str:
+    q = quote(query, safe="")
+    if source.kind == "vtex-search":
+        return f"https://{source.host}/api/catalog_system/pub/products/search?ft={q}&_from=0&_to={MAX_RESULTS - 1}"
+    if source.kind == "shopify-suggest":
+        return (f"https://{source.host}/search/suggest.json?q={q}"
+                f"&resources%5Btype%5D=product&resources%5Blimit%5D={MAX_RESULTS}")
+    if source.kind == "woocommerce-store-api":
+        return f"https://{source.host}/wp-json/wc/store/v1/products?search={q}&per_page={MAX_RESULTS}"
+    raise ValueError("Source kind has no search adapter")
+
+
+def parse_vtex(source: MarketSource, data) -> list[MarketListing]:
+    rows = []
+    for product in (data if isinstance(data, list) else [])[:MAX_RESULTS]:
+        if not isinstance(product, dict):
+            continue
+        pid, title = _text(str(product.get("productId", "")), 64), _text(product.get("productName"))
+        url = _clean_url(product.get("link"), source.host)
+        if not pid or not title or not url:
+            continue
+        best = None
+        codes = set()
+        for item in (product.get("items") or [])[:20]:
+            if not isinstance(item, dict):
+                continue
+            code = gtin(item.get("ean"))
+            if code:
+                codes.add(code)
+            for seller in (item.get("sellers") or [])[:10]:
+                offer = seller.get("commertialOffer") if isinstance(seller, dict) else None
+                if not isinstance(offer, dict):
+                    continue
+                price = _minor(offer.get("Price"))
+                if price is None:
+                    continue
+                stock = offer.get("AvailableQuantity")
+                stock = stock if isinstance(stock, int) and not isinstance(stock, bool) and stock >= 0 else None
+                candidate = (offer.get("IsAvailable") is True, -price, price, _minor(offer.get("ListPrice")), stock,
+                             _text(seller.get("sellerName"), 120))
+                if best is None or candidate[:2] > best[:2]:
+                    best = candidate
+        available, _, price, list_price, stock, seller = best if best else (None, None, None, None, None, None)
+        rows.append(MarketListing(source.source, pid, title, url, _text(product.get("brand"), 120),
+                                  next(iter(codes)) if len(codes) == 1 else None, seller, source.currency,
+                                  price, list_price if list_price and price and list_price >= price else None,
+                                  available, stock))
+    return rows
+
+
+def parse_shopify(source: MarketSource, data) -> list[MarketListing]:
+    products = (((data or {}).get("resources") or {}).get("results") or {}).get("products") if isinstance(data, dict) else None
+    rows = []
+    for product in (products if isinstance(products, list) else [])[:MAX_RESULTS]:
+        if not isinstance(product, dict):
+            continue
+        pid, title = product.get("id"), _text(product.get("title"))
+        url = _clean_url(product.get("url"), source.host)
+        if not isinstance(pid, int) or isinstance(pid, bool) or not title or not url:
+            continue
+        low, high = _minor(product.get("price_min")), _minor(product.get("price_max"))
+        price = low if low is not None and low == high else (None if low != high else _minor(product.get("price")))
+        compare = _minor(product.get("compare_at_price_max"))
+        rows.append(MarketListing(source.source, str(pid), title, url, None, None,
+                                  _text(product.get("vendor"), 120), source.currency, price,
+                                  compare if compare and price and compare > price else None,
+                                  product.get("available") if isinstance(product.get("available"), bool) else None, None))
+    return rows
+
+
+def parse_woocommerce(source: MarketSource, data) -> list[MarketListing]:
+    rows = []
+    for item in (data if isinstance(data, list) else [])[:MAX_RESULTS]:
+        if not isinstance(item, dict) or type(item.get("id")) is not int:
+            continue
+        prices = item.get("prices") if isinstance(item.get("prices"), dict) else {}
+        title, url = _text(item.get("name")), _clean_url(item.get("permalink"), source.host)
+        if not title or not url or prices.get("currency_minor_unit") != 2:
+            continue
+        simple = item.get("type") == "simple" and prices.get("price_range") is None
+        price = int(prices["price"]) if simple and str(prices.get("price", "")).isdigit() and int(prices["price"]) > 0 else None
+        regular = int(prices["regular_price"]) if str(prices.get("regular_price", "")).isdigit() else None
+        rows.append(MarketListing(source.source, str(item["id"]), title, url, None, None, None,
+                                  _text(prices.get("currency_code"), 3), price,
+                                  regular if regular and price and regular > price else None,
+                                  item.get("is_in_stock") if isinstance(item.get("is_in_stock"), bool) else None, None))
+    return rows
+
+
+PARSERS = {"vtex-search": parse_vtex, "shopify-suggest": parse_shopify, "woocommerce-store-api": parse_woocommerce}
+
+
+def search(source: MarketSource, query: str, fetcher: PoliteFetcher) -> SearchResult:
+    query = " ".join(str(query).split())[:100]
+    if not query:
+        raise ValueError("Empty query")
+    url = search_url(source, query)
+    try:
+        response = fetcher.get(url)
+    except Blocked as error:
+        return SearchResult(source.source, query, url, "blocked", str(error), None, ())
+    digest = hashlib.sha256(response.body).hexdigest()
+    if response.status not in (200, 206):
+        return SearchResult(source.source, query, url, "http_error", f"http {response.status}", digest, ())
+    try:
+        data = json.loads(response.body.decode("utf-8-sig"))
+        listings = PARSERS[source.kind](source, data)
+    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        return SearchResult(source.source, query, url, "unparseable", type(error).__name__, digest, ())
+    unique = {}
+    for row in listings:
+        unique.setdefault(row.external_id, row)
+    return SearchResult(source.source, query, url, "ok", f"{len(unique)} listings", digest, tuple(unique.values()))
