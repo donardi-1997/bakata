@@ -31,7 +31,10 @@ check($byId['BK-CAND-902']['missing_inputs']===[] && $byId['BK-CAND-902']['margi
 check($byId['BK-CAND-903']['status']==='no_evidence','unrelated candidate has no evidence');
 
 $bad=$d; $bad['approval_granted']=true; reject($bad,'approval');
-$bad=$d; $bad['candidates'][0]['margin_pct']='99.00'; reject($bad,'margin without costs');
+$noCosts=array_search('BK-CAND-901',array_column($d['candidates'],'id'),true);
+check(is_int($noCosts),'fixture candidate without costs present');
+$bad=$d; $bad['candidates'][$noCosts]['margin_pct']='99.00'; reject($bad,'margin without costs');
+check($d['candidates'][0]['id']==='BK-CAND-902','ranked: evaluable candidate first');
 $bad=$d; $bad['candidates'][0]['listings'][0]['url']='javascript:alert(1)'; reject($bad,'url scheme');
 $bad=$d; $bad['candidates'][0]['listings'][0]['url']='http://shop.example.co/x'; reject($bad,'http url');
 $bad=$d; $bad['candidates'][0]['status']='buy_now'; reject($bad,'status enum');
