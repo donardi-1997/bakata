@@ -55,7 +55,7 @@ final class CommercialCenterPanel
         $d=CommercialCenterIngest::snapshot(); $raw=get_transient(self::key());
         $persistent=$d!==null;
         if (!$persistent && is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
-        echo '<div class="wrap"><h1>Centro comercial Bakatá</h1><p>Revisión offline · No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.</p>';
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro comercial Bakatá','Revisión offline · No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
         $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
         $notice=self::param('bk_center_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
@@ -74,7 +74,22 @@ final class CommercialCenterPanel
         echo '</form><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
         echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p><ul>';
         foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) { echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$d['counts'][$key]).'</strong></li>'; }
-        echo '</ul><h2>Portafolio experimental</h2>';
+        echo '</ul>';
+        $actionTones=['suspend'=>'error','discard'=>'error','optimize'=>'warning','hold'=>'primary','scale'=>'success'];
+        $actions=[];
+        foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) { $actions[]=['label'=>$label,'value'=>(int)$d['counts'][$key],'tone'=>$actionTones[$key]??'primary']; }
+        $budget=[];
+        if ($d['portfolio']!==null) {
+            $q=$d['portfolio'];
+            foreach ([['Gasto directo asignado','direct_spend_minor','accent'],['Gasto restante','remaining_spend_minor','success'],
+                      ['Pérdida máxima modelada','loss_minor','error'],['Capacidad de pérdida restante','remaining_loss_minor','warning']] as [$label,$key,$tone]) {
+                $value=(int)$q[$key];
+                $budget[]=['label'=>$label,'value'=>$value,'display'=>AdminCharts::money($value),'tone'=>$tone];
+            }
+        }
+        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::bars('Recomendaciones por acción',$actions).'</section>'
+            .'<section class="bk-card">'.AdminCharts::bars('Presupuesto experimental',$budget,'Montos modelados, no gasto real ni autorización.').'</section></div>';
+        echo '<h2>Portafolio experimental</h2>';
         if ($d['portfolio']===null) { echo '<p>Sin portafolio evaluado.</p>'; }
         else {
             $p=$d['portfolio'];

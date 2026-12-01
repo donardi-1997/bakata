@@ -7,6 +7,7 @@ namespace {
 use Bakata\Core\Intelligence\AlertDashboardPanel as Panel;
 use Bakata\Core\Intelligence\AlertDashboardPublishedView as View;
 use Bakata\Core\Intelligence\AlertDashboardSnapshot as Snapshot;
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AlertDashboardSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AlertDashboardPublishedView.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AlertDashboardPanel.php';

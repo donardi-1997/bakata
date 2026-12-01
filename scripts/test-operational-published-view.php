@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCenterSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/OperationalCenterSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/OperationalPublishedView.php';

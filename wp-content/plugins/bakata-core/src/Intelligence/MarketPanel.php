@@ -16,35 +16,81 @@ final class MarketPanel
 
     private static function cell(string $v): string { return '<td>'.esc_html($v).'</td>'; }
 
+    private const STATUS_TONES=['evaluable'=>'success','needs_costs'=>'warning','weak_evidence'=>'accent',
+        'no_price'=>'muted','no_evidence'=>'muted','negative_margin'=>'error'];
+    private const COMPETITION_TONES=['alta'=>'error','media'=>'warning','baja'=>'success','sin_evidencia'=>'muted'];
+
+    /** KPIs, distributions and price ranges for one published run. */
+    private static function charts(array $d): void
+    {
+        $c=$d['candidates'];
+        $priced=array_values(array_filter($c,static fn($x)=>$x['market']!==null));
+        $withCosts=count(array_filter($c,static fn($x)=>$x['missing_inputs']===[]));
+        $probable=array_sum(array_map(static fn($x)=>$x['matched']-$x['confirmed'],$c));
+        $confirmed=array_sum(array_column($c,'confirmed'));
+        echo AdminCharts::kpis([
+            ['label'=>'Candidatos','value'=>(string)count($c),'hint'=>'Ejecución '.$d['run_id'],'tone'=>'primary'],
+            ['label'=>'Con precio de mercado','value'=>(string)count($priced),'hint'=>'de '.count($c).' candidatos','tone'=>'success'],
+            ['label'=>'Fuentes consultadas','value'=>(string)count($d['sources']),'hint'=>count($d['blocked']).' no utilizadas','tone'=>'accent'],
+            ['label'=>'Coincidencias','value'=>(string)($probable+$confirmed),'hint'=>$confirmed.' confirmadas · '.$probable.' probables','tone'=>'warning'],
+            ['label'=>'Con costos revisados','value'=>(string)$withCosts,'hint'=>$withCosts===0?'Margen y CPA desconocidos':'Margen calculable','tone'=>$withCosts===0?'error':'success'],
+        ]);
+        $status=[];
+        foreach (MarketSnapshot::STATUS as $key=>$label) {
+            $n=count(array_filter($c,static fn($x)=>$x['status']===$key));
+            if ($n>0) { $status[]=['label'=>$label,'value'=>$n,'tone'=>self::STATUS_TONES[$key]]; }
+        }
+        $competition=[];
+        foreach (MarketSnapshot::COMPETITION as $key=>$label) {
+            $competition[]=['label'=>$label,'value'=>count(array_filter($c,static fn($x)=>$x['competition']===$key)),'tone'=>self::COMPETITION_TONES[$key]];
+        }
+        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::bars('Estado de decisión por candidato',$status).'</section>'
+            .'<section class="bk-card">'.AdminCharts::donut('Nivel de competencia observado',$competition,(string)count($c)).'</section></div>';
+        usort($priced,static fn($a,$b)=>$b['matched']<=>$a['matched'] ?: strcmp($a['id'],$b['id']));
+        echo '<section class="bk-card">'.AdminCharts::ranges('Rango de precios de mercado (candidatos con evidencia)',
+            array_map(static fn($x)=>['label'=>$x['name'],'min'=>$x['market']['min'],'median'=>$x['market']['median'],'max'=>$x['market']['max']],
+                array_slice($priced,0,15))).'</section>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); }
-        echo '<div class="wrap"><h1>Radar de mercado</h1><p>Solo lectura. Precios públicos observados en fuentes permitidas; '
-            .'las coincidencias probables no son equivalencias confirmadas. Margen, CPA y ROAS solo aparecen con costos revisados. '
-            .'No autoriza compras, publicación ni gasto.</p>';
-        if (!MarketPublishedView::enabled()) { echo '<p>Publicación privada no habilitada.</p></div>'; return; }
+        $lead='Precios públicos observados en fuentes permitidas. Las coincidencias probables no son equivalencias confirmadas; '
+            .'margen, CPA y ROAS solo aparecen con costos revisados. No autoriza compras, publicación ni gasto.';
+        echo '<div class="wrap bk-intel">';
+        if (!MarketPublishedView::enabled()) {
+            echo AdminCharts::header('Radar de mercado',$lead,AdminCharts::badge('Automático no habilitado','muted'));
+            echo '<p>Publicación privada no habilitada.</p></div>'; return;
+        }
         $p=MarketPublishedView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida (más de 8 días)','invalid'=>'Publicación inválida'];
+        $tones=['fresh'=>'success','missing'=>'muted','stale'=>'warning','invalid'=>'error'];
+        echo AdminCharts::header('Radar de mercado',$lead,AdminCharts::badge($labels[$p['status']],$tones[$p['status']]));
         echo '<p role="status"><strong>'.esc_html($labels[$p['status']]).'</strong>';
         if ($p['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i',$p['published_at'])); }
         echo '</p>';
         $d=$p['data'];
         if ($d===null) { echo '</div>'; return; }
+        self::charts($d);
         $priced=count(array_filter($d['candidates'],static fn($c)=>$c['market']!==null));
         echo '<p>Ejecución '.esc_html((string)$d['run_id']).' · '.esc_html($d['generated_at']).' · Fuentes: '
             .esc_html(implode(', ',$d['sources'])).' · Candidatos: '.esc_html((string)count($d['candidates']))
             .' · Con precio de mercado: '.esc_html((string)$priced).'</p>';
-        echo '<div style="overflow-x:auto"><table class="widefat striped"><caption class="screen-reader-text">Candidatos</caption><thead><tr>';
+        echo '<h2>Candidatos</h2><div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Candidatos</caption><thead><tr>';
         foreach (['Candidato','Estado','Precio de mercado (mín · mediana · máx)','Competencia','Dropi (precio base reportado · stock · múltiplo de mercado)','Precio mínimo viable','Margen a mediana','CPA máx.','ROAS equilibrio','Evidencia'] as $h) {
             echo '<th scope="col">'.esc_html($h).'</th>';
         }
         echo '</tr></thead><tbody>';
-        foreach ($d['candidates'] as $c) {
+        $evidence=array_values(array_filter($d['candidates'],static fn($x)=>$x['matched']>0));
+        $without=array_values(array_filter($d['candidates'],static fn($x)=>$x['matched']===0));
+        if ($evidence===[]) { echo '<tr><td colspan="10">Ningún candidato tiene coincidencias en esta ejecución.</td></tr>'; }
+        foreach ($evidence as $c) {
             $m=$c['market'];
             echo '<tr><th scope="row">'.esc_html($c['id'].' · '.$c['name']).'</th>';
-            echo self::cell(MarketSnapshot::STATUS[$c['status']]);
+            echo '<td>'.AdminCharts::badge(MarketSnapshot::STATUS[$c['status']],self::STATUS_TONES[$c['status']]).'</td>';
             echo self::cell($m===null?'Desconocido':MarketSnapshot::money($m['min']).' · '.MarketSnapshot::money($m['median']).' · '.MarketSnapshot::money($m['max']).' (n='.$m['n'].')');
-            echo self::cell(MarketSnapshot::COMPETITION[$c['competition']].' · '.$c['matched'].' listados · '.$c['sources_with_match'].' fuentes');
+            echo '<td>'.AdminCharts::badge(MarketSnapshot::COMPETITION[$c['competition']],self::COMPETITION_TONES[$c['competition']])
+                .'<br>'.esc_html($c['matched'].' listados · '.$c['sources_with_match'].' fuentes').'</td>';
             echo self::cell($c['dropi_status']!=='fresh'?MarketSnapshot::DROPI[$c['dropi_status']]:
                 MarketSnapshot::money($c['dropi_base_price_minor']).' · stock '.($c['dropi_stock']===null?'desconocido':(string)$c['dropi_stock'])
                 .' · '.($c['market_to_base_ratio']===null?'múltiplo desconocido':str_replace('.',',',$c['market_to_base_ratio']).'x')
@@ -54,7 +100,10 @@ final class MarketPanel
             echo self::cell(MarketSnapshot::money($c['max_cpa_minor']));
             echo self::cell($c['breakeven_roas']===null?'Desconocido':str_replace('.',',',$c['breakeven_roas']).'x');
             echo '<td>';
-            if ($c['missing_inputs']!==[]) { echo '<p>Falta: '.esc_html(implode(', ',$c['missing_inputs'])).'</p>'; }
+            $inputs=['supplier_cost_minor'=>'costo de proveedor revisado','shipping_minor'=>'costo de envío'];
+            if ($c['missing_inputs']!==[]) {
+                echo '<p>'.AdminCharts::badge('Falta: '.implode(' y ',array_map(static fn($k)=>$inputs[$k]??$k,$c['missing_inputs'])),'warning').'</p>';
+            }
             if ($c['listings']!==[] || $c['risks']!==[]) {
                 echo '<details><summary>Ver listados y riesgos</summary>';
                 if ($c['risks']!==[]) { echo '<ul>'; foreach ($c['risks'] as $r) { echo '<li>'.esc_html($r).'</li>'; } echo '</ul>'; }
@@ -70,10 +119,21 @@ final class MarketPanel
             echo '</td></tr>';
         }
         echo '</tbody></table></div>';
+        if ($without!==[]) {
+            echo '<details class="bk-card bk-collapsible"><summary>Candidatos sin evidencia de mercado ('.esc_html((string)count($without)).')</summary>'
+                .'<p class="bk-muted">Ninguna fuente permitida publica un producto equivalente. No fijar precio a ciegas.</p><ul class="bk-columns">';
+            foreach ($without as $c) {
+                echo '<li><strong>'.esc_html($c['id']).'</strong> · '.esc_html($c['name']).' '
+                    .AdminCharts::badge(MarketSnapshot::DROPI[$c['dropi_status']],$c['dropi_status']==='fresh'?'success':'muted').'</li>';
+            }
+            echo '</ul></details>';
+        }
         if ($d['blocked']!==[]) {
-            echo '<h2>Fuentes no utilizadas</h2><ul>';
-            foreach ($d['blocked'] as $b) { echo '<li><strong>'.esc_html($b['source']).'</strong>: '.esc_html($b['reason']).'</li>'; }
-            echo '</ul>';
+            echo '<section class="bk-card"><h2>Fuentes no utilizadas</h2><ul class="bk-sources">';
+            foreach ($d['blocked'] as $b) {
+                echo '<li>'.AdminCharts::badge($b['source'],'error').' <span>'.esc_html($b['reason']).'</span></li>';
+            }
+            echo '</ul></section>';
         }
         echo '</div>';
     }

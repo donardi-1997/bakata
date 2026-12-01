@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-foreach(['MarketingCenterSnapshot','MarketingPortfolioSnapshot','MarketingPortfolioView','AdminPanel','MarketingPortfolioPanel'] as $c)
+foreach(['AdminCharts','MarketingCenterSnapshot','MarketingPortfolioSnapshot','MarketingPortfolioView','AdminPanel','MarketingPortfolioPanel'] as $c)
     require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/'.$c.'.php';
 use Bakata\Core\Intelligence\MarketingPortfolioSnapshot as S;
 use Bakata\Core\Intelligence\MarketingPortfolioView as V;

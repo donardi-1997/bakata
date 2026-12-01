@@ -48,7 +48,7 @@ final class OperationalCenterPanel
         self::guard(); $d=null; $auto=OperationalPublishedView::enabled();
         if ($auto) { $published=OperationalPublishedView::read(); $d=$published['data']; }
         else { $raw=get_transient(self::key()); if (is_string($raw)) try { $d=OperationalCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
-        echo '<div class="wrap"><h1>Centro operativo Bakatá</h1><p>Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.</p>';
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro operativo Bakatá','Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.');
         $notices=['loaded'=>'Vista operativa cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista operativa eliminada.'];
         $notice=self::param('bk_operational_notice');
         if (isset($notices[$notice])) echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>';
@@ -85,6 +85,24 @@ final class OperationalCenterPanel
         echo '<p>';
         foreach ($counts as $k=>$n) if ($n>0) echo esc_html(OperationalCenterSnapshot::STATES[$k].': '.$n).' · ';
         echo 'Total: '.esc_html((string)count($d['rows'])).'</p>';
+        $steps=[];
+        foreach (OperationalCenterSnapshot::STATES as $k=>$label) {
+            $steps[]=['label'=>$label,'detail'=>$counts[$k].' producto'.($counts[$k]===1?'':'s'),'state'=>$counts[$k]>0?'ok':'pending'];
+        }
+        echo '<section class="bk-card">'.AdminCharts::flow('Ciclo de vida de producto (productos por etapa)',$steps).'</section>';
+        $spend=[];
+        if ($b['status']!=='review-only-unbudgeted') {
+            foreach ([['Reservado','reserved_spend_minor','accent'],['Consumido','consumed_spend_minor','warning'],
+                      ['Disponible','available_spend_minor','success'],['Déficit','spend_deficit_minor','error']] as [$label,$key,$tone]) {
+                $value=(int)$b[$key];
+                $spend[]=['label'=>$label,'value'=>$value,'display'=>AdminCharts::money($value),'tone'=>$tone];
+            }
+        }
+        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::bars('Productos por estado',array_values(array_map(
+                static fn($k)=>['label'=>OperationalCenterSnapshot::STATES[$k],'value'=>$counts[$k],'tone'=>'primary'],
+                array_keys(array_filter($counts))))).'</section>'
+            .'<section class="bk-card">'.($spend===[]?'<h3>Gasto experimental</h3><p>Sin presupuesto configurado.</p>'
+                :AdminCharts::bars('Gasto experimental directo',$spend,'Límite de riesgo modelado, no dinero en cuenta.')).'</section></div>';
         $state=self::param('bk_state'); if (!isset(OperationalCenterSnapshot::STATES[$state])) $state='';
         $q=substr(self::param('bk_q'),0,128);
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-operational-query">Producto</label> <input id="bk-operational-query" name="bk_q" maxlength="128" value="'.esc_attr($q).'"> <label for="bk-operational-state">Estado</label> <select id="bk-operational-state" name="bk_state"><option value="">Todos</option>';

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketingCenterSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketingPublishedView.php';
 use Bakata\Core\Intelligence\MarketingCenterSnapshot as S;
