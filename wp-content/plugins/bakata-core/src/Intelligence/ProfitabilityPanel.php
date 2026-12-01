@@ -17,6 +17,14 @@ final class ProfitabilityPanel
         if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); }
         if (($_SERVER['REQUEST_METHOD']??'')!=='POST') { wp_die('Método no permitido.','',['response'=>405]); }
         check_admin_referer($action,'bk_profitability_nonce');
+        if (ProfitabilityPublishedView::enabled()) { wp_die('Modo automático activo.','',['response'=>409]); }
+    }
+    /** @var array{status:string,data:?array,published_at:?int}|null */
+    private static ?array $published=null;
+    /** One read per request so the status and the rendered dossier agree. */
+    private static function published(): array
+    {
+        return self::$published??=ProfitabilityPublishedView::read();
     }
     private static function redirect(string $notice): void
     {
@@ -59,6 +67,10 @@ final class ProfitabilityPanel
     }
     public static function current(array $page): ?array
     {
+        if (ProfitabilityPublishedView::enabled()) {
+            $d=self::published()['data'];
+            return $d!==null && self::matchesPage($d,$page)?$d:null;
+        }
         $raw=get_transient(self::key());
         if (!is_string($raw)) { return null; }
         try {
@@ -70,6 +82,16 @@ final class ProfitabilityPanel
     {
         $notices=['loaded'=>'Expediente económico cargado.','invalid'=>'Expediente inválido, vencido o de otra captura.','cleared'=>'Expediente eliminado.'];
         $notice=isset($_GET['bk_profitability_notice']) && is_string($_GET['bk_profitability_notice'])?sanitize_text_field(wp_unslash($_GET['bk_profitability_notice'])):'';
+        if (ProfitabilityPublishedView::enabled()) {
+            $published=self::published();
+            $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida o expediente vencido.'];
+            echo '<h2>Expediente de rentabilidad</h2><p>Publicación local automática y de solo lectura. Revalidada contra los archivos privados; no aprueba una venta.</p>';
+            echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';
+            if ($published['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at'])); }
+            if ($published['data']!==null && $d===null) { echo ' · Corresponde a otra captura del catálogo.'; }
+            echo '</p>';
+            return;
+        }
         echo '<h2>Expediente de rentabilidad</h2><p>Adjunta un expediente de Intelligence para un candidato de esta captura. La vista verifica coherencia, no autentica el origen ni aprueba una venta.</p>';
         if (isset($notices[$notice])) { echo '<div role="status" class="notice notice-info"><p>'.esc_html($notices[$notice]).'</p></div>'; }
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::ACTION).'">';
