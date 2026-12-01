@@ -66,6 +66,10 @@ class AwsWorkerBootstrapTests(unittest.TestCase):
         for changed in (
             {"VersionId": "d" * 32},
             {"VersionStages": ["AWSPREVIOUS"]},
+            {"VersionStages": "not-AWSCURRENT"},
+            {"VersionStages": ["AWSCURRENT-evil"]},
+            {"VersionStages": None},
+            {"VersionStages": [1, "AWSCURRENT"]},
             {"SecretBinary": b"fixture"},
             {"SecretString": None},
         ):
