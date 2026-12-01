@@ -17,6 +17,6 @@ final class DataLayer
         if ($excluded || !ConsentManager::allows($consent, ConsentManager::ANALYTICS)) return '';
         $safe = array_map(static fn(array $event): array => array_filter($event, static fn($v) => is_scalar($v) || is_null($v)), $events);
         $json = wp_json_encode($safe, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-        return '<script type="application/json" id="bakata-analytics-datalayer">' . esc_html((string) $json) . '</script>';
+        return '<script type="application/json" id="bakata-analytics-datalayer">' . (string) $json . '</script>';
     }
 }
