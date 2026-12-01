@@ -1,0 +1,39 @@
+{
+  "generated_at": "2026-11-26",
+  "provider": "Dropi",
+  "access_notes": "No integration or credentials are stored in this repository. Observations below were made through the authorized UI and must be refreshed before sourcing.",
+  "mappings": [
+    {
+      "internal_candidate": "BK-CAND-005",
+      "dropi_product_id": "2213796",
+      "supplier_name": "GIZMO COMPANY",
+      "original_name": "Set De 2 Repisas Flotantes Con Toallero",
+      "observed_at": "2026-11-26",
+      "status": "observed_pending_cost_stock_and_media_validation"
+    },
+    {
+      "internal_candidate": "BK-CAND-024",
+      "dropi_product_id": "347022",
+      "supplier_name": "JUAN CARLOS",
+      "original_name": "Camara 4k Deportiva Wifi Sumergible Mini",
+      "observed_at": "2026-11-26",
+      "status": "observed_pending_cost_stock_and_media_validation"
+    },
+    {
+      "internal_candidate": "BK-CAND-093",
+      "dropi_product_id": "1829011",
+      "supplier_name": "BGZ ONLINE",
+      "original_name": "Linterna Sumergible",
+      "observed_at": "2026-11-26",
+      "status": "observed_pending_cost_stock_and_media_validation"
+    },
+    {
+      "internal_candidate": "BK-CAND-081",
+      "dropi_product_id": "2187425",
+      "supplier_name": "TIENDA IMPOMAJO",
+      "original_name": "Carcador De Bateria 12v",
+      "observed_at": "2026-11-26",
+      "status": "observed_pending_cost_stock_and_media_validation"
+    }
+  ]
+}

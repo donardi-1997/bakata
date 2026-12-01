@@ -1,0 +1,61 @@
+{
+  "version": "1.0",
+  "generated_at": "2026-11-26",
+  "currency": "COP",
+  "categories": [
+    {
+      "name": "Hogar y decoración",
+      "subcategory": "Organización y ambiente",
+      "priority": "alta",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Tecnología y gadgets",
+      "subcategory": "Accesorios cotidianos",
+      "priority": "alta",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Cocina",
+      "subcategory": "Preparación y organización",
+      "priority": "alta",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Belleza y cuidado personal",
+      "subcategory": "Accesorios y organización",
+      "priority": "alta",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Mascotas",
+      "subcategory": "Cuidado y enriquecimiento",
+      "priority": "media",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Moda y accesorios",
+      "subcategory": "Uso diario",
+      "priority": "media",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Deportes y bienestar",
+      "subcategory": "Accesorios no médicos",
+      "priority": "media",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Automotriz",
+      "subcategory": "Orden y conveniencia",
+      "priority": "secundaria",
+      "publication_gate": "supplier and commercial validation required"
+    },
+    {
+      "name": "Herramientas y bricolaje",
+      "subcategory": "Reparación doméstica",
+      "priority": "secundaria",
+      "publication_gate": "supplier and commercial validation required"
+    }
+  ]
+}

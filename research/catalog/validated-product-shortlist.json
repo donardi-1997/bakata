@@ -1,0 +1,118 @@
+{
+  "validated_at": "2026-11-26",
+  "method": "Schema, taxonomy, reference integrity, safety exclusion, and strict supplier-observation filtering. No supplier API, price, inventory, or purchase action was performed.",
+  "totals": {
+    "candidates_reviewed": 94,
+    "supplier_mappings_reviewed": 4,
+    "strict_shortlist": 4,
+    "errors": 0
+  },
+  "errors": [],
+  "shortlist": [
+    {
+      "internal_id": "BK-CAND-005",
+      "dropi_product_id": "2213796",
+      "supplier": "GIZMO COMPANY",
+      "original_name": "Set De 2 Repisas Flotantes Con Toallero",
+      "suggested_commercial_name": "Repisa flotante con toallero",
+      "category": "Hogar y decoración",
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 2213796 y proveedor GIZMO COMPANY visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
+    },
+    {
+      "internal_id": "BK-CAND-024",
+      "dropi_product_id": "347022",
+      "supplier": "JUAN CARLOS",
+      "original_name": "Camara 4k Deportiva Wifi Sumergible Mini",
+      "suggested_commercial_name": "Cámara deportiva WiFi compacta",
+      "category": "Tecnología y gadgets",
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 347022 y proveedor JUAN CARLOS visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
+    },
+    {
+      "internal_id": "BK-CAND-081",
+      "dropi_product_id": "2187425",
+      "supplier": "TIENDA IMPOMAJO",
+      "original_name": "Carcador De Bateria 12v",
+      "suggested_commercial_name": "Cargador de carro USB-C",
+      "category": "Automotriz",
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 2187425 y proveedor TIENDA IMPOMAJO visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
+    },
+    {
+      "internal_id": "BK-CAND-093",
+      "dropi_product_id": "1829011",
+      "supplier": "BGZ ONLINE",
+      "original_name": "Linterna Sumergible",
+      "suggested_commercial_name": "Linterna recargable impermeable",
+      "category": "Herramientas y bricolaje",
+      "evidence": [
+        {
+          "type": "dropi_catalog_observation",
+          "url": "https://app.dropi.co/dashboard/search",
+          "date": "2026-11-26",
+          "detail": "Producto 1829011 y proveedor BGZ ONLINE visibles en el catálogo autenticado; precio y stock no expuestos."
+        }
+      ],
+      "validation_state": "supplier_listing_observed_only",
+      "publication_blockers": [
+        "Current Dropi stock not revalidated",
+        "Supplier cost missing",
+        "SLA and delivery coverage missing",
+        "Technical specification and warranty missing",
+        "Image licence missing",
+        "Competitive price comparison missing"
+      ],
+      "publish_eligible": false
+    }
+  ],
+  "decision": "Do not publish. Advance only the strict shortlist to manual supplier, finance, quality, media-rights, and competition validation."
+}
