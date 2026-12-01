@@ -96,7 +96,7 @@ final class Privacy
 {
     public function __construct(private Store $store,private Config $config){}
     public function purge(int $before): int
-    { $n=0;foreach(['messages','inbox','audit'] as $t) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE created_at<?',[$before]);return $n; }
+    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n; }
     public function eraseContact(int $id,string $actor): int
     { $c=$this->store->contactById($id);if(!$c)return 0;$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);$this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'updated_at'=>time()],['id'=>$id]);$this->store->audit($actor,'contact.erase','contact',(string)$id);return $n; }
     public function exportContact(int $id): array

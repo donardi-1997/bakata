@@ -170,6 +170,11 @@
 .bk-intel .widefat th[scope="row"] { font-weight: 600; }
 .bk-intel .widefat td, .bk-intel .widefat th { vertical-align: top; }
 .bk-intel details summary { cursor: pointer; color: var(--bk-primary); font-weight: 600; }
+.bk-bcc-history { display: grid; gap: .75rem; max-height: 34rem; overflow: auto; padding: .25rem; margin-bottom: 1rem; }
+.bk-bcc-message { max-width: 75%; padding: .75rem 1rem; border: 1px solid var(--bk-border); border-radius: var(--bk-radius); background: var(--bk-muted-soft); }
+.bk-bcc-message--out { justify-self: end; background: var(--bk-primary-soft); border-color: var(--bk-primary); }
+.bk-bcc-message p { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bk-bcc-message small { color: var(--bk-muted); }
 .bk-intel .button-primary { background: var(--bk-primary); border-color: var(--bk-primary); }
 .bk-intel .button-primary:hover, .bk-intel .button-primary:focus { background: #142B28; border-color: #142B28; }
 .bk-intel :focus-visible { outline: 3px solid var(--bk-accent); outline-offset: 2px; }

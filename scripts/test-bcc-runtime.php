@@ -3,7 +3,7 @@
 if (!defined('ABSPATH')) { echo "BCC runtime test requires WordPress; skipped outside wp eval.\n"; exit(0); }
 
 use Bakata\Core\WhatsApp\{Automations,BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,
-    InboundProcessor,Metrics,Policy,Privacy,SimulatedSender,Store,WooOrderGateway,OrderActions,WpdbDb};
+    InboundProcessor,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,OrderActions,WpdbDb};
 
 function rt(bool $ok,string $label):void { if(!$ok) throw new RuntimeException('runtime: '.$label); echo "ok: $label\n"; }
 
@@ -78,4 +78,22 @@ if(!$reader){$readerId=wp_create_user('bcc_runtime_reader','runtime-reader-local
 $reader->set_role('subscriber');wp_set_current_user((int)$reader->ID);rt(!current_user_can('manage_woocommerce'),'subscriber denied BCC capability');
 wp_set_current_user(1);rt(current_user_can('manage_woocommerce'),'administrator has BCC capability');
 rt(class_exists(Metrics::class)&&class_exists(Privacy::class),'metrics and privacy runtime classes');
+
+// Native WordPress privacy exporter/eraser registration and callbacks.
+$db->update('contacts',['wp_user_id'=>(int)$reader->ID],['id'=>(int)$contact['id']]);
+$exporters=apply_filters('wp_privacy_personal_data_exporters',[]);$erasers=apply_filters('wp_privacy_personal_data_erasers',[]);
+rt(isset($exporters['bakata-bcc']['callback'])&&isset($erasers['bakata-bcc']['callback']),'WordPress privacy hooks registered');
+$nativeExport=call_user_func($exporters['bakata-bcc']['callback'],'bcc-reader@example.test',1);
+rt($nativeExport['done']===true&&count($nativeExport['data'])===1&&!str_contains(json_encode($nativeExport),'phone_hash'),'native privacy export redacted');
+$nativeErase=call_user_func($erasers['bakata-bcc']['callback'],'bcc-reader@example.test',1);
+rt($nativeErase['items_removed']===true&&$store->contactById((int)$contact['id'])['bsuid']===null,'native privacy eraser anonymized');
+
+// Retention scheduling, fixed purge columns and observability alert path.
+Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false,'retention and health cron scheduled');
+$store->audit('runtime','old.event','fixture','old');$db->exec('UPDATE '.$db->table('audit').' SET at=1 WHERE action=?',['old.event']);
+rt((new Privacy($store,$safeConfig))->purge(2)>=1,'retention purge uses valid timestamp columns');
+$db->update('outbox',['status'=>'failed'],['id'=>(int)$out['id']]);$GLOBALS['bcc_runtime_alert']=null;
+add_action('bakata_bcc_alert',static function(array $health):void{$GLOBALS['bcc_runtime_alert']=$health;});Runtime::checkHealth();
+rt(is_array($GLOBALS['bcc_runtime_alert'])&&$GLOBALS['bcc_runtime_alert']['failed_outbox']>=1,'observability emits alert');
+$db->update('outbox',['status'=>'sent'],['id'=>(int)$out['id']]);
 echo "BCC extended runtime checks passed.\n";
