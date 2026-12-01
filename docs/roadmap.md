@@ -4,10 +4,10 @@
 - [x] Repositorio y documentación inicial.
 - [x] Compose, script de instalación, tema y plugin base.
 - [x] Workflow de validación y smoke test.
-- [ ] Ejecutar CI y verificar instalación limpia.
+- [x] Ejecutar CI y verificar instalación limpia.
 - [x] Definir versiones reproducibles de las imágenes locales y WooCommerce.
 - [x] Ejecutar localmente la suite equivalente al workflow CI, incluyendo pruebas runtime de Bakatá Core.
-- [ ] Ejecutar el workflow CI remoto en GitHub.
+- [x] Ejecutar el workflow CI remoto en GitHub.
 - [ ] Validar storefront, administración y compra de prueba con productos de prueba.
 
 ## Sprint 02 — Storefront
