@@ -25,6 +25,13 @@ final class Runtime
         return ConsentManager::normalize($decoded);
     }
 
+    private static function hasChoice(): bool
+    {
+        if (!isset($_COOKIE['bakata_consent']) || !is_string($_COOKIE['bakata_consent'])) return false;
+        $value = json_decode(wp_unslash($_COOKIE['bakata_consent']), true);
+        return is_array($value) && array_intersect(array_keys($value), ConsentManager::PURPOSES) !== [];
+    }
+
     private static function excluded(): bool
     {
         $admin = function_exists('current_user_can') && current_user_can('manage_options');
@@ -54,8 +61,10 @@ final class Runtime
         if (self::excluded()) return;
         $consent = self::consent(); $config = AnalyticsConfig::get();
         $ids = ['ga4' => $config['ga4_measurement_id'], 'gtm' => $config['gtm_container_id'], 'clarity' => $config['clarity_project_id'], 'meta' => $config['meta_pixel_id']];
-        echo '<div id="bakata-consent" role="dialog" aria-label="Privacidad" data-config="'.esc_attr((string)wp_json_encode($ids)).'"><p>Usamos analítica opcional para mejorar la tienda. Puedes aceptar o configurar preferencias.</p><button type="button" data-bakata-consent="all">Aceptar opcionales</button><button type="button" data-bakata-consent="none">Rechazar</button></div>';
-        echo '<script>(function(){const c=document.getElementById("bakata-consent"); if(!c)return; const save=v=>{document.cookie="bakata_consent="+encodeURIComponent(JSON.stringify(v))+";path=/;max-age=31536000;SameSite=Lax";location.reload()}; c.querySelector("[data-bakata-consent=all]").onclick=()=>save({analytics:true,advertising:true,clarity:true}); c.querySelector("[data-bakata-consent=none]").onclick=()=>save({analytics:false,advertising:false,clarity:false});})();</script>';
+        if (!self::hasChoice()) {
+            echo '<div id="bakata-consent" role="dialog" aria-label="Privacidad" data-config="'.esc_attr((string)wp_json_encode($ids)).'"><p>Usamos analítica opcional para mejorar la tienda. Puedes aceptar o configurar preferencias.</p><button type="button" data-bakata-consent="all">Aceptar opcionales</button><button type="button" data-bakata-consent="none">Rechazar</button></div>';
+            echo '<script>(function(){const c=document.getElementById("bakata-consent"); if(!c)return; const save=v=>{document.cookie="bakata_consent="+encodeURIComponent(JSON.stringify(v))+";path=/;max-age=31536000;SameSite=Lax";location.reload()}; c.querySelector("[data-bakata-consent=all]").onclick=()=>save({analytics:true,advertising:true,clarity:true}); c.querySelector("[data-bakata-consent=none]").onclick=()=>save({analytics:false,advertising:false,clarity:false});})();</script>';
+        }
         $id = static fn(string $v): string => preg_match('/\A[A-Za-z0-9_-]{1,80}\z/', $v) ? $v : '';
         $ga = $id($ids['ga4']); $gtm = $id($ids['gtm']); $clarity = $id($ids['clarity']); $meta = $id($ids['meta']);
         if ($consent[ConsentManager::ANALYTICS] && $ga !== '') echo '<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("consent","default",{analytics_storage:"granted",ad_storage:"'.($consent[ConsentManager::ADVERTISING]?'granted':'denied').'"});gtag("js",new Date);gtag("config","'.esc_js($ga).'");</script><script async src="https://www.googletagmanager.com/gtag/js?id='.esc_attr($ga).'" data-bakata-provider="ga4"></script>';
