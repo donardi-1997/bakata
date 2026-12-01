@@ -92,3 +92,12 @@
 @media (forced-colors:active) {
  .bk-home .bk-editorial { border:1px solid CanvasText; }
 }
+
+/* Native product discovery, scoped to the hero. */
+.bk-hero__search { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem; align-items:stretch; width:100%; max-width:28rem; }
+.bk-hero__search .bk-field, .bk-hero__search .bk-button { min-height:44px; }
+.bk-hero__search .bk-button { background:#F7F4EE; color:#1F3A37; border-color:#F7F4EE; padding-inline:.85rem; }
+.bk-hero__search .bk-button:hover { background:#E9E1D3; color:#1F3A37; }
+.bk-hero__search .bk-field:focus-visible, .bk-hero__search .bk-button:focus-visible { outline:3px solid #E9E1D3; outline-offset:3px; }
+@media (max-width:23rem) { .bk-hero__search { grid-template-columns:minmax(0,1fr); } }
+@media (forced-colors:active) { .bk-hero__search .bk-field:focus-visible, .bk-hero__search .bk-button:focus-visible { outline-color:Highlight; } }

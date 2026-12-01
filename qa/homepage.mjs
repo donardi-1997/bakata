@@ -85,6 +85,15 @@ async function checkLayout(width) {
     }
     assert.equal(await page.locator('main h1').count(), 1, 'One main H1 required');
     assert.equal(await page.locator('main h1').innerText(), 'Pequeños cambios. Grandes días.');
+    const heroSearch = page.locator('.bk-hero__search');
+    assert.equal(await heroSearch.count(), 1, 'Homepage product search');
+    assert.equal(new URL(await heroSearch.getAttribute('action'), base).origin, base.origin);
+    assert.equal(await heroSearch.locator('input[name=post_type]').inputValue(), 'product');
+    for (const control of await heroSearch.locator('input[type=search], button[type=submit]').all()) {
+      await visible(control, 'Hero search control');
+      const bounds = await control.boundingBox();
+      assert(bounds && bounds.width >= 44 && bounds.height >= 44, 'Hero search target too small');
+    }
     const categoryCards = page.locator('.bk-category-grid a');
     assert(await categoryCards.count() <= 9, 'Homepage category limit exceeded');
     for (const href of await categoryCards.evaluateAll(links => links.map(link => link.href))) {
@@ -252,11 +261,12 @@ async function checkShopping() {
     const productUrl = new URL(await productLink.getAttribute('href'), base);
     assert.equal(productUrl.origin, base.origin);
     const search = page.locator('.bk-header-search input[type=search]');
-    // Multiple matches must remain a product search; catalog-only and hidden products must not leak.
-    await search.fill('CI Featured');
+    // The hero search must use the same native product visibility contract as the header.
+    const heroSearch = page.locator('.bk-hero__search input[type=search]');
+    await heroSearch.fill('CI Featured');
     await Promise.all([
       page.waitForURL(url => url.searchParams.get('s') === 'CI Featured' && url.searchParams.get('post_type') === 'product'),
-      search.press('Enter')
+      heroSearch.press('Enter')
     ]);
     // Native archive links wrap the heading and price, so their accessible name
     // is not necessarily the exact product title. Assert the actual title and destination.
