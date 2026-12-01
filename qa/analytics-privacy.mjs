@@ -29,6 +29,12 @@ try {
   await pauseForProviderRequests();
   assert(providers.includes('ga4') && providers.includes('gtm'), 'Analytics consent loads GA4/GTM on storefront');
   assert(!providers.includes('clarity') && !providers.includes('meta'), 'Analytics consent does not grant advertising or Clarity');
+  const consentMode = await page.evaluate(() => {
+    const call = Array.from(window.dataLayer || []).find(item => item?.[0] === 'consent' && item?.[1] === 'default');
+    return call?.[2] ?? null;
+  });
+  assert.deepEqual(consentMode, { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' },
+    'GTM consent mode keeps ad storage denied when only analytics is allowed');
   assert.deepEqual(await page.evaluate(() => JSON.parse(decodeURIComponent(document.cookie.match(/(?:^|; )bakata_consent=([^;]+)/)?.[1] ?? 'null'))),
     { analytics: true, advertising: false, clarity: false }, 'Consent is purpose-specific');
 
