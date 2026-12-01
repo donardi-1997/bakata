@@ -7,3 +7,30 @@ Requires PHP: 8.3
 Author: Bakatá
 Text Domain: bakata
 */
+
+:focus-visible {
+    outline: 3px solid #b86842;
+    outline-offset: 3px;
+}
+
+a {
+    text-underline-offset: 0.18em;
+}
+
+.wp-block-button__link,
+.wc-block-components-button {
+    transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.wp-block-button__link:hover,
+.wc-block-components-button:hover {
+    box-shadow: 0 0.35rem 0.8rem rgb(30 30 30 / 15%);
+    transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wp-block-button__link,
+    .wc-block-components-button {
+        transition: none;
+    }
+}

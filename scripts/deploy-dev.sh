@@ -20,10 +20,10 @@ fi
 git_user merge --ff-only "$target"
 docker compose config --quiet
 docker compose up -d --wait --wait-timeout 180 db wordpress
-docker compose run --rm -T cli wp core is-installed
-docker compose run --rm -T cli wp plugin is-active woocommerce
-docker compose run --rm -T cli wp plugin is-active bakata-core
-docker compose run --rm -T cli wp theme is-active bakata
+ docker compose run --rm -T cli wp core is-installed --url=https://dev.bakata.store
+ docker compose run --rm -T cli wp plugin is-active woocommerce --url=https://dev.bakata.store
+ docker compose run --rm -T cli wp plugin is-active bakata-core --url=https://dev.bakata.store
+ docker compose run --rm -T cli wp theme is-active bakata --url=https://dev.bakata.store
 curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 15 \
   -H 'Host: dev.bakata.store' -H 'X-Forwarded-Proto: https' \
   http://127.0.0.1:8080/ -o /dev/null

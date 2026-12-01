@@ -10,7 +10,7 @@ Requisitos: Git, Docker con Compose v2 y Bash (en Windows, WSL).
 git clone https://github.com/donardi-1997/bakata.git
 cd bakata
 cp .env.example .env
-# Editar .env: contraseñas locales y correo de administración.
+# Editar .env: contraseñas locales y correo de administración. No usar estos valores fuera de local.
 bash scripts/bootstrap.sh
 ```
 
@@ -36,7 +36,7 @@ El bootstrap es repetible: no reinstala un WordPress existente. Los datos se con
 - `docs/architecture.md`: arquitectura y decisiones.
 - `docs/roadmap.md`: alcance y criterios de aceptación.
 
-Las imágenes Docker usan etiquetas de desarrollo y WooCommerce se instala desde WordPress.org; antes de staging se deberán fijar versiones/digests y comprobar compatibilidad. No se incluyen plugins de proveedores, pagos reales, productos ni credenciales. Este entorno no está endurecido para producción.
+Las versiones de las imágenes y de WooCommerce están fijadas en `.env.example` para que el entorno local sea reproducible. Antes de staging se deberán comprobar las versiones y, preferiblemente, fijar también digests. No se incluyen plugins de proveedores, pagos reales, productos ni credenciales. Este entorno no está endurecido para producción.
 
 ## Entorno remoto de desarrollo
 

@@ -20,26 +20,26 @@ for ((i=0; i<90; i++)); do
   sleep 2
 done
 docker compose run --rm -T cli sh -eu -c '
-  if ! wp core is-installed; then
+  if ! wp core is-installed --url="$WP_URL"; then
     wp core install --url="$WP_URL" --title="$WP_TITLE" --admin_user="$WP_ADMIN_USER" --admin_password="$WP_ADMIN_PASSWORD" --admin_email="$WP_ADMIN_EMAIL" --skip-email
-    wp option update timezone_string America/Bogota
-    wp option update blogdescription "Descubre soluciones para tu día a día"
-    wp rewrite structure "/%postname%/"
-    wp option update woocommerce_currency COP
-    wp option update woocommerce_default_country CO
+    wp option update timezone_string America/Bogota --url="$WP_URL"
+    wp option update blogdescription "Descubre soluciones para tu día a día" --url="$WP_URL"
+    wp rewrite structure "/%postname%/" --url="$WP_URL"
+    wp option update woocommerce_currency COP --url="$WP_URL"
+    wp option update woocommerce_default_country CO --url="$WP_URL"
   fi
-  if ! wp plugin is-installed woocommerce; then
+  if ! wp plugin is-installed woocommerce --url="$WP_URL"; then
     if [ -n "$WC_VERSION" ]; then
-      wp plugin install woocommerce --version="$WC_VERSION"
+      wp plugin install woocommerce --version="$WC_VERSION" --url="$WP_URL"
     else
-      wp plugin install woocommerce
+      wp plugin install woocommerce --url="$WP_URL"
     fi
   fi
-  wp plugin activate woocommerce
-  wp plugin activate bakata-core
-  wp theme activate bakata
-  wp rewrite flush
-  wp plugin list
-  wp theme list
+  wp plugin activate woocommerce --url="$WP_URL"
+  wp plugin activate bakata-core --url="$WP_URL"
+  wp theme activate bakata --url="$WP_URL"
+  wp rewrite flush --url="$WP_URL"
+  wp plugin list --url="$WP_URL"
+  wp theme list --url="$WP_URL"
   printf "\nTienda local: %s\n" "$WP_URL"
 '

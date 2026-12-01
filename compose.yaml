@@ -7,7 +7,7 @@ x-wordpress-env: &wordpress-env
   WORDPRESS_DEBUG: "1"
 services:
   db:
-    image: mariadb:11.4
+    image: ${MARIADB_IMAGE:?Define MARIADB_IMAGE in .env}
     restart: unless-stopped
     environment:
       MARIADB_DATABASE: ${DB_NAME:?}
@@ -22,7 +22,7 @@ services:
       timeout: 5s
       retries: 30
   wordpress:
-    image: wordpress:php8.3-apache
+    image: ${WORDPRESS_IMAGE:?Define WORDPRESS_IMAGE in .env}
     restart: unless-stopped
     depends_on:
       db:
@@ -35,7 +35,7 @@ services:
       - ./wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
       - ./wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
   cli:
-    image: wordpress:cli-php8.3
+    image: ${WORDPRESS_CLI_IMAGE:?Define WORDPRESS_CLI_IMAGE in .env}
     user: "33:33"
     profiles: ["tools"]
     depends_on:
@@ -57,6 +57,8 @@ services:
       - wp_data:/var/www/html
       - ./wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
       - ./wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+      - ./scripts:/opt/bakata/scripts:ro
+      - ./tests:/opt/bakata/tests:ro
 volumes:
   db_data:
   wp_data:

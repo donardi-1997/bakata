@@ -17,6 +17,8 @@ wp-content/themes/*
 !wp-content/themes/bakata/
 node_modules/
 vendor/
+__pycache__/
+*.pyc
 .DS_Store
 .idea/
 .vscode/
