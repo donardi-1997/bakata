@@ -60,6 +60,8 @@ El [ADR 001](provider-evaluation.md) registra Dropi Colombia como candidato prio
 
 [BAA-01](analytics-foundation.md) define eventos normalizados y previsualización offline con exclusión y consentimiento denegados por defecto. No activa etiquetas, persistencia ni recolección real.
 
+La evolución BAA-01..11 y sus criterios verificables están en [baa-progress.md](baa-progress.md). Los adaptadores externos son opt-in, no cargan SDK antes del consentimiento y WooCommerce CRUD permanece como fuente de verdad comercial.
+
 ## WhatsApp / conversational commerce
 
 [BCC-01 foundation](whatsapp-foundation.md): simulation-only contracts and receipt design in Bakatá Core; no live provider, database migration or message dispatch enabled.

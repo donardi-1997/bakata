@@ -49,6 +49,20 @@ add_action('rest_api_init', static function (): void {
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
 require_once __DIR__ . '/src/Suppliers/CatalogPreview.php';
 require_once __DIR__ . '/src/Pricing/PricingPreview.php';
+require_once __DIR__ . '/src/Analytics/Event.php';
+require_once __DIR__ . '/src/Analytics/Preview.php';
+require_once __DIR__ . '/src/Analytics/Consent.php';
+require_once __DIR__ . '/src/Analytics/DataLayer.php';
+require_once __DIR__ . '/src/Analytics/Attribution.php';
+require_once __DIR__ . '/src/Analytics/Store.php';
+require_once __DIR__ . '/src/Analytics/Privacy.php';
+require_once __DIR__ . '/src/Analytics/Providers.php';
+require_once __DIR__ . '/src/Analytics/Adapters.php';
+require_once __DIR__ . '/src/Analytics/Recommendations.php';
+require_once __DIR__ . '/src/Analytics/WooTracker.php';
+require_once __DIR__ . '/src/Analytics/Runtime.php';
+require_once __DIR__ . '/src/Analytics/AdminPanel.php';
+
 require_once __DIR__ . '/src/Catalog/DraftPlanner.php';
 require_once __DIR__ . '/src/Catalog/WooDraftImporter.php';
 require_once __DIR__ . '/src/Inventory/InventoryPreview.php';
@@ -80,6 +94,12 @@ require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
 Intelligence\AdminPanel::register();
+Analytics\AdminPanel::register();
+Analytics\Runtime::register();
+register_activation_hook(__FILE__, [Analytics\Runtime::class, 'activate']);
+register_deactivation_hook(__FILE__, [Analytics\Runtime::class, 'deactivate']);
+add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
+add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
