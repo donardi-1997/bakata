@@ -6,15 +6,15 @@ Estado: implementación offline y segura por defecto. No hay credenciales, solic
 |---|---|---|---|
 | BAA-01 | Implementado | `Analytics/Event.php`, `Preview.php`, `test-analytics-foundation.php` | validar CI y revisión del PR #125 |
 | BAA-02 | Implementado base | `Consent.php`, `Runtime.php`, banner granular y revocación; `test-analytics-privacy.php` | revisión legal, prueba browser |
-| BAA-03 | Implementado opt-in | `Runtime.php`, `DataLayer.php`, configuración GA4/GTM y Consent Mode | IDs reales y validación de conversiones |
+| BAA-03 | Implementado opt-in | `Runtime.php`, `DataLayer.php`, captura `page_view`/listas/carrito, configuración GA4/GTM y Consent Mode | IDs reales y validación de conversiones |
 | BAA-04 | Implementado opt-in | gate Clarity y bloqueo por defecto | validar masking/configuración |
-| BAA-05 | Implementado base | gate Meta Pixel y separación advertising | CAPI oficial, token y prueba dedup |
+| BAA-05 | Implementado base | `Adapters.php`, Meta Pixel gate, payload CAPI con `event_id` compartido y `user_data` vacío | token real y prueba dedup live |
 | BAA-06 | Implementado base | `WooTracker.php`, hooks CRUD y HPOS compatible | fixture Woo real de pagos/entregas/rechazos |
 | BAA-07 | Implementado | `Attribution.php`, UTM sanitizada y first/last touch | persistencia y unión autorizada con BCC |
 | BAA-08 | Implementado contrato | `SyncJob.php`, paginación y límites | OAuth/API accounts y scheduler |
 | BAA-09 | Implementado base | configuración bajo Bakatá Intelligence y charts existentes | agregación de KPIs persistidos |
 | BAA-10 | Implementado | `Recommendations.php`, evidencia observada y prioridad | calibrar umbrales con datos reales |
-| BAA-11 | Implementado base | gates, allowlists, deduplicación, permisos y prueba sin requests pre-consentimiento | E2E Playwright, retención/erasure y observabilidad |
+| BAA-11 | Implementado base | gates, allowlists, deduplicación, permisos, retención cron 90 días y pruebas sin requests pre-consentimiento | E2E Playwright, erasure legal y observabilidad |
 
 ## Criterios verificados
 
