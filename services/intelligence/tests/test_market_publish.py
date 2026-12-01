@@ -1,0 +1,66 @@
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+
+from intelligence.market_publish import MAX_LISTINGS, NAME, encode, project, publish
+
+
+def report(run_id=1, generated="2026-12-01T05:00:00+00:00", listings=8):
+    rows = [{"state": "probable", "score": 0.9, "source": "s", "title": f"T{i}", "url": f"https://s.example.co/{i}",
+             "seller": None, "brand": None, "gtin": None, "price_minor": 1000 * (i + 1), "list_price_minor": None,
+             "available": True, "stock_reported": None, "price_change_pct": -10.0 if i == 0 else None,
+             "availability_changed": False} for i in range(listings)]
+    return {"run_id": run_id, "generated_at": generated, "sources": ["s"],
+            "blocked_sources": [{"source": "mercadolibre", "status": "blocked", "reason": "robots"}],
+            "candidates": [{"id": "BK-1", "name": "Termo", "query": "termo", "searches": {}, "matched": listings,
+                            "confirmed": 0, "rejected_similar": 2, "sources_with_match": 1, "competition": "alta",
+                            "economics": {"market": {"n": listings, "min": 1000, "p25": 2000, "median": 4500, "p75": 6000,
+                                                     "max": 8000}, "missing_inputs": ["supplier_cost_minor", "shipping_minor"],
+                                          "min_viable_price_minor": None, "competitive_price_minor": 4500, "scenarios": None},
+                            "listings": rows}]}
+
+
+class MarketPublishTests(unittest.TestCase):
+    def test_projection_is_minimized_and_keeps_unknowns(self):
+        p = project(report())
+        c = p["candidates"][0]
+        self.assertEqual(len(c["listings"]), MAX_LISTINGS)
+        self.assertEqual(c["listings"][0]["price_change_pct"], "-10.0")
+        self.assertIsNone(c["margin_pct"])
+        self.assertEqual(c["status"], "needs_costs")
+        self.assertNotIn("query", c)
+        self.assertFalse(p["approval_granted"])
+        json.loads(encode(p))
+
+    def test_atomic_private_publish_idempotent_and_no_rollback(self):
+        with tempfile.TemporaryDirectory() as parent:
+            directory = Path(parent) / "view"
+            directory.mkdir(mode=0o750)
+            self.assertEqual(publish(project(report(2)), directory)["status"], "published")
+            self.assertEqual(stat.S_IMODE((directory / NAME).stat().st_mode), 0o640)
+            self.assertEqual(publish(project(report(2)), directory)["status"], "unchanged")
+            before = (directory / NAME).read_bytes()
+            with self.assertRaisesRegex(ValueError, "roll back"):
+                publish(project(report(1, "2026-11-24T05:00:00+00:00")), directory)
+            self.assertEqual((directory / NAME).read_bytes(), before)
+            os.link(directory / NAME, Path(parent) / "hard")
+            with self.assertRaisesRegex(ValueError, "Unsafe market projection"):
+                publish(project(report(3, "2026-12-08T05:00:00+00:00")), directory)
+            directory.chmod(0o777)
+            with self.assertRaisesRegex(ValueError, "Unsafe market publication directory"):
+                publish(project(report(3, "2026-12-08T05:00:00+00:00")), directory)
+            directory.chmod(0o750)
+
+    def test_size_budget(self):
+        big = report()
+        big["candidates"] = big["candidates"] * 60
+        for c in big["candidates"]:
+            c["listings"] = [dict(l, title="x" * 300) for l in c["listings"]]
+        encode(project(big))  # 60 candidates x 5 listings must fit within the contract budget
+
+
+if __name__ == "__main__":
+    unittest.main()

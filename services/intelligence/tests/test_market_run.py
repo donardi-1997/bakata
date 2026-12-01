@@ -1,0 +1,244 @@
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from intelligence.market_adapters import (fetch_catalog, parse_shopify, parse_vtex, parse_woocommerce, search,
+                                          search_url)
+from intelligence.market_report import render
+from intelligence.market_economics import Costs, evaluate, quantiles, saturation
+from intelligence.market_run import load_costs, run
+from intelligence.market_sources import MarketSource, SOURCES, usable
+from intelligence.market_store import open_store
+from intelligence.store_probe import PoliteFetcher, Response
+
+VTEX = MarketSource("vt", "vt.example.co", "vtex-search", "usable", "fixture", "2026-12-01")
+SHOP = MarketSource("sh", "sh.example.co", "shopify-suggest", "usable", "fixture", "2026-12-01")
+WOO = MarketSource("wo", "wo.example.co", "woocommerce-store-api", "usable", "fixture", "2026-12-01")
+
+
+def vtex_product(pid, name, price, ean="660902607495", available=True):
+    return {"productId": pid, "productName": name, "brand": "Cliff",
+            "link": f"https://vt.example.co/{pid}/p",
+            "items": [{"ean": ean, "sellers": [{"sellerName": "VT", "commertialOffer":
+                      {"Price": price, "ListPrice": price + 1000, "AvailableQuantity": 3, "IsAvailable": available}}]}]}
+
+
+def shop_payload(*products):
+    return {"resources": {"results": {"products": list(products)}}}
+
+
+class Web:
+    def __init__(self):
+        self.routes = {}
+
+    def __call__(self, url, timeout):
+        body = self.routes.get(url)
+        if body is None:
+            return Response(404, "text/plain", b"")
+        return Response(200, "application/json", json.dumps(body).encode())
+
+
+def fetcher(web):
+    return PoliteFetcher(open=web, clock=lambda: 0.0, sleep=lambda s: None, max_requests=50)
+
+
+class AdapterTests(unittest.TestCase):
+    def test_vtex_prefers_available_lowest_offer_and_valid_gtin(self):
+        p = vtex_product("1", "Termo Acero 500 ml", 25600.0)
+        p["items"].append({"ean": "bad", "sellers": [{"commertialOffer": {"Price": 20000.0, "IsAvailable": False}}]})
+        row = parse_vtex(VTEX, [p])[0]
+        self.assertEqual((row.price_minor, row.available, row.gtin), (2560000, True, "00660902607495"))
+        self.assertEqual(row.list_price_minor, 2660000)
+        self.assertEqual(row.url, "https://vt.example.co/1/p")
+
+    def test_vtex_foreign_link_dropped(self):
+        p = vtex_product("1", "X", 1.0)
+        p["link"] = "https://evil.example.com/x"
+        self.assertEqual(parse_vtex(VTEX, [p]), [])
+
+    def test_shopify_price_range_is_not_a_price(self):
+        rows = parse_shopify(SHOP, shop_payload(
+            {"id": 1, "title": "Termo", "url": "/products/termo?_pos=1", "price_min": "47691.00",
+             "price_max": "47691.00", "vendor": "TECNOHOGAR", "available": True},
+            {"id": 2, "title": "Kit", "url": "/products/kit", "price_min": "10000.00", "price_max": "30000.00"}))
+        self.assertEqual(rows[0].price_minor, 4769100)
+        self.assertEqual(rows[0].url, "https://sh.example.co/products/termo")
+        self.assertEqual(rows[0].seller, "TECNOHOGAR")
+        self.assertIsNone(rows[1].price_minor)
+
+    def test_woocommerce_requires_minor_units_and_simple_price(self):
+        rows = parse_woocommerce(WOO, [
+            {"id": 5, "name": "Termo", "permalink": "https://wo.example.co/p/termo", "type": "simple", "is_in_stock": True,
+             "prices": {"price": "5990000", "regular_price": "6990000", "currency_code": "COP", "currency_minor_unit": 2}},
+            {"id": 6, "name": "Var", "permalink": "https://wo.example.co/p/var", "type": "variable",
+             "prices": {"price": "100", "currency_code": "COP", "currency_minor_unit": 2, "price_range": {}}}])
+        self.assertEqual((rows[0].price_minor, rows[0].list_price_minor), (5990000, 6990000))
+        self.assertIsNone(rows[1].price_minor)
+
+    def test_search_url_encodes_query_and_robots_block_is_recorded(self):
+        self.assertIn("ft=termo%20acero", search_url(VTEX, "termo acero"))
+        web = Web()
+        web.routes["https://vt.example.co/robots.txt"] = None
+        f = PoliteFetcher(open=lambda u, t: Response(200, "text/plain", b"User-agent: *\nDisallow: /api/\n")
+                          if u.endswith("robots.txt") else Response(500, "", b""), clock=lambda: 0.0, sleep=lambda s: None)
+        result = search(VTEX, "termo", f)
+        self.assertEqual((result.status, result.listings), ("blocked", ()))
+
+
+CAT = MarketSource("ct", "ct.example.co", "shopify-catalog", "usable", "fixture", "2026-12-01", max_queries_per_run=4)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_catalog_variants_barcode_and_short_page_stop(self):
+        page = {"products": [
+            {"id": 1, "title": "Termo acero inoxidable 500ml", "handle": "termo-500", "vendor": "X",
+             "variants": [{"price": "47691.00", "barcode": "660902607495", "available": True, "compare_at_price": "59900.00"},
+                          {"price": "47691.00", "barcode": "660902607495", "available": False}]},
+            {"id": 2, "title": "Kit", "handle": "kit", "variants": [{"price": "10000.00"}, {"price": "20000.00"}]}]}
+        web = Web()
+        web.routes["https://ct.example.co/products.json?limit=250&page=1"] = page
+        results = fetch_catalog(CAT, fetcher(web))
+        self.assertEqual(len(results), 1)  # short page: no second request
+        first, kit = results[0].listings
+        self.assertEqual((first.price_minor, first.list_price_minor, first.gtin, first.available),
+                         (4769100, 5990000, "00660902607495", True))
+        self.assertEqual(first.url, "https://ct.example.co/products/termo-500")
+        self.assertIsNone(kit.price_minor)
+
+    def test_run_matches_catalog_without_per_candidate_requests(self):
+        web = Web()
+        web.routes["https://ct.example.co/products.json?limit=250&page=1"] = {"products": [
+            {"id": 7, "title": "Termo Acero Inoxidable 500 ml", "handle": "t", "variants": [{"price": "45000.00", "available": True}]},
+            {"id": 8, "title": "Silla gamer", "handle": "s", "variants": [{"price": "500000.00"}]}]}
+        candidates = [{"id": f"BK-{i}", "name": "Termo acero inoxidable 500 ml", "category": None, "priority": "alta",
+                       "dropi_id": None, "bakata_price_minor": None} for i in range(3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            db = open_store(str(Path(tmp) / "m.sqlite"))
+            report = run(db, candidates, [CAT], fetcher(web), {})
+            self.assertEqual([c["matched"] for c in report["candidates"]], [1, 1, 1])
+            # One catalogue page plus one cached JSON-LD read for the probable listing (not one per candidate).
+            self.assertEqual(db.execute("SELECT query FROM searches ORDER BY rowid").fetchall(),
+                             [("catalog:1",), ("jsonld:7",)])
+            # Unrelated catalogue items are not stored as match decisions.
+            self.assertEqual(db.execute("SELECT count(*) FROM matches WHERE external_id='8'").fetchone()[0], 0)
+            markdown = render(report)
+            self.assertIn("$45.000", markdown)
+            self.assertIn("desconocido", markdown)          # margin/CPA/ROAS without costs
+            self.assertNotIn("None", markdown)
+            db.close()
+
+
+class JsonLdEnrichmentTests(unittest.TestCase):
+    def test_gtin_and_brand_from_product_page_but_never_price(self):
+        from intelligence.market_adapters import MarketListing, enrich_from_json_ld
+        listing = MarketListing("sh", "9", "Termo", "https://sh.example.co/products/t", None, None, "V", "COP",
+                                4769100, None, True, None)
+        page = ('<script type="application/ld+json">{"@type":"Product","name":"Termo","gtin13":"7702004003508",'
+                '"brand":{"name":"Imusa"},"offers":{"@type":"Offer","price":"1","priceCurrency":"COP"}}</script>')
+        f = PoliteFetcher(open=lambda u, t: Response(200, "text/html", page.encode()) if u == listing.url
+                          else Response(404, "", b""), clock=lambda: 0.0, sleep=lambda s: None)
+        result, enriched = enrich_from_json_ld(listing, f)
+        self.assertEqual((enriched.gtin, enriched.brand, enriched.price_minor), ("07702004003508", "Imusa", 4769100))
+        self.assertEqual((result.query, result.status), ("jsonld:9", "ok"))
+        two = page + page.replace("Termo", "Otro")
+        f = PoliteFetcher(open=lambda u, t: Response(200, "text/html", two.encode()), clock=lambda: 0.0, sleep=lambda s: None)
+        self.assertIsNone(enrich_from_json_ld(listing, f)[1].gtin)   # ambiguous page: nothing taken
+
+
+class EconomicsTests(unittest.TestCase):
+    def test_unknown_cost_keeps_economics_unknown(self):
+        out = evaluate([5000000, 6000000, 7000000], Costs())
+        self.assertEqual(out["competitive_price_minor"], 6000000)
+        self.assertIsNone(out["scenarios"])
+        self.assertIsNone(out["min_viable_price_minor"])
+        self.assertEqual(out["missing_inputs"], ["supplier_cost_minor", "shipping_minor"])
+
+    def test_contribution_cpa_roas_and_min_viable_price(self):
+        costs = Costs(2500000, 1200000, 100000, 200000, 400)
+        out = evaluate([5700000], costs)
+        s = out["scenarios"]["median"]
+        self.assertEqual(s["contribution_minor"], 5700000 - 4000000 - 228000)
+        self.assertEqual(s["max_cpa_minor"], s["contribution_minor"])
+        self.assertEqual(s["breakeven_roas"], round(5700000 / s["contribution_minor"], 2))
+        self.assertEqual(out["min_viable_price_minor"], 4166667)
+        self.assertIsNone(evaluate([], costs)["scenarios"])
+
+    def test_rounding_matches_shared_scoring_engine(self):
+        from intelligence.market_economics import min_viable_price, unit_economics
+        costs = Costs(1000001, 0, 0, 0, 333)   # variable deduction is rounded up by UnitEconomics
+        s = evaluate([3000001], costs)["scenarios"]["median"]
+        self.assertEqual(s["contribution_minor"], unit_economics(3000001, costs).contribution_minor)
+        self.assertEqual(s["contribution_minor"], 3000001 - 1000001 - (3000001 * 333 + 9999) // 10000)
+        p = min_viable_price(costs)
+        self.assertGreaterEqual(unit_economics(p, costs).contribution_minor, 0)
+        self.assertLess(unit_economics(p - 1, costs).contribution_minor, 0)
+
+    def test_quantiles_and_saturation(self):
+        self.assertEqual(quantiles([4, 1, 3, 2])["median"], 2)
+        self.assertIsNone(quantiles([None, 0]))
+        self.assertEqual(saturation(0, 0, 0), "sin_evidencia")
+        self.assertEqual(saturation(1, 1, 1), "baja")
+        self.assertEqual(saturation(9, 2, 1), "alta")
+
+
+class RunTests(unittest.TestCase):
+    def test_end_to_end_two_runs_detects_price_change_and_rejects_similar(self):
+        web = Web()
+        q_vtex = "https://vt.example.co/api/catalog_system/pub/products/search?ft=termo%20acero%20inoxidable&_from=0&_to=9"
+        q_shop = ("https://sh.example.co/search/suggest.json?q=termo%20acero%20inoxidable"
+                  "&resources%5Btype%5D=product&resources%5Blimit%5D=10")
+        web.routes[q_vtex] = [vtex_product("1", "Termo Acero Inoxidable 500 ml", 25600.0),
+                              vtex_product("2", "Termo Acero Inoxidable 1 L", 30000.0, ean="4006381333931"),
+                              vtex_product("1", "dup", 1.0)]
+        web.routes[q_shop] = shop_payload({"id": 9, "title": "Termo acero inoxidable 500ml", "url": "/products/t",
+                                           "price_min": "47691.00", "price_max": "47691.00", "vendor": "TECNO",
+                                           "available": True})
+        candidates = [{"id": "BK-1", "name": "Termo acero inoxidable 500 ml", "category": "Hogar",
+                       "priority": "alta", "dropi_id": None, "bakata_price_minor": None}]
+        with tempfile.TemporaryDirectory() as tmp:
+            db = open_store(str(Path(tmp) / "m.sqlite"))
+            first = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
+            c = first["candidates"][0]
+            self.assertEqual(c["matched"], 2)               # 500 ml listings only
+            self.assertEqual(c["rejected_similar"], 1)       # the 1 L product
+            self.assertEqual(c["economics"]["market"]["min"], 2560000)
+            self.assertIsNone(c["economics"]["scenarios"])
+            self.assertEqual(c["competition"], "media")
+            web.routes[q_vtex][0]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
+            second = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
+            changed = [l for l in second["candidates"][0]["listings"] if l["price_change_pct"] is not None]
+            self.assertEqual([(l["source"], l["price_change_pct"]) for l in changed], [("vt", -10.0)])
+            self.assertEqual(db.execute("SELECT count(*) FROM listings WHERE run_id=1").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT status FROM runs ORDER BY id").fetchall(), [("completed",), ("completed",)])
+            # 2 searches per run, plus one JSON-LD read per run for the Shopify listing without GTIN.
+            self.assertEqual(db.execute("SELECT count(*) FROM searches WHERE body_sha256 IS NOT NULL").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT count(*) FROM searches WHERE query LIKE 'jsonld:%'").fetchone()[0], 2)
+            db.close()
+
+    def test_foreign_database_is_refused_and_costs_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "o.sqlite"
+            sqlite3.connect(other).execute("CREATE TABLE x(a)").connection.commit()
+            with self.assertRaises(ValueError):
+                open_store(str(other))
+            csv_path = Path(tmp) / "c.csv"
+            csv_path.write_text("candidate_id,supplier_cost_cop,shipping_cop,fixed_fee_cop,return_reserve_cop,variable_fee_bps\n"
+                                "BK-1,25000,,,,400\n", encoding="utf-8")
+            costs = load_costs(csv_path)["BK-1"]
+            self.assertEqual((costs.supplier_cost_minor, costs.shipping_minor), (2500000, None))
+            self.assertEqual(costs.missing(), ["shipping_minor"])
+
+    def test_registry_policy(self):
+        self.assertTrue(all(s.kind for s in usable()))
+        self.assertIn("mercadolibre", [s.source for s in SOURCES if s.status == "blocked"])
+        with self.assertRaises(ValueError):
+            MarketSource("x", "x.co", None, "usable", "r", "d")
+        with self.assertRaises(ValueError):
+            MarketSource("x", "x.co", "vtex-search", "usable", "r", "d", min_interval_s=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -40,9 +40,11 @@ require_once __DIR__ . '/src/Intelligence/CatalogReviewPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CatalogReviewPanel.php';
 
 require_once __DIR__ . '/src/Intelligence/ProfitabilitySnapshot.php';
+require_once __DIR__ . '/src/Intelligence/ProfitabilityPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/ProfitabilityPanel.php';
 
 require_once __DIR__ . '/src/Intelligence/AlertDashboardSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
 Intelligence\AdminPanel::register();
@@ -62,6 +64,10 @@ require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
 Intelligence\MarketingCenterPanel::register();
+require_once __DIR__ . '/src/Intelligence/MarketSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/MarketPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/MarketPanel.php';
+Intelligence\MarketPanel::register();
 require_once __DIR__ . '/src/Intelligence/MarketingPortfolioSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPortfolioView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPortfolioPanel.php';

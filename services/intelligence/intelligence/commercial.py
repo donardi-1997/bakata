@@ -88,6 +88,22 @@ def _csv(spec, capture):
     return rows
 
 
+def _public_listings(spec, capture):
+    data = json.loads(capture.body.decode("utf-8"))
+    if not isinstance(data, list) or len(data) > MAX_ROWS:
+        raise ValueError("Expected bounded listing collection")
+    rows = []
+    for item in data:
+        if not isinstance(item, dict) or set(item) != {"external_id", "title", "url", "currency", "price_minor"}:
+            raise ValueError("Unexpected listing contract")
+        price = item["price_minor"]
+        if price is not None and (type(price) is not int or not 0 < price <= 10**15):
+            raise ValueError("Expected bounded price in minor units")
+        rows.append(_observation(spec, capture, item["external_id"], item["title"], item["url"],
+                                 item["currency"], price))
+    return rows
+
+
 def _json_ld(spec, capture, external_id):
     candidates = extract_products(capture.body)
     if len(candidates) != 1 or not isinstance(external_id, str) or not external_id.strip():
@@ -113,6 +129,8 @@ def import_capture(registry: SourceRegistry, capture: Capture, *, external_id: s
         rows = _store_api(spec, capture)
     elif spec.kind is SourceKind.AUTHORIZED_CSV:
         rows = _csv(spec, capture)
+    elif spec.kind is SourceKind.PUBLIC_LISTINGS:
+        rows = _public_listings(spec, capture)
     else:
         rows = _json_ld(spec, capture, external_id)
     # A single source snapshot may not contain conflicting or duplicate identities.

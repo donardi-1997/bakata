@@ -1,0 +1,13 @@
+# Explicit opt-in; use alongside compose.yaml, never alone.
+# Mounts only the minimized weekly market projection, never the market SQLite archive.
+services:
+  wordpress:
+    environment:
+      BAKATA_MARKET_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-market/view
+        target: /run/bakata-market-view
+        read_only: true
+        bind:
+          create_host_path: false
