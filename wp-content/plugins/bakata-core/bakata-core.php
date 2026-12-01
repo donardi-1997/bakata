@@ -121,7 +121,7 @@ add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
     // BCC WhatsApp reuses the Intelligence design system but has its own submenu slug.
     if ((!in_array($page, Intelligence\AdminPanel::PAGES, true) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
-        || !current_user_can(Intelligence\AdminPanel::CAPABILITY)) {
+        || !current_user_can(\Bakata\Core\WhatsApp\Admin::CAP)) {
         return;
     }
     $css = __DIR__ . '/assets/intelligence-admin.css';
