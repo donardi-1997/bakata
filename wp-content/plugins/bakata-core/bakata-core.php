@@ -31,6 +31,8 @@ add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
 require_once __DIR__ . '/src/Suppliers/CatalogPreview.php';
 require_once __DIR__ . '/src/Pricing/PricingPreview.php';
+require_once __DIR__ . '/src/Analytics/Event.php';
+require_once __DIR__ . '/src/Analytics/Preview.php';
 require_once __DIR__ . '/src/Catalog/DraftPlanner.php';
 require_once __DIR__ . '/src/Catalog/WooDraftImporter.php';
 require_once __DIR__ . '/src/Inventory/InventoryPreview.php';

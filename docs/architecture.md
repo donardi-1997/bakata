@@ -56,6 +56,10 @@ El [ADR 001](provider-evaluation.md) registra Dropi Colombia como candidato prio
 
 [Revisión estática de Dropify 4.7.3](dropify-security-review.md): instalación y token bloqueados hasta remediar hallazgos y validar compatibilidad y sandbox. No se implementa ni activa integración comercial.
 
+## Analítica de navegación y comercio
+
+[BAA-01](analytics-foundation.md) define eventos normalizados y previsualización offline con exclusión y consentimiento denegados por defecto. No activa etiquetas, persistencia ni recolección real.
+
 ## WhatsApp / conversational commerce
 
 [BCC-01 foundation](whatsapp-foundation.md): simulation-only contracts and receipt design in Bakatá Core; no live provider, database migration or message dispatch enabled.
