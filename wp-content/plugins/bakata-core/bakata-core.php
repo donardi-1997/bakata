@@ -26,6 +26,7 @@ require_once __DIR__ . '/src/WhatsApp/Commerce.php';
 require_once __DIR__ . '/src/WhatsApp/Inbound.php';
 require_once __DIR__ . '/src/WhatsApp/Marketing.php';
 require_once __DIR__ . '/src/WhatsApp/Admin.php';
+require_once __DIR__ . '/src/WhatsApp/Automation.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
