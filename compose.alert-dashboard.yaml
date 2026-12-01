@@ -1,0 +1,13 @@
+# Explicit opt-in; use alongside compose.yaml, never alone.
+# Mounts only the minimized first-page projection, never the private alert ledger.
+services:
+  wordpress:
+    environment:
+      BAKATA_ALERT_DASHBOARD_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-alert-dashboard/view
+        target: /run/bakata-alert-dashboard-view
+        read_only: true
+        bind:
+          create_host_path: false
