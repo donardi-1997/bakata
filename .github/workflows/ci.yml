@@ -411,9 +411,9 @@ jobs:
           exit "$status"
   deploy_dev:
     needs: checks
-    # CD remains opt-in, but missing AWS target variables must not turn a
-    # successful validation run into a false-negative deployment failure.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && vars.BAKATA_CD_ENABLED == 'true' && vars.BAKATA_DEPLOY_ROLE_ARN != '' && vars.BAKATA_MANAGED_INSTANCE_ID != ''
+    # CD requires an explicit second opt-in. Missing or untrusted AWS
+    # configuration must not turn validation into a false-negative deploy.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && vars.BAKATA_CD_ENABLED == 'true' && vars.BAKATA_CD_REQUIRED == 'true' && vars.BAKATA_DEPLOY_ROLE_ARN != '' && vars.BAKATA_MANAGED_INSTANCE_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
