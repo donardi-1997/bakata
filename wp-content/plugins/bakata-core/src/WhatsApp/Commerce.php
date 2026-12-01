@@ -50,14 +50,31 @@ interface LogisticsGateway { public function lookup(int $orderId): ?array; }
 final class AuthorizedLogisticsGateway implements LogisticsGateway
 {
     public function __construct(private OrderGateway $orders){}
-    public function lookup(int $orderId): ?array { $o=$this->orders->get($orderId); if(!$o)return null; $tracking=$o['tracking']??''; return $tracking===''?['status'=>'unknown','tracking'=>null]:['status'=>'authorized','tracking'=>mb_substr((string)$tracking,0,100)]; }
+    public function lookup(int $orderId): ?array
+    {
+        $o=$this->orders->get($orderId);if(!$o)return null;$tracking=trim((string)($o['tracking']??''));$status=(string)($o['status']??'');
+        $state=match(true){$status==='completed'=>'delivered',$status==='failed'||$status==='refunded'=>'incident',$tracking!==''&&in_array($status,['processing','on-hold'],true)=>'dispatched',default=>'unknown'};
+        return ['status'=>$state,'tracking'=>$tracking===''?null:mb_substr($tracking,0,100),'order_status'=>$status];
+    }
 }
 
 final class LogisticsNotifications
 {
-    public function __construct(private LogisticsGateway $logistics,private Store $store){}
-    public function enqueue(int $orderId,int $contactId,string $event,array $facts): array
-    { if(!in_array($event,['dispatched','incident','delivered','assistance'],true))throw new \InvalidArgumentException('Invalid logistics event.');$key='logistics:'.$orderId.':'.$event;if(!$this->store->orderEvent($key,$orderId,'logistics_'.$event,$contactId,$facts))return ['created'=>false,'duplicate'=>true];return ['created'=>true,'facts'=>$facts]; }
+    private const TEMPLATES=['dispatched'=>'bcc_order_dispatched','incident'=>'bcc_delivery_incident','delivered'=>'bcc_order_delivered','assistance'=>'bcc_delivery_assistance'];
+    public function __construct(private LogisticsGateway $logistics,private Store $store,private ?Config $config=null){}
+    /** Convert an authorized state into one deduplicated utility-template intent. */
+    public function enqueue(int $orderId,int $contactId,string $event,array $facts=[],?string $eventId=null): array
+    {
+        if(!isset(self::TEMPLATES[$event]))throw new \InvalidArgumentException('Invalid logistics event.');$authorized=$this->logistics->lookup($orderId);if(!$authorized)return ['created'=>false,'reason'=>'order_not_found'];
+        if($event!=='assistance'&&($authorized['status']??'unknown')!==$event)return ['created'=>false,'reason'=>'state_not_authorized','authorized_state'=>$authorized['status']??'unknown'];
+        $contact=$this->store->contactById($contactId);if(!$contact)return ['created'=>false,'reason'=>'contact_not_found'];
+        $template=self::TEMPLATES[$event];$approved=$this->store->db->one('SELECT id FROM '.$this->store->db->table('templates').' WHERE name=? AND language=? AND status=?',[$template,'es_CO','APPROVED']);if(!$approved)return ['created'=>false,'reason'=>'template_not_approved'];
+        $safe=['order_id'=>$orderId,'event'=>$event,'tracking'=>$authorized['tracking']??null];foreach(['carrier','eta','incident_code','support_reference'] as $key)if(isset($facts[$key])&&is_scalar($facts[$key]))$safe[$key]=mb_substr((string)$facts[$key],0,100);
+        $dedupe='logistics:'.$orderId.':'.$event.':'.($eventId!==null?hash('sha256',$eventId):'state');if(!$this->store->orderEvent($dedupe,$orderId,'logistics_'.$event,$contactId,$safe))return ['created'=>false,'duplicate'=>true];
+        $payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$template,'language'=>['code'=>'es_CO'],'components'=>[['type'=>'body','parameters'=>[['type'=>'text','text'=>(string)$orderId]]]]],'biz_opaque_callback_data'=>$dedupe];
+        $intent=$this->store->enqueue($dedupe,$contactId,'utility','template',$payload,'logistics',$orderId);
+        return ['created'=>(bool)$intent['created'],'outbox_id'=>(int)$intent['id'],'template'=>$template,'facts'=>$safe];
+    }
 }
 
 interface AgentProvider { public function answer(array $context,string $input,array $facts): array; }
@@ -85,18 +102,47 @@ final class Metrics
     public function __construct(private Store $store){}
     public function snapshot(int $since,int $until): array
     {
-        $o=$this->store->db->table('outbox');$m=$this->store->db->table('messages');$a=$this->store->db->table('attributions');
+        $o=$this->store->db->table('outbox');$m=$this->store->db->table('messages');$a=$this->store->db->table('attributions');$c=$this->store->db->table('conversations');$audit=$this->store->db->table('audit');
         $row=$this->store->db->one('SELECT COUNT(*) n, SUM(status="sent" OR status="delivered" OR status="read") sent, SUM(status="failed") failed, COALESCE(SUM(cost_minor),0) cost FROM '.$o.' WHERE created_at>=? AND created_at<?',[$since,$until])??[];
         $rev=$this->store->db->one('SELECT COALESCE(SUM(revenue_minor),0) revenue,COUNT(*) conversions FROM '.$a.' WHERE created_at>=? AND created_at<?',[$since,$until])??[];
-        return ['messages'=>(int)($row['n']??0),'sent'=>(int)($row['sent']??0),'failed'=>(int)($row['failed']??0),'cost_minor'=>(int)($row['cost']??0),'conversions'=>(int)($rev['conversions']??0),'revenue_minor'=>(int)($rev['revenue']??0),'unknown_inputs'=>[]];
+        $conversations=$this->store->db->one('SELECT COUNT(*) total, SUM(mode=?) human, SUM(assigned_to IS NOT NULL) assigned FROM '.$c.' WHERE created_at>=? AND created_at<?',['human',$since,$until])??[];
+        $handoffs=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$audit.' WHERE action=? AND at>=? AND at<?',['conversation.mode',$since,$until])['n']??0);
+        $sources=[];foreach($this->store->db->all('SELECT source,COUNT(*) conversions,COALESCE(SUM(revenue_minor),0) revenue_minor FROM '.$a.' WHERE created_at>=? AND created_at<? GROUP BY source ORDER BY source',[$since,$until]) as $source)$sources[(string)$source['source']]=['conversions'=>(int)$source['conversions'],'revenue_minor'=>(int)$source['revenue_minor']];
+        $response=[];foreach($this->store->db->all('SELECT conversation_id,direction,created_at,author FROM '.$m.' WHERE created_at>=? AND created_at<? ORDER BY conversation_id,id',[$since,$until]) as $message){$id=(int)$message['conversation_id'];if($message['direction']==='in'){$response[$id]=(int)$message['created_at'];continue;}if(isset($response[$id])){$latency=max(0,(int)$message['created_at']-$response[$id]);$agent=(string)($message['author']?:'system');$agents[$agent]??=['responses'=>0,'response_seconds'=>0];$agents[$agent]['responses']++;$agents[$agent]['response_seconds']+=$latency;unset($response[$id]);}}
+        $agents=$agents??[];foreach($agents as &$agent)$agent['avg_response_seconds']=$agent['responses']>0?(int)round($agent['response_seconds']/$agent['responses']):null;unset($agent);
+        $cost=(int)($row['cost']??0);$revenue=(int)($rev['revenue']??0);
+        return ['messages'=>(int)($row['n']??0),'sent'=>(int)($row['sent']??0),'failed'=>(int)($row['failed']??0),'cost_minor'=>$cost,'conversions'=>(int)($rev['conversions']??0),'revenue_minor'=>$revenue,'recovered_revenue_minor'=>(int)($sources['cart_recovery']['revenue_minor']??0),'contribution_minor'=>$revenue-$cost,'profitability_minor'=>null,'attribution'=>$sources,'agents'=>$agents,'conversations'=>['total'=>(int)($conversations['total']??0),'human'=>(int)($conversations['human']??0),'assigned'=>(int)($conversations['assigned']??0),'handoffs'=>$handoffs],'unknown_inputs'=>['cogs','refunds','payment_fees','ad_spend']];
     }
+}
+
+/** Aggregate-only bridge for Bakatá Intelligence; never publishes identities or message bodies. */
+final class IntelligenceProjection
+{
+    public const OPTION='bakata_intelligence_bcc_projection';
+    public function __construct(private Metrics $metrics){}
+    public function build(int $since,int $until): array
+    { $m=$this->metrics->snapshot($since,$until);return ['schema'=>'bakata-bcc-intelligence-v1','period'=>['since'=>$since,'until'=>$until],'messages'=>$m['messages'],'sent'=>$m['sent'],'failed'=>$m['failed'],'conversions'=>$m['conversions'],'revenue_minor'=>$m['revenue_minor'],'recovered_revenue_minor'=>$m['recovered_revenue_minor'],'cost_minor'=>$m['cost_minor'],'contribution_minor'=>$m['contribution_minor'],'profitability_minor'=>null,'conversations'=>$m['conversations'],'unknown_inputs'=>$m['unknown_inputs'],'generated_at'=>time()]; }
+    public function publish(int $since,int $until): array
+    { $projection=$this->build($since,$until);if(function_exists('update_option'))update_option(self::OPTION,$projection,false);return $projection; }
 }
 
 final class Privacy
 {
     public function __construct(private Store $store,private Config $config){}
     public function purge(int $before): int
-    { $n=0;foreach(['messages','inbox','audit'] as $t) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE created_at<?',[$before]);return $n; }
+    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n; }
     public function eraseContact(int $id,string $actor): int
-    { $c=$this->store->contactById($id);if(!$c)return 0;$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);$this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'updated_at'=>time()],['id'=>$id]);$this->store->audit($actor,'contact.erase','contact',(string)$id);return $n; }
+    {
+        $c=$this->store->contactById($id);if(!$c)return 0;
+        return $this->store->db->transaction(function()use($id,$actor,$c):int{
+            $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
+            foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
+            foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
+            $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
+            $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;
+        });
+    }
+    public function exportContact(int $id): array
+    { $c=$this->store->contactById($id);if(!$c)return [];$c['phone_enc']=null;$c['phone_hash']=null;$c['phone_last4']=null;return ['contact'=>$c,'conversations'=>$this->store->db->all('SELECT id,status,mode,unread,last_message_at FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'messages'=>$this->store->db->all('SELECT id,conversation_id,direction,type,body,status,created_at FROM '.$this->store->db->table('messages').' WHERE contact_id=? ORDER BY id',[$id]),'consents'=>$this->store->db->all('SELECT purpose,granted,source,created_at FROM '.$this->store->db->table('consents').' WHERE contact_id=? ORDER BY id',[$id])]; }
 }

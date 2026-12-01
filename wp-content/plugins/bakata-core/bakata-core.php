@@ -26,7 +26,25 @@ require_once __DIR__ . '/src/WhatsApp/Commerce.php';
 require_once __DIR__ . '/src/WhatsApp/Inbound.php';
 require_once __DIR__ . '/src/WhatsApp/Marketing.php';
 require_once __DIR__ . '/src/WhatsApp/Admin.php';
+require_once __DIR__ . '/src/WhatsApp/Automation.php';
+require_once __DIR__ . '/src/WhatsApp/Runtime.php';
+require_once __DIR__ . '/src/WhatsApp/AgentProviders.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
+add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
+add_action('plugins_loaded', static function (): void {
+    if (isset($GLOBALS['wpdb']) && class_exists(\Bakata\Core\WhatsApp\Migrator::class)) {
+        (new \Bakata\Core\WhatsApp\Migrator(new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb'])))->migrate();
+    }
+}, 25);
+add_action('rest_api_init', static function (): void {
+    if (!class_exists(\Bakata\Core\WhatsApp\Rest::class) || !isset($GLOBALS['wpdb'])) return;
+    $db = new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb']);
+    $config = \Bakata\Core\WhatsApp\Config::fromWordPress();
+    (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
+    $store = new \Bakata\Core\WhatsApp\Store($db, new \Bakata\Core\WhatsApp\SystemClock(), $config);
+    $policy = new \Bakata\Core\WhatsApp\Policy($store, $config, new \Bakata\Core\WhatsApp\SystemClock());
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy)))->register();
+});
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
 require_once __DIR__ . '/src/Suppliers/CatalogPreview.php';
@@ -44,6 +62,7 @@ require_once __DIR__ . '/src/Analytics/Recommendations.php';
 require_once __DIR__ . '/src/Analytics/WooTracker.php';
 require_once __DIR__ . '/src/Analytics/Runtime.php';
 require_once __DIR__ . '/src/Analytics/AdminPanel.php';
+
 require_once __DIR__ . '/src/Catalog/DraftPlanner.php';
 require_once __DIR__ . '/src/Catalog/WooDraftImporter.php';
 require_once __DIR__ . '/src/Inventory/InventoryPreview.php';
@@ -120,7 +139,9 @@ add_action('admin_enqueue_scripts', static function (): void {
 // Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-    if (!in_array($page, Intelligence\AdminPanel::PAGES, true) || !current_user_can(Intelligence\AdminPanel::CAPABILITY)) {
+    // BCC WhatsApp reuses the Intelligence design system but has its own submenu slug.
+    if ((!in_array($page, Intelligence\AdminPanel::PAGES, true) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
+        || !current_user_can(\Bakata\Core\WhatsApp\Admin::CAP)) {
         return;
     }
     $css = __DIR__ . '/assets/intelligence-admin.css';

@@ -192,6 +192,11 @@ final class Config
             && $this->settings['ai_provider'] !== 'rules';
     }
 
+    public function mediaAiAllowed(): bool
+    {
+        return $this->externalAiAllowed() && $this->settings['media_ai'] === true;
+    }
+
     /** Keyed hash for phone numbers: links orders and contacts without storing the number. */
     public function phoneHash(string $e164Digits): string
     {

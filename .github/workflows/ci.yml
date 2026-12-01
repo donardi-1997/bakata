@@ -4,6 +4,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -110,6 +111,12 @@ jobs:
           grep -F 'class="bk-hero"' /tmp/bakata-home.html
           grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
           grep -F 'hero-editorial.webp' /tmp/bakata-home.html
+      - name: BCC WordPress WooCommerce runtime E2E
+        run: |
+          docker compose run --rm -T \
+            -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify \
+            -e BAKATA_BCC_APP_SECRET=runtime-secret \
+            cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"
           grep -F 'hero.css' /tmp/bakata-home.html
           curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/images/hero-editorial.webp -o /tmp/bakata-hero.webp
           test "$(git hash-object /tmp/bakata-hero.webp)" = '0148bd8d5d3fe350c65e37833549b72f66680909'
@@ -414,7 +421,9 @@ jobs:
           exit "$status"
   deploy_dev:
     needs: checks
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && vars.BAKATA_CD_ENABLED == 'true'
+    # CD requires an explicit second opt-in. Missing or untrusted AWS
+    # configuration must not turn validation into a false-negative deploy.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && vars.BAKATA_CD_ENABLED == 'true' && vars.BAKATA_CD_REQUIRED == 'true' && vars.BAKATA_DEPLOY_ROLE_ARN != '' && vars.BAKATA_MANAGED_INSTANCE_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
