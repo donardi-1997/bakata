@@ -36,6 +36,7 @@ require_once __DIR__ . '/src/Intelligence/DropifyPreview.php';
 require_once __DIR__ . '/src/Intelligence/DropifyDiagnostics.php';
 
 require_once __DIR__ . '/src/Intelligence/CatalogReviewSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/CatalogReviewPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CatalogReviewPanel.php';
 
 require_once __DIR__ . '/src/Intelligence/ProfitabilitySnapshot.php';
@@ -49,8 +50,10 @@ Intelligence\CatalogReviewPanel::register();
 Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/CommercialCenterIngest.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterPanel.php';
 Intelligence\CommercialCenterPanel::register();
+Intelligence\CommercialCenterIngest::register();
 require_once __DIR__ . '/src/Intelligence/OperationalCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/OperationalPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/OperationalCenterPanel.php';

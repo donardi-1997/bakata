@@ -52,8 +52,9 @@ final class CommercialCenterPanel
     private static function money(?string $v): string { return esc_html(CommercialCenterSnapshot::money($v)); }
     public static function render(): void {
         self::guard();
-        $d=null; $raw=get_transient(self::key());
-        if (is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
+        $d=CommercialCenterIngest::snapshot(); $raw=get_transient(self::key());
+        $persistent=$d!==null;
+        if (!$persistent && is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
         echo '<div class="wrap"><h1>Centro comercial Bakatá</h1><p>Revisión offline · No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.</p>';
         $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
         $notice=self::param('bk_center_notice');
@@ -64,6 +65,9 @@ final class CommercialCenterPanel
         submit_button('Cargar vista','primary','bk_center_load',false);
         echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
         if ($d===null) { echo '<h2>Sin vista comercial cargada</h2></div>'; return; }
+        echo $persistent
+            ? '<p><strong>Fuente:</strong> exportación persistida recibida por endpoint interno firmado; la firma autentica el productor, no la revisión humana.</p>'
+            : '<p><strong>Fuente:</strong> carga manual temporal; no está conectada a una fuente persistente.</p>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
         submit_button('Eliminar vista','secondary','bk_center_clear',false);
