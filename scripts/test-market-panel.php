@@ -1,0 +1,66 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence {
+    final class AdminPanel { public const CAPABILITY='manage_options'; public const SLUG='bakata-intelligence'; }
+}
+namespace {
+use Bakata\Core\Intelligence\MarketPanel as Panel;
+use Bakata\Core\Intelligence\MarketPublishedView as View;
+use Bakata\Core\Intelligence\MarketSnapshot as Snapshot;
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketSnapshot.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketPublishedView.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketPanel.php';
+
+function current_user_can(string $c): bool { return $GLOBALS['bk_can']??true; }
+function wp_die(string $m='',string $t='',array $a=[]): never { throw new RuntimeException('die:'.($a['response']??0)); }
+function esc_html(string $v): string { return htmlspecialchars($v,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'); }
+function esc_url(string $v): string { return str_starts_with($v,'https://')?htmlspecialchars($v,ENT_QUOTES,'UTF-8'):''; }
+function check(bool $ok,string $label): void { if (!$ok) { throw new RuntimeException('Market panel assertion failed: '.$label); } }
+function reject(array $d,string $label): void {
+    try { Snapshot::decode(json_encode($d,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)); }
+    catch (InvalidArgumentException|JsonException|ValueError $e) { return; }
+    throw new RuntimeException('Invalid projection accepted: '.$label);
+}
+
+$raw=stream_get_contents(STDIN,Snapshot::MAX_BYTES+1);
+$d=Snapshot::decode($raw);
+$byId=array_column($d['candidates'],null,'id');
+check($byId['BK-CAND-901']['market']['median']===4850000,'median from two listings');
+check($byId['BK-CAND-901']['margin_pct']===null && $byId['BK-CAND-901']['missing_inputs']!==[],'no costs, no margin');
+check($byId['BK-CAND-902']['missing_inputs']===[] && $byId['BK-CAND-902']['margin_pct']!==null,'costs produce margin');
+check($byId['BK-CAND-903']['status']==='no_evidence','unrelated candidate has no evidence');
+
+$bad=$d; $bad['approval_granted']=true; reject($bad,'approval');
+$bad=$d; $bad['candidates'][0]['margin_pct']='99.00'; reject($bad,'margin without costs');
+$bad=$d; $bad['candidates'][0]['listings'][0]['url']='javascript:alert(1)'; reject($bad,'url scheme');
+$bad=$d; $bad['candidates'][0]['listings'][0]['url']='http://shop.example.co/x'; reject($bad,'http url');
+$bad=$d; $bad['candidates'][0]['status']='buy_now'; reject($bad,'status enum');
+$bad=$d; $bad['candidates'][0]['market']['min']=99999999; reject($bad,'min above median');
+$bad=$d; $bad['candidates'][0]['token']='x'; reject($bad,'extra key');
+
+$path=tempnam(sys_get_temp_dir(),'bk-market-');
+$link=$path.'-l';
+try {
+    file_put_contents($path,$raw); chmod($path,0640); $now=time(); touch($path,$now);
+    check(View::read($path,$now)['status']==='fresh','fresh');
+    check(View::read($path,$now+View::MAX_AGE+1)['status']==='stale','stale');
+    check(View::read($path,$now-1)['status']==='invalid','future mtime');
+    chmod($path,0646); check(View::read($path,$now)['status']==='invalid','world writable'); chmod($path,0640);
+    if (function_exists('symlink') && @symlink($path,$link)) { check(View::read($link,$now)['status']==='invalid','symlink'); unlink($link); }
+    unlink($path); check(View::read($path,$now)['status']==='missing','missing');
+} finally {
+    if (is_link($link) || file_exists($link)) { unlink($link); }
+    if (file_exists($path)) { unlink($path); }
+}
+
+putenv('BAKATA_MARKET_AUTO');
+ob_start(); Panel::render(); $html=ob_get_clean();
+check(str_contains($html,'Publicación privada no habilitada.') && !str_contains($html,'type="file"'),'disabled by default');
+putenv('BAKATA_MARKET_AUTO=1');
+ob_start(); Panel::render(); $html=ob_get_clean();
+check(str_contains($html,'Sin publicación') && !str_contains($html,'<form'),'missing projection, no form');
+$GLOBALS['bk_can']=false;
+try { Panel::render(); throw new RuntimeException('unauthorised render'); } catch (RuntimeException $e) { check($e->getMessage()==='die:403','403'); }
+putenv('BAKATA_MARKET_AUTO');
+echo "Market projection contract and panel checks passed.\n";
+}

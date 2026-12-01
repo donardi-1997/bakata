@@ -17,21 +17,28 @@ def cop(minor):
     return UNKNOWN if minor is None else "$" + f"{minor / 100:,.0f}".replace(",", ".")
 
 
-def _status(c: dict) -> tuple[int, str]:
+STATUS = {
+    "evaluable": (0, "evaluable: margen positivo a precio de mercado"),
+    "needs_costs": (1, "falta costo de proveedor y envío para decidir"),
+    "weak_evidence": (2, "evidencia de mercado débil (1 listado): falta costo y más fuentes"),
+    "no_price": (3, "coincidencias sin precio publicado o agotadas"),
+    "no_evidence": (3, "sin evidencia de mercado en fuentes permitidas"),
+    "negative_margin": (4, "descartar o renegociar: margen negativo a precio de mercado"),
+}
+
+
+def status_code(c: dict) -> str:
     """Rank by evidence completeness, never by invented profitability."""
     econ = c["economics"]
     if econ["scenarios"]:
-        median = econ["scenarios"]["median"]
-        if median["contribution_minor"] > 0:
-            return 0, "evaluable: margen positivo a precio de mercado"
-        return 4, "descartar o renegociar: margen negativo a precio de mercado"
-    if econ["market"] and c["matched"] >= 2:
-        return 1, "falta costo de proveedor y envío para decidir"
+        return "evaluable" if econ["scenarios"]["median"]["contribution_minor"] > 0 else "negative_margin"
     if econ["market"]:
-        return 2, "evidencia de mercado débil (1 listado): falta costo y más fuentes"
-    if c["matched"]:
-        return 3, "coincidencias sin precio publicado o agotadas"
-    return 3, "sin evidencia de mercado en fuentes permitidas"
+        return "needs_costs" if c["matched"] >= 2 else "weak_evidence"
+    return "no_price" if c["matched"] else "no_evidence"
+
+
+def _status(c: dict) -> tuple[int, str]:
+    return STATUS[status_code(c)]
 
 
 def risks(c: dict) -> list[str]:

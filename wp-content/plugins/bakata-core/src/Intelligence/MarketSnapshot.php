@@ -1,0 +1,93 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+/** Strict contract for the weekly market projection (bakata-market-report-v1). */
+final class MarketSnapshot
+{
+    public const MAX_BYTES=262144;
+    public const STATUS=[
+        'evaluable'=>'Evaluable: margen positivo a precio de mercado',
+        'needs_costs'=>'Falta costo de proveedor y envío para decidir',
+        'weak_evidence'=>'Evidencia débil (1 listado)',
+        'no_price'=>'Coincidencias sin precio publicado',
+        'no_evidence'=>'Sin evidencia en fuentes permitidas',
+        'negative_margin'=>'Margen negativo a precio de mercado',
+    ];
+    public const COMPETITION=['sin_evidencia'=>'Sin evidencia','baja'=>'Baja','media'=>'Media','alta'=>'Alta'];
+    public const STATES=['confirmed'=>'Confirmada (GTIN)','probable'=>'Probable'];
+
+    private static function ck(bool $ok): void { if (!$ok) { throw new \InvalidArgumentException('Invalid market projection.'); } }
+    private static function keys(mixed $v,array $keys): void { self::ck(is_array($v) && !array_is_list($v) && array_keys($v)===$keys); }
+    private static function text(mixed $v,int $max,bool $nullable=false): void
+    {
+        if ($nullable && $v===null) { return; }
+        self::ck(is_string($v) && $v!=='' && strlen($v)<=$max*4 && mb_strlen($v,'UTF-8')<=$max && preg_match('/[\x00-\x1F\x7F]/',$v)!==1);
+    }
+    private static function int(mixed $v,bool $nullable=false,int $min=0,int $max=PHP_INT_MAX): void
+    {
+        if ($nullable && $v===null) { return; }
+        self::ck(is_int($v) && $v>=$min && $v<=$max);
+    }
+    private static function dec(mixed $v): void { self::ck($v===null || (is_string($v) && preg_match('/\A-?\d{1,6}\.\d{1,2}\z/',$v)===1)); }
+    private static function ref(mixed $v): void { self::ck(is_string($v) && preg_match('/\A[A-Za-z0-9._-]{1,64}\z/',$v)===1); }
+    private static function url(mixed $v): void
+    {
+        self::text($v,2048);
+        $p=parse_url($v);
+        self::ck(is_array($p) && ($p['scheme']??'')==='https' && isset($p['host']) && !isset($p['user'],$p['pass']) && !isset($p['port']));
+    }
+
+    public static function decode(string $raw): array
+    {
+        self::ck(strlen($raw)>0 && strlen($raw)<=self::MAX_BYTES);
+        $d=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+        self::keys($d,['approval_granted','blocked','candidates','generated_at','run_id','schema','sources']);
+        self::ck($d['schema']==='bakata-market-report-v1' && $d['approval_granted']===false);
+        self::int($d['run_id'],false,1);
+        self::ck(is_string($d['generated_at']) && \DateTimeImmutable::createFromFormat(DATE_ATOM,$d['generated_at'])!==false);
+        self::ck(is_array($d['sources']) && array_is_list($d['sources']) && count($d['sources'])<=40);
+        foreach ($d['sources'] as $s) { self::ref($s); }
+        self::ck(is_array($d['blocked']) && array_is_list($d['blocked']) && count($d['blocked'])<=40);
+        foreach ($d['blocked'] as $b) { self::keys($b,['reason','source']); self::ref($b['source']); self::text($b['reason'],300); }
+        self::ck(is_array($d['candidates']) && array_is_list($d['candidates']) && count($d['candidates'])<=60);
+        foreach ($d['candidates'] as $c) {
+            self::keys($c,['breakeven_roas','competition','confirmed','id','listings','margin_pct','market','matched',
+                'max_cpa_minor','min_viable_price_minor','missing_inputs','name','risks','sources_with_match','status']);
+            self::ref($c['id']); self::text($c['name'],300);
+            self::ck(isset(self::STATUS[$c['status']]) && isset(self::COMPETITION[$c['competition']]));
+            self::int($c['matched'],false,0,10000); self::int($c['confirmed'],false,0,$c['matched']);
+            self::int($c['sources_with_match'],false,0,40);
+            if ($c['market']!==null) {
+                self::keys($c['market'],['max','median','min','n']);
+                foreach (['min','median','max'] as $k) { self::int($c['market'][$k],false,1); }
+                self::int($c['market']['n'],false,1,10000);
+                self::ck($c['market']['min']<=$c['market']['median'] && $c['market']['median']<=$c['market']['max']);
+            }
+            self::int($c['min_viable_price_minor'],true,1); self::int($c['max_cpa_minor'],true,0);
+            self::dec($c['margin_pct']); self::dec($c['breakeven_roas']);
+            // Economics only exist when no input is missing.
+            self::ck(is_array($c['missing_inputs']) && array_is_list($c['missing_inputs'])
+                && array_diff($c['missing_inputs'],['supplier_cost_minor','shipping_minor'])===[]);
+            if ($c['missing_inputs']!==[]) {
+                self::ck($c['min_viable_price_minor']===null && $c['margin_pct']===null && $c['max_cpa_minor']===null && $c['breakeven_roas']===null);
+            }
+            self::ck(is_array($c['risks']) && array_is_list($c['risks']) && count($c['risks'])<=6);
+            foreach ($c['risks'] as $r) { self::text($r,200); }
+            self::ck(is_array($c['listings']) && array_is_list($c['listings']) && count($c['listings'])<=5);
+            foreach ($c['listings'] as $l) {
+                self::keys($l,['available','price_change_pct','price_minor','seller','source','state','title','url']);
+                self::ref($l['source']); self::ck(isset(self::STATES[$l['state']]));
+                self::int($l['price_minor'],true,1); self::ck($l['available']===null || is_bool($l['available']));
+                self::text($l['seller'],120,true); self::text($l['title'],300); self::url($l['url']);
+                self::ck($l['price_change_pct']===null || (is_string($l['price_change_pct']) && preg_match('/\A-?\d{1,5}\.\d\z/',$l['price_change_pct'])===1));
+            }
+        }
+        return $d;
+    }
+
+    public static function money(?int $minor): string
+    {
+        return $minor===null?'Desconocido':'COP '.number_format(intdiv($minor,100),0,',','.');
+    }
+}
