@@ -1,56 +1,77 @@
 <!-- wp:template-part {"slug":"header","tagName":"header"} /-->
-<!-- wp:group {"tagName":"main","layout":{"type":"constrained"}} -->
-<main class="wp-block-group"><!-- wp:group {"align":"wide","backgroundColor":"paper","style":{"spacing":{"padding":{"top":"clamp(3rem, 9vw, 7rem)","bottom":"clamp(3rem, 9vw, 7rem)","left":"clamp(1.25rem, 5vw, 4rem)","right":"clamp(1.25rem, 5vw, 4rem)"}}},"layout":{"type":"constrained"}} -->
-<div class="wp-block-group alignwide has-paper-background-color has-background" style="padding-top:clamp(3rem, 9vw, 7rem);padding-right:clamp(1.25rem, 5vw, 4rem);padding-bottom:clamp(3rem, 9vw, 7rem);padding-left:clamp(1.25rem, 5vw, 4rem)"><!-- wp:paragraph {"textColor":"terracota","fontSize":"small"} -->
-<p class="has-verde-color has-text-color has-small-font-size">CURADO PARA TU DÍA A DÍA</p>
+<!-- wp:group {"tagName":"main","className":"bakata-discovery-home","layout":{"type":"constrained"}} -->
+<main class="wp-block-group bakata-discovery-home">
+<!-- wp:html -->
+<aside class="bakata-side-rail" aria-label="Navegación rápida">
+  <a class="bakata-rail-item is-active" href="/" aria-label="Inicio">⌂</a>
+  <a class="bakata-rail-item" href="/shop/" aria-label="Tienda">⌕</a>
+  <a class="bakata-rail-item" href="/cart/" aria-label="Carrito">□</a>
+  <a class="bakata-rail-item" href="/my-account/" aria-label="Mi cuenta">○</a>
+</aside>
+<!-- /wp:html -->
+
+<!-- wp:group {"className":"bakata-discovery-hero","layout":{"type":"constrained"}} -->
+<section class="wp-block-group bakata-discovery-hero">
+<!-- wp:html -->
+<div class="bakata-floating-products" aria-label="Selección destacada">
+  <a class="bakata-floating-card card-one" href="/product/organizador-plegable-de-escritorio/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="Organizador plegable de escritorio" /><span>Organizador</span></a>
+  <a class="bakata-floating-card card-two" href="/product/botella-termica-compacta/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="Botella térmica compacta" /><span>Bienestar</span></a>
+  <a class="bakata-floating-card card-three" href="/product/lampara-led-de-lectura/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="Lámpara LED de lectura" /><span>Hogar</span></a>
+  <a class="bakata-floating-card card-four" href="/product/set-de-bolsas-reutilizables/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="Set de bolsas reutilizables" /><span>Práctico</span></a>
+</div>
+<!-- /wp:html -->
+<!-- wp:image {"sizeSlug":"full","linkDestination":"custom","className":"bakata-hero-logo"} -->
+<figure class="wp-block-image size-full bakata-hero-logo"><a href="/"><img src="/wp-content/themes/bakata/assets/brand/logo-horizontal.svg" alt="Bakatá" /></a></figure>
+<!-- /wp:image -->
+<!-- wp:paragraph {"className":"bakata-hero-tagline"} -->
+<p class="bakata-hero-tagline">Curado para tu día a día</p>
 <!-- /wp:paragraph -->
-<!-- wp:heading {"level":1} -->
-<h1 class="wp-block-heading">Descubre. Simplifica. Disfruta.</h1>
-<!-- /wp:heading -->
-<!-- wp:paragraph -->
-<p>Soluciones prácticas para tu día a día.</p>
-<!-- /wp:paragraph -->
-<!-- wp:buttons -->
-<div class="wp-block-buttons"><!-- wp:button -->
-<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="/?post_type=product">Explorar productos</a></div>
-<!-- /wp:button --></div>
-<!-- /wp:buttons --></div>
+<!-- wp:html -->
+<form class="bakata-search" action="/shop/" method="get" role="search">
+  <label class="screen-reader-text" for="bakata-home-search">Buscar productos</label>
+  <input id="bakata-home-search" name="s" type="search" placeholder="¿Qué estás buscando hoy?" />
+  <input type="hidden" name="post_type" value="product" />
+  <button type="submit" aria-label="Buscar">→</button>
+</form>
+<!-- /wp:html -->
+</section>
 <!-- /wp:group -->
-<!-- wp:group {"align":"wide","style":{"spacing":{"padding":{"top":"clamp(2.5rem, 6vw, 4rem)","bottom":"clamp(2.5rem, 6vw, 4rem)"}}},"layout":{"type":"constrained"}} -->
-<div class="wp-block-group alignwide" style="padding-top:clamp(2.5rem, 6vw, 4rem);padding-bottom:clamp(2.5rem, 6vw, 4rem)"><!-- wp:heading {"level":2} -->
-<h2 class="wp-block-heading">Pequeñas elecciones, grandes cambios</h2>
+
+<!-- wp:html -->
+<nav class="bakata-category-pills" aria-label="Categorías">
+  <a href="/product-category/hogar-practico/">Hogar práctico</a>
+  <a href="/product-category/bienestar/">Bienestar</a>
+  <a href="/product-category/organizacion/">Organización</a>
+  <a href="/shop/">Novedades</a>
+</nav>
+<!-- /wp:html -->
+
+<!-- wp:group {"className":"bakata-category-section","layout":{"type":"constrained"}} -->
+<section class="wp-block-group bakata-category-section">
+<!-- wp:heading {"level":2} -->
+<h2 class="wp-block-heading">Explora por categoría <span aria-hidden="true">›</span></h2>
 <!-- /wp:heading -->
-<!-- wp:columns {"align":"wide"} -->
-<div class="wp-block-columns alignwide"><!-- wp:column -->
-<div class="wp-block-column"><!-- wp:heading {"level":3} -->
-<h3 class="wp-block-heading">Útil de verdad</h3>
-<!-- /wp:heading --><!-- wp:paragraph -->
-<p>Productos seleccionados para resolver necesidades cotidianas sin complicaciones.</p>
-<!-- /wp:paragraph --></div>
-<!-- /wp:column -->
-<!-- wp:column -->
-<div class="wp-block-column"><!-- wp:heading {"level":3} -->
-<h3 class="wp-block-heading">Información clara</h3>
-<!-- /wp:heading --><!-- wp:paragraph -->
-<p>Precios en pesos colombianos y detalles claros antes de decidir.</p>
-<!-- /wp:paragraph --></div>
-<!-- /wp:column -->
-<!-- wp:column -->
-<div class="wp-block-column"><!-- wp:heading {"level":3} -->
-<h3 class="wp-block-heading">Cerca de ti</h3>
-<!-- /wp:heading --><!-- wp:paragraph -->
-<p>Una experiencia sencilla, cercana y pensada para tu ritmo.</p>
-<!-- /wp:paragraph --></div>
-<!-- /wp:column --></div>
-<!-- /wp:columns --></div>
+<!-- wp:html -->
+<div class="bakata-category-mosaic">
+  <a class="bakata-category-tile tile-hogar" href="/product-category/hogar-practico/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="" /><span>Hogar práctico</span></a>
+  <a class="bakata-category-tile tile-bienestar" href="/product-category/bienestar/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="" /><span>Bienestar</span></a>
+  <a class="bakata-category-tile tile-organizacion" href="/product-category/organizacion/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="" /><span>Organización</span></a>
+  <a class="bakata-category-tile tile-novedades" href="/shop/"><img src="/wp-content/themes/bakata/assets/brand/demo-product-placeholder.svg" alt="" /><span>Novedades</span></a>
+</div>
+<!-- /wp:html -->
+</section>
 <!-- /wp:group -->
-<!-- wp:group {"align":"wide","backgroundColor":"arena","style":{"spacing":{"padding":{"top":"clamp(2.5rem, 6vw, 4rem)","bottom":"clamp(2.5rem, 6vw, 4rem)","left":"clamp(1.25rem, 5vw, 4rem)","right":"clamp(1.25rem, 5vw, 4rem)"}}},"layout":{"type":"constrained"}} -->
-<div class="wp-block-group alignwide has-arena-background-color has-background" style="padding-top:clamp(2.5rem, 6vw, 4rem);padding-right:clamp(1.25rem, 5vw, 4rem);padding-bottom:clamp(2.5rem, 6vw, 4rem);padding-left:clamp(1.25rem, 5vw, 4rem)"><!-- wp:heading {"level":2} -->
-<h2 class="wp-block-heading">Conoce la selección</h2>
+
+<!-- wp:group {"className":"bakata-selection-section","layout":{"type":"constrained"}} -->
+<section class="wp-block-group bakata-selection-section">
+<!-- wp:heading {"level":2} -->
+<h2 class="wp-block-heading">Selección para ti <span aria-hidden="true">›</span></h2>
 <!-- /wp:heading -->
 <!-- wp:shortcode -->
-[products limit="8" columns="4" orderby="date" order="DESC"]
-<!-- /wp:shortcode --></div>
-<!-- /wp:group --></main>
+[products limit="5" columns="4" orderby="date" order="DESC"]
+<!-- /wp:shortcode -->
+</section>
+<!-- /wp:group -->
+</main>
 <!-- /wp:group -->
 <!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->

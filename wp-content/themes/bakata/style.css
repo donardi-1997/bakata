@@ -168,6 +168,214 @@ footer.wp-block-template-part p {
     transform: translateY(-1px);
 }
 
+/* Discovery home: floating constellation, search-first navigation and category mosaic. */
+.bakata-discovery-home {
+    max-width: 1200px;
+    padding-left: 64px;
+    position: relative;
+}
+
+.bakata-side-rail {
+    align-items: center;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    left: 0;
+    padding-top: 24px;
+    position: absolute;
+    top: 0;
+    width: 48px;
+}
+
+.bakata-rail-item {
+    align-items: center;
+    border-radius: 20px;
+    color: var(--color-ink-black, #000);
+    display: flex;
+    font-size: 22px;
+    height: 48px;
+    justify-content: center;
+    text-decoration: none;
+    width: 48px;
+}
+
+.bakata-rail-item:hover,
+.bakata-rail-item.is-active {
+    background: var(--color-pure-white, #fff);
+    box-shadow: var(--shadow-sm);
+}
+
+.bakata-discovery-hero {
+    align-items: center;
+    background: var(--color-pure-white, #fff);
+    border-radius: 28px;
+    display: flex;
+    flex-direction: column;
+    min-height: 430px;
+    padding: 24px 24px 40px;
+    position: relative;
+}
+
+.bakata-floating-products {
+    align-items: flex-start;
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    min-height: 190px;
+    padding-top: 4px;
+    width: 100%;
+}
+
+.bakata-floating-card {
+    background: var(--color-pure-white, #fff);
+    border-radius: 28px;
+    box-shadow: var(--shadow-sm-2);
+    color: var(--color-ink-black, #000);
+    display: block;
+    font-size: 12px;
+    overflow: hidden;
+    text-decoration: none;
+    transform: translateY(12px);
+    width: min(18vw, 170px);
+}
+
+.bakata-floating-card:nth-child(even) {
+    transform: translateY(42px);
+}
+
+.bakata-floating-card img {
+    aspect-ratio: 1;
+    display: block;
+    object-fit: cover;
+    width: 100%;
+}
+
+.bakata-floating-card span {
+    display: block;
+    padding: 10px 12px 12px;
+}
+
+.bakata-hero-logo {
+    margin: 16px 0 4px;
+    max-width: 148px;
+}
+
+.bakata-hero-logo img {
+    display: block;
+    width: 100%;
+}
+
+.bakata-hero-tagline {
+    color: var(--color-muted-gray, #787574);
+    font-size: 12px;
+    margin: 0 0 16px;
+}
+
+.bakata-search {
+    align-items: center;
+    background: var(--color-pure-white, #fff);
+    border: 1px solid var(--color-faint-border, #ebebeb);
+    border-radius: 9999px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    max-width: 520px;
+    padding: 4px 6px 4px 20px;
+    width: 100%;
+}
+
+.bakata-search input {
+    background: transparent;
+    border: 0;
+    color: var(--color-ink-black, #000);
+    flex: 1;
+    font: inherit;
+    min-width: 0;
+    outline: 0;
+}
+
+.bakata-search button {
+    background: var(--color-shop-violet, #5433eb);
+    border: 0;
+    border-radius: 50%;
+    box-shadow: var(--shadow-violet);
+    color: var(--color-pure-white, #fff);
+    cursor: pointer;
+    font-size: 20px;
+    height: 40px;
+    line-height: 1;
+    width: 40px;
+}
+
+.bakata-category-pills {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: center;
+    padding: 32px 0 64px;
+}
+
+.bakata-category-pills a {
+    background: var(--color-pure-white, #fff);
+    border: 1px solid var(--color-faint-border, #ebebeb);
+    border-radius: 9999px;
+    box-shadow: var(--shadow-sm);
+    color: var(--color-ink-black, #000);
+    padding: 8px 16px;
+    text-decoration: none;
+}
+
+.bakata-category-section,
+.bakata-selection-section {
+    margin-bottom: 64px;
+}
+
+.bakata-category-section h2,
+.bakata-selection-section h2 {
+    font-size: 20px;
+    margin-bottom: 24px;
+}
+
+.bakata-category-section h2 span,
+.bakata-selection-section h2 span {
+    font-size: 28px;
+    margin-left: 6px;
+    vertical-align: -2px;
+}
+
+.bakata-category-mosaic {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.bakata-category-tile {
+    background: var(--color-pure-white, #fff);
+    border-radius: 28px;
+    box-shadow: var(--shadow-sm-2);
+    color: var(--color-ink-black, #000);
+    min-height: 210px;
+    overflow: hidden;
+    position: relative;
+    text-decoration: none;
+}
+
+.bakata-category-tile img {
+    height: 100%;
+    object-fit: cover;
+    width: 100%;
+}
+
+.bakata-category-tile span {
+    background: rgb(255 255 255 / 88%);
+    border-radius: 12px;
+    bottom: 12px;
+    font-size: 14px;
+    left: 12px;
+    padding: 8px 10px;
+    position: absolute;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .wp-block-button__link,
     .wc-block-components-button {
@@ -183,5 +391,54 @@ footer.wp-block-template-part p {
     .bakata-site-logo {
         min-width: 120px;
         width: 132px;
+    }
+
+    .bakata-discovery-home {
+        padding-left: 0;
+    }
+
+    .bakata-side-rail {
+        display: none;
+    }
+
+    .bakata-discovery-hero {
+        border-radius: 20px;
+        min-height: 390px;
+        padding: 16px 16px 28px;
+    }
+
+    .bakata-floating-products {
+        gap: 6px;
+        min-height: 150px;
+    }
+
+    .bakata-floating-card {
+        border-radius: 20px;
+        font-size: 10px;
+        width: 23vw;
+    }
+
+    .bakata-floating-card:nth-child(even) {
+        transform: translateY(24px);
+    }
+
+    .bakata-category-pills {
+        justify-content: flex-start;
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        padding: 24px 0 40px;
+    }
+
+    .bakata-category-pills a {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .bakata-category-mosaic {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .bakata-category-tile {
+        min-height: 150px;
     }
 }

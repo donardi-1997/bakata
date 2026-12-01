@@ -38,6 +38,7 @@
 - Panel de administración validado visualmente: inicio de sesión local correcto, Dashboard visible, menús WooCommerce/Products/Plugins presentes y consola del navegador sin errores.
 - Auditoría frontend posterior: inicio, tienda, ficha de producto, carrito y checkout se revisaron en navegador; todos cargan sin errores de consola, los textos de WooCommerce están en español, los precios muestran `COP`, el placeholder SVG de marca se ve en el catálogo y el checkout conserva la transferencia ficticia.
 - Aplicado `C:\Users\MSI\Downloads\DESIGN.md` como referencia visual: canvas gris frío, superficies blancas, tarjetas de 28px con sombra suave, controles pill, tipografía compacta de sistema como sustituto de GT Standard, acento violeta `#5433eb`, tokens de espaciado/radio y logotipo Bakatá oficial en todas las cabeceras, incluido checkout.
+- Home adaptado al video de referencia `f75a7135-78a7-41da-a0ac-c5f94c49d3a9.mp4`: navegación lateral, tarjetas flotantes, marca centrada, buscador pill, chips de categorías, mosaico de descubrimiento y selección dinámica de cinco productos.
 
 ### Próximos comandos cuando estén disponibles
 
