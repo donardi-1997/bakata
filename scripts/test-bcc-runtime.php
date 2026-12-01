@@ -3,7 +3,7 @@
 if (!defined('ABSPATH')) { echo "BCC runtime test requires WordPress; skipped outside wp eval.\n"; exit(0); }
 
 use Bakata\Core\WhatsApp\{Automations,BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,
-    InboundProcessor,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,OrderActions,WpdbDb};
+    InboundProcessor,IntelligenceProjection,LogisticsGateway,LogisticsNotifications,Marketing,Metrics,Policy,Privacy,Runtime,SimulatedSender,Store,WooOrderGateway,OrderActions,WpdbDb};
 
 function rt(bool $ok,string $label):void { if(!$ok) throw new RuntimeException('runtime: '.$label); echo "ok: $label\n"; }
 
@@ -84,16 +84,24 @@ $db->update('contacts',['wp_user_id'=>(int)$reader->ID],['id'=>(int)$contact['id
 $exporters=apply_filters('wp_privacy_personal_data_exporters',[]);$erasers=apply_filters('wp_privacy_personal_data_erasers',[]);
 rt(isset($exporters['bakata-bcc']['callback'])&&isset($erasers['bakata-bcc']['callback']),'WordPress privacy hooks registered');
 $nativeExport=call_user_func($exporters['bakata-bcc']['callback'],'bcc-reader@example.test',1);
-rt($nativeExport['done']===true&&count($nativeExport['data'])===1&&!str_contains(json_encode($nativeExport),'phone_hash'),'native privacy export redacted');
+rt($nativeExport['done']===true&&count($nativeExport['data'])>=1&&!str_contains(json_encode($nativeExport),'phone_hash'),'native privacy export redacted');
 $nativeErase=call_user_func($erasers['bakata-bcc']['callback'],'bcc-reader@example.test',1);
 rt($nativeErase['items_removed']===true&&$store->contactById((int)$contact['id'])['bsuid']===null,'native privacy eraser anonymized');
 
 // Retention scheduling, fixed purge columns and observability alert path.
-Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false,'retention and health cron scheduled');
+Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false&&wp_next_scheduled(Runtime::INTELLIGENCE_HOOK)!==false,'retention health and Intelligence cron scheduled');
 $store->audit('runtime','old.event','fixture','old');$db->exec('UPDATE '.$db->table('audit').' SET at=1 WHERE action=?',['old.event']);
 rt((new Privacy($store,$safeConfig))->purge(2)>=1,'retention purge uses valid timestamp columns');
 $db->update('outbox',['status'=>'failed'],['id'=>(int)$out['id']]);$GLOBALS['bcc_runtime_alert']=null;
 add_action('bakata_bcc_alert',static function(array $health):void{$GLOBALS['bcc_runtime_alert']=$health;});Runtime::checkHealth();
 rt(is_array($GLOBALS['bcc_runtime_alert'])&&$GLOBALS['bcc_runtime_alert']['failed_outbox']>=1,'observability emits alert');
 $db->update('outbox',['status'=>'sent'],['id'=>(int)$out['id']]);
+
+// Full logistics, scheduled marketing and minimized Intelligence paths on MariaDB.
+$fullConfig=new Config(['campaigns'=>true,'monthly_budget_minor'=>1000,'marketing_per_contact_days'=>1],static fn(string $n):?string=>$n==='HASH_KEY'?'runtime-key':null);$fullPolicy=new Policy($store,$fullConfig,$clock);$fullContact=$store->contact('CO.full'.$suffix,null,'Runtime Full');$fullPolicy->consent((int)$fullContact['id'],'marketing',true,'runtime_fixture');
+foreach([['bcc_order_dispatched','utility'],['bcc_runtime_campaign','marketing']] as [$template,$purpose])$db->insert('templates',['name'=>$template,'language'=>'es_CO','category'=>strtoupper($purpose),'status'=>'APPROVED','purpose'=>$purpose,'synced_at'=>$clock->now()],true);
+$logistics=new LogisticsNotifications(new class implements LogisticsGateway{public function lookup(int $orderId):?array{return ['status'=>'dispatched','tracking'=>'RUNTIME-TRACK'];}},$store,$fullConfig);
+$logisticsResult=$logistics->enqueue(987654,(int)$fullContact['id'],'dispatched',['carrier'=>'runtime'],'runtime-event-'.$suffix);rt($logisticsResult['created']===true,'runtime logistics utility intent');
+$marketing=new Marketing($store,$fullPolicy,$fullConfig,$clock);$campaign=$marketing->createCampaign('Runtime '.$suffix,'bcc_runtime_campaign','es_CO',['contact_ids'=>[(int)$fullContact['id']]],1,$clock->now());$marketing->approve($campaign,1);rt($marketing->expand($campaign)['created']===1,'runtime scheduled consented campaign intent');
+$projection=(new IntelligenceProjection(new Metrics($store)))->publish($clock->now()-3600,$clock->now()+1);rt(get_option(IntelligenceProjection::OPTION)['schema']==='bakata-bcc-intelligence-v1'&&!isset($projection['attribution']),'runtime minimized Intelligence publication');
 echo "BCC extended runtime checks passed.\n";

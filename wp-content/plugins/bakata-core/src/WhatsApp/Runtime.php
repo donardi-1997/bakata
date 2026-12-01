@@ -7,6 +7,7 @@ final class Runtime
 {
     public const RETENTION_HOOK='bakata_bcc_retention';
     public const HEALTH_HOOK='bakata_bcc_health';
+    public const INTELLIGENCE_HOOK='bakata_bcc_intelligence_projection';
 
     public static function register(): void
     {
@@ -15,6 +16,7 @@ final class Runtime
         add_action('init',[self::class,'schedule']);
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
+        add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
     }
 
     private static function services(): array
@@ -47,6 +49,7 @@ final class Runtime
     {
         if(!wp_next_scheduled(self::RETENTION_HOOK))wp_schedule_event(time()+300,'daily',self::RETENTION_HOOK);
         if(!wp_next_scheduled(self::HEALTH_HOOK))wp_schedule_event(time()+600,'hourly',self::HEALTH_HOOK);
+        if(!wp_next_scheduled(self::INTELLIGENCE_HOOK))wp_schedule_event(time()+900,'hourly',self::INTELLIGENCE_HOOK);
     }
 
     public static function retention(): void
@@ -60,4 +63,6 @@ final class Runtime
 
     public static function checkHealth(): void
     { $health=self::health();if(!$health['ok'])do_action('bakata_bcc_alert',$health); }
+    public static function publishIntelligence(): array
+    { [$store]=self::services();return (new IntelligenceProjection(new Metrics($store)))->publish(time()-30*86400,time()+1); }
 }
