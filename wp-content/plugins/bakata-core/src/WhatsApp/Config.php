@@ -1,0 +1,240 @@
+<?php
+declare(strict_types=1);
+
+namespace Bakata\Core\WhatsApp;
+
+interface Clock
+{
+    public function now(): int;
+}
+
+final class SystemClock implements Clock
+{
+    public function now(): int { return time(); }
+}
+
+final class FixedClock implements Clock
+{
+    public function __construct(private int $now) {}
+    public function now(): int { return $this->now; }
+    public function advance(int $seconds): void { $this->now += $seconds; }
+}
+
+/**
+ * Non-secret settings plus read-only access to secrets.
+ *
+ * Secrets come only from wp-config constants or environment variables
+ * (BAKATA_BCC_*). They are never stored in the database, options, logs or Git.
+ * Every commercial effect is disabled by default and gated twice: by its own
+ * flag and by the emergency kill switch.
+ */
+final class Config
+{
+    public const OPTION = 'bakata_bcc_settings';
+    public const KILL_OPTION = 'bakata_bcc_kill_switch';
+    public const SECRETS = ['ACCESS_TOKEN', 'APP_SECRET', 'VERIFY_TOKEN', 'AI_API_KEY', 'HASH_KEY'];
+    public const FLAGS = ['live_send', 'campaigns', 'order_writes', 'ai_external', 'media_ai'];
+
+    public const DEFAULTS = [
+        'graph_version' => 'v24.0',
+        'phone_number_id' => '',
+        'waba_id' => '',
+        'timezone' => 'America/Bogota',
+        'language' => 'es_CO',
+        'live_send' => false,
+        'campaigns' => false,
+        'order_writes' => false,
+        'ai_external' => false,
+        'media_ai' => false,
+        'ai_provider' => 'rules',
+        'ai_model' => '',
+        'ai_endpoint' => '',
+        'monthly_budget_minor' => 0,
+        'daily_message_cap' => 200,
+        'marketing_per_contact_days' => 7,
+        'retention_days' => 180,
+        // Estimated per-message prices in COP minor units; replace with Meta's rate card for Colombia.
+        'price_marketing_minor' => 0,
+        'price_utility_minor' => 0,
+        'price_authentication_minor' => 0,
+        'price_service_minor' => 0,
+        'checkout_base_url' => '',
+        'policy_shipping' => '',
+        'policy_returns' => '',
+        'policy_payment' => 'Pago contra entrega en efectivo al recibir el pedido.',
+        'breaker_threshold' => 5,
+        'breaker_cooldown' => 900,
+    ];
+
+    /** @var array<string,mixed> */
+    private array $settings;
+    /** @var \Closure(string):?string */
+    private \Closure $secrets;
+
+    /**
+     * @param array<string,mixed> $settings
+     * @param callable(string):?string $secrets
+     */
+    public function __construct(array $settings = [], ?callable $secrets = null, private bool $killSwitch = false)
+    {
+        $this->settings = self::sanitize($settings);
+        $this->secrets = \Closure::fromCallable($secrets ?? static fn(string $name): ?string => null);
+    }
+
+    public static function fromWordPress(): self
+    {
+        $stored = function_exists('get_option') ? get_option(self::OPTION, []) : [];
+        $kill = (defined('BAKATA_BCC_KILL_SWITCH') && constant('BAKATA_BCC_KILL_SWITCH') === true)
+            || (function_exists('get_option') && get_option(self::KILL_OPTION, '0') === '1');
+        return new self(is_array($stored) ? $stored : [], [self::class, 'environmentSecret'], $kill);
+    }
+
+    public static function environmentSecret(string $name): ?string
+    {
+        if (!in_array($name, self::SECRETS, true)) {
+            return null;
+        }
+        $key = 'BAKATA_BCC_' . $name;
+        $value = defined($key) ? constant($key) : getenv($key);
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /** @param array<string,mixed> $input @return array<string,mixed> */
+    public static function sanitize(array $input): array
+    {
+        $out = self::DEFAULTS;
+        foreach (self::DEFAULTS as $key => $default) {
+            if (!array_key_exists($key, $input)) {
+                continue;
+            }
+            $value = $input[$key];
+            if (is_bool($default)) {
+                $out[$key] = $value === true || $value === '1' || $value === 1;
+            } elseif (is_int($default)) {
+                $out[$key] = is_numeric($value) ? max(0, min(1_000_000_000_000, (int) $value)) : $default;
+            } else {
+                $out[$key] = is_string($value) ? trim(strip_tags($value)) : $default;
+            }
+        }
+        if (preg_match('/\Av\d{2}\.0\z/', (string) $out['graph_version']) !== 1) {
+            $out['graph_version'] = self::DEFAULTS['graph_version'];
+        }
+        foreach (['phone_number_id', 'waba_id'] as $id) {
+            if ($out[$id] !== '' && preg_match('/\A\d{5,30}\z/', (string) $out[$id]) !== 1) {
+                $out[$id] = '';
+            }
+        }
+        if (!in_array($out['ai_provider'], ['rules', 'openai_compatible', 'anthropic'], true)) {
+            $out['ai_provider'] = 'rules';
+        }
+        foreach (['ai_endpoint', 'checkout_base_url'] as $url) {
+            if ($out[$url] !== '' && preg_match('#\Ahttps://[^\s]+\z#', (string) $out[$url]) !== 1) {
+                $out[$url] = '';
+            }
+        }
+        foreach (['policy_shipping', 'policy_returns', 'policy_payment'] as $text) {
+            $out[$text] = mb_substr((string) $out[$text], 0, 1000);
+        }
+        $out['retention_days'] = max(30, min(1825, (int) $out['retention_days']));
+        $out['daily_message_cap'] = max(1, min(100000, (int) $out['daily_message_cap']));
+        $out['marketing_per_contact_days'] = max(1, min(90, (int) $out['marketing_per_contact_days']));
+        $out['breaker_threshold'] = max(1, min(100, (int) $out['breaker_threshold']));
+        $out['breaker_cooldown'] = max(60, min(86400, (int) $out['breaker_cooldown']));
+        return $out;
+    }
+
+    public function get(string $key): mixed
+    {
+        return $this->settings[$key] ?? null;
+    }
+
+    /** @return array<string,mixed> */
+    public function all(): array
+    {
+        return $this->settings;
+    }
+
+    public function secret(string $name): ?string
+    {
+        return in_array($name, self::SECRETS, true) ? ($this->secrets)($name) : null;
+    }
+
+    public function hasSecret(string $name): bool
+    {
+        return $this->secret($name) !== null;
+    }
+
+    public function killSwitch(): bool
+    {
+        return $this->killSwitch;
+    }
+
+    /** Live sending needs every gate: no kill switch, explicit flag, phone id and token. */
+    public function liveSendAllowed(): bool
+    {
+        return !$this->killSwitch && $this->settings['live_send'] === true
+            && $this->settings['phone_number_id'] !== '' && $this->hasSecret('ACCESS_TOKEN');
+    }
+
+    public function campaignsAllowed(): bool
+    {
+        return $this->liveSendAllowed() && $this->settings['campaigns'] === true;
+    }
+
+    public function orderWritesAllowed(): bool
+    {
+        return !$this->killSwitch && $this->settings['order_writes'] === true;
+    }
+
+    public function externalAiAllowed(): bool
+    {
+        return !$this->killSwitch && $this->settings['ai_external'] === true && $this->hasSecret('AI_API_KEY')
+            && $this->settings['ai_provider'] !== 'rules';
+    }
+
+    /** Keyed hash for phone numbers: links orders and contacts without storing the number. */
+    public function phoneHash(string $e164Digits): string
+    {
+        $key = $this->secret('HASH_KEY') ?? (function_exists('wp_salt') ? wp_salt('auth') : 'bakata-bcc-test-key');
+        return hash_hmac('sha256', 'phone:' . $e164Digits, $key);
+    }
+
+    /** @return array<string,bool> status for the admin page; never exposes values */
+    public function secretStatus(): array
+    {
+        $out = [];
+        foreach (self::SECRETS as $name) {
+            $out[$name] = $this->hasSecret($name);
+        }
+        return $out;
+    }
+}
+
+/** Colombian phone normalization to E.164 digits (no plus sign). */
+final class Phone
+{
+    public static function normalize(string $raw, string $defaultCountry = '57'): ?string
+    {
+        $digits = preg_replace('/\D+/', '', $raw) ?? '';
+        if (str_starts_with(trim($raw), '+')) {
+            return strlen($digits) >= 8 && strlen($digits) <= 15 ? $digits : null;
+        }
+        if (strlen($digits) === 10 && str_starts_with($digits, '3')) {
+            return $defaultCountry . $digits;
+        }
+        if (strlen($digits) === 12 && str_starts_with($digits, '573')) {
+            return $digits;
+        }
+        return strlen($digits) >= 11 && strlen($digits) <= 15 && !str_starts_with($digits, '0') ? $digits : null;
+    }
+
+    public static function last4(string $digits): string
+    {
+        return substr($digits, -4);
+    }
+
+    public static function isBsuid(string $value): bool
+    {
+        return preg_match('/\A[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}\z/', $value) === 1;
+    }
+}

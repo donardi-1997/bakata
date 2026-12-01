@@ -17,6 +17,8 @@ defined('ABSPATH') || exit;
 
 require_once __DIR__ . '/src/WhatsApp/Contracts.php';
 require_once __DIR__ . '/src/WhatsApp/DryRun.php';
+require_once __DIR__ . '/src/WhatsApp/Config.php';
+require_once __DIR__ . '/src/WhatsApp/Meta.php';
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
 require_once __DIR__ . '/src/Suppliers/CatalogPreview.php';
