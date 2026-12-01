@@ -33,6 +33,12 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(m.state, REJECTED)
         self.assertTrue(any(r in ("similar_not_equivalent", "insufficient_similarity") for r in m.reasons))
 
+    def test_defining_word_missing_is_rejected(self):
+        # Regression from the first live run: a wall mirror matched a makeup mirror.
+        self.assertEqual(match("Espejo de maquillaje con luz LED", "Espejo Circular Dallas, con Luz Led").state, REJECTED)
+        self.assertEqual(match("Espejo de maquillaje con luz LED",
+                               "ESPEJO DE MAQUILLAJE RECARGABLE LUZ LED 3 TONOS PARA CARRO").state, PROBABLE)
+
     def test_normalization(self):
         self.assertEqual(tokens("📱✨TERMO Botella + Soporte IMÁN para celular"),
                          ["termo", "botella", "soporte", "iman", "celular"])

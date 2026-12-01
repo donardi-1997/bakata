@@ -90,6 +90,9 @@ def match(candidate_name: str, listing_title: str, *, candidate_gtin: str | None
     ratio = SequenceMatcher(None, " ".join(wanted), " ".join(tokens(listing_title))).ratio()
     score = round(0.7 * coverage + 0.3 * ratio + (0.05 if "brand_equal" in reasons else 0.0), 3)
     reasons += [f"coverage={coverage:.2f}", f"ratio={ratio:.2f}"]
-    if score >= PROBABLE_THRESHOLD and coverage >= 0.75:
+    # Short names carry their defining word in few tokens ("espejo maquillaje luz led"):
+    # missing any one of them turns a different product into a false match.
+    required = 1.0 if len(wanted) <= 4 else 0.8
+    if score >= PROBABLE_THRESHOLD and coverage >= required:
         return Match(PROBABLE, min(score, 0.99), tuple(reasons))
     return Match(REJECTED, score, tuple(reasons + ["similar_not_equivalent" if score >= 0.45 else "insufficient_similarity"]))
