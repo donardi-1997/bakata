@@ -10,6 +10,8 @@ class SourceKind(str, Enum):
     STORE_API = "woocommerce-store-api"
     JSON_LD = "json-ld"
     AUTHORIZED_CSV = "authorized-csv"
+    # Listings normalized by market_adapters from a robots-permitted public endpoint.
+    PUBLIC_LISTINGS = "public-listings"
 
 
 @dataclass(frozen=True, slots=True)
