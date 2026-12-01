@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from intelligence.market_adapters import parse_shopify, parse_vtex, parse_woocommerce, search, search_url
+from intelligence.market_adapters import (fetch_catalog, parse_shopify, parse_vtex, parse_woocommerce, search,
+                                          search_url)
+from intelligence.market_report import render
 from intelligence.market_economics import Costs, evaluate, quantiles, saturation
 from intelligence.market_run import load_costs, run
 from intelligence.market_sources import MarketSource, SOURCES, usable
@@ -84,6 +86,47 @@ class AdapterTests(unittest.TestCase):
                           if u.endswith("robots.txt") else Response(500, "", b""), clock=lambda: 0.0, sleep=lambda s: None)
         result = search(VTEX, "termo", f)
         self.assertEqual((result.status, result.listings), ("blocked", ()))
+
+
+CAT = MarketSource("ct", "ct.example.co", "shopify-catalog", "usable", "fixture", "2026-12-01", max_queries_per_run=4)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_catalog_variants_barcode_and_short_page_stop(self):
+        page = {"products": [
+            {"id": 1, "title": "Termo acero inoxidable 500ml", "handle": "termo-500", "vendor": "X",
+             "variants": [{"price": "47691.00", "barcode": "660902607495", "available": True, "compare_at_price": "59900.00"},
+                          {"price": "47691.00", "barcode": "660902607495", "available": False}]},
+            {"id": 2, "title": "Kit", "handle": "kit", "variants": [{"price": "10000.00"}, {"price": "20000.00"}]}]}
+        web = Web()
+        web.routes["https://ct.example.co/products.json?limit=250&page=1"] = page
+        results = fetch_catalog(CAT, fetcher(web))
+        self.assertEqual(len(results), 1)  # short page: no second request
+        first, kit = results[0].listings
+        self.assertEqual((first.price_minor, first.list_price_minor, first.gtin, first.available),
+                         (4769100, 5990000, "00660902607495", True))
+        self.assertEqual(first.url, "https://ct.example.co/products/termo-500")
+        self.assertIsNone(kit.price_minor)
+
+    def test_run_matches_catalog_without_per_candidate_requests(self):
+        web = Web()
+        web.routes["https://ct.example.co/products.json?limit=250&page=1"] = {"products": [
+            {"id": 7, "title": "Termo Acero Inoxidable 500 ml", "handle": "t", "variants": [{"price": "45000.00", "available": True}]},
+            {"id": 8, "title": "Silla gamer", "handle": "s", "variants": [{"price": "500000.00"}]}]}
+        candidates = [{"id": f"BK-{i}", "name": "Termo acero inoxidable 500 ml", "category": None, "priority": "alta",
+                       "dropi_id": None, "bakata_price_minor": None} for i in range(3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            db = open_store(str(Path(tmp) / "m.sqlite"))
+            report = run(db, candidates, [CAT], fetcher(web), {})
+            self.assertEqual([c["matched"] for c in report["candidates"]], [1, 1, 1])
+            self.assertEqual(db.execute("SELECT count(*) FROM searches").fetchone()[0], 1)
+            # Unrelated catalogue items are not stored as match decisions.
+            self.assertEqual(db.execute("SELECT count(*) FROM matches WHERE external_id='8'").fetchone()[0], 0)
+            markdown = render(report)
+            self.assertIn("$45.000", markdown)
+            self.assertIn("desconocido", markdown)          # margin/CPA/ROAS without costs
+            self.assertNotIn("None", markdown)
+            db.close()
 
 
 class EconomicsTests(unittest.TestCase):

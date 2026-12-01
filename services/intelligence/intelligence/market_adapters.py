@@ -164,7 +164,59 @@ def parse_woocommerce(source: MarketSource, data) -> list[MarketListing]:
     return rows
 
 
-PARSERS = {"vtex-search": parse_vtex, "shopify-suggest": parse_shopify, "woocommerce-store-api": parse_woocommerce}
+def parse_shopify_catalog(source: MarketSource, data) -> list[MarketListing]:
+    """Public /products.json page: per-variant price, availability and barcode."""
+    rows = []
+    for product in ((data or {}).get("products") if isinstance(data, dict) else None) or []:
+        if not isinstance(product, dict) or not isinstance(product.get("id"), int):
+            continue
+        title, handle = _text(product.get("title")), product.get("handle")
+        if not title or not isinstance(handle, str) or not handle:
+            continue
+        variants = [v for v in (product.get("variants") or [])[:100] if isinstance(v, dict)]
+        prices = {_minor(v.get("price")) for v in variants} - {None}
+        codes = {gtin(v.get("barcode")) for v in variants} - {None}
+        compare = {_minor(v.get("compare_at_price")) for v in variants} - {None}
+        available = [v.get("available") for v in variants if isinstance(v.get("available"), bool)]
+        price = next(iter(prices)) if len(prices) == 1 else None
+        rows.append(MarketListing(source.source, str(product["id"]), title,
+                                  f"https://{source.host}/products/{quote(handle, safe='-_')}"[:2048],
+                                  None, next(iter(codes)) if len(codes) == 1 else None,
+                                  _text(product.get("vendor"), 120), source.currency, price,
+                                  max(compare) if price and compare and max(compare) > price else None,
+                                  any(available) if available else None, None))
+    return rows
+
+
+PARSERS = {"vtex-search": parse_vtex, "shopify-suggest": parse_shopify, "woocommerce-store-api": parse_woocommerce,
+           "shopify-catalog": parse_shopify_catalog}
+CATALOG_PAGES = 4
+
+
+def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchResult]:
+    """Whole small public catalogue (≤ CATALOG_PAGES × 250 products), stopping at the first short page."""
+    results = []
+    for page in range(1, CATALOG_PAGES + 1):
+        url = f"https://{source.host}/products.json?limit=250&page={page}"
+        try:
+            response = fetcher.get(url)
+        except Blocked as error:
+            results.append(SearchResult(source.source, f"catalog:{page}", url, "blocked", str(error), None, ()))
+            break
+        digest = hashlib.sha256(response.body).hexdigest()
+        if response.status != 200:
+            results.append(SearchResult(source.source, f"catalog:{page}", url, "http_error", f"http {response.status}", digest, ()))
+            break
+        try:
+            listings = parse_shopify_catalog(source, json.loads(response.body.decode("utf-8-sig")))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            results.append(SearchResult(source.source, f"catalog:{page}", url, "unparseable", type(error).__name__, digest, ()))
+            break
+        results.append(SearchResult(source.source, f"catalog:{page}", url, "ok", f"{len(listings)} listings", digest,
+                                    tuple(listings)))
+        if len(listings) < 250:
+            break
+    return results
 
 
 def search(source: MarketSource, query: str, fetcher: PoliteFetcher) -> SearchResult:

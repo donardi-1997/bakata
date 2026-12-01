@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 USABLE, BLOCKED, PENDING = "usable", "blocked", "pending"
-KINDS = ("vtex-search", "shopify-suggest", "woocommerce-store-api", "json-ld-page")
+KINDS = ("vtex-search", "shopify-suggest", "shopify-catalog", "woocommerce-store-api", "json-ld-page")
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,34 @@ SOURCES: tuple[MarketSource, ...] = (
     MarketSource("flamingo", "www.flamingo.com.co", "shopify-suggest", USABLE,
                  "Public Shopify predictive search; includes third-party vendors (direct dropshipping competition). Currency not in response: shop currency COP declared here",
                  "2026-12-01", coverage=2, quality=2, stability=2, access=3, usefulness=3),
+    # Colombian cash-on-delivery stores: same business model as Bakatá (direct competitors).
+    MarketSource("hogarizado", "hogarizado.com.co", "shopify-catalog", USABLE,
+                 "Public Shopify /products.json allowed by robots.txt; home organisation store",
+                 "2026-12-01", max_queries_per_run=4, coverage=1, quality=2, stability=2, access=3, usefulness=3),
+    MarketSource("josvim", "josvim.com", "woocommerce-store-api", USABLE,
+                 "Public WooCommerce Store API allowed by robots.txt; home/office gadgets",
+                 "2026-12-01", coverage=1, quality=3, stability=2, access=3, usefulness=3),
+    MarketSource("novashop", "novashoptienda.com", "shopify-catalog", USABLE,
+                 "Public Shopify /products.json allowed by robots.txt; tech/tools/wellness, cash on delivery",
+                 "2026-12-01", max_queries_per_run=4, coverage=1, quality=2, stability=2, access=3, usefulness=3),
+    MarketSource("minavirtual", "minavirtual.com", "shopify-catalog", USABLE,
+                 "Public Shopify /products.json allowed by robots.txt; gadgets, cash on delivery",
+                 "2026-12-01", max_queries_per_run=4, coverage=1, quality=2, stability=2, access=3, usefulness=3),
+    MarketSource("hitcolombia", "hitcolombia.co", "shopify-catalog", USABLE,
+                 "Public Shopify /products.json allowed by robots.txt; electronics accessories",
+                 "2026-12-01", max_queries_per_run=4, coverage=1, quality=2, stability=2, access=3, usefulness=2),
+    MarketSource("theclickshop", "theclickshop.com.co", "shopify-catalog", USABLE,
+                 "Public Shopify /products.json allowed by robots.txt; cash on delivery",
+                 "2026-12-01", max_queries_per_run=4, coverage=1, quality=2, stability=2, access=3, usefulness=3),
+    MarketSource("nuvitecno", "nuvitecno.com", None, BLOCKED,
+                 "HTTP 429 (rate limited) on catalogue endpoint; not retried",
+                 "2026-12-01", access=1),
+    MarketSource("mercador", "mercador.store", None, BLOCKED,
+                 "HTTP 429 (rate limited) on catalogue endpoint; not retried",
+                 "2026-12-01", access=1),
+    MarketSource("smartjoys", "smartjoys.co", None, BLOCKED,
+                 "HTTP 202 challenge responses on every endpoint (bot protection); not circumvented",
+                 "2026-12-01", access=1),
     MarketSource("panamericana", "www.panamericana.com.co", None, BLOCKED,
                  "VTEX search disallowed by robots.txt; product pages without JSON-LD",
                  "2026-12-01", access=1),

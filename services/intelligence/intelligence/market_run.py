@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import sys
 
-from .market_adapters import search
+from .market_adapters import fetch_catalog, search
 from .market_economics import Costs, evaluate, saturation
 from .market_sources import SOURCES, usable
 from .market_store import (begin_run, finish_run, open_store, previous_observation, record_match,
@@ -66,19 +66,30 @@ def run(db, candidates, sources, fetcher, costs) -> dict:
     run_id = begin_run(db, [s.source for s in sources], len(candidates))
     status = "failed"
     try:
+        catalogs, catalog_status = [], {}
+        for source in [s for s in sources if s.kind == "shopify-catalog"]:
+            pages = fetch_catalog(source, fetcher)
+            for page in pages:
+                record_search(db, run_id, page)
+                catalogs.extend(page.listings)
+            catalog_status[source.source] = pages[-1].status if pages else "empty"
         report = []
         for candidate in candidates:
             query = query_for(candidate["name"])
-            matched, rejected, searches = [], 0, {}
-            for source in sources:
+            matched, rejected, searches = [], 0, dict(catalog_status)
+            found = []
+            for source in [s for s in sources if s.kind != "shopify-catalog"]:
                 result = search(source, query, fetcher)
                 record_search(db, run_id, result)
                 searches[source.source] = result.status
-                for listing in result.listings:
+                found.extend((listing, True) for listing in result.listings)
+            found.extend((listing, False) for listing in catalogs)
+            for listing, from_search in found:
                     decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin)
-                    record_match(db, run_id, candidate["id"], listing.source, listing.external_id, decision)
+                    if from_search or decision.score >= 0.45:
+                        record_match(db, run_id, candidate["id"], listing.source, listing.external_id, decision)
                     if decision.state not in (CONFIRMED, PROBABLE):
-                        rejected += 1
+                        rejected += from_search or decision.score >= 0.45
                         continue
                     previous = previous_observation(db, run_id, listing.source, listing.external_id)
                     change = None
@@ -123,6 +134,8 @@ def main(argv=None) -> None:
     if not 1 <= args.limit <= 60:
         parser.error("Limit must be 1-60 candidates per run")
     sources = [s for s in usable() if not args.sources or s.source in args.sources]
+    if args.limit > min(s.max_queries_per_run for s in sources if s.kind != "shopify-catalog"):
+        parser.error("More candidates than a search source allows per run")
     fetcher = PoliteFetcher(min_interval=max(s.min_interval_s for s in sources),
                             max_requests=max(s.max_queries_per_run for s in sources) + 2)
     db = open_store(args.db)
