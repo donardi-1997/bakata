@@ -138,6 +138,8 @@ jobs:
         run: |
           python3 scripts/fixture-alert-dashboard.py > /tmp/bakata-alert-dashboard.json
           php scripts/test-alert-dashboard.php < /tmp/bakata-alert-dashboard.json
+          php scripts/test-alert-dashboard-published-view.php < /tmp/bakata-alert-dashboard.json
+          docker compose -f compose.yaml -f compose.alert-dashboard.yaml config --quiet
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence

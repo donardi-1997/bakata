@@ -27,6 +27,7 @@ final class AlertDashboardPanel
         self::guard();
         if (($_SERVER['REQUEST_METHOD']??'')!=='POST') { wp_die('Método no permitido.','',['response'=>405]); }
         check_admin_referer($action,'bk_alert_nonce');
+        if (AlertDashboardPublishedView::enabled()) { wp_die('Modo automático activo.','',['response'=>409]); }
     }
     private static function key(): string { return 'bk_alert_view_'.get_current_user_id(); }
     private static function redirect(string $notice): void
@@ -63,29 +64,46 @@ final class AlertDashboardPanel
     public static function render(): void
     {
         self::guard();
-        $data=null; $raw=get_transient(self::key());
-        if (is_string($raw)) {
-            try { $data=AlertDashboardSnapshot::decode($raw,time()); } catch (\Throwable $e) { $data=null; }
+        $auto=AlertDashboardPublishedView::enabled();
+        $published=$auto?AlertDashboardPublishedView::read():null;
+        $data=$auto?$published['data']:null;
+        if (!$auto) {
+            $raw=get_transient(self::key());
+            if (is_string($raw)) {
+                try { $data=AlertDashboardSnapshot::decode($raw,time()); } catch (\Throwable $e) { $data=null; }
+            }
         }
         echo '<div class="wrap"><h1>Radar comercial</h1><p>Bandeja histórica de alertas archivadas. Solo lectura; sin consultas a proveedor, notificaciones o cambios comerciales.</p>';
-        $notices=['loaded'=>'Vista de alertas cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de alertas eliminada.'];
-        $notice=self::param('bk_alert_notice');
-        if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
-        echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
-        wp_nonce_field(self::LOAD,'bk_alert_nonce',false);
-        echo '<label for="bk-alert-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-alert-file" name="snapshot" type="file" accept=".json,application/json" required> ';
-        submit_button('Cargar alertas','primary','bk_alert_load',false);
-        echo '</form><p>Vista individual temporal de 15 minutos. No se autentica el origen del archivo.</p>';
-        if ($data===null) { echo '<h2>Sin alertas cargadas</h2></div>'; return; }
-        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
-        wp_nonce_field(self::CLEAR,'bk_alert_nonce',false);
-        submit_button('Eliminar vista','secondary','bk_alert_clear',false);
-        echo '</form><h2>Resumen de esta página</h2><p>Archivo: '.esc_html($data['archive_ref']).' · Tienda: '.esc_html($data['store_id']).' · Exportado UTC: '.esc_html($data['exported_at']).' · Umbral: '.esc_html(number_format($data['price_threshold_bps']/100,2,',','.')).'%</p>';
+        if ($auto) {
+            $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
+            echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';
+            if ($published['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$published['published_at'])); }
+            echo ' · Refresca para consultar la última publicación.</p>';
+            if ($data===null) { echo '<h2>Sin alertas publicadas</h2></div>'; return; }
+        } else {
+            $notices=['loaded'=>'Vista de alertas cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de alertas eliminada.'];
+            $notice=self::param('bk_alert_notice');
+            if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+            echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
+            wp_nonce_field(self::LOAD,'bk_alert_nonce',false);
+            echo '<label for="bk-alert-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-alert-file" name="snapshot" type="file" accept=".json,application/json" required> ';
+            submit_button('Cargar alertas','primary','bk_alert_load',false);
+            echo '</form><p>Vista individual temporal de 15 minutos. No se autentica el origen del archivo.</p>';
+            if ($data===null) { echo '<h2>Sin alertas cargadas</h2></div>'; return; }
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
+            wp_nonce_field(self::CLEAR,'bk_alert_nonce',false);
+            submit_button('Eliminar vista','secondary','bk_alert_clear',false);
+            echo '</form>';
+        }
+        echo '<h2>Resumen de esta página</h2><p>Archivo: '.esc_html($data['archive_ref']).' · Tienda: '.esc_html($data['store_id']).' · Exportado UTC: '.esc_html($data['exported_at']).' · Umbral: '.esc_html(number_format($data['price_threshold_bps']/100,2,',','.')).'%</p>';
         if (time()-strtotime($data['exported_at'])>86400) { echo '<p class="notice notice-warning">Exportación antigua: los estados pueden haber cambiado.</p>'; }
         echo '<p>Total de esta página: <strong>'.esc_html((string)count($data['rows'])).'</strong>';
         foreach (AlertDashboardSnapshot::STATES as $state=>$label) { echo ' · '.esc_html($label).': <strong>'.esc_html((string)$data['counts'][$state]).'</strong>'; }
         echo '</p>';
-        if ($data['next_after']!==null) { echo '<p>Hay otra página de archivo. Cursor para exportación offline: <code>'.esc_html($data['next_after']).'</code></p>'; }
+        if ($data['next_after']!==null) {
+            if ($auto) { echo '<p class="notice notice-warning">Cobertura parcial: la proyección automática solo incluye la primera página del archivo; los conteos no son totales.</p>'; }
+            else { echo '<p>Hay otra página de archivo. Cursor para exportación offline: <code>'.esc_html($data['next_after']).'</code></p>'; }
+        }
         $state=self::param('bk_state'); $priority=self::param('bk_priority'); $query=substr(self::param('bk_q'),0,120);
         if (!isset(AlertDashboardSnapshot::STATES[$state])) { $state=''; }
         if (!isset(AlertDashboardSnapshot::PRIORITIES[$priority])) { $priority=''; }

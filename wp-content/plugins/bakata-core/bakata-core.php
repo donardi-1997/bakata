@@ -44,6 +44,7 @@ require_once __DIR__ . '/src/Intelligence/ProfitabilityPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/ProfitabilityPanel.php';
 
 require_once __DIR__ . '/src/Intelligence/AlertDashboardSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
 Intelligence\AdminPanel::register();
