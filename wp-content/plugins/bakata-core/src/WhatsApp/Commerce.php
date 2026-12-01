@@ -130,9 +130,19 @@ final class Privacy
 {
     public function __construct(private Store $store,private Config $config){}
     public function purge(int $before): int
-    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n; }
+    { $n=0;foreach(['messages'=>'created_at','inbox'=>'created_at','outbox'=>'created_at','carts'=>'updated_at','order_events'=>'created_at','attributions'=>'created_at','audit'=>'at'] as $t=>$column) $n += $this->store->db->exec('DELETE FROM '.$this->store->db->table($t).' WHERE '.$column.'<?',[$before]);return $n; }
     public function eraseContact(int $id,string $actor): int
-    { $c=$this->store->contactById($id);if(!$c)return 0;$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);$this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'updated_at'=>time()],['id'=>$id]);$this->store->audit($actor,'contact.erase','contact',(string)$id);return $n; }
+    {
+        $c=$this->store->contactById($id);if(!$c)return 0;
+        return $this->store->db->transaction(function()use($id,$actor,$c):int{
+            $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
+            foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
+            foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
+            $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
+            $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;
+        });
+    }
     public function exportContact(int $id): array
     { $c=$this->store->contactById($id);if(!$c)return [];$c['phone_enc']=null;$c['phone_hash']=null;$c['phone_last4']=null;return ['contact'=>$c,'conversations'=>$this->store->db->all('SELECT id,status,mode,unread,last_message_at FROM '.$this->store->db->table('conversations').' WHERE contact_id=?',[$id]),'messages'=>$this->store->db->all('SELECT id,conversation_id,direction,type,body,status,created_at FROM '.$this->store->db->table('messages').' WHERE contact_id=? ORDER BY id',[$id]),'consents'=>$this->store->db->all('SELECT purpose,granted,source,created_at FROM '.$this->store->db->table('consents').' WHERE contact_id=? ORDER BY id',[$id])]; }
 }
