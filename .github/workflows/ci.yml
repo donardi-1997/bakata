@@ -214,6 +214,14 @@ jobs:
         run: |
           npm --prefix qa install --ignore-scripts --no-audit --no-fund --package-lock=false
           qa/node_modules/.bin/playwright install --with-deps chromium
+      - name: Analytics privacy - consent and provider browser E2E
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/analytics-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/analytics-fixtures-ci.php)"
+          node --check qa/analytics-privacy.mjs
+          node qa/analytics-privacy.mjs
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence

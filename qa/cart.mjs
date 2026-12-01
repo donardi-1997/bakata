@@ -110,13 +110,25 @@ async function run(width) {
     const plus=row.locator('.wc-block-components-quantity-selector__button--plus');
     await plus.click();
     const updated=await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===2),'Quantity increased to two');
+    await page.waitForFunction(() => {
+      const input = document.querySelector('.wc-block-cart-items__row .wc-block-components-quantity-selector__input');
+      return input instanceof HTMLInputElement && input.value === '2';
+    });
     assert.equal(Number(updated.items.find(i=>i.id===id).totals.line_subtotal),unit*2);
     assert.equal(await qty.inputValue(),'2');
     const minus=row.locator('.wc-block-components-quantity-selector__button--minus');
     await minus.click();
+    await page.waitForFunction(() => {
+      const input = document.querySelector('.wc-block-cart-items__row .wc-block-components-quantity-selector__input');
+      return input instanceof HTMLInputElement && input.value === '1';
+    });
     await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===1),'Quantity reduced to one');
     assert.equal(await qty.inputValue(),'1');
     await plus.click();
+    await page.waitForFunction(() => {
+      const input = document.querySelector('.wc-block-cart-items__row .wc-block-components-quantity-selector__input');
+      return input instanceof HTMLInputElement && input.value === '2';
+    });
     await waitCart(page,c=>c.items.some(i=>i.id===id&&i.quantity===2),'Quantity increased again');
     phase='coupon';
     const couponPanel=page.locator('.wc-block-components-totals-coupon');

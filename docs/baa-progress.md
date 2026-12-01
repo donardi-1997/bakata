@@ -14,7 +14,7 @@ Estado: implementación offline y segura por defecto. No hay credenciales, solic
 | BAA-08 | Implementado contrato | `SyncJob.php`, paginación y límites | OAuth/API accounts y scheduler |
 | BAA-09 | Implementado base | configuración bajo Bakatá Intelligence y charts existentes | agregación de KPIs persistidos |
 | BAA-10 | Implementado | `Recommendations.php`, evidencia observada y prioridad | calibrar umbrales con datos reales |
-| BAA-11 | Implementado base | gates, allowlists, deduplicación, permisos, retención cron 90 días y pruebas sin requests pre-consentimiento | E2E Playwright, erasure legal y observabilidad |
+| BAA-11 | Implementado base | gates, allowlists, deduplicación, permisos, retención cron 90 días y pruebas sin requests pre-consentimiento | E2E Playwright de consentimiento, revocación y páginas sensibles pasa localmente (`qa/analytics-privacy.mjs`); CI pendiente. Siguen pendientes erasure legal y observabilidad |
 
 ## Criterios verificados
 
