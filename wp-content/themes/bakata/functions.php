@@ -8,14 +8,14 @@ add_action('wp_enqueue_scripts', static function (): void {
         'bakata-theme-style',
         get_stylesheet_uri(),
         [],
-        '0.1.1'
+        '0.1.2'
     );
 
     wp_enqueue_style(
         'bakata-brand-tokens',
         get_theme_file_uri('/assets/brand/tokens.css'),
         ['bakata-theme-style'],
-        '0.1.1'
+        '0.1.2'
     );
 });
 
