@@ -33,7 +33,7 @@ try {
     { analytics: true, advertising: false, clarity: false }, 'Consent is purpose-specific');
 
   providers.length = 0;
-  const checkout = await page.goto(new URL('/checkout/', base), { waitUntil: 'load' });
+  const checkout = await page.goto(new URL('/checkout/', base).href, { waitUntil: 'load' });
   assert(checkout, 'Checkout route must respond');
   await pauseForProviderRequests();
   assert.deepEqual(providers, [], 'No analytics or advertising requests on sensitive checkout URL');
