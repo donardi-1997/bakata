@@ -57,8 +57,10 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-supplier-foundation.php
       - name: Analytics foundation — offline event and privacy gate tests
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-foundation.php
-      - name: Analytics runtime — consent attribution and recommendation tests
+      - name: Analytics runtime - consent attribution and recommendation tests
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-runtime.php
+      - name: Analytics privacy - no pre-consent requests and sensitive-page exclusion
+        run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-privacy.php
       - name: Pricing preview — isolated unit economics tests
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-pricing-preview.php
       - name: Inventory preview — isolated reconciliation tests
