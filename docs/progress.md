@@ -37,6 +37,7 @@
 - Workflow CI remoto `Foundation checks`, run `#742` para `6c67d41`: completado con conclusión `success`.
 - Panel de administración validado visualmente: inicio de sesión local correcto, Dashboard visible, menús WooCommerce/Products/Plugins presentes y consola del navegador sin errores.
 - Auditoría frontend posterior: inicio, tienda, ficha de producto, carrito y checkout se revisaron en navegador; todos cargan sin errores de consola, los textos de WooCommerce están en español, los precios muestran `COP`, el placeholder SVG de marca se ve en el catálogo y el checkout conserva la transferencia ficticia.
+- Aplicado `C:\Users\MSI\Downloads\DESIGN.md` como referencia visual: canvas gris frío, superficies blancas, tarjetas de 28px con sombra suave, controles pill, tipografía compacta de sistema como sustituto de GT Standard, acento violeta `#5433eb`, tokens de espaciado/radio y logotipo Bakatá oficial en todas las cabeceras, incluido checkout.
 
 ### Próximos comandos cuando estén disponibles
 

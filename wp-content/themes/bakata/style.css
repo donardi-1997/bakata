@@ -9,8 +9,59 @@ Text Domain: bakata
 */
 
 :focus-visible {
-    outline: 3px solid #b86842;
+    outline: 3px solid var(--bakata-terracota, #b86842);
     outline-offset: 3px;
+}
+
+body {
+    background: var(--color-canvas-mist, #f2f4f5);
+    color: var(--color-ink-black, #000);
+    font-family: var(--font-gt-standard, Inter, system-ui, sans-serif);
+    font-size: var(--text-body, 14px);
+    letter-spacing: -0.031em;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+    color: var(--color-ink-black, #000);
+    letter-spacing: -0.05em;
+}
+
+.wp-site-blocks {
+    margin: 0 auto;
+    max-width: 1200px;
+}
+
+.has-paper-background-color,
+.has-arena-background-color {
+    background-color: var(--color-pure-white, #fff) !important;
+}
+
+.has-paper-background-color {
+    border-radius: var(--radius-cards, 28px);
+}
+
+.bakata-site-logo {
+    flex: 0 0 auto;
+    margin: 0;
+    min-width: 120px;
+    width: clamp(120px, 16vw, 166px);
+}
+
+.bakata-site-logo img {
+    display: block;
+    height: auto;
+    width: 100%;
+}
+
+.wp-block-navigation a {
+    color: var(--color-muted-gray, #787574);
+    font-weight: 400;
+    letter-spacing: -0.014em;
 }
 
 a {
@@ -18,13 +69,82 @@ a {
 }
 
 .wp-block-button__link,
-.wc-block-components-button {
+.wc-block-components-button,
+.wc-block-components-product-button__button,
+.single_add_to_cart_button {
+    background: var(--color-shop-violet, #5433eb) !important;
+    border: 1px solid transparent;
+    border-radius: var(--radius-full, 9999px) !important;
+    color: var(--color-pure-white, #fff) !important;
+    letter-spacing: -0.031em;
     transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.woocommerce ul.products li.product,
+.woocommerce-page ul.products li.product,
+.products li.product,
+.wc-block-grid__product {
+    background: var(--color-pure-white, #fff);
+    border: 0;
+    border-radius: var(--radius-cards, 28px);
+    box-shadow: var(--shadow-sm-2);
+    overflow: hidden;
+    padding: 0 0 20px;
+}
+
+.woocommerce ul.products li.product a img,
+.woocommerce-page ul.products li.product a img,
+.wc-block-grid__product-image img,
+.woocommerce-placeholder {
+    border-radius: 20px;
+    margin: 0 0 16px;
+}
+
+.woocommerce ul.products li.product .woocommerce-loop-product__title,
+.wc-block-grid__product-title {
+    color: var(--color-ink-black, #000);
+    font-size: var(--text-body-lg, 16px);
+    letter-spacing: -0.031em;
+    padding: 0 16px;
+}
+
+.woocommerce ul.products li.product .price,
+.wc-block-grid__product-price {
+    color: var(--color-muted-gray, #787574) !important;
+    padding: 0 16px;
+}
+
+.woocommerce ul.products li.product .button,
+.wc-block-grid__product-add-to-cart .wp-block-button__link,
+.wc-block-components-product-button__button {
+    background: var(--color-shop-violet, #5433eb) !important;
+    color: var(--color-pure-white, #fff) !important;
+    border-radius: var(--radius-full, 9999px);
+    margin: 12px 16px 0;
+}
+
+.wp-block-woocommerce-product-collection,
+.wp-block-shortcode {
+    margin-top: 24px;
+}
+
+.wc-block-components-text-input input,
+.wc-block-components-combobox .wc-block-components-combobox-control input,
+.wc-block-components-select .wc-block-components-select__container {
+    background: var(--color-pure-white, #fff);
+    border: 1px solid var(--color-faint-border, #ebebeb);
+    border-radius: var(--radius-full, 9999px);
+}
+
+.wc-block-components-order-summary,
+.wc-block-components-checkout-step,
+.wc-block-components-totals-wrapper {
+    border-color: var(--color-faint-border, #ebebeb);
 }
 
 .wp-block-button__link:hover,
 .wc-block-components-button:hover {
-    box-shadow: 0 0.35rem 0.8rem rgb(30 30 30 / 15%);
+    box-shadow: var(--shadow-violet);
     transform: translateY(-1px);
 }
 
@@ -32,5 +152,16 @@ a {
     .wp-block-button__link,
     .wc-block-components-button {
         transition: none;
+    }
+}
+
+@media (max-width: 700px) {
+    .wp-block-group.alignwide {
+        gap: 1rem;
+    }
+
+    .bakata-site-logo {
+        min-width: 120px;
+        width: 132px;
     }
 }
