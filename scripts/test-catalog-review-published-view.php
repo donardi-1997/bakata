@@ -7,6 +7,7 @@ namespace {
 use Bakata\Core\Intelligence\CatalogReviewPanel as Panel;
 use Bakata\Core\Intelligence\CatalogReviewPublishedView as View;
 use Bakata\Core\Intelligence\CatalogReviewSnapshot as Snapshot;
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CatalogReviewSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CatalogReviewPublishedView.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CatalogReviewPanel.php';

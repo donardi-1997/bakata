@@ -1,0 +1,54 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
+use Bakata\Core\Intelligence\AdminCharts as C;
+
+function check(bool $ok,string $label): void { if (!$ok) { throw new RuntimeException('Admin charts assertion failed: '.$label); } }
+function xml(string $html): DOMDocument {
+    $doc=new DOMDocument();
+    check(@$doc->loadXML('<root>'.$html.'</root>')!==false,'well-formed markup');
+    return $doc;
+}
+
+$evil='<script>alert(1)</script> & "x"';
+
+// Bars: HTML list, escaped labels, proportional widths, empty and negative input handled.
+$bars=C::bars($evil,[['label'=>$evil,'value'=>10,'tone'=>'success'],['label'=>'B','value'=>5,'tone'=>'nope'],['label'=>'neg','value'=>-1]]);
+check(!str_contains($bars,'<script>') && str_contains($bars,'&lt;script&gt;'),'bars escape');
+check(str_contains($bars,'width:100%') && str_contains($bars,'width:50%'),'bar proportions');
+check(str_contains($bars,'bk-tone-primary') && !str_contains($bars,'bk-tone-nope'),'unknown tone falls back');
+check(substr_count($bars,'bk-bars__row')===2,'negative values dropped');
+xml($bars);
+check(str_contains(C::bars('t',[]),'Sin datos'),'empty bars');
+
+// Ranges: accessible SVG with title/desc and fallback table; invalid ranges dropped.
+$ranges=C::ranges('Precios',[['label'=>$evil,'min'=>2000000,'median'=>4500000,'max'=>9000000],['label'=>'bad','min'=>5,'median'=>1,'max'=>9]]);
+check(str_contains($ranges,'role="img"') && str_contains($ranges,'<title id=') && str_contains($ranges,'<desc id='),'svg a11y');
+check(substr_count($ranges,'bk-chart__median')===1,'invalid range dropped');
+check(str_contains($ranges,'class="screen-reader-text"') && str_contains($ranges,'$45 mil'),'fallback table with money');
+check(!str_contains($ranges,'<script>'),'ranges escape');
+xml($ranges);
+
+// Donut: segments sum, percentages, zero total.
+$donut=C::donut('Estado',[['label'=>'A','value'=>3,'tone'=>'success'],['label'=>'B','value'=>1,'tone'=>'error'],['label'=>'Z','value'=>0]]);
+check(substr_count($donut,'bk-chart__ring ')===2 && str_contains($donut,'(75%)') && str_contains($donut,'(25%)'),'donut segments');
+xml($donut);
+check(str_contains(C::donut('t',[['label'=>'x','value'=>0]]),'Sin datos'),'empty donut');
+
+// Flow: states, arrows between steps, unknown state treated as pending.
+$flow=C::flow('Flujo',[['label'=>'A','detail'=>$evil,'state'=>'ok'],['label'=>'B','detail'=>'d','state'=>'weird'],['label'=>'C','detail'=>'d','state'=>'blocked']]);
+check(substr_count($flow,'bk-flow__arrow')===2 && str_contains($flow,'bk-flow--ok') && str_contains($flow,'bk-flow--pending') && str_contains($flow,'bk-flow--blocked'),'flow states');
+check(!str_contains($flow,'<script>'),'flow escape');
+xml($flow);
+
+// KPIs, badges, header and money helper.
+$k=C::kpis([['label'=>$evil,'value'=>'40','hint'=>'h','tone'=>'success']]);
+check(str_contains($k,'bk-kpi bk-tone-success') && !str_contains($k,'<script>'),'kpis');
+check(C::badge($evil,'error')==='<span class="bk-badge bk-tone-error">&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;</span>','badge');
+check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>'),'header');
+check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::money(90000)==='$900','money');
+
+// Unique ids across charts on one page.
+preg_match_all('/id="(bk-[a-z]+-\d+)-t"/',$ranges.$flow.$donut,$m);
+check(count($m[1])===count(array_unique($m[1])),'unique chart ids');
+echo "Admin charts checks passed.\n";

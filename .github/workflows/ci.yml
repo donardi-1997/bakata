@@ -147,6 +147,7 @@ jobs:
         run: |
           python3 scripts/fixture-market-report.py > /tmp/bakata-market.json
           php scripts/test-market-panel.php < /tmp/bakata-market.json
+          php scripts/test-admin-charts.php
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
       - name: Commercial intelligence center — Python/PHP contract
         env:

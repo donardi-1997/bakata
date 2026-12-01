@@ -91,7 +91,7 @@ final class CatalogReviewPanel
         $data=$auto?$published['data']:self::current();
         $labels=['positive'=>'Stock reportado positivo','zero'=>'Cero reportado','unknown'=>'Desconocido'];
         $notices=['loaded'=>'Vista de catálogo cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de catálogo eliminada.'];
-        echo '<div class="wrap"><h1>Revisión de catálogo</h1><p>Exploración offline de una página archivada. Sin consulta al proveedor, aprobación, importación ni publicación.</p>';
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Revisión de catálogo','Exploración offline de una página archivada. Sin consulta al proveedor, aprobación, importación ni publicación.');
         $notice=self::param('bk_catalog_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
         if (!$auto) {
@@ -130,6 +130,9 @@ final class CatalogReviewPanel
         echo '<p>Total de esta página: <strong>'.esc_html((string)count($s['rows'])).'</strong>';
         foreach ($labels as $state=>$label) { echo ' · '.esc_html($label).': <strong>'.esc_html((string)$counts[$state]).'</strong>'; }
         echo '</p><p>'.esc_html($s['possible_next']?'Página llena; podría existir otra.':'Página parcial o vacía. No certifica cobertura.').'</p>';
+        $stockTones=['positive'=>'success','zero'=>'error','unknown'=>'muted'];
+        $segments=[]; foreach ($labels as $state=>$label) { $segments[]=['label'=>$label,'value'=>$counts[$state],'tone'=>$stockTones[$state]]; }
+        echo '<section class="bk-card">'.AdminCharts::donut('Stock reportado en esta página',$segments).'</section>';
         $query=substr(self::param('bk_q'),0,120);
         $stock=self::param('bk_stock');
         if (!isset($labels[$stock])) { $stock=''; }

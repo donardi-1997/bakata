@@ -7,6 +7,7 @@ namespace {
 use Bakata\Core\Intelligence\MarketPanel as Panel;
 use Bakata\Core\Intelligence\MarketPublishedView as View;
 use Bakata\Core\Intelligence\MarketSnapshot as Snapshot;
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketSnapshot.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketPublishedView.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/MarketPanel.php';
