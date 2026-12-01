@@ -1,0 +1,15 @@
+# MKT-05C — Authorization boundary for review decisions (offline)
+
+No identity provider has been approved. This change defines a trusted-service verification boundary only; it does not authenticate a person, issue tokens, expose a route, or authorize deployment. An eventual issuer must verify the human session, explicit consent to the shown preview, CSRF protection, and reviewer eligibility independently. WordPress must not access the review database or issuer key.
+
+## Contract
+
+A trusted deployment supplies an environment-specific audience, issuer reference, dedicated random 32-byte HMAC key, and an explicit allowlist of (reviewer_ref, archive_ref, experiment_ref) tuples. Empty allowlist denies all. Configuration must not originate from a request. Provision secrets via a reviewed secret mechanism; no keys, grants or signatures in logs, URLs, browser storage or the repository. The fixture key is not usable in any deployment.
+
+Grant fields: version=marketing-review-grant-v1, audience, issuer_ref, reviewer_ref, archive_ref, experiment_ref, review_revision, preview_sha256, decision=accept, issued_at and expires_at (integer Unix seconds). Signature: lowercase hex HMAC-SHA256 over the ASCII domain prefix bakata-marketing-review-grant-v1 followed by a NUL byte and the existing canonical ASCII JSON representation. Maximum validity 120 seconds, no future-issued grants, expiry exclusive. Signature is compared in constant time. The server clock is used at verification, not a request parameter; this does not guarantee expiry at commit if execution stalls. Rotate by replacing the verifier key, which invalidates older grants for subsequent calls; no live rotation or revocation service is implemented.
+
+The verifier derives the reviewer and expected revision exclusively from verified claims and calls ReviewStore.accept_preview with the exact server-held objects. The existing CAS and preview hash reject changed evidence, ledger and review head. A replay after a successful append cannot create another revision; an unchanged already-reviewed result can be repeated without a new write while still valid. This is not an exactly-once token consumption ledger. The stored record retains reviewer_ref, not the signature or identity-provider audit trail. A malicious privileged caller, compromised issuer or key holder can bypass the intended trust boundary; HMAC does not provide nonrepudiation. The old trusted producer methods remain compatible; never expose them directly through a human approval interface.
+
+## Verification and next gate
+
+Six regression tests use a real temporary review store and synthetic grants: successful acceptance, replay, altered claims/signature, disallowed scope/decision, clock and malformed types, changed evidence and key replacement. Hosted CI pending; no live identity verification. Before building a live interface, agree on issuer, identity mapping, session/CSRF controls, audit retention, candidate storage, revocation and deployment. The next offline UI/service contract must not enable the production endpoint. No external API, tracking, campaign, spend, infrastructure, or AWS change.

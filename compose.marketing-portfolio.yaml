@@ -1,0 +1,12 @@
+# Explicit opt-in; do not mount private databases.
+services:
+  wordpress:
+    environment:
+      BAKATA_MARKETING_PORTFOLIO_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-marketing/portfolio-view
+        target: /run/bakata-marketing-portfolio
+        read_only: true
+        bind:
+          create_host_path: false
