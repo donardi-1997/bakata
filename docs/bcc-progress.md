@@ -31,6 +31,8 @@ En PHP 8.3 aislado pasan todos los `test-bcc-*.php`, incluido `test-bcc-agent-me
 
 `test-bcc-runtime.php` también pasa sobre WordPress + MariaDB + WooCommerce reales en Docker. Además de webhook, colas, privacidad, carrito y Woo CRUD/HPOS, cubre hooks nativos exporter/eraser, cron de retención/salud/Intelligence, alertas, intent logístico utility, campaña programada consentida y publicación agregada sin PII. La QA de navegador confirmó historial y asignación, configuración segura, 5 KPIs, rendimiento/atribución y ausencia de teléfono completo; un suscriptor recibe “Sorry, you are not allowed to access this page”.
 
+El borrado de privacidad elimina también asociaciones de conversaciones, consentimientos, outbox, atribuciones y eventos logísticos; los carritos quedan desvinculados. `test-bcc-privacy-retention.php` cubre esta garantía y la retención ampliada.
+
 ## Bloqueos externos documentados
 
 - **Meta:** faltan WABA, número, access token, app secret y dominio HTTPS público. Por presupuesto USD 0 no se verifican envíos reales ni callbacks desde Meta; `live_send` continúa apagado. El adapter, firma y webhook se prueban con fixtures firmados.

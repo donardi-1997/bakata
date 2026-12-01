@@ -92,10 +92,10 @@ rt($nativeErase['items_removed']===true&&$store->contactById((int)$contact['id']
 Runtime::schedule();rt(wp_next_scheduled(Runtime::RETENTION_HOOK)!==false&&wp_next_scheduled(Runtime::HEALTH_HOOK)!==false&&wp_next_scheduled(Runtime::INTELLIGENCE_HOOK)!==false,'retention health and Intelligence cron scheduled');
 $store->audit('runtime','old.event','fixture','old');$db->exec('UPDATE '.$db->table('audit').' SET at=1 WHERE action=?',['old.event']);
 rt((new Privacy($store,$safeConfig))->purge(2)>=1,'retention purge uses valid timestamp columns');
-$db->update('outbox',['status'=>'failed'],['id'=>(int)$out['id']]);$GLOBALS['bcc_runtime_alert']=null;
+$alertContact=$store->contact('CO.alert'.$suffix,null,'Runtime Alert');$alertOut=$store->enqueue('runtime-alert:'.$suffix,(int)$alertContact['id'],'utility','text',['simulation'=>true],'runtime-alert');$db->update('outbox',['status'=>'failed'],['id'=>(int)$alertOut['id']]);$GLOBALS['bcc_runtime_alert']=null;
 add_action('bakata_bcc_alert',static function(array $health):void{$GLOBALS['bcc_runtime_alert']=$health;});Runtime::checkHealth();
 rt(is_array($GLOBALS['bcc_runtime_alert'])&&$GLOBALS['bcc_runtime_alert']['failed_outbox']>=1,'observability emits alert');
-$db->update('outbox',['status'=>'sent'],['id'=>(int)$out['id']]);
+$db->update('outbox',['status'=>'sent'],['id'=>(int)$alertOut['id']]);
 
 // Full logistics, scheduled marketing and minimized Intelligence paths on MariaDB.
 $fullConfig=new Config(['campaigns'=>true,'monthly_budget_minor'=>1000,'marketing_per_contact_days'=>1],static fn(string $n):?string=>$n==='HASH_KEY'?'runtime-key':null);$fullPolicy=new Policy($store,$fullConfig,$clock);$fullContact=$store->contact('CO.full'.$suffix,null,'Runtime Full');$fullPolicy->consent((int)$fullContact['id'],'marketing',true,'runtime_fixture');
