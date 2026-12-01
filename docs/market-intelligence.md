@@ -52,6 +52,8 @@ La auditoría de la ejecución 1 encontró un falso positivo (espejo de pared em
 
 Ejecución 3 (mediante `scripts/market-weekly.ps1 -Publish`): 206/206 consultas OK, publicada al panel. Detectó cambios reales de precio respecto a la ejecución 2, coincidiendo con la medianoche en Bogotá (05:00 UTC): p. ej. báscula Tezzio 5 funciones en Olímpica de $65.000 a $110.400 y cesto Rimax en Easy de $62.910 a $69.900. Conclusión operativa: los precios de grandes superficies varían a diario por promociones; comparar siempre mediana y precio de lista, y ejecutar a la misma hora cada semana.
 
+Ejecución 4 (integración completa, `--commercial-db`): 225 peticiones `ok` (200 búsquedas, 6 páginas de catálogo, 19 lecturas JSON-LD). `CommercialStore`: 7 capturas con procedencia (candidatos `authorized-csv`, 6 fuentes `public-listings`), 70 observaciones. Cola de revisión: 30 pares pendientes, 27 con marca y 2 con GTIN (Sylvania en Easy). Resultado del enriquecimiento JSON-LD: Olímpica, Hogarizado y Pepeganga no publican JSON-LD de producto en la ficha; Flamingo y HitColombia aportan marca pero no GTIN. El GTIN útil proviene de las APIs VTEX (EAN) y de `barcode` en catálogos Shopify; para aprobar equivalencias falta el GTIN o marca+modelo del producto en Dropi.
+
 **Margen, CPA y ROAS: desconocidos para los 40 candidatos.** Ninguno tiene costo de proveedor ni envío revisados (`product-candidates.json` no los trae y Dropi no ofrece API). Para calcularlos, completar `research/market/costs-template.csv` con el precio de proveedor que muestra Dropi y el costo de envío, y ejecutar con `--costs`. La demanda tampoco se mide: las fuentes no publican ventas; la presencia en tiendas es solo un indicio.
 
 ## Panel de WordPress (sin JSON manual)
