@@ -35,6 +35,7 @@
 - Revisión visual en navegador: checkout renderiza producto, total COP, país Colombia, campos de facturación, transferencia de prueba y botón `Place Order`; no se envió el formulario para evitar crear pedidos adicionales.
 - Prueba manual completada en navegador con datos ficticios: pantalla `Order Confirmation`, método de transferencia de prueba y pedido local `#18` en estado `on-hold`; no hubo pago real.
 - Workflow CI remoto `Foundation checks`, run `#742` para `6c67d41`: completado con conclusión `success`.
+- Panel de administración validado visualmente: inicio de sesión local correcto, Dashboard visible, menús WooCommerce/Products/Plugins presentes y consola del navegador sin errores.
 
 ### Próximos comandos cuando estén disponibles
 
