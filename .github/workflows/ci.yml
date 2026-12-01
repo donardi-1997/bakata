@@ -65,6 +65,8 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-commerce-privacy.php
       - name: Analytics adapters - official payload contracts and shared event IDs
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-adapters.php
+      - name: Analytics retention - bounded automatic deletion contract
+        run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-analytics-retention.php
       - name: Pricing preview — isolated unit economics tests
         run: docker run --rm -v "$PWD:/src:ro" php:8.3-cli php /src/scripts/test-pricing-preview.php
       - name: Inventory preview — isolated reconciliation tests

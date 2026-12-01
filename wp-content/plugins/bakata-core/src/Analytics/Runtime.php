@@ -16,6 +16,18 @@ final class Runtime
     {
         global $wpdb;
         if (is_object($wpdb) && isset($wpdb->prefix)) (new AnalyticsStore($wpdb, (string)$wpdb->prefix))->migrate();
+        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(AnalyticsPrivacy::CRON)) wp_schedule_event(time() + 86400, 'daily', AnalyticsPrivacy::CRON);
+    }
+
+    public static function deactivate(): void
+    {
+        if (function_exists('wp_clear_scheduled_hook')) wp_clear_scheduled_hook(AnalyticsPrivacy::CRON);
+    }
+
+    public static function retention(): void
+    {
+        global $wpdb;
+        if (is_object($wpdb) && isset($wpdb->prefix)) AnalyticsPrivacy::purge($wpdb, (string)$wpdb->prefix, time());
     }
 
     public static function consent(): array
