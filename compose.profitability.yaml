@@ -1,0 +1,13 @@
+# Explicit opt-in; use alongside compose.yaml, never alone.
+# Mounts only the minimized dossier projection, never the private archives.
+services:
+  wordpress:
+    environment:
+      BAKATA_PROFITABILITY_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-profitability/view
+        target: /run/bakata-profitability-view
+        read_only: true
+        bind:
+          create_host_path: false

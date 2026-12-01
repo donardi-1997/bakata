@@ -129,6 +129,8 @@ jobs:
         run: |
           python3 scripts/fixture-profitability-panel.py > /tmp/bakata-profitability.json
           php scripts/test-profitability-panel.php < /tmp/bakata-profitability.json
+          php scripts/test-profitability-published-view.php < /tmp/bakata-profitability.json
+          docker compose -f compose.yaml -f compose.profitability.yaml config --quiet
       - name: Intelligence alert dashboard — ledger export and PHP validation
         env:
           PYTHONPATH: services/intelligence
