@@ -79,6 +79,7 @@ Analytics\AdminPanel::register();
 Analytics\Runtime::register();
 register_activation_hook(__FILE__, [Analytics\Runtime::class, 'activate']);
 register_deactivation_hook(__FILE__, [Analytics\Runtime::class, 'deactivate']);
+add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 Intelligence\ProfitabilityPanel::register();

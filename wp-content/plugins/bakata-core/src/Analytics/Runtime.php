@@ -24,6 +24,11 @@ final class Runtime
         if (function_exists('wp_clear_scheduled_hook')) wp_clear_scheduled_hook(AnalyticsPrivacy::CRON);
     }
 
+    public static function ensureSchedule(): void
+    {
+        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(AnalyticsPrivacy::CRON)) wp_schedule_event(time() + 86400, 'daily', AnalyticsPrivacy::CRON);
+    }
+
     public static function retention(): void
     {
         global $wpdb;
