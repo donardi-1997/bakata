@@ -23,6 +23,20 @@ Fecha: 2026-12-01. Objetivo: responder cada semana, solo con evidencia verificab
 - **JSON-LD en ejecuciones**: para coincidencias probables sin GTIN se lee la ficha del producto (máx. 10 por fuente y ejecución, con robots y ritmo) y se toman GTIN/marca solo si hay un único `Product`; el precio nunca se toma de la ficha.
 - **Scheduler existente (`jobs.JobQueue`) no reutilizado, por decisión de seguridad**: su esquema restringe `kind='fixture-snapshot'`, `succeed()` solo acepta ese resultado y su servicio corre con `network_mode: none`. Usarlo para consultas públicas exigiría relajar esas restricciones o dar red al contenedor aislado. La programación semanal usa `scripts/market-weekly.ps1`; las ejecuciones y sus recibos quedan en `runs`/`searches`.
 
+## Datos de Dropi (decisión del responsable: costos y GTIN se toman de Dropi)
+
+`market_dropi.py` lee en solo lectura el archivo `dropify_bridge` que producen las capturas autorizadas del conector Dropify/WooCommerce (`--dropi-bridge <archivo> --dropi-store <id>`, también `-DropiBridge/-DropiStore` en el script). Para cada candidato con ID de producto Dropi toma la última observación de ≤1 día: precio base reportado, precio sugerido y stock simple; si no, informa `no_dropi_id`, `not_captured` o `stale`. El panel muestra esos datos y el múltiplo *mediana de mercado ÷ precio base* solo si están frescos.
+
+Límites verificados:
+- El conector no tiene API de Dropi; la captura requiere el WordPress con Dropify y la cuenta Dropi del responsable. El entorno dev (AWS) está inactivo por el pago pendiente, así que **aún no hay capturas reales**.
+- Solo 4 de 94 candidatos tienen ID de producto Dropi (2213796, 347022, 2187425, 1829011).
+- El contrato de la captura (`external_id, sku, title, type, base_price, suggested_price, simple_stock, categories, warehouse`) **no incluye GTIN ni marca**.
+- Regla existente de `BridgeArchive.link_score`: el precio base reportado **no** se trata como costo de adquisición. Margen, CPA y ROAS siguen exigiendo un costo revisado (`--costs` o el vínculo revisado `link_score`) y el envío.
+
+## Programación
+
+Tarea de Windows `Bakata market weekly`: lunes 06:00, `scripts/market-weekly.ps1 -Publish -DataDir C:\Users\MSI\.bakata-market` (historial de ejecuciones copiado allí). El script arranca Docker Desktop si está detenido y falla cerrado si no está disponible.
+
 ## Fuentes evaluadas (observación 2026-12-01)
 
 | Fuente | Estado | Motivo verificable |
@@ -83,6 +97,6 @@ Duración observada: 221-262 s. Los datos de ejecución (SQLite, informes) se gu
 ## Pendientes
 
 - Costos de proveedor y envío (acción del responsable; plantilla incluida).
-- MercadoLibre: registrar app oficial de desarrollador si se quiere esa fuente.
+- MercadoLibre: descartada por decisión del responsable (la app oficial puede tardar meses).
 - Las coincidencias probables deben confirmarse con el flujo de revisión existente (`matching.approve_pair`).
 - Revisar términos de servicio de cada fuente antes de aumentar frecuencia.

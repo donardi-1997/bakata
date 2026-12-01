@@ -22,6 +22,7 @@ from .market_adapters import enrich_from_json_ld, fetch_catalog, search
 
 JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
+from .market_dropi import load as load_dropi, market_to_base_ratio
 from .market_ingest import evidence_ref, ingest_candidates, ingest_listings, registry, utc_now
 from .market_sources import SOURCES, usable
 from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_observation, queue_review,
@@ -90,7 +91,7 @@ def _ingest(db, commercial, reg, run_id, started, candidates, pairs, first_seen)
     return {"candidates": len(candidate_keys), "listings": len(listing_keys), "queued_for_review": queued}
 
 
-def run(db, candidates, sources, fetcher, costs, commercial=None) -> dict:
+def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) -> dict:
     run_id = begin_run(db, [s.source for s in sources], len(candidates))
     started = utc_now()
     status = "failed"
@@ -158,7 +159,10 @@ def run(db, candidates, sources, fetcher, costs, commercial=None) -> dict:
             prices = [m["price_minor"] for m in matched if m["price_minor"] and m["available"] is not False]
             sellers = {(m["source"], m["seller"]) for m in matched if m["seller"]} or {m["source"] for m in matched}
             economics = evaluate(prices, costs.get(candidate["id"], Costs()))
+            dropi_facts = (dropi or {}).get(candidate["id"], {"status": "not_loaded"})
+            median = economics["market"]["median"] if economics["market"] else None
             report.append({**candidate, "query": query, "searches": searches,
+                           "dropi": dropi_facts, "market_to_base_ratio": market_to_base_ratio(median, dropi_facts),
                            "matched": len(matched), "confirmed": sum(m["state"] == CONFIRMED for m in matched),
                            "rejected_similar": rejected,
                            "sources_with_match": len({m["source"] for m in matched}),
@@ -187,7 +191,11 @@ def main(argv=None) -> None:
     parser.add_argument("--sources", nargs="*", help="Subset of usable source names")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--commercial-db", help="Existing or new CommercialStore archive for provenance and reviews")
+    parser.add_argument("--dropi-bridge", type=Path, help="Existing Dropify bridge archive (read-only)")
+    parser.add_argument("--dropi-store", help="Dropi store id inside the bridge archive")
     args = parser.parse_args(argv)
+    if bool(args.dropi_bridge) != bool(args.dropi_store):
+        parser.error("--dropi-bridge and --dropi-store go together")
     if not 1 <= args.limit <= 60:
         parser.error("Limit must be 1-60 candidates per run")
     sources = [s for s in usable() if not args.sources or s.source in args.sources]
@@ -198,11 +206,12 @@ def main(argv=None) -> None:
     db = open_store(args.db)
     try:
         candidates, costs = load_candidates(args.candidates, args.limit), load_costs(args.costs)
+        dropi = load_dropi(args.dropi_bridge, args.dropi_store, candidates) if args.dropi_bridge else None
         if args.commercial_db:
             with closing(sqlite3.connect(args.commercial_db, timeout=5)) as cdb:
-                report = run(db, candidates, sources, fetcher, costs, CommercialStore(cdb))
+                report = run(db, candidates, sources, fetcher, costs, CommercialStore(cdb), dropi)
         else:
-            report = run(db, candidates, sources, fetcher, costs)
+            report = run(db, candidates, sources, fetcher, costs, dropi=dropi)
     finally:
         db.close()
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

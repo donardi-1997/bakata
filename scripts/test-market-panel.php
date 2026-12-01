@@ -29,6 +29,13 @@ check($byId['BK-CAND-901']['market']['median']===4850000,'median from two listin
 check($byId['BK-CAND-901']['margin_pct']===null && $byId['BK-CAND-901']['missing_inputs']!==[],'no costs, no margin');
 check($byId['BK-CAND-902']['missing_inputs']===[] && $byId['BK-CAND-902']['margin_pct']!==null,'costs produce margin');
 check($byId['BK-CAND-903']['status']==='no_evidence','unrelated candidate has no evidence');
+check($byId['BK-CAND-901']['dropi_status']==='fresh' && $byId['BK-CAND-901']['dropi_base_price_minor']===1500000
+    && $byId['BK-CAND-901']['market_to_base_ratio']==='3.23','fresh Dropi facts and ratio');
+check($byId['BK-CAND-902']['dropi_status']==='stale' && $byId['BK-CAND-902']['dropi_base_price_minor']===null
+    && $byId['BK-CAND-902']['market_to_base_ratio']===null,'stale Dropi data not shown');
+$staleIdx=array_search('BK-CAND-902',array_column($d['candidates'],'id'),true);
+$bad=$d; $bad['candidates'][$staleIdx]['dropi_base_price_minor']=900000; reject($bad,'stale Dropi price shown');
+$bad=$d; $bad['candidates'][$staleIdx]['dropi_status']='trusted'; reject($bad,'dropi status enum');
 
 $bad=$d; $bad['approval_granted']=true; reject($bad,'approval');
 $noCosts=array_search('BK-CAND-901',array_column($d['candidates'],'id'),true);

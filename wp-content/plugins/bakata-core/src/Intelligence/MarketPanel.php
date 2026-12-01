@@ -35,7 +35,7 @@ final class MarketPanel
             .esc_html(implode(', ',$d['sources'])).' · Candidatos: '.esc_html((string)count($d['candidates']))
             .' · Con precio de mercado: '.esc_html((string)$priced).'</p>';
         echo '<div style="overflow-x:auto"><table class="widefat striped"><caption class="screen-reader-text">Candidatos</caption><thead><tr>';
-        foreach (['Candidato','Estado','Precio de mercado (mín · mediana · máx)','Competencia','Precio mínimo viable','Margen a mediana','CPA máx.','ROAS equilibrio','Evidencia'] as $h) {
+        foreach (['Candidato','Estado','Precio de mercado (mín · mediana · máx)','Competencia','Dropi (precio base reportado · stock · múltiplo de mercado)','Precio mínimo viable','Margen a mediana','CPA máx.','ROAS equilibrio','Evidencia'] as $h) {
             echo '<th scope="col">'.esc_html($h).'</th>';
         }
         echo '</tr></thead><tbody>';
@@ -45,6 +45,10 @@ final class MarketPanel
             echo self::cell(MarketSnapshot::STATUS[$c['status']]);
             echo self::cell($m===null?'Desconocido':MarketSnapshot::money($m['min']).' · '.MarketSnapshot::money($m['median']).' · '.MarketSnapshot::money($m['max']).' (n='.$m['n'].')');
             echo self::cell(MarketSnapshot::COMPETITION[$c['competition']].' · '.$c['matched'].' listados · '.$c['sources_with_match'].' fuentes');
+            echo self::cell($c['dropi_status']!=='fresh'?MarketSnapshot::DROPI[$c['dropi_status']]:
+                MarketSnapshot::money($c['dropi_base_price_minor']).' · stock '.($c['dropi_stock']===null?'desconocido':(string)$c['dropi_stock'])
+                .' · '.($c['market_to_base_ratio']===null?'múltiplo desconocido':str_replace('.',',',$c['market_to_base_ratio']).'x')
+                .' (precio base no es costo revisado)');
             echo self::cell(MarketSnapshot::money($c['min_viable_price_minor']));
             echo self::cell($c['margin_pct']===null?'Desconocido':str_replace('.',',',$c['margin_pct']).'%');
             echo self::cell(MarketSnapshot::money($c['max_cpa_minor']));
