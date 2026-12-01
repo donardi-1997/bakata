@@ -36,6 +36,7 @@
 - Prueba manual completada en navegador con datos ficticios: pantalla `Order Confirmation`, método de transferencia de prueba y pedido local `#18` en estado `on-hold`; no hubo pago real.
 - Workflow CI remoto `Foundation checks`, run `#742` para `6c67d41`: completado con conclusión `success`.
 - Panel de administración validado visualmente: inicio de sesión local correcto, Dashboard visible, menús WooCommerce/Products/Plugins presentes y consola del navegador sin errores.
+- Auditoría frontend posterior: inicio, tienda, ficha de producto, carrito y checkout se revisaron en navegador; todos cargan sin errores de consola, los textos de WooCommerce están en español, los precios muestran `COP`, el placeholder SVG de marca se ve en el catálogo y el checkout conserva la transferencia ficticia.
 
 ### Próximos comandos cuando estén disponibles
 
@@ -50,7 +51,7 @@ docker compose run --rm -T cli wp plugin list
 docker compose run --rm -T cli wp theme list
 ```
 
-La validación funcional local está completada para el alcance de demostración. Queda pendiente ejecutar el workflow CI remoto y una prueba manual de envío del formulario de checkout desde el navegador.
+La validación funcional local está completada para el alcance de demostración. El workflow remoto y la compra simulada ya tienen evidencia en las líneas anteriores.
 
 La ejecución literal del bootstrap ya está completada desde Ubuntu.
 

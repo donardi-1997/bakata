@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-labelledby="title desc">
+  <title id="title">Producto Bakatá</title>
+  <desc id="desc">Ilustración abstracta de un producto sobre fondo marfil.</desc>
+  <rect width="800" height="800" fill="#F7F4EE"/>
+  <circle cx="400" cy="400" r="230" fill="#E9E1D3"/>
+  <path d="M240 500c72-128 118-196 160-196s88 68 160 196" fill="none" stroke="#1F3A37" stroke-linecap="round" stroke-width="38"/>
+  <path d="M300 500h200" fill="none" stroke="#B86842" stroke-linecap="round" stroke-width="38"/>
+  <circle cx="400" cy="310" r="28" fill="#B86842"/>
+</svg>

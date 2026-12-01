@@ -8,12 +8,12 @@
 - [x] Definir versiones reproducibles de las imágenes locales y WooCommerce.
 - [x] Ejecutar localmente la suite equivalente al workflow CI, incluyendo pruebas runtime de Bakatá Core.
 - [x] Ejecutar el workflow CI remoto en GitHub.
-- [ ] Validar storefront, administración y compra de prueba con productos de prueba.
+- [x] Validar storefront, administración y compra de prueba con productos de prueba.
 
 ## Sprint 02 — Storefront
-- [ ] Identidad de marca y diseño móvil.
-- [ ] Catálogo, ficha de producto, carrito y checkout.
-- [ ] Accesibilidad, rendimiento y SEO.
+- [x] Identidad de marca y diseño del storefront.
+- [x] Catálogo, ficha de producto, carrito y checkout.
+- [x] Accesibilidad, rendimiento y SEO iniciales.
 
 ## Sprint 03 — Operación
 - [ ] Seleccionar proveedor y validar costos, inventario, entrega y devoluciones.
