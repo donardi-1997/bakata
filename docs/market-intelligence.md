@@ -42,9 +42,24 @@ Fecha: 2026-12-01. Objetivo: responder cada semana, solo con evidencia verificab
 
 La auditoría de la ejecución 1 encontró un falso positivo (espejo de pared emparejado con espejo de maquillaje); desde entonces, en nombres de ≤4 palabras clave se exigen todas. Ejemplo de hallazgo de la ejecución 2: el set de 12 utensilios de silicona se vende a $35.000 en HitColombia y a $45.900 con vendedores terceros en Olímpica; mediana de mercado del candidato $71.900 (8 precios, 3 fuentes, competencia alta, dispersión >2x por kits distintos).
 
+Ejecución 3 (mediante `scripts/market-weekly.ps1 -Publish`): 206/206 consultas OK, publicada al panel. Detectó cambios reales de precio respecto a la ejecución 2, coincidiendo con la medianoche en Bogotá (05:00 UTC): p. ej. báscula Tezzio 5 funciones en Olímpica de $65.000 a $110.400 y cesto Rimax en Easy de $62.910 a $69.900. Conclusión operativa: los precios de grandes superficies varían a diario por promociones; comparar siempre mediana y precio de lista, y ejecutar a la misma hora cada semana.
+
 **Margen, CPA y ROAS: desconocidos para los 40 candidatos.** Ninguno tiene costo de proveedor ni envío revisados (`product-candidates.json` no los trae y Dropi no ofrece API). Para calcularlos, completar `research/market/costs-template.csv` con el precio de proveedor que muestra Dropi y el costo de envío, y ejecutar con `--costs`. La demanda tampoco se mide: las fuentes no publican ventas; la presencia en tiendas es solo un indicio.
 
+## Panel de WordPress (sin JSON manual)
+
+`Bakatá Intelligence → Radar de mercado` (`MarketPanel`) es de solo lectura y no tiene formulario de carga. Lee `/run/bakata-market-view/market.json`, escrito por `intelligence.market_publish` de forma atómica (0640, directorio privado, sin symlink/hardlink, sin retroceso de ejecución). Se activa con `compose.market.yaml` (`BAKATA_MARKET_AUTO=1`, montaje de solo lectura). Vigencia: 8 días por `mtime` y `generated_at`. El contrato `MarketSnapshot` rechaza márgenes sin costos, URLs no `https`, estados desconocidos y campos extra. Verificado en local con la ejecución real 2: 40 filas ordenadas por evidencia, sin formularios ni errores de consola.
+
 ## Operación semanal (local, coste 0)
+
+`pwsh -File scripts/market-weekly.ps1 -Publish [-Costs research/market/costs.csv]` ejecuta búsqueda, reporte y publicación; si un paso falla conserva la publicación anterior. Para programarlo (decisión del responsable, no se registró):
+
+```powershell
+$a = New-ScheduledTaskAction -Execute 'pwsh' -Argument '-File "<repo>\scripts\market-weekly.ps1" -Publish'
+Register-ScheduledTask -TaskName 'Bakata market weekly' -Action $a -Trigger (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 6am)
+```
+
+Ejecución manual equivalente:
 
 ```powershell
 docker run --rm -u 1000:1000 -v "<repo>\services\intelligence:/src:ro" -v "<repo>\research:/research:ro" -v "<datos>:/out" `
@@ -59,6 +74,5 @@ Duración observada: 221-262 s. Los datos de ejecución (SQLite, informes) se gu
 
 - Costos de proveedor y envío (acción del responsable; plantilla incluida).
 - MercadoLibre: registrar app oficial de desarrollador si se quiere esa fuente.
-- Publicación automática del reporte al panel de WordPress (siguiente bloque).
 - Las coincidencias probables deben confirmarse con el flujo de revisión existente (`matching.approve_pair`).
 - Revisar términos de servicio de cada fuente antes de aumentar frecuencia.
