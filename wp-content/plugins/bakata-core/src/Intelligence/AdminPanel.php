@@ -7,6 +7,10 @@ final class AdminPanel
 {
     public const CAPABILITY = 'manage_options';
     public const SLUG = 'bakata-intelligence';
+    /** Admin pages that load the Intelligence stylesheet. */
+    public const PAGES = ['bakata-intelligence', 'bakata-catalog-review', 'bakata-alert-dashboard',
+        'bakata-commercial-center', 'bakata-operational-center', 'bakata-marketing-center',
+        'bakata-marketing-portfolio', 'bakata-market'];
 
     public static function register(): void
     {
@@ -96,6 +100,49 @@ final class AdminPanel
         return $value === null ? 'Desconocido' : $currency . ' ' . number_format($value / 100, 2, ',', '.');
     }
 
+    /** Module status cards and the data-flow diagram, from local publications only. */
+    private static function overview(): void
+    {
+        $views = [
+            'bakata-market' => ['Radar de mercado', 'Precios públicos, competencia y economía por candidato.', MarketPublishedView::class],
+            'bakata-catalog-review' => ['Revisión de catálogo', 'Captura Dropi y expediente de rentabilidad.', CatalogReviewPublishedView::class],
+            'bakata-alert-dashboard' => ['Radar comercial', 'Alertas de precio y stock archivadas.', AlertDashboardPublishedView::class],
+            'bakata-commercial-center' => ['Centro comercial', 'Decisiones y portafolio experimental.', null],
+            'bakata-operational-center' => ['Centro operativo', 'Experimentos, presupuesto y ciclo de producto.', OperationalPublishedView::class],
+            'bakata-marketing-center' => ['Centro de marketing', 'Campañas y creatividades revisadas.', MarketingPublishedView::class],
+            'bakata-marketing-portfolio' => ['Portafolio de marketing', 'Portafolio publicado de forma privada.', null],
+        ];
+        $badges = ['fresh' => ['Publicación al día', 'success'], 'stale' => ['Publicación vencida', 'warning'],
+            'missing' => ['Sin publicación', 'muted'], 'invalid' => ['Publicación inválida', 'error']];
+        $market = null;
+        echo '<h2>Módulos</h2><div class="bk-modules">';
+        foreach ($views as $slug => [$title, $text, $view]) {
+            $badge = AdminCharts::badge('Carga manual o revisión', 'muted');
+            if ($view !== null && class_exists($view) && $view::enabled()) {
+                $read = $view::read();
+                if ($slug === 'bakata-market') { $market = $read['data']; }
+                [$label, $tone] = $badges[$read['status']] ?? ['Estado desconocido', 'muted'];
+                $badge = AdminCharts::badge($label, $tone);
+            } elseif ($view !== null && class_exists($view)) {
+                $badge = AdminCharts::badge('Automático no habilitado', 'muted');
+            }
+            echo '<a class="bk-module" href="' . esc_url(admin_url('admin.php?page=' . $slug)) . '"><strong>' . esc_html($title) . '</strong>'
+                . '<span>' . esc_html($text) . '</span>' . $badge . '</a>';
+        }
+        echo '</div>';
+        $sources = $market === null ? 'Sin publicación de mercado' : count($market['sources']) . ' fuentes permitidas';
+        $priced = $market === null ? null : count(array_filter($market['candidates'], static fn($c) => $c['market'] !== null));
+        $costs = $market === null ? null : count(array_filter($market['candidates'], static fn($c) => $c['missing_inputs'] === []));
+        echo '<section class="bk-card">' . AdminCharts::flow('Flujo de inteligencia comercial', [
+            ['label' => 'Fuentes públicas', 'detail' => $sources . '; robots.txt y bajo volumen', 'state' => $market === null ? 'pending' : 'ok'],
+            ['label' => 'Emparejamiento', 'detail' => 'GTIN, atributos y texto; probables a revisión', 'state' => $market === null ? 'pending' : 'ok'],
+            ['label' => 'Precio de mercado', 'detail' => $priced === null ? 'Pendiente de ejecución' : $priced . ' candidatos con precio', 'state' => $priced ? 'ok' : 'pending'],
+            ['label' => 'Costos Dropi', 'detail' => $costs === null || $costs === 0 ? 'Falta costo revisado y envío' : $costs . ' candidatos con costo', 'state' => $costs ? 'ok' : 'blocked'],
+            ['label' => 'Margen y CPA', 'detail' => $costs ? 'Escenarios p25/mediana/p75' : 'Desconocido hasta tener costos', 'state' => $costs ? 'ok' : 'blocked'],
+            ['label' => 'Paneles', 'detail' => 'Publicación privada de solo lectura', 'state' => $market === null ? 'pending' : 'ok'],
+        ]) . '</section>';
+    }
+
     public static function render(): void
     {
         self::guard();
@@ -114,21 +161,24 @@ final class AdminPanel
         $notices = ['loaded'=>'Vista previa cargada.','invalid'=>'Archivo no válido o vista previa no disponible.',
             'cleared'=>'Vista previa eliminada.'];
         $notice = self::parameter('bk_notice');
-        echo '<div class="wrap"><h1>Bakatá Intelligence</h1>';
-        echo '<p>Panel experimental de inteligencia comercial. Solo admite snapshots sintéticos, sin datos reales ni acciones sobre el catálogo.</p>';
+        echo '<div class="wrap bk-intel">';
+        echo AdminCharts::header('Bakatá Intelligence', 'Centro de inteligencia comercial: mercado, catálogo, rentabilidad, alertas y marketing. Solo lectura y revisión; no publica productos ni activa campañas.');
         if (isset($notices[$notice])) {
             echo '<div role="status" class="notice notice-info"><p>' . esc_html($notices[$notice]) . '</p></div>';
         }
+        self::overview();
+        echo '<div class="bk-grid"><section class="bk-card">';
         DropifyDiagnostics::render();
+        echo '</section><section class="bk-card">';
         echo '<h2>Cargar evaluación offline</h2><form method="post" enctype="multipart/form-data" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="bakata_intelligence_preview">';
         wp_nonce_field('bakata_intelligence_preview', 'bk_int_upload_nonce', false);
         echo '<label for="bk-snapshot">Snapshot JSON (máximo 256 KiB)</label> ';
         echo '<input id="bk-snapshot" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista previa', 'primary', 'bk_upload', false);
-        echo '</form><p>La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p>';
+        echo '</form><p class="bk-muted">La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p></section></div>';
         if ($snapshot === null) {
-            echo '<h2>Sin evaluaciones cargadas</h2><p>Genera un snapshot de prueba desde el servicio offline.</p></div>';
+            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Genera un snapshot de prueba desde el servicio offline.</p></section></div>';
             return;
         }
         $rows = $snapshot['rows'];
@@ -141,6 +191,16 @@ final class AdminPanel
         wp_nonce_field('bakata_intelligence_clear', 'bk_int_clear_nonce', false);
         submit_button('Eliminar vista previa', 'secondary', 'bk_clear', false);
         echo '</form><h2>Resumen de datos simulados</h2><p>Evaluación: ' . esc_html($snapshot['as_of']) . ' · Rúbrica: ' . esc_html($snapshot['rubric']) . '</p>';
+        $tones = ['review-ready' => 'success', 'incomplete' => 'warning', 'blocked' => 'error'];
+        $segments = [];
+        foreach ($labels as $key => $label) {
+            $segments[] = ['label' => $label, 'value' => $counts[$key], 'tone' => $tones[$key]];
+        }
+        $scored = array_values(array_filter($rows, static fn($r) => $r['score_bp'] !== null));
+        echo '<div class="bk-grid"><section class="bk-card">' . AdminCharts::donut('Estado de las evaluaciones', $segments) . '</section>';
+        echo '<section class="bk-card">' . AdminCharts::bars('Puntos por candidato (sobre 100)', array_map(static fn($r) => [
+            'label' => $r['title'], 'value' => intdiv((int)$r['score_bp'], 100),
+            'display' => number_format($r['score_bp'] / 100, 2, ',', '.'), 'tone' => $tones[$r['status']]], $scored)) . '</section></div>';
         echo '<p>Total: <strong>' . esc_html((string) count($rows)) . '</strong>';
         foreach ($labels as $key => $label) {
             echo ' · ' . esc_html($label) . ': <strong>' . esc_html((string) $counts[$key]) . '</strong>';

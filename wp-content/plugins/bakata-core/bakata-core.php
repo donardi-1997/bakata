@@ -30,6 +30,7 @@ require_once __DIR__ . '/src/Webhooks/SignedEvent.php';
 require_once __DIR__ . '/src/Webhooks/ReceiptLedger.php';
 require_once __DIR__ . '/src/Webhooks/WebhookInbox.php';
 require_once __DIR__ . '/src/Intelligence/PreviewSnapshot.php';
+require_once __DIR__ . '/src/Intelligence/AdminCharts.php';
 require_once __DIR__ . '/src/Intelligence/AdminPanel.php';
 require_once __DIR__ . '/src/Intelligence/DraftBridge.php';
 require_once __DIR__ . '/src/Intelligence/DropifyPreview.php';
@@ -82,6 +83,17 @@ add_action('admin_enqueue_scripts', static function (): void {
     }
     wp_enqueue_script('bakata-dropify-visible-export',
         plugins_url('assets/dropify-visible-export.js', __FILE__), [], '1.0.0', true);
+});
+
+// Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.
+add_action('admin_enqueue_scripts', static function (): void {
+    $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
+    if (!in_array($page, Intelligence\AdminPanel::PAGES, true) || !current_user_can(Intelligence\AdminPanel::CAPABILITY)) {
+        return;
+    }
+    $css = __DIR__ . '/assets/intelligence-admin.css';
+    wp_enqueue_style('bakata-intelligence-admin', plugins_url('assets/intelligence-admin.css', __FILE__), [],
+        (string) (filemtime($css) ?: '1'));
 });
 
 add_action('before_woocommerce_init', static function (): void {

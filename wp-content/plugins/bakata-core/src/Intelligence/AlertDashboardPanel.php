@@ -73,7 +73,7 @@ final class AlertDashboardPanel
                 try { $data=AlertDashboardSnapshot::decode($raw,time()); } catch (\Throwable $e) { $data=null; }
             }
         }
-        echo '<div class="wrap"><h1>Radar comercial</h1><p>Bandeja histórica de alertas archivadas. Solo lectura; sin consultas a proveedor, notificaciones o cambios comerciales.</p>';
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Radar comercial','Bandeja histórica de alertas archivadas. Solo lectura; sin consultas a proveedor, notificaciones o cambios comerciales.');
         if ($auto) {
             $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
             echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';
@@ -100,6 +100,15 @@ final class AlertDashboardPanel
         echo '<p>Total de esta página: <strong>'.esc_html((string)count($data['rows'])).'</strong>';
         foreach (AlertDashboardSnapshot::STATES as $state=>$label) { echo ' · '.esc_html($label).': <strong>'.esc_html((string)$data['counts'][$state]).'</strong>'; }
         echo '</p>';
+        $stateTones=['open'=>'error','acknowledged'=>'warning','resolved'=>'success'];
+        $priorityTones=['review-first'=>'error','review'=>'warning','informational'=>'muted'];
+        $states=[]; foreach (AlertDashboardSnapshot::STATES as $state=>$label) { $states[]=['label'=>$label,'value'=>$data['counts'][$state],'tone'=>$stateTones[$state]]; }
+        $priorities=[];
+        foreach (AlertDashboardSnapshot::PRIORITIES as $key=>$label) {
+            $priorities[]=['label'=>$label,'value'=>count(array_filter($data['rows'],static fn($r)=>$r['priority']===$key)),'tone'=>$priorityTones[$key]];
+        }
+        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::donut('Alertas por estado (esta página)',$states).'</section>'
+            .'<section class="bk-card">'.AdminCharts::bars('Alertas por prioridad (esta página)',$priorities).'</section></div>';
         if ($data['next_after']!==null) {
             if ($auto) { echo '<p class="notice notice-warning">Cobertura parcial: la proyección automática solo incluye la primera página del archivo; los conteos no son totales.</p>'; }
             else { echo '<p>Hay otra página de archivo. Cursor para exportación offline: <code>'.esc_html($data['next_after']).'</code></p>'; }

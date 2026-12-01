@@ -52,7 +52,7 @@ final class MarketingCenterPanel
     }
     public static function render():void {
         if(!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
-        echo '<div class="wrap"><h1>Centro de marketing Bakatá</h1><p>Solo lectura. Evaluaciones históricas revisadas; no autorizan gasto, publicación ni escalamiento.</p>';
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro de marketing Bakatá','Solo lectura. Evaluaciones históricas revisadas; no autorizan gasto, publicación ni escalamiento.');
         if(!MarketingPublishedView::enabled()){
             echo '<p>Publicación privada no habilitada.</p></div>';return;
         }
