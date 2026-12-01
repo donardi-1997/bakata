@@ -10,11 +10,11 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 | BCC-04 | Implementado offline | `Policy.php`: consentimiento, STOP/BAJA, supresión, horario Colombia, frecuencia, catálogo de plantillas | Validación legal final; sincronización requiere WABA |
 | BCC-05 | Implementado en simulación | `Commerce.php`: `WooOrderGateway` por CRUD/HPOS, COD, cancelación y validaciones | Activación `order_writes` requiere autorización explícita |
 | BCC-06 | Parcial | Admin Intelligence visual reutilizable | Bandeja BCC, asignación y configuración |
-| BCC-07 | Implementado offline | `RuleBasedAgent`, proveedor intercambiable, bloqueo de prompt injection y lista de herramientas | Proveedor externo/media AI permanecen apagados |
+| BCC-07 | Implementado offline | `RuleBasedAgent`, `ToolRegistry`, `ConversationContext`, proveedor intercambiable, bloqueo de prompt injection y media AI deshabilitada | Proveedor externo/media AI permanecen apagados |
 | BCC-08 | Implementado en simulación | `AuthorizedLogisticsGateway` y `LogisticsNotifications` con dedup | Conector Dropi real requiere cuenta/captura autorizada |
-| BCC-09 | Base persistente | tablas `carts`, `campaigns`, supresión/frecuencia | Automatizaciones y campañas siguen bloqueadas |
+| BCC-09 | Implementado en planificación | `Marketing`, `Automations`, carritos y planes de recuperación con consentimiento | Dispatcher/campañas reales siguen bloqueados |
 | BCC-10 | Implementado base | `Metrics`, `attributions`, `counters`, costos de mensajes y valores desconocidos explícitos | Panel BCC pendiente |
-| BCC-11 | Implementado base | kill switch, secretos fuera de DB, Vault, auditoría, límites, breaker, `Privacy` y E2E offline | exportación REST/runtime pendiente |
+| BCC-11 | Implementado offline | kill switch, secretos fuera de DB, Vault, auditoría, límites, breaker, `Privacy` export/eraser y E2E offline | activación runtime requiere revisión operativa |
 
 ## Reglas de seguridad verificadas
 
@@ -27,4 +27,4 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 
 ## Pruebas locales actuales
 
-En PHP 8.3 aislado: `test-whatsapp-foundation.php`, `test-bcc-meta.php`, `test-bcc-store.php` y `test-bcc-policy-outbox.php` pasan; lint de `src/WhatsApp/*.php` pasa. Sin AWS, sin envíos, sin campañas y sin datos personales reales.
+En PHP 8.3 aislado: `test-whatsapp-foundation.php`, `test-bcc-meta.php`, `test-bcc-store.php`, `test-bcc-policy-outbox.php`, `test-bcc-commerce.php`, `test-bcc-inbound.php` y `test-bcc-e2e.php` pasan; lint de `src/WhatsApp/*.php` pasa. Sin AWS, sin envíos, sin campañas y sin datos personales reales.
