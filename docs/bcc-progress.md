@@ -28,3 +28,13 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 ## Pruebas locales actuales
 
 En PHP 8.3 aislado: `test-whatsapp-foundation.php`, `test-bcc-meta.php`, `test-bcc-store.php`, `test-bcc-policy-outbox.php`, `test-bcc-commerce.php`, `test-bcc-inbound.php` y `test-bcc-e2e.php` pasan; lint de `src/WhatsApp/*.php` pasa. Sin AWS, sin envíos, sin campañas y sin datos personales reales.
+
+`test-bcc-runtime.php` también pasa sobre WordPress + MariaDB + WooCommerce reales en Docker. Cubre migración de tablas, registro REST, handshake y HMAC, deduplicación, worker inbox, persistencia de contacto/conversación/mensaje, outbox simulado, presupuesto y métricas, recuperación de carrito con consentimiento, exportación/anonimización, pedido por Woo CRUD compatible con HPOS y denegación de `manage_woocommerce` a un suscriptor. La QA de navegador confirmó la bandeja (5 KPIs, filtros y tabla) para administrador y la respuesta “Sorry, you are not allowed to access this page” para el suscriptor.
+
+## Bloqueos externos documentados
+
+- **Meta:** faltan WABA, número, access token, app secret y dominio HTTPS público. Por presupuesto USD 0 no se verifican envíos reales ni callbacks desde Meta; `live_send` continúa apagado. El adapter, firma y webhook se prueban con fixtures firmados.
+- **Plantillas Meta:** crear/sincronizar plantillas reales requiere WABA y revisión de Meta. El catálogo y API están implementados, pero no se envía ninguna solicitud sin credenciales.
+- **Dropi/Dropify:** no existe API Dropi directa autorizada. BCC solo consulta el pedido Woo/HPOS y metadatos producidos por la integración Dropify existente. No despacha ni modifica pedidos en Dropi.
+- **IA y media:** proveedor externo, transcripción e interpretación permanecen apagados (`ai_external`, `media_ai` falsos) y requieren proveedor, clave, evaluación de privacidad y autorización de costo.
+- **Legal Colombia:** horarios y consentimiento se implementan con la interpretación técnica documentada; antes de activar campañas se requiere validación legal y de las plantillas/textos finales.

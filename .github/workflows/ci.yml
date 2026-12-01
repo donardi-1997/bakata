@@ -101,6 +101,12 @@ jobs:
           grep -F 'class="bk-hero"' /tmp/bakata-home.html
           grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
           grep -F 'hero-editorial.webp' /tmp/bakata-home.html
+      - name: BCC WordPress WooCommerce runtime E2E
+        run: |
+          docker compose run --rm -T \
+            -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify \
+            -e BAKATA_BCC_APP_SECRET=runtime-secret \
+            cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"
           grep -F 'hero.css' /tmp/bakata-home.html
           curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/images/hero-editorial.webp -o /tmp/bakata-hero.webp
           test "$(git hash-object /tmp/bakata-hero.webp)" = '0148bd8d5d3fe350c65e37833549b72f66680909'
