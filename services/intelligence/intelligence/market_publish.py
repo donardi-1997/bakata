@@ -42,6 +42,12 @@ def project(report: dict) -> dict:
             "max_cpa_minor": median["max_cpa_minor"] if median else None,
             "breakeven_roas": _dec(median["breakeven_roas"]) if median and median["breakeven_roas"] else None,
             "missing_inputs": list(econ["missing_inputs"]), "risks": risks(c)[:6],
+            "dropi_status": (c.get("dropi") or {}).get("status", "not_loaded"),
+            "dropi_base_price_minor": (c.get("dropi") or {}).get("base_price_minor")
+            if (c.get("dropi") or {}).get("status") == "fresh" else None,
+            "dropi_stock": (c.get("dropi") or {}).get("simple_stock")
+            if (c.get("dropi") or {}).get("status") == "fresh" else None,
+            "market_to_base_ratio": c.get("market_to_base_ratio"),
             "listings": [{"source": l["source"], "state": l["state"], "price_minor": l["price_minor"],
                           "available": l["available"], "seller": (l["seller"] or None) and l["seller"][:120],
                           "title": l["title"][:300], "url": l["url"],

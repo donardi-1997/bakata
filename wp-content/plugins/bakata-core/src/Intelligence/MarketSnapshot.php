@@ -15,7 +15,15 @@ final class MarketSnapshot
         'negative_margin'=>'Margen negativo a precio de mercado',
     ];
     public const COMPETITION=['sin_evidencia'=>'Sin evidencia','baja'=>'Baja','media'=>'Media','alta'=>'Alta'];
-    public const STATES=['confirmed'=>'Confirmada (GTIN)','probable'=>'Probable'];
+    public const STATES=['confirmed'=>'Confirmada (GTIN o revisión)','probable'=>'Probable'];
+    public const DROPI=[
+        'fresh'=>'Dropi actualizado',
+        'stale'=>'Captura Dropi vencida (>1 día)',
+        'not_captured'=>'Sin captura Dropi',
+        'no_dropi_id'=>'Sin ID de producto Dropi',
+        'not_loaded'=>'Captura Dropi no cargada',
+        'invalid_future'=>'Captura Dropi inválida',
+    ];
 
     private static function ck(bool $ok): void { if (!$ok) { throw new \InvalidArgumentException('Invalid market projection.'); } }
     private static function keys(mixed $v,array $keys): void { self::ck(is_array($v) && !array_is_list($v) && array_keys($v)===$keys); }
@@ -52,8 +60,16 @@ final class MarketSnapshot
         foreach ($d['blocked'] as $b) { self::keys($b,['reason','source']); self::ref($b['source']); self::text($b['reason'],300); }
         self::ck(is_array($d['candidates']) && array_is_list($d['candidates']) && count($d['candidates'])<=60);
         foreach ($d['candidates'] as $c) {
-            self::keys($c,['breakeven_roas','competition','confirmed','id','listings','margin_pct','market','matched',
+            self::keys($c,['breakeven_roas','competition','confirmed','dropi_base_price_minor','dropi_status','dropi_stock',
+                'id','listings','margin_pct','market','market_to_base_ratio','matched',
                 'max_cpa_minor','min_viable_price_minor','missing_inputs','name','risks','sources_with_match','status']);
+            self::ck(isset(self::DROPI[$c['dropi_status']]));
+            // Dropi facts are only shown when fresh; stale or missing data stays unknown.
+            if ($c['dropi_status']!=='fresh') {
+                self::ck($c['dropi_base_price_minor']===null && $c['dropi_stock']===null && $c['market_to_base_ratio']===null);
+            }
+            self::int($c['dropi_base_price_minor'],true,1); self::int($c['dropi_stock'],true,0);
+            self::dec($c['market_to_base_ratio']);
             self::ref($c['id']); self::text($c['name'],300);
             self::ck(isset(self::STATUS[$c['status']]) && isset(self::COMPETITION[$c['competition']]));
             self::int($c['matched'],false,0,10000); self::int($c['confirmed'],false,0,$c['matched']);

@@ -38,5 +38,9 @@ candidates = [{"id": "BK-CAND-901", "name": "Termo acero inoxidable 500 ml", "ca
 costs = {"BK-CAND-902": Costs(2000000, 1000000, 0, 100000, 400)}
 fetcher = PoliteFetcher(open=web, clock=lambda: 0.0, sleep=lambda s: None)
 with closing(open_store(":memory:")) as db:
-    report = run(db, candidates, [source], fetcher, costs)
+    dropi = {"BK-CAND-901": {"status": "fresh", "dropi_id": "2213796", "captured_at": "2026-12-01T00:00:00+00:00",
+                             "sku": "X", "base_price_minor": 1500000, "suggested_price_minor": None, "simple_stock": 12},
+             "BK-CAND-902": {"status": "stale", "dropi_id": "347022", "base_price_minor": 900000, "simple_stock": 3},
+             "BK-CAND-903": {"status": "no_dropi_id"}}
+    report = run(db, candidates, [source], fetcher, costs, dropi=dropi)
 sys.stdout.buffer.write(encode(project(report)))

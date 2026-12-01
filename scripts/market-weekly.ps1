@@ -6,9 +6,19 @@ param(
     [string]$Costs = '',
     [ValidateRange(1, 60)][int]$Limit = 40,
     [switch]$Publish,
-    [string]$Volume = 'bakata-market-view'
+    [string]$Volume = 'bakata-market-view',
+    [string]$DropiBridge = '',
+    [string]$DropiStore = ''
 )
 $ErrorActionPreference = 'Stop'
+# Scheduled runs: Docker Desktop may be stopped. Start it and wait up to 3 minutes.
+docker info *> $null
+if ($LASTEXITCODE -ne 0) {
+    $desktop = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+    if (Test-Path $desktop) { Start-Process $desktop }
+    for ($i = 0; $i -lt 36; $i++) { Start-Sleep 5; docker info *> $null; if ($LASTEXITCODE -eq 0) { break } }
+    if ($LASTEXITCODE -ne 0) { throw 'Docker is not available; previous publication kept.' }
+}
 $repo = Split-Path -Parent $PSScriptRoot
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 New-Item -ItemType Directory -Force $DataDir | Out-Null
@@ -20,6 +30,12 @@ if ($Costs) {
     $costFile = Resolve-Path $Costs
     $mounts += @('-v', "$(Split-Path -Parent $costFile):/costs:ro")
     $costArgs = @('--costs', "/costs/$(Split-Path -Leaf $costFile)")
+}
+if ($DropiBridge) {
+    if (-not $DropiStore) { throw '-DropiStore is required with -DropiBridge' }
+    $bridge = Resolve-Path $DropiBridge
+    $mounts += @('-v', "$(Split-Path -Parent $bridge):/dropi:ro")
+    $costArgs += @('--dropi-bridge', "/dropi/$(Split-Path -Leaf $bridge)", '--dropi-store', $DropiStore)
 }
 docker run --rm -u 1000:1000 @mounts -w /tmp -e PYTHONPATH=/src $image python -m intelligence.market_run `
     --db /out/market.sqlite --commercial-db /out/commercial.sqlite `
