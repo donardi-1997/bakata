@@ -55,3 +55,7 @@ El [ADR 001](provider-evaluation.md) registra Dropi Colombia como candidato prio
 ## Revisión del conector Dropify
 
 [Revisión estática de Dropify 4.7.3](dropify-security-review.md): instalación y token bloqueados hasta remediar hallazgos y validar compatibilidad y sandbox. No se implementa ni activa integración comercial.
+
+## Analítica de navegación y comercio
+
+[BAA-01](analytics-foundation.md) define eventos normalizados y previsualización offline con exclusión y consentimiento denegados por defecto. No activa etiquetas, persistencia ni recolección real.
