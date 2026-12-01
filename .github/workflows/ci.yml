@@ -105,10 +105,6 @@ jobs:
           test "$(git hash-object /tmp/bakata-inter.woff2)" = '5a8d3e72ad7ffb62af3b146e1b1f54ab5813a212'
           curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/css/design-system.css -o /tmp/bakata-design-system.css
           grep -F -- '--bk-primary: #1F3A37' /tmp/bakata-design-system.css
-      - name: Install isolated browser QA tools
-        run: |
-          npm --prefix qa install --ignore-scripts --no-audit --no-fund --package-lock=false
-          qa/node_modules/.bin/playwright install --with-deps chromium
       - name: Intelligence Dropify — catalog-only bridge contract
         env:
           PYTHONPATH: services/intelligence
@@ -125,6 +121,7 @@ jobs:
           sha=$(sha256sum /tmp/bakata-dropify-bridge-fixture.json | cut -d ' ' -f 1)
           python3 -m intelligence.catalog_review --db /tmp/bakata-dropify-bridge.sqlite --page-sha256 "$sha" > /tmp/bakata-catalog-review.json
           php scripts/test-catalog-review.php < /tmp/bakata-catalog-review.json
+          php scripts/test-catalog-review-published-view.php < /tmp/bakata-catalog-review.json
       - name: Intelligence profitability — synthetic dossier contract
         env:
           PYTHONPATH: services/intelligence
@@ -146,6 +143,8 @@ jobs:
         run: |
           python3 scripts/fixture-commercial-center.py > /tmp/bakata-commercial-center.json
           php scripts/test-commercial-center.php < /tmp/bakata-commercial-center.json
+          php scripts/test-commercial-center-ingest.php < /tmp/bakata-commercial-center.json
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_commercial_center_delivery.py' -v
       - name: Operational intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
@@ -172,6 +171,10 @@ jobs:
           python3 scripts/fixture-marketing-portfolio.py > /tmp/bakata-marketing-portfolio.json
           php scripts/test-marketing-portfolio.php < /tmp/bakata-marketing-portfolio.json
           docker compose -f compose.yaml -f compose.operational.yaml -f compose.marketing.yaml -f compose.marketing-portfolio.yaml config --quiet
+      - name: Install isolated browser QA tools
+        run: |
+          npm --prefix qa install --ignore-scripts --no-audit --no-fund --package-lock=false
+          qa/node_modules/.bin/playwright install --with-deps chromium
       - name: Intelligence Dropify — visible catalog export and offline archive
         env:
           PYTHONPATH: services/intelligence
