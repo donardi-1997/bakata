@@ -78,10 +78,17 @@ final class Runtime
         if (self::excluded()) return;
         $consent = self::consent(); $config = AnalyticsConfig::get();
         $ids = ['ga4' => $config['ga4_measurement_id'], 'gtm' => $config['gtm_container_id'], 'clarity' => $config['clarity_project_id'], 'meta' => $config['meta_pixel_id']];
-        if (!self::hasChoice()) {
-            echo '<div id="bakata-consent" role="dialog" aria-label="Privacidad" data-config="'.esc_attr((string)wp_json_encode($ids)).'"><p>Usamos analítica opcional para mejorar la tienda. Puedes aceptar o configurar preferencias.</p><button type="button" data-bakata-consent="all">Aceptar opcionales</button><button type="button" data-bakata-consent="none">Rechazar</button></div>';
-            echo '<script>(function(){const c=document.getElementById("bakata-consent"); if(!c)return; const save=v=>{document.cookie="bakata_consent="+encodeURIComponent(JSON.stringify(v))+";path=/;max-age=31536000;SameSite=Lax";location.reload()}; c.querySelector("[data-bakata-consent=all]").onclick=()=>save({analytics:true,advertising:true,clarity:true}); c.querySelector("[data-bakata-consent=none]").onclick=()=>save({analytics:false,advertising:false,clarity:false});})();</script>';
-        }
+        $hasChoice = self::hasChoice();
+        $checked = static fn(string $purpose): string => $consent[$purpose] ? ' checked' : '';
+        if ($hasChoice) echo '<button type="button" id="bakata-consent-open">Preferencias de privacidad</button>';
+        echo '<section id="bakata-consent" role="dialog" aria-label="Privacidad" data-config="'.esc_attr((string)wp_json_encode($ids)).'"'.($hasChoice ? ' hidden' : '').'><p>Usamos analítica opcional para mejorar la tienda. Puedes aceptar, rechazar o configurar preferencias.</p>';
+        echo '<button type="button" data-bakata-consent="all">Aceptar opcionales</button><button type="button" data-bakata-consent="none">Rechazar</button><button type="button" data-bakata-consent="configure">Configurar preferencias</button>';
+        echo '<fieldset data-bakata-consent-options hidden><legend>Preferencias por finalidad</legend>';
+        echo '<label><input type="checkbox" data-bakata-choice="analytics"'.$checked(ConsentManager::ANALYTICS).'> Analítica</label>';
+        echo '<label><input type="checkbox" data-bakata-choice="advertising"'.$checked(ConsentManager::ADVERTISING).'> Publicidad</label>';
+        echo '<label><input type="checkbox" data-bakata-choice="clarity"'.$checked(ConsentManager::CLARITY).'> Mapas de interacción</label>';
+        echo '<button type="button" data-bakata-consent="save">Guardar preferencias</button></fieldset></section>';
+        echo '<script>(function(){const c=document.getElementById("bakata-consent"),f=c&&c.querySelector("[data-bakata-consent-options]"),o=document.getElementById("bakata-consent-open");if(!c||!f)return;const choices=()=>Object.fromEntries(["analytics","advertising","clarity"].map(k=>[k,c.querySelector("[data-bakata-choice="+k+"]").checked]));const save=v=>{document.cookie="bakata_consent="+encodeURIComponent(JSON.stringify(v))+";path=/;max-age=31536000;SameSite=Lax";location.reload()};if(o)o.onclick=()=>{c.hidden=false;f.hidden=false};c.querySelector("[data-bakata-consent=configure]").onclick=()=>{f.hidden=false};c.querySelector("[data-bakata-consent=all]").onclick=()=>save({analytics:true,advertising:true,clarity:true});c.querySelector("[data-bakata-consent=none]").onclick=()=>save({analytics:false,advertising:false,clarity:false});c.querySelector("[data-bakata-consent=save]").onclick=()=>save(choices())})();</script>';
         $id = static fn(string $v): string => preg_match('/\A[A-Za-z0-9_-]{1,80}\z/', $v) ? $v : '';
         $ga = $id($ids['ga4']); $gtm = $id($ids['gtm']); $clarity = $id($ids['clarity']); $meta = $id($ids['meta']);
         if (!self::sensitivePage() && ProviderGate::allowed('ga4_measurement_id', $consent, self::excluded()) && $ga !== '') echo '<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag("consent","default",{analytics_storage:"granted",ad_storage:"'.($consent[ConsentManager::ADVERTISING]?'granted':'denied').'"});gtag("js",new Date);gtag("config","'.esc_js($ga).'");</script><script async src="https://www.googletagmanager.com/gtag/js?id='.esc_attr($ga).'" data-bakata-provider="ga4"></script>';
