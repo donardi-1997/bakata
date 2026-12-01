@@ -4,17 +4,17 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 
 | Bloque | Estado | Evidencia | Pendientes/bloqueos |
 |---|---|---|---|
-| BCC-01 | Parcial implementado | `Contracts`, `DryRun`, `Config`, gates y `test-whatsapp-foundation.php`, `test-bcc-meta.php` | Integrar runtime y panel de configuración |
-| BCC-02 | Implementado offline | `Meta.php` + `Inbound.php`: Cloud API oficial, firma, handshake, BSUID, estados, preferencias, media y endpoint REST | Credenciales y webhook público faltantes por diseño |
-| BCC-03 | Implementado | `Store.php`: SQLite/PDO + `$wpdb`, migración v1, tablas, inbox/outbox, locks, dedup, auditoría; `test-bcc-store.php` | Validación MariaDB en CI/runtime |
+| BCC-01 | Implementado | `Contracts`, `DryRun`, `Config`, gates, runtime y configuración administrativa segura | Activación comercial requiere autorización explícita |
+| BCC-02 | Implementado y probado con fixtures | `Meta.php` + `Inbound.php`: Cloud API oficial, firma, handshake, BSUID, estados, preferencias, media y endpoint REST | Credenciales y webhook público faltantes por diseño |
+| BCC-03 | Implementado | `Store.php`: SQLite/PDO + `$wpdb`, migración v1, tablas, inbox/outbox, locks, dedup y auditoría; pruebas MariaDB runtime | Sin pendientes de código conocidos |
 | BCC-04 | Implementado offline | `Policy.php`: consentimiento, STOP/BAJA, supresión, horario Colombia, frecuencia, catálogo de plantillas | Validación legal final; sincronización requiere WABA |
 | BCC-05 | Implementado en simulación | `Commerce.php`: `WooOrderGateway` por CRUD/HPOS, COD, cancelación y validaciones | Activación `order_writes` requiere autorización explícita |
-| BCC-06 | Parcial | Admin Intelligence visual reutilizable | Bandeja BCC, asignación y configuración |
-| BCC-07 | Implementado offline | `RuleBasedAgent`, `ToolRegistry`, `ConversationContext`, proveedor intercambiable, bloqueo de prompt injection y media AI deshabilitada | Proveedor externo/media AI permanecen apagados |
-| BCC-08 | Implementado en simulación | `AuthorizedLogisticsGateway` y `LogisticsNotifications` con dedup | Conector Dropi real requiere cuenta/captura autorizada |
-| BCC-09 | Implementado en planificación | `Marketing`, `Automations`, carritos y planes de recuperación con consentimiento | Dispatcher/campañas reales siguen bloqueados |
-| BCC-10 | Implementado base | `Metrics`, `attributions`, `counters`, costos de mensajes y valores desconocidos explícitos | Panel BCC pendiente |
-| BCC-11 | Implementado offline | kill switch, secretos fuera de DB, Vault, auditoría, límites, breaker, `Privacy` export/eraser y E2E offline | activación runtime requiere revisión operativa |
+| BCC-06 | Implementado | Bandeja bajo Intelligence, historial, búsqueda/filtros, transferencia IA/humano, asignación, estado/configuración y capability | Sin pendientes de código conocidos |
+| BCC-07 | Implementado seguro por defecto | Reglas, herramientas controladas, contexto, guard de prompt injection, adaptadores OpenAI-compatible/Anthropic y audio/imagen mock-testados | Proveedores externos permanecen apagados hasta autorización |
+| BCC-08 | Implementado en planificación | Estados autorizados dispatched/incident/delivered/assistance generan intents utility aprobados, deduplicados y listos para Meta | Dropi directo no autorizado; usa hechos Woo/Dropify |
+| BCC-09 | Implementado en planificación | Segmentos allowlist deterministas, campañas aprobadas/programadas, carrito, cross-sell, loyalty y reviews con consentimiento | Dispatcher/campañas reales siguen bloqueados |
+| BCC-10 | Implementado | Mensajes/costo, agente/handoff, atribución, recuperación, contribución, desconocidos de rentabilidad, panel y proyección Intelligence minimizada | Rentabilidad final espera COGS/reembolsos/fees/ad spend reales |
+| BCC-11 | Implementado | kill switch, Vault/auditoría/budget/breaker, exporter/eraser WP, retención cron, health alerts, runtime y pruebas E2E | Activación externa requiere revisión operativa |
 
 ## Reglas de seguridad verificadas
 
@@ -27,9 +27,9 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 
 ## Pruebas locales actuales
 
-En PHP 8.3 aislado: `test-whatsapp-foundation.php`, `test-bcc-meta.php`, `test-bcc-store.php`, `test-bcc-policy-outbox.php`, `test-bcc-commerce.php`, `test-bcc-inbound.php` y `test-bcc-e2e.php` pasan; lint de `src/WhatsApp/*.php` pasa. Sin AWS, sin envíos, sin campañas y sin datos personales reales.
+En PHP 8.3 aislado pasan todos los `test-bcc-*.php`, incluido `test-bcc-agent-media.php` y `test-bcc-logistics-marketing-metrics.php`; lint de `src/WhatsApp/*.php` pasa. Son fixtures sintéticos, sin envíos, campañas externas ni datos personales reales.
 
-`test-bcc-runtime.php` también pasa sobre WordPress + MariaDB + WooCommerce reales en Docker. Cubre migración de tablas, registro REST, handshake y HMAC, deduplicación, worker inbox, persistencia de contacto/conversación/mensaje, outbox simulado, presupuesto y métricas, recuperación de carrito con consentimiento, exportación/anonimización, pedido por Woo CRUD compatible con HPOS y denegación de `manage_woocommerce` a un suscriptor. La QA de navegador confirmó la bandeja (5 KPIs, filtros y tabla) para administrador y la respuesta “Sorry, you are not allowed to access this page” para el suscriptor.
+`test-bcc-runtime.php` también pasa sobre WordPress + MariaDB + WooCommerce reales en Docker. Además de webhook, colas, privacidad, carrito y Woo CRUD/HPOS, cubre hooks nativos exporter/eraser, cron de retención/salud/Intelligence, alertas, intent logístico utility, campaña programada consentida y publicación agregada sin PII. La QA de navegador confirmó historial y asignación, configuración segura, 5 KPIs, rendimiento/atribución y ausencia de teléfono completo; un suscriptor recibe “Sorry, you are not allowed to access this page”.
 
 ## Bloqueos externos documentados
 

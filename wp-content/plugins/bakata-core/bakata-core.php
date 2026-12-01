@@ -27,7 +27,10 @@ require_once __DIR__ . '/src/WhatsApp/Inbound.php';
 require_once __DIR__ . '/src/WhatsApp/Marketing.php';
 require_once __DIR__ . '/src/WhatsApp/Admin.php';
 require_once __DIR__ . '/src/WhatsApp/Automation.php';
+require_once __DIR__ . '/src/WhatsApp/Runtime.php';
+require_once __DIR__ . '/src/WhatsApp/AgentProviders.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
+add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
 add_action('plugins_loaded', static function (): void {
     if (isset($GLOBALS['wpdb']) && class_exists(\Bakata\Core\WhatsApp\Migrator::class)) {
         (new \Bakata\Core\WhatsApp\Migrator(new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb'])))->migrate();
