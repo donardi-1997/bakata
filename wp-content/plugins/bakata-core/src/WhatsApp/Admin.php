@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace Bakata\Core\WhatsApp;
+use Bakata\Core\Intelligence\AdminCharts;
 
 /** Lightweight BCC inbox; reads BCC tables through the repository and never exposes phone plaintext. */
 final class Admin

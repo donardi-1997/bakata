@@ -28,6 +28,20 @@ require_once __DIR__ . '/src/WhatsApp/Marketing.php';
 require_once __DIR__ . '/src/WhatsApp/Admin.php';
 require_once __DIR__ . '/src/WhatsApp/Automation.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
+add_action('plugins_loaded', static function (): void {
+    if (isset($GLOBALS['wpdb']) && class_exists(\Bakata\Core\WhatsApp\Migrator::class)) {
+        (new \Bakata\Core\WhatsApp\Migrator(new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb'])))->migrate();
+    }
+}, 25);
+add_action('rest_api_init', static function (): void {
+    if (!class_exists(\Bakata\Core\WhatsApp\Rest::class) || !isset($GLOBALS['wpdb'])) return;
+    $db = new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb']);
+    $config = \Bakata\Core\WhatsApp\Config::fromWordPress();
+    (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
+    $store = new \Bakata\Core\WhatsApp\Store($db, new \Bakata\Core\WhatsApp\SystemClock(), $config);
+    $policy = new \Bakata\Core\WhatsApp\Policy($store, $config, new \Bakata\Core\WhatsApp\SystemClock());
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy)))->register();
+});
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
 require_once __DIR__ . '/src/Suppliers/CatalogPreview.php';
