@@ -7,7 +7,7 @@ x-wordpress-env: &wordpress-env
   WORDPRESS_DEBUG: "1"
 services:
   db:
-    image: mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5
+    image: ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7
     restart: unless-stopped
     environment:
       MARIADB_DATABASE: ${DB_NAME:?}
