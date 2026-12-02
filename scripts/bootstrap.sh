@@ -23,6 +23,9 @@ done
 docker compose run --rm -T cli sh -eu -c '
   : "${WP_VERSION:?Define an exact WordPress version in .env}"
   : "${WC_VERSION:?Define an exact WooCommerce version in .env}"
+  HTTP_HOST="${WP_URL#*://}"
+  HTTP_HOST="${HTTP_HOST%%/*}"
+  export HTTP_HOST
   if ! wp core is-installed; then
     wp core install --url="$WP_URL" --title="$WP_TITLE" --admin_user="$WP_ADMIN_USER" --admin_password="$WP_ADMIN_PASSWORD" --admin_email="$WP_ADMIN_EMAIL" --skip-email
     wp option update timezone_string America/Bogota
