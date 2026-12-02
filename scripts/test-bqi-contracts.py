@@ -122,6 +122,8 @@ def validate_template(template: dict) -> None:
             "watchdog must use only the custom safe-stop")
     require("recent_success" in watchdog and "reported success but the instance is still running" in watchdog,
             "watchdog must not repeat safe-stop backups after a recent successful command")
+    require("'RequestedDateTime', now) >= started" in watchdog,
+            "watchdog safe-stop reconciliation must be scoped to the current TTL session")
     log_group = resources["QaWatchdogLogGroup"]
     require(log_group["Properties"]["RetentionInDays"] == 14
             and log_group["DeletionPolicy"] == "Delete",

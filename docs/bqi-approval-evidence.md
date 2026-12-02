@@ -71,10 +71,11 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
 
 - The watchdog now owns a 14-day CloudWatch log group and its role no longer
   needs `logs:CreateLogGroup`.
-- After a recent successful safe-stop command, if EC2 still reports the host
-  running, the watchdog alerts and refuses to issue another backup/safe-stop
-  command. This avoids repeatedly backing up a host on every five-minute
-  watchdog cycle. This is contract-tested, not live-tested.
+- After a safe-stop command succeeds or fails in the current TTL session, if EC2
+  still reports the host running, the watchdog alerts and refuses to issue
+  another backup/safe-stop command. A later session has a new start timestamp,
+  so old commands do not block it. This avoids repeated backups on each
+  five-minute watchdog cycle. This is contract-tested, not live-tested.
 - Required reviewer names, alert recipient, final role policies, image
   approval, AMI ID, and owner authorization remain explicit human gates.
 
