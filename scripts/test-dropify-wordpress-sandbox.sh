@@ -32,9 +32,10 @@ cp "$repo/tools/dropify-quarantine/sandbox-fixture.php" "$temp/sandbox-fixture.p
 cp "$repo/scripts/test-dropify-sandbox-http.php" "$temp/http.php"
 cp "$repo/scripts/dropify-capture-page.php" "$temp/capture-page.php"
 chmod 644 "$temp/"*
-for image in mariadb:11.4 wordpress:php8.3-apache wordpress:cli-php8.3; do
+for image in mariadb:11.4 wordpress:php8.3-apache; do
   docker pull "$image" >/dev/null
 done
+docker build --network none --file "$repo/infra/Dockerfile.wp-cli" --tag bakata-wp-cli:7.1.5 "$repo" >/dev/null
 docker network create --internal "$network" >/dev/null
 test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
 docker volume create "$volume" >/dev/null
@@ -56,7 +57,7 @@ for i in $(seq 1 90); do
 done
 cli() {
   docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" \
-    wordpress:cli-php8.3 wp "$@"
+    bakata-wp-cli:7.1.5 wp "$@"
 }
 cli core install --url=http://localhost --title='Dropify isolated fixture' --admin_user=sandbox_admin \
   --admin_password=ci-sandbox-only-password-2026 --admin_email=admin@example.invalid --skip-email
@@ -95,7 +96,7 @@ cli option update bk_fixture_batch_enabled 1
 # Fixed reviewed wrapper: receives only run, store and page arguments.
 {
   printf '#!/usr/bin/env bash\nexec '
-  printf '%q ' docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" wordpress:cli-php8.3 wp --user=sandbox_admin eval-file /fixtures/capture-page.php
+  printf '%q ' docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" bakata-wp-cli:7.1.5 wp --user=sandbox_admin eval-file /fixtures/capture-page.php
   printf '"$@"\n'
 } > "$temp/capture-wrapper"
 chmod 700 "$temp/capture-wrapper"

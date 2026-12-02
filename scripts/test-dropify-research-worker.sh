@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 sha=$(sha256sum "$2" | cut -d ' ' -f 1)
 python3 "$repo/scripts/prepare-dropify-research-context.py" "$1" "$2" "$3" "$temp/context" --candidate-sha256 "$sha"
-for base in mariadb:11.4 wordpress:php8.3-apache wordpress:cli-php8.3; do
+for base in mariadb:11.4 wordpress:php8.3-apache; do
   docker pull "$base" >/dev/null
 done
 docker build --network none --tag "$image" "$temp/context"

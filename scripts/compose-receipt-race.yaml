@@ -31,7 +31,10 @@ services:
         condition: service_healthy
     networks: [isolated]
   cli:
-    image: wordpress:cli-php8.3
+    image: bakata-wp-cli:7.1.5
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.wp-cli
     labels: *ownership
     user: "33:33"
     working_dir: /var/www/html
