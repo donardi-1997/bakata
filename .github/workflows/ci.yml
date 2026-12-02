@@ -102,6 +102,11 @@ jobs:
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
         run: bash scripts/test-backup-restore.sh
+      - name: Backup failure alert — offline contract
+        run: |
+          python3 -m py_compile scripts/notify-backup-failure.py scripts/test-backup-alert.py
+          python3 scripts/test-backup-alert.py
+          python3 -m json.tool infra/iam/backup-sns-publish-policy.example.json > /dev/null
       - name: Smoke test
         run: |
           docker compose run --rm -T cli wp core is-installed
