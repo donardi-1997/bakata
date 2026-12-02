@@ -349,7 +349,9 @@ in `scripts/test-aws-security-preflight.py`.
 | BSS-09 | **Partial** — revocation distinctions and response runbook documented; no revocation performed and durable CloudTrail not evidenced. |
 | BSS-10 | **Partial** — simulations and eight existing-policy validations completed; Access Analyzer analyzers, alternate-profile sessions and isolation tests not run. |
 
-This report does not claim BSS-05–BSS-10 complete. Current changes are on
-`security/bss-05-10`, through commit `6639716`, in draft PR #149. The latest CI
-check was still in progress at the last check and must pass on the final PR head
-before merge. No AWS changes are authorized by this PR.
+This report does not claim BSS-05–BSS-10 complete. Changes are on
+`security/bss-05-10` in draft PR #149. CI run `46996130631` passed for commit
+`0ab0954` (`checks: success`; `deploy_dev: skipped` because the event was a
+pull request). GitHub reported a non-blocking Node.js 20 deprecation warning
+for the setup-node action. Any later PR head requires its own successful check.
+No AWS changes are authorized by this PR.
