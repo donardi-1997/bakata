@@ -98,6 +98,10 @@ jobs:
         run: node qa/header-css-test.mjs
       - name: Bootstrap local store
         run: bash scripts/bootstrap.sh
+      - name: Backup consistency and isolated restore drill
+        env:
+          BAKATA_BACKUP_RESTORE_DRILL: '1'
+        run: bash scripts/test-backup-restore.sh
       - name: Smoke test
         run: |
           docker compose run --rm -T cli wp core is-installed

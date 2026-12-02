@@ -1,0 +1,4 @@
+# Restrict restore drills to disposable, host-unpublished containers.
+services:
+  wordpress:
+    ports: !reset []
