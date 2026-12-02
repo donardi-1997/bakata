@@ -7,11 +7,24 @@ on:
       - '.github/actions/bth-browser/**'
       - 'infra/bth/**'
       - 'scripts/bth*'
-      - 'scripts/test_bth.py'
+      - 'scripts/test_bth*.py'
+      - 'scripts/test-bth-workers.sh'
+      - 'qa/checkout-accessibility.mjs'
+      - 'wp-content/themes/bakata/assets/js/checkout-accessibility.js'
       - 'qa/bth/**'
       - 'docs/bth/**'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Pilot execution mode (compare runs both)
+        type: choice
+        options: [parallel, sequential, compare]
+        default: parallel
   workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: parallel
 permissions:
   contents: read
 concurrency:
@@ -27,8 +40,12 @@ jobs:
           persist-credentials: false
       - name: Validate harness contracts
         run: |
-          python3 -m unittest discover -s scripts -p test_bth.py -v
+          python3 -m unittest discover -s scripts -p "test_bth*.py" -v
           bash -n scripts/bth-pilot.sh
+          bash -n scripts/bth-workers.sh
+          bash scripts/test-bth-workers.sh
+          node --check qa/checkout-accessibility.mjs
+          node --check qa/bth/checkout-accessibility-case.mjs
           php -l qa/bth/offline-mu.php
           php -l qa/bth/assert-clone.php
           php -l qa/bth/relay.php
@@ -45,17 +62,32 @@ jobs:
       - name: Run synthetic harness only
         env:
           BTH_FIXTURE: '1'
-        run: bash scripts/bth-pilot.sh
+          BTH_REQUEST_MODE: ${{ inputs.mode || 'parallel' }}
+        run: |
+          set -euo pipefail
+          case "$BTH_REQUEST_MODE" in
+            parallel|sequential) BTH_MODE="$BTH_REQUEST_MODE" bash scripts/bth-pilot.sh ;;
+            compare)
+              BTH_MODE=sequential bash scripts/bth-pilot.sh
+              BTH_MODE=parallel bash scripts/bth-pilot.sh
+              python3 scripts/bth_compare.py "$RUNNER_TEMP/bth-report-sequential.json" "$RUNNER_TEMP/bth-report-parallel.json" | tee "$RUNNER_TEMP/bth-comparison.json"
+              ;;
+            *) echo 'Invalid BTH mode' >&2; exit 1 ;;
+          esac
       - name: Publish sanitized phase summary
         if: always()
         run: |
-          if [[ -f "$RUNNER_TEMP/bth-report.json" ]]; then
-            { echo '### BTH synthetic pilot'; echo '~~~json'; cat "$RUNNER_TEMP/bth-report.json"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for file in "$RUNNER_TEMP"/bth-report-*.json "$RUNNER_TEMP"/bth-comparison.json; do
+            if [[ -f "$file" ]]; then
+              { echo '### BTH synthetic pilot'; echo '~~~json'; cat "$file"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: bth-phase-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bth-report.json
+          path: |
+            ${{ runner.temp }}/bth-report-*.json
+            ${{ runner.temp }}/bth-comparison.json
           retention-days: 7
           if-no-files-found: warn

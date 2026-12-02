@@ -11,11 +11,14 @@ cd "$repo"
 prefix="bth-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 work=$(mktemp -d "${RUNNER_TEMP:?}/bth.XXXXXXXX")
 chmod 700 "$work"
-mkdir "$work/snapshot"
-timings="$work/timings.tsv"
-touch "$timings"
-report_path="$RUNNER_TEMP/bth-report.json"
+mkdir "$work/snapshot" "$work/phases"
+BTH_MODE=${BTH_MODE:-parallel}
+[[ $BTH_MODE == parallel || $BTH_MODE == sequential ]]
+report_path="$RUNNER_TEMP/bth-report-$BTH_MODE.json"
 relay_pids=()
+source scripts/bth-workers.sh
+set -m
+started=$SECONDS
 export DB_NAME=bakata DB_USER=bakata
 export DB_PASSWORD="$(openssl rand -hex 24)" DB_ROOT_PASSWORD="$(openssl rand -hex 24)"
 export WP_ADMIN_USER=bth_admin WP_ADMIN_EMAIL=bth@example.test
@@ -28,10 +31,10 @@ export BTH_INTELLIGENCE_IMAGE="bth-intelligence:$(git rev-parse HEAD)"
 printf '# BTH ephemeral; values supplied by environment\n' > .env
 cleanup() {
   rc=$?
-  trap - EXIT
+  trap - EXIT ERR TERM INT
   set +e
-  for pid in "${relay_pids[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
-  python3 scripts/bth_report.py "$timings" "$report_path"
+  worker_abort
+  python3 scripts/bth_report.py "$work/phases" "$report_path" --mode "$BTH_MODE" --wall-seconds "$((SECONDS-started))" --sha "$(git rev-parse HEAD)"
   report_rc=$?
   for role in src a b; do
     if [[ $role == src ]]; then
@@ -48,13 +51,15 @@ cleanup() {
   exit 0
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 # Do not disable errexit inside a tested function. ERR trap records failed phase.
 current_phase=
 phase_start=0
 on_error() {
   rc=$?
   if [[ -n $current_phase ]]; then
-    printf '%s\t%s\tfailure\n' "$current_phase" "$((SECONDS-phase_start))" >> "$timings"
+    printf '%s\t%s\tfailure\n' "$current_phase" "$((SECONDS-phase_start))" > "$work/phases/$current_phase.tsv"
     current_phase=
   fi
   exit "$rc"
@@ -64,7 +69,7 @@ phase() {
   current_phase=$1; shift
   phase_start=$SECONDS
   "$@"
-  printf '%s\t%s\tsuccess\n' "$current_phase" "$((SECONDS-phase_start))" >> "$timings"
+  printf '%s\t%s\tsuccess\n' "$current_phase" "$((SECONDS-phase_start))" > "$work/phases/$current_phase.tsv"
   current_phase=
 }
 ic() {
@@ -161,12 +166,22 @@ isolation() {
   select_clone a; assert_clone "$prefix-a"
   select_clone b; assert_clone "$prefix-b"
 }
-phase intelligence_image build_intelligence
-phase intelligence_reuse reuse_intelligence
-phase clean_bootstrap bootstrap
-phase snapshot snapshot
-phase restore_a restore_clone a
-phase restore_b restore_clone b
-phase browser_a browser_smoke a
-phase browser_b browser_smoke b
+intelligence_lane() {
+  phase intelligence_image build_intelligence
+  phase intelligence_reuse reuse_intelligence
+}
+source_lane() {
+  phase clean_bootstrap bootstrap
+  phase snapshot snapshot
+}
+clone_a_lane() {
+  phase restore_a restore_clone a
+  phase browser_a browser_smoke a
+}
+clone_b_lane() {
+  phase restore_b restore_clone b
+  phase browser_b browser_smoke b
+}
+pair intelligence_lane source_lane
+pair clone_a_lane clone_b_lane
 phase isolation isolation

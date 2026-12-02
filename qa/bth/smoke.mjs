@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { loopbackBase, runCases } from './harness.mjs';
+import { checkoutAccessibility } from './checkout-accessibility-case.mjs';
 
 assert.equal(process.env.BTH_FIXTURE, '1');
 const base = loopbackBase(process.argv[2]);
@@ -19,6 +20,7 @@ try {
       assert.equal((await context.cookies()).find(c => c.name === 'bth_canary')?.value, String(width));
     },
   }));
+  cases.push({name:'checkout-accessibility',width:320,test:checkoutAccessibility});
   const results = await runCases(browser, base, cases);
   console.log(JSON.stringify({cases: results}));
   assert(results.every(r => r.status === 'success'), 'BTH isolated smoke failed');

@@ -95,3 +95,23 @@ WordPress checks but HTTP from host failed on internal-only Docker networking.
 Keep internal networking; remove published ports and use a fixed loopback relay.
 Add negative test rejecting even loopback Docker port publication on clones.
 Foundation original passed 46980257865. Retest both clones before claiming GO.
+
+## 11–16 — Same-runner concurrency and adoption
+
+Parallel is default; manual dispatch supports sequential and compare. Two
+worker pairs: Intelligence / clean bootstrap + snapshot; then clone A
+restore + browser / clone B restore + browser. Join both workers before
+next stage, then recheck clone markers. Each worker has its own process
+group, shell environment, relay ownership and phase file. Maximum two
+worker lanes. Failed worker prevents downstream work; sibling joined
+before cleanup. Parent handles TERM/INT and terminates active worker
+groups before Compose cleanup. All phase assertions retained.
+
+Report wall seconds separately from phase sum, SHA and mode. Compare mode
+runs both modes on same runner; second may benefit from warm Docker state.
+Repeat matched runs before claiming savings. Baseline bd32999: 199 summed
+seconds, 261 workflow elapsed, cold Chromium; new workload adds checkout
+accessibility. BTH-16 first adoption extracts the existing checkout
+accessibility assertion body into a shared function; legacy entrypoint
+retained, both clone suites exercise it in fresh contexts. Remaining
+stateful suites need equivalence and isolation; no legacy workflow changed.

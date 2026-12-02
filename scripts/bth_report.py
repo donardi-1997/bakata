@@ -35,9 +35,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("timings", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--mode", choices=("sequential", "parallel"), required=True)
+    parser.add_argument("--wall-seconds", type=int, required=True)
+    parser.add_argument("--sha", required=True)
     args = parser.parse_args()
     try:
-        result = report(args.timings.read_text(encoding="utf-8"))
+        if args.wall_seconds < 0 or not re.fullmatch(r"[0-9a-f]{40}", args.sha):
+            raise ValueError("invalid run metadata")
+        text = "\n".join(p.read_text(encoding="utf-8").strip() for p in sorted(args.timings.glob("*.tsv"))) if args.timings.is_dir() else args.timings.read_text(encoding="utf-8")
+        result = report(text)
+        result.update(mode=args.mode, wall_seconds=args.wall_seconds, sha=args.sha,
+                      measurement="elapsed pilot before cleanup; excludes browser setup")
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         print("BTH report rejected: " + str(exc), file=sys.stderr)
