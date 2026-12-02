@@ -15,6 +15,16 @@
 
 Hasta completar los datos, aprobar cada texto y cargar una versión aprobada con fecha/hash en el flujo de publicación, estos documentos y páginas siguen **borrador privado**. No activar analítica, publicidad, WhatsApp ni otros proveedores externos por incluirlos aquí.
 
+## Base normativa a reflejar en los textos
+
+Puntos de partida para la revisión, no sustituto de validar el texto consolidado ni sus excepciones:
+
+- **Información en comercio electrónico (Ley 1480, arts. 23–24 y 50):** identificar al proveedor/vendedor y sus canales; describir características esenciales y disponibilidad; mostrar precio total y cargos, medios de pago, entrega/costos/tiempos, condiciones, mecanismos de corrección y confirmación del pedido, seguridad y procedimiento de PQR, retracto y reversión que apliquen. Revisar específicamente los literales vigentes del art. 50 para cada obligación y supuesto.
+- **Retracto (art. 47):** para ventas a distancia cuando aplique, el término general es de cinco (5) días hábiles, contado desde la entrega del bien o la celebración del contrato de servicios según el supuesto legal; el reintegro debe efectuarse dentro del máximo legal de treinta (30) días calendario desde que se ejerció. La ley contempla excepciones; solo invocar una si la categoría y hechos realmente encajan. La regla general sobre transporte de devolución y excepciones también requiere validación jurídica.
+- **Reversión del pago (art. 51 y Decreto 587 de 2016, compilado en Decreto 1074):** se aplica a las causales y pagos por mecanismos electrónicos definidos por la norma. La solicitud tiene plazos, avisos y participación de vendedor, emisor/instrumento y demás actores; no reducirla a una devolución comercial ni prometer resultado unilateral del comercio. Revisar el procedimiento completo con la pasarela elegida y el asesor.
+- **Protección de datos (Ley 1581 y reglamentación aplicable):** informar responsable, finalidades, derechos y canales; recoger autorización previa, expresa e informada cuando sea exigible; demostrarla, permitir consulta/actualización/rectificación y revocación/supresión cuando proceda, y formalizar obligaciones con encargados/transferencias. La aplicación concreta y RNBD dependen del responsable y sus circunstancias.
+- **Facturación (Estatuto Tributario y reglamentación DIAN):** quién factura depende de quién efectúa la venta y de si está obligado o exceptuado. DIAN ha tratado expresamente dropshipping/ventas multicanal; no inferir régimen tributario ni obligación individual a partir de la marca o del proveedor que despacha.
+
 ## Términos y condiciones — estructura de borrador
 
 1. **Identificación del vendedor:** `[[nombre/razón social]]`, `[[NIT/identificación si corresponde]]`, domicilio `[[...]]`, canal PQR `[[...]]`. No usar el nombre de marca como sustituto de la identidad jurídica sin verificar.
