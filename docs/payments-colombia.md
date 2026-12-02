@@ -41,7 +41,7 @@ No se implementa un segundo webhook genérico de pagos ni adaptador propio hasta
 
 ### Fixture de estado (no es integración)
 
-`PaymentPreview` es un contrato puro e **in-memory** para ensayar en CI montos COP, referencia, estados pending/approved/rejected/expired/cancelled, reembolsos acumulados, replay, conflictos de identidad y eventos tardíos. La prueba `scripts/test-payment-preview.php` usa datos sintéticos. No implementa firma de proveedor, persistencia, consulta/reconciliación, mutación de pedidos ni gateway; un resultado `approved` de esta simulación **no demuestra ni autoriza pago**. Los 29 checks locales pasan en el contenedor PHP fijado. La firma real y el estado comercial quedan pendientes de seleccionar pasarela/cuenta y usar su sandbox.
+`PaymentPreview` es un contrato puro e **in-memory** para ensayar en CI montos COP, referencia, estados pending/approved/rejected/expired/cancelled, reembolsos acumulados, replay, conflictos de identidad y eventos tardíos. La prueba `scripts/test-payment-preview.php` usa datos sintéticos. No implementa firma de proveedor, persistencia, consulta/reconciliación, mutación de pedidos ni gateway; un resultado `approved` de esta simulación **no demuestra ni autoriza pago**. Los 33 checks locales pasan en el contenedor PHP fijado. La firma real y el estado comercial quedan pendientes de seleccionar pasarela/cuenta y usar su sandbox.
 
 ## Fuentes oficiales consultadas
 
