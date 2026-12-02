@@ -9,7 +9,7 @@
 - Repositorio: `donardi-1997/bakata`; rama de auditoría local `audit/mvp-rc-findings`, base `main` en `0a7b7e8bdaf95ad6a48e570a790a908cf36f6030` (merge PR #136).
 - Revisados `AGENTS.md`, arquitectura/Compose, workflow `.github/workflows/ci.yml`, `docs/mvp-rc-checklist.md`, scripts de bootstrap/backup y suites de tienda, WooCommerce y BCC.
 - PR #137 (`bakata-nightly/rc-mvp`) prepara alertas SNS para fallo de backup; no dupliqué el cambio. CI pasó en `5ee01aa8` (`46873728333`).
-- PR #138 (`codex/rc2-commercial`) documenta gates comerciales, pagos colombianos y borradores legales; no dupliqué su trabajo. No se seleccionó ni habilitó proveedor.
+- PR #138 (`codex/rc2-commercial`) documenta gates comerciales, pagos colombianos y borradores legales; no dupliqué su trabajo. CI completo pasó en `f8180b10` (run `46880388581`), `deploy_dev` quedó omitido; no se seleccionó ni habilitó proveedor.
 - El informe preexistente no rastreado `docs/qa-release-audit-2026-12-02.md` se preservó sin cambios.
 
 ## Hallazgos priorizados
@@ -53,4 +53,4 @@ No se confirmó bug P0/P1 reproducible de permisos, checkout, catálogo o webhoo
 
 ## Resultado
 
-La corrección SEO y su regresión están en esta rama/PR. Los gates P1 externos permanecen abiertos; conservar **NO-GO**. PR #140 alcanzó `checks: pass` en run `46876989147`; `deploy_dev` quedó `skipping`. El PR de auditoría no se fusionó. Esta auditoría no constituye aprobación comercial.
+La corrección SEO y su regresión están en esta rama/PR. Los gates P1 externos permanecen abiertos; conservar **NO-GO**. `checks: pass` en `46876989147` validó el primer commit de documentación; la ejecución del SHA con la corrección (`4df5bcd`, además de `f7a3ab8`) debe quedar verde antes de integrar. `deploy_dev` debe permanecer `skipping`. El PR de auditoría no se fusionó. Esta auditoría no constituye aprobación comercial.
