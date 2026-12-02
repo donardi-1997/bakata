@@ -11,12 +11,12 @@ wildcard, `pull_request`, or repository-wide subject.
 
 | Role | Minimum intended permissions | Hard resource boundary |
 |---|---|---|
-| `bqi-qa-provision` | `sts:GetCallerIdentity`; `ec2:DescribeImages`; `cloudformation:ValidateTemplate`, create/update/describe the fixed stack/change set; `iam:PassRole` | Fixed `bakata-bqi-qa` stack; exact `bqi-qa-cloudformation-execution` role with `iam:PassedToService=cloudformation.amazonaws.com`; no direct EC2, IAM-create, S3, or SSM |
-| `bqi-qa-start` | Stack/instance describes; `ec2:StartInstances`, `ec2:CreateTags` restricted to `BakataStartedAt` and `BakataExpiresAt`; `ssm:SendCommand`/`GetCommandInvocation` | Instance ID read from fixed stack outputs and carrying both BQI/QA tags; exact `BQI-QA-Bootstrap` document |
-| `bqi-qa-deploy` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-Deploy` document |
-| `bqi-qa-backup` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-Backup` document |
-| `bqi-qa-stop` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-SafeStop` document; no direct stop/start permission |
-| `bqi-qa-destroy` | Stack/instance describes; `cloudformation:DeleteStack` | Exact `bakata-bqi-qa` stack ARN only; deletion requires stopped instance and retains backup bucket |
+| `bqi-qa-provision` | `sts:GetCallerIdentity`; `ec2:DescribeImages`; `cloudformation:ValidateTemplate`, `DescribeStacks`, `CreateChangeSet`, `DescribeChangeSet`, `ExecuteChangeSet`, `DeleteChangeSet`; `iam:PassRole` | Fixed `bakata-bqi-qa` stack/change sets; exact `bqi-qa-cloudformation-execution` role with `iam:PassedToService=cloudformation.amazonaws.com`; no direct EC2, IAM-create, S3, or SSM |
+| `bqi-qa-start` | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`; `ec2:DescribeInstances`, `StartInstances`, `CreateTags` restricted to `BakataStartedAt` and `BakataExpiresAt`; `ssm:SendCommand`, `GetCommandInvocation` | Instance ID read from fixed stack outputs and carrying both BQI/QA tags; exact `BQI-QA-Bootstrap` document |
+| `bqi-qa-deploy` | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`; `ssm:SendCommand` | Same fixed instance and exact `BQI-QA-Deploy` document |
+| `bqi-qa-backup` | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`; `ssm:SendCommand`, `GetCommandInvocation` | Same fixed instance and exact `BQI-QA-Backup` document |
+| `bqi-qa-stop` | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`; `ec2:DescribeInstances` (waiter); `ssm:SendCommand`, `GetCommandInvocation` | Same fixed instance and exact `BQI-QA-SafeStop` document; no direct stop/start permission |
+| `bqi-qa-destroy` | `sts:GetCallerIdentity`; `cloudformation:DescribeStacks`, `DeleteStack`; `ec2:DescribeInstances` | Exact `bakata-bqi-qa` stack ARN only; the workflow checks for a stopped instance and retains the backup bucket. IAM cannot enforce the stopped-state precondition by itself. |
 
 `GetCommandInvocation`, `DescribeStacks`, `DescribeInstances`,
 `ValidateTemplate`, `DescribeImages`, `GetCallerIdentity`, and some

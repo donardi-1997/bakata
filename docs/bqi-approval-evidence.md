@@ -12,6 +12,17 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   account-wide security work; do not copy those permission sets into BQI or
   grant them to GitHub. BQI's separate OIDC workflow roles are scoped in
   `infra/bqi/workflow-iam-policy-matrix.md`.
+- `scripts/bqi-security-preflight.py` invokes that BSS helper when it is
+  present (or validates a saved report offline), then checks BQI's explicit
+  `us-east-1` and Identity Center's `us-east-2` gates. It does not duplicate
+  the inventory calls. Until PR #149 is integrated, supply the helper path:
+  `python scripts/bqi-security-preflight.py --profile bakata --bss-preflight <path-to-aws-security-preflight.py>`.
+- The IAM matrix was reconciled against the actual workflow CLI operations:
+  it now includes `sts:GetCallerIdentity` on every workflow, EC2 describe for
+  the stop/destroy waiters, and CloudFormation change-set operations for
+  provision. The matrix is still an action/resource boundary checklist, **not**
+  exact deployable policies. Destructive delete's stopped-instance check is a
+  workflow gate, not an IAM-enforceable condition.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
@@ -108,6 +119,11 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
 
 - `python scripts/test-bqi-contracts.py` passed offline, including negative
   mutation contracts.
+- `python scripts/test-bqi-security-preflight.py` passed account/SSO/region
+  positive and negative fixtures without AWS calls. The wrapper was also run
+  against the BSS PR helper using SSO read-only APIs: account, SSO session,
+  SSO credential source, `us-east-1` BQI coverage, and `us-east-2` Identity
+  Center inventory all passed. The wrapper output reports `read_only: true`.
 - `python -m json.tool infra/bqi/qa-stack.json` and `python -m compileall -q
   scripts` passed.
 - AWS `cloudformation validate-template` in `us-east-1` accepted the template;
