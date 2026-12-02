@@ -64,6 +64,7 @@ def load_schema(record_type: str) -> dict:
 def deduplicate(records: list[dict]) -> tuple[list[dict], list[str]]:
     """Keep exact duplicates once; flag same identity with different bytes for review."""
     by_id: dict[str, tuple[str, dict]] = {}
+    conflicted_ids: set[str] = set()
     conflicts: list[str] = []
     for record in records:
         key = f'{record["schema_version"]}:{record["id"]}'
@@ -73,7 +74,11 @@ def deduplicate(records: list[dict]) -> tuple[list[dict], list[str]]:
             by_id[key] = (digest, record)
         elif previous[0] != digest:
             conflicts.append(key)
-    return [item[1] for item in by_id.values()], conflicts
+            conflicted_ids.add(key)
+    return [
+        item[1] for key, item in by_id.items()
+        if key not in conflicted_ids
+    ], conflicts
 
 
 def review_conflicts(reviews: list[dict]) -> list[str]:
@@ -143,7 +148,7 @@ class ContractTests(unittest.TestCase):
     def test_divergent_revision_collision_is_quarantined(self) -> None:
         changed = {**self.task, "title": "Conflicting fixture"}
         unique, conflicts = deduplicate([self.task, changed])
-        self.assertEqual(len(unique), 1)
+        self.assertEqual(unique, [])
         self.assertEqual(conflicts, ["1.0.0:BAO-02-001"])
 
     def test_competing_review_decisions_require_manual_resolution(self) -> None:
