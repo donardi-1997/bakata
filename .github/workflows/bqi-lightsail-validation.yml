@@ -1,0 +1,35 @@
+name: BQI Lightsail offline validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/bqi-lightsail/**'
+      - 'infra/bqi/Dockerfile.wp-cli'
+      - 'scripts/bqi-lightsail-*'
+      - '.github/workflows/bqi-lightsail-validation.yml'
+      - 'docs/bqi-lightsail.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate isolated candidate and negative mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DB_NAME=bakata_qa DB_USER=bakata_qa DB_PASSWORD=fixture DB_ROOT_PASSWORD=fixture
+          export WP_ADMIN_USER=qa-admin WP_ADMIN_EMAIL=qa@example.invalid WP_ADMIN_PASSWORD=fixture
+          export QA_FIXTURES_DIR="$RUNNER_TEMP/qa-fixtures"
+          mkdir -p "$QA_FIXTURES_DIR"
+          docker compose -f infra/bqi-lightsail/compose.yaml --profile bootstrap config --format json > "$RUNNER_TEMP/qa-compose.json"
+          python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR" < "$RUNNER_TEMP/qa-compose.json"
+          python3 scripts/bqi-lightsail-test.py "$RUNNER_TEMP/qa-compose.json" "$PWD" "$QA_FIXTURES_DIR"
+          php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
+      - name: Record release gate
+        run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"
