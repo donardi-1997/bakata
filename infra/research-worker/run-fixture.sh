@@ -7,6 +7,11 @@ test "${BAKATA_DROPIFY_SANDBOX:-}" = 1
 # Refuse nonempty DB; don't resume a destroyed task with ephemeral receipts.
 php -r '$db=new mysqli("127.0.0.1","fixture","ci-research-only","fixture",3306); if($db->query("SHOW TABLES")->num_rows!==0) exit(1);'
 wpcli() { HTTP_HOST=localhost wp --path=/opt/bakata/wp "$@"; }
+# WordPress core install checks this dated directory; create it as UID 33 so
+# the fixture never falls back to a non-writable image-layer uploads path.
+uploads="/opt/bakata/wp/wp-content/uploads/$(date -u +%Y)/$(date -u +%m)"
+mkdir -p "$uploads"
+test -w "$uploads"
 BAKATA_RESEARCH_BOOTSTRAP=1 wpcli core install --url=http://localhost --title='Isolated research fixture' --admin_user=sandbox_admin --admin_email=admin@example.invalid --admin_password=ci-research-admin-only --skip-email >&2
 mkdir -p /tmp/bakata-fixture-uploads
 wpcli option update upload_path /tmp/bakata-fixture-uploads >&2
