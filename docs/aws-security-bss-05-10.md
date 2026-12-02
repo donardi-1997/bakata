@@ -230,7 +230,8 @@ review role trust/policies and service credentials; validate legitimate
 automation; then issue replacement through approved federation and monitor.
 Never put credentials or secret values in Git, tickets, shell history or logs.
 
-No CloudTrail trail/event-data-store or AWS Config recorder was found. The
+No CloudTrail trail/event-data-store or AWS Config recorder was found in the
+scoped checks. The
 CloudTrail Event History API returned three `CreateAccessKey` events in
 `us-east-1` on 2026-09-04 attributed to an Identity Center admin session; the
 corresponding `us-east-2` query returned none. Event History is not equivalent
@@ -249,8 +250,8 @@ trail or paid delivery destination without cost approval.
   `BakataGitHubDeployDevRole/BakataDeployDevOnly` policy. The repository example
   produced two `INVALID_ARN_ACCOUNT` errors because it contains placeholders.
   Eight live Bakatá/Diaglob/application identity policies were also validated
-  with no findings. No policy for a proposed permission set was validated
-  because none is ready.
+  with no findings. No functional allow policy for a proposed permission set
+  was validated because none is ready.
 - CloudFormation `validate-template` accepted
   `bss-permission-sets-deny-all.template.json`; Access Analyzer returned no
   findings for the fail-closed deny statement. These checks validate syntax and
@@ -271,7 +272,11 @@ trail or paid delivery destination without cost approval.
   BakataReadOnly or BakataFinOps; those permission sets do not exist.
 - No Diaglob or production isolation test was attempted. Absence of sampled
   `us-east-1` resources is not proof of isolation across all regions/services.
-- Cost incurred by this work: **USD 0** in resource creation; only read-only
+- Offline tests passed: five BSS template/manifest tests and two AWS preflight
+  tests. The live preflight passed account, SSO credential-source and SSO role
+  checks. CloudFormation template validation and Access Analyzer validation
+  passed for the deny-all scaffold.
+- Cost incurred by this work: **USD 0** in AWS resource creation; only read-only
   control-plane queries, IAM simulation and policy validation were performed.
   No deployments or data-plane writes were executed.
 
@@ -281,9 +286,9 @@ trail or paid delivery destination without cost approval.
    key, and whether the console user is still needed.
 2. Resource owners classify `juana-chirimoya`, portfolio/CodePipeline buckets,
    demo VPCs/log groups and any additional services/regions.
-3. Complete account-wide and global resource discovery; inventory S3/ECR tags,
-   IAM user key last-use metadata, role trust/policies, GitHub OIDC subject and
-   CloudTrail event history. Avoid reading secret values.
+3. Complete inventory of services not covered by the 17-region selected-service
+   sweep and classify the remaining S3/tag and legacy resource ownership. Avoid
+   reading secret values.
 4. Design and validate service-specific least-privilege policy documents and
    CloudFormation/other IaC for all five proposed permission sets. Use IAM
    Access Analyzer policy validation and offline mutation tests before review.
@@ -315,6 +320,6 @@ in `scripts/test-aws-security-preflight.py`.
 | BSS-10 | **Partial** — simulations and eight existing-policy validations completed; Access Analyzer analyzers, alternate-profile sessions and isolation tests not run. |
 
 This report does not claim BSS-05–BSS-10 complete. Current changes are on
-`security/bss-05-10`, commit `9bc2a00` plus the preceding audit commit, in draft
-PR #149. The latest CI check must pass before the PR can be mergeable; no AWS
-changes are authorized by this PR.
+`security/bss-05-10`, through commit `6639716`, in draft PR #149. The latest CI
+check was still in progress at the last check and must pass on the final PR head
+before merge. No AWS changes are authorized by this PR.
