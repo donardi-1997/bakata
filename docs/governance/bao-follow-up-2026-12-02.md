@@ -64,3 +64,29 @@ requests does not meet the workflow's push-to-main deploy condition.
 
 No merge, deployment, provider contact, paid call, campaign, order, or cloud
 operation was performed.
+
+## Addendum — final CI snapshot (2026-12-02)
+
+This addendum supersedes only the CI state above; the earlier table remains a
+historical snapshot of what was known at that time.
+
+| PR | Current state | Verified CI | Independent review |
+|---|---|---|---|
+| #139 governance | Open | Not rechecked in this addendum | None observed |
+| #140 MVP release audit | Open | Not rechecked in this addendum | None observed |
+| #141 opt-in agent profiles | Open | Not rechecked in this addendum | None observed |
+| #142 Agent Hub ADR | Open | Not rechecked in this addendum | None observed |
+| #143 contracts/report/mock | Open | Run `46883799632`, SHA `52f34f647c2a2af40635cc338a32dabc93a53d2c`: success; `deploy_dev`: skipped | None observed |
+| #144 permission canaries | Open | Manual run `46885736025`, SHA `70ce5f0413278b0500fe0d192136b8c017e4f00e`: success; `deploy_dev`: skipped | None observed |
+
+The duplicate manual run `46885695345` for #144's SHA was cancelled. The
+successful #144 run was `workflow_dispatch`, not a push to `main`. Its static
+canary step passed, but this does not establish effective V2 runtime
+permissions or real delegation. No PR is accepted or merged by this report.
+
+Unchanged blockers: authorized Drive access and the existing report/schedule
+remain unverified; independent review is still required; no authorized V2
+runtime or inference budget was provided; and REL-01/MVP acceptance plus
+separate Agent Hub authorization are not evidenced. Do not activate profiles,
+run provider-backed delegation, or implement/deploy Agent Hub based on these
+CI results.
