@@ -65,12 +65,16 @@ GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org go install github.com/rh
 If GOBIN is set, use that directory. A lint failure is evidence to fix,
 not permission to weaken the gate. No required-check setting is changed.
 
+## BCI-03/04 — Dependency pilot and impact shadow
+
+See [dependency migration](dependency-migration.md) and [impact shadow](impact-shadow.md). A separate PR workflow exercises the locked npm cache pilot and emits a conservative impact plan without controlling existing suites. No legacy workflow migration or measured savings is claimed.
+
 ## Deferred BCI roadmap
 
 | Stage | Scope |
 |---|---|
-| BCI-03 | Lock dependencies and caches; mutable WooCommerce latest, Python ranges, MariaDB tag |
-| BCI-04–06 | Conservative path selection, split jobs, stable fail-closed aggregate checks |
+| BCI-03 follow-up | Integrate locked cache action; verify WooCommerce ZIP, Python emulator lock and MariaDB digest |
+| BCI-04 follow-up / BCI-05–06 | Validate shadow against representative PRs; split jobs, stable fail-closed aggregate checks |
 | BCI-07 | Separate CI/CD and QA-to-prod promotion after BQI |
 | BCI-08 | Verify OIDC trust, review environments and action provenance |
 | BCI-09 | Cancel superseded PR checks, never active deployments |

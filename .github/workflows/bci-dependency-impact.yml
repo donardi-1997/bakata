@@ -1,0 +1,39 @@
+name: BCI dependency and impact shadow
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bci-impact-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  impact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      qa_dependencies: ${{ steps.plan.outputs.qa_dependencies }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate dependency contracts and planner
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
+          python3 scripts/bci_dependencies.py
+      - name: Publish advisory impact plan (no existing suites skipped)
+        id: plan
+        run: python3 scripts/bci_impact.py
+  locked-qa:
+    needs: impact
+    if: needs.impact.outputs.qa_dependencies == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bci-qa-dependencies
