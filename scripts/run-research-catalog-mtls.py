@@ -68,6 +68,7 @@ def main():
                 else: raise ValueError("Local proxy not ready")
                 worker_id=inspect(["run","-d","--label","bakata.lab.token="+token,"--label","bakata.lab.role=worker","--name",worker,"--network","container:"+db,
                     "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+                    "--tmpfs","/opt/bakata/wp/wp-content/uploads:rw,nosuid,nodev,noexec,size=64m,uid=33,gid=33,mode=0775",
                     "--mount",f"type=bind,src={wp},dst=/run/bakata-lab-pki,readonly",
                     "--mount",f"type=bind,src={ROOT/'scripts/research-lab-catalog.php'},dst=/opt/bakata/research-lab-catalog.php,readonly",
                     "--mount",f"type=bind,src={temp/'exchange'},dst=/exchange",
