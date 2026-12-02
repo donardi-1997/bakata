@@ -98,6 +98,17 @@ def validate_template(template: dict) -> None:
     require(deploy_parameter["allowedPattern"] == "^[0-9a-f]{40}$", "deploy SHA must be a full hash")
 
     instance_role = resources["QaInstanceRole"]["Properties"]
+    require(instance_role["RoleName"] == "bakata-bqi-qa-instance"
+            and instance_role["Path"] == "/bqi/qa/",
+            "CloudFormation execution role needs a stable path-scoped QA instance role")
+    watchdog_role = resources["QaWatchdogRole"]["Properties"]
+    require(watchdog_role["RoleName"] == "bakata-bqi-qa-watchdog"
+            and watchdog_role["Path"] == "/bqi/qa/",
+            "CloudFormation execution role needs a stable path-scoped QA watchdog role")
+    profile = resources["QaInstanceProfile"]["Properties"]
+    require(profile["InstanceProfileName"] == "bakata-bqi-qa-instance-profile"
+            and profile["Path"] == "/bqi/qa/",
+            "CloudFormation execution role needs a stable path-scoped QA instance profile")
     role_statements = [
         statement
         for policy in instance_role["Policies"]

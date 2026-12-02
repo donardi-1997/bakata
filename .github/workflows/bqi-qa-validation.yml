@@ -42,16 +42,19 @@ jobs:
         run: python3 scripts/test-bqi-security-preflight.py
       - name: Verify deterministic OIDC IAM proposal and least-privilege contracts
         run: python3 scripts/test-bqi-iam-proposal.py
+      - name: Verify CloudFormation execution-role review inventory
+        run: python3 scripts/test-bqi-cfn-execution-review.py
       - name: Validate JSON and Python syntax
         run: |
           set -euo pipefail
           python3 -m json.tool infra/bqi/qa-stack.json >/dev/null
           python3 -m json.tool infra/bqi/oidc-role-proposal.json >/dev/null
+          python3 -m json.tool infra/bqi/cfn-execution-role-review.json >/dev/null
           python3 -m py_compile scripts/bqi-check-dns.py scripts/bqi-security-preflight.py \
             scripts/render-bqi-iam-proposal.py scripts/simulate-bqi-iam-proposal.py \
-            scripts/validate-bqi-iam-proposal.py \
+            scripts/validate-bqi-iam-proposal.py scripts/render-bqi-cfn-execution-review.py \
             scripts/test-bqi-contracts.py scripts/test-bqi-security-preflight.py \
-            scripts/test-bqi-iam-proposal.py
+            scripts/test-bqi-iam-proposal.py scripts/test-bqi-cfn-execution-review.py
       - name: Validate all BQI shell scripts
         shell: bash
         run: |

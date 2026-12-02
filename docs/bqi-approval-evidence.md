@@ -31,6 +31,22 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   approved permission-boundary ARN, and deliberately does **not** include the
   distinct CloudFormation execution-role policy; therefore it is not an
   activation-ready IAM package.
+- To support narrow CloudFormation permissions, `qa-stack.json` now sets stable
+  `/bqi/qa/` names and paths for the EC2 role, watchdog role, and EC2 instance
+  profile. The exact role ARNs and distinct `iam:PassedToService` values are
+  recorded in `workflow-iam-policy-matrix.md`; this avoids granting
+  `iam:PassRole` on a path wildcard.
+- `scripts/render-bqi-cfn-execution-review.py` generates
+  `infra/bqi/cfn-execution-role-review.json` from the 25 template resources.
+  It is explicitly an inventory, not an IAM policy: candidate actions and
+  resource scopes remain unverified. The offline contract rejects stale
+  inventories, missing/extra resources, wildcard actions, and any `PassRole`
+  target other than the exact QA EC2/Lambda roles.
+- The execution-role policy is **still blocked**, not ready to attach: no
+  reviewed Ubuntu AMI is selected; actual provider calls, replacement and
+  rollback cannot be observed under the USD 0/no-provisioning constraint; and
+  no approved permissions-boundary ARN is known. Do not convert the candidate
+  inventory into an attached policy without those reviews and simulations.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,

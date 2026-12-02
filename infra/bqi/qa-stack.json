@@ -191,6 +191,8 @@
     "QaInstanceRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
+        "RoleName": "bakata-bqi-qa-instance",
+        "Path": "/bqi/qa/",
         "Description": "BQI QA-only SSM and backup access; no production or Lightsail permissions.",
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -273,6 +275,7 @@
     "QaInstanceProfile": {
       "Type": "AWS::IAM::InstanceProfile",
       "Properties": {
+        "InstanceProfileName": "bakata-bqi-qa-instance-profile",
         "Roles": [{"Ref": "QaInstanceRole"}],
         "Path": "/bqi/qa/"
       }
@@ -469,6 +472,8 @@
     "QaWatchdogRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
+        "RoleName": "bakata-bqi-qa-watchdog",
+        "Path": "/bqi/qa/",
         "Description": "BQI watchdog can request only the QA-safe-stop SSM document and alert the approved recipient.",
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
