@@ -25,12 +25,13 @@
 - Checkout negativo: `9ffc448b-5063-4e75-b36e-4e392477d237`; correo inválido anunciado/asociado, Tab operable, tres tamaños, cero pedidos enviados. Axe: cero violaciones e incompletos.
 - Prueba `qa/checkout-accessibility.mjs`: relaciones ARIA dinámicas, preservación de descripciones y mensaje nativo, limpieza al corregirse y referencia ausente.
 - CI de esta rama en el SHA `07a4b414d124ad1053975627ce1aa214f76eb9e2`: Foundation checks `46782226834` pasó (incluido bootstrap limpio y E2E de checkout); Browser QA `46782226696` pasó. `deploy_dev` fue **skipped** para este pull request; no se desplegó.
+- Tras registrar la evidencia, CI se volvió a ejecutar en el SHA actual `1d2c423348b3d105152e94be448c6bfd1b665b71`: Foundation checks `46783260125` y Browser QA `46783259973` pasaron; `deploy_dev` fue **skipped**. No se desplegó.
 - CI de `main` antes de esta rama: `96afba9`, Foundation checks y `deploy_dev` exitosos.
 - Reportes JSON y capturas son locales y sintéticos bajo `qa/reports/checkout-runs/` (ignorado por Git); no son evidencia de sandbox real.
 
 ## Puertas de salida
 
-1. **RC técnico:** CI del PR en `07a4b414` verde; lint PHP/JS/Python, suites unitarias e integración, bootstrap desde cero, checkout positivo/negativo y test de carrito completados; auditoría npm sin vulnerabilidades conocidas. Repetir CI para el SHA actualizado de esta documentación. No se creó tag candidato ni se desplegó a producción.
+1. **RC técnico:** CI del PR en `1d2c423` verde; lint PHP/JS/Python, suites unitarias e integración, bootstrap desde cero, checkout positivo/negativo y test de carrito completados; auditoría npm sin vulnerabilidades conocidas. No se creó tag candidato ni se desplegó a producción.
 2. **Staging privado:** provisionar host aislado y protegido por autenticación; configurar DNS/TLS/cuentas/secretos propios de staging, carga de catálogo sintético y backup separado. Desplegar únicamente el SHA aprobado; demostrar migración, healthcheck, rollback y restore drill. No indexación ni acceso público.
 3. **Sandbox comercial:** pasarela y proveedor autorizados explícitamente; probar firma, reintentos/dedupe, pedido, cancelación/reembolso y conciliación con datos/métodos sandbox. Dropify permanece apagado salvo que supere su gate independiente.
 4. **GO comercial:** aprobación escrita del propietario, legal y operaciones; catálogo/costos/logística revisados; soporte e incident response definidos; alertas/backup/RPO/RTO aceptados. Solo entonces diseñar y aprobar una ventana de producción con reviewers.
