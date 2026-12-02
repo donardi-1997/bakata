@@ -1,5 +1,6 @@
 <?php
-if (getenv('BAKATA_CI_FIXTURES') !== '1') {
+if (!defined('WP_CLI') || !WP_CLI || getenv('BAKATA_CI_FIXTURES') !== '1'
+    || !in_array(wp_parse_url(home_url(), PHP_URL_HOST), ['localhost', '127.0.0.1'], true)) {
     throw new RuntimeException('Refusing analytics fixtures outside disposable CI.');
 }
 update_option('bakata_analytics_settings', [

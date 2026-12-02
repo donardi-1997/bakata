@@ -21,6 +21,8 @@ for ((i=0; i<90; i++)); do
   sleep 2
 done
 docker compose run --rm -T cli sh -eu -c '
+  : "${WP_VERSION:?Define an exact WordPress version in .env}"
+  : "${WC_VERSION:?Define an exact WooCommerce version in .env}"
   if ! wp core is-installed; then
     wp core install --url="$WP_URL" --title="$WP_TITLE" --admin_user="$WP_ADMIN_USER" --admin_password="$WP_ADMIN_PASSWORD" --admin_email="$WP_ADMIN_EMAIL" --skip-email
     wp option update timezone_string America/Bogota
@@ -29,12 +31,18 @@ docker compose run --rm -T cli sh -eu -c '
     wp option update woocommerce_currency COP
     wp option update woocommerce_default_country CO
   fi
+  actual_wp="$(wp core version)"
+  if [ "$actual_wp" != "$WP_VERSION" ]; then
+    echo "WordPress version mismatch: expected $WP_VERSION, found $actual_wp" >&2
+    exit 1
+  fi
   if ! wp plugin is-installed woocommerce; then
-    if [ -n "$WC_VERSION" ]; then
-      wp plugin install woocommerce --version="$WC_VERSION"
-    else
-      wp plugin install woocommerce
-    fi
+    wp plugin install woocommerce --version="$WC_VERSION"
+  fi
+  actual_wc="$(wp plugin get woocommerce --field=version)"
+  if [ "$actual_wc" != "$WC_VERSION" ]; then
+    echo "WooCommerce version mismatch: expected $WC_VERSION, found $actual_wc" >&2
+    exit 1
   fi
   wp plugin activate woocommerce
   wp plugin activate bakata-core

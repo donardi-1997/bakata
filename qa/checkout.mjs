@@ -103,11 +103,18 @@ async function run(width) {
       await email.fill('invalid-email');
       await invalidField(email,before);
       assert(await email.evaluate(el=>el.validity.typeMismatch),'Invalid email rejected by native validation');
+      await email.focus();
+      await page.keyboard.press('Tab');
+      assert(await page.evaluate(()=>document.activeElement instanceof HTMLElement
+        && document.activeElement!==document.querySelector('#email')
+        && document.activeElement.matches(':focus')),'Keyboard can move focus past the invalid email field');
       for(const key of ['first_name','last_name','address_1','city']) {
         const field=form.locator('#shipping-'+key);
         assert(await field.evaluate(el=>el.required&&el.validity.valueMissing&&el.labels?.length>0),'Empty required field has native validation and label: '+key);
       }
     }
+    await page.waitForFunction(()=>!Array.from(document.querySelectorAll('.wc-block-components-skeleton'))
+      .some(el=>el.getClientRects().length>0),{timeout:15000});
     await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
     if(negative) {
       negativeSnapshot={url:page.url(),fields:await readFields(page)};
@@ -143,14 +150,19 @@ async function run(width) {
     }
     const postcode=form.locator('#shipping-postcode');
     if(await postcode.count()&&await postcode.isVisible()) {
-      assert.notEqual(await postcode.getAttribute('required'),'','Colombian postcode optional');
+      assert.equal(await postcode.evaluate(el=>el.required),false,'Colombian postcode optional');
       await postcode.fill('');
+      const withoutPostcode=await waitCart(page,c=>c.shipping_address?.country==='CO'
+        &&c.shipping_address?.state==='CO-DC'&&c.shipping_address?.city==='Bogotá'
+        &&c.shipping_address?.postcode===''&&Number(c.totals.total_shipping)===12000*10**c.totals.currency_minor_unit);
+      assert.equal(withoutPostcode.shipping_address.postcode,'','Store accepts an omitted optional postcode');
+      await postcode.fill('110111');
     }
     const phone=form.locator('#shipping-phone');
     if(await phone.count()&&await phone.isVisible())await phone.fill('3000000000');
     await email.focus();
     phase='shipping';
-    const c=await waitCart(page,c=>c.shipping_address?.country==='CO'&&c.shipping_address?.state==='CO-DC'&&c.shipping_address?.city==='Bogotá'&&Number(c.totals.total_shipping)===12000*10**c.totals.currency_minor_unit);
+    const c=await waitCart(page,c=>c.shipping_address?.country==='CO'&&c.shipping_address?.state==='CO-DC'&&c.shipping_address?.city==='Bogotá'&&c.shipping_address?.postcode==='110111'&&Number(c.totals.total_shipping)===12000*10**c.totals.currency_minor_unit);
     assert.equal(c.totals.currency_code,'COP');
     assert.equal(c.items.length,1);
     assert.equal(c.items[0].quantity,1);
@@ -159,6 +171,8 @@ async function run(width) {
     await form.getByText('CI QA Offline payment',{exact:true}).first().waitFor({state:'visible'});
     const place=form.locator('.wc-block-components-checkout-place-order-button');
     await place.waitFor({state:'visible'});
+    await page.waitForFunction(()=>!Array.from(document.querySelectorAll('.wc-block-components-skeleton'))
+      .some(el=>el.getClientRects().length>0),{timeout:15000});
     phase='audit';
     await page.evaluate(()=>document.fonts.ready);
     const geometry=await page.evaluate(()=>{

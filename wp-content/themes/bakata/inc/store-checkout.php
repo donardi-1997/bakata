@@ -27,3 +27,22 @@ function bakata_checkout_navigation(): string {
         esc_html__('Volver al carrito', 'bakata') . '</a></nav>';
 }
 add_shortcode('bakata_checkout_navigation', 'bakata_checkout_navigation');
+
+/** Keep dynamically rendered checkout errors in the field's accessible description. */
+add_action('wp_enqueue_scripts', static function (): void {
+    if (!function_exists('is_checkout') || !is_checkout() || is_wc_endpoint_url()) {
+        return;
+    }
+    $relative = 'assets/js/checkout-accessibility.js';
+    $path = get_theme_file_path($relative);
+    if (!is_file($path)) {
+        return;
+    }
+    wp_enqueue_script(
+        'bakata-checkout-accessibility',
+        get_theme_file_uri($relative),
+        [],
+        (string) filemtime($path),
+        true
+    );
+}, 30);
