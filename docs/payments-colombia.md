@@ -39,6 +39,10 @@ La inspección estática de 8.11.0 encontró `ENABLED_DEFAULT = 'no'` para las p
 
 No se implementa un segundo webhook genérico de pagos ni adaptador propio hasta que el propietario elija opción y versión: los plugins oficiales ya definen firma, payload, estados y política de reintento. Se reutilizarán CRUD HPOS y recibos/idempotencia del Core solo después de auditar el flujo del plugin concreto; no aceptar un evento firmado sin comprobar igualmente pedido, monto, moneda, referencia y entorno.
 
+### Fixture de estado (no es integración)
+
+`PaymentPreview` es un contrato puro e **in-memory** para ensayar en CI montos COP, referencia, estados pending/approved/rejected/expired/cancelled, reembolsos acumulados, replay, conflictos de identidad y eventos tardíos. La prueba `scripts/test-payment-preview.php` usa datos sintéticos. No implementa firma de proveedor, persistencia, consulta/reconciliación, mutación de pedidos ni gateway; un resultado `approved` de esta simulación **no demuestra ni autoriza pago**. Los 29 checks locales pasan en el contenedor PHP fijado. La firma real y el estado comercial quedan pendientes de seleccionar pasarela/cuenta y usar su sandbox.
+
 ## Fuentes oficiales consultadas
 
 - Mercado Pago: [WooCommerce overview](https://www.mercadopago.com.co/developers/es/docs/woocommerce/overview), [pruebas](https://www.mercadopago.com.co/developers/es/docs/woocommerce/integration-test), [notificaciones](https://www.mercadopago.com.co/developers/es/docs/woocommerce/integration-configuration/notifications), [reembolsos](https://www.mercadopago.com.co/developers/es/docs/woocommerce/manage-orders/refunds), [tarifas](https://www.mercadopago.com.co/developers/es/support/37740).
