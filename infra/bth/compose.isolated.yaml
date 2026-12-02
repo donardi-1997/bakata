@@ -1,0 +1,4 @@
+# Fresh disposable clone projects, no provider egress.
+networks:
+  default:
+    internal: true

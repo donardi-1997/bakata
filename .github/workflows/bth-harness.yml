@@ -1,0 +1,60 @@
+name: BTH synthetic harness pilot
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/bth-harness.yml'
+      - '.github/actions/bth-browser/**'
+      - 'infra/bth/**'
+      - 'scripts/bth*'
+      - 'scripts/test_bth.py'
+      - 'qa/bth/**'
+      - 'docs/bth/**'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: bth-harness-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate harness contracts
+        run: |
+          python3 -m unittest discover -s scripts -p test_bth.py -v
+          bash -n scripts/bth-pilot.sh
+          php -l qa/bth/offline-mu.php
+          php -l qa/bth/assert-clone.php
+          node --test qa/bth/harness.test.mjs
+  runtime:
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bth-browser
+      - name: Run synthetic harness only
+        env:
+          BTH_FIXTURE: '1'
+        run: bash scripts/bth-pilot.sh
+      - name: Publish sanitized phase summary
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/bth-report.json" ]]; then
+            { echo '### BTH synthetic pilot'; echo '~~~json'; cat "$RUNNER_TEMP/bth-report.json"; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bth-phase-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bth-report.json
+          retention-days: 7
+          if-no-files-found: warn

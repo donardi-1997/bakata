@@ -1,0 +1,85 @@
+# Bakatá Test Harness (BTH) — 01–10 pilot
+
+Independent from RC2 #138 and BCI #145. Main inspected at 0a7b7e8.
+No existing workflows, commerce code, production or AWS settings changed.
+
+## 01 — Inventory
+
+Same-SHA BCI comparison 93c56b7: legacy run 46977128377 elapsed 411 s,
+checks job 392 s; parallel 46977129174 elapsed 434 s, runtime 388 s,
+offline 31 s, restore 119 s, parity 7 s, gate 5 s = 550 job seconds.
+Legacy steps: browser installation 40 s, bootstrap 32 s, Intelligence 39 s,
+restore drill 51 s. Parallel backup lane bootstrap 39 s; the drill itself
+bootstraps a fresh store again. Browser scripts already reuse a browser
+within each script but launch separate processes per suite.
+
+## 02 — Cache
+
+Composite action bth-browser uses exact Node, npm ci, lock keyed npm cache,
+Chromium cache keyed by OS/arch/lock and no fallback keys; still invokes
+Playwright install --with-deps. Cache only unprivileged QA binaries and
+downloads, never database, config, cookies, logs or secrets. Cache restore
+is not provenance proof. No privileged workflow consumes these caches.
+Docker image built once per hosted runner, not pushed or cached cross-run;
+measure before adding remote Docker layer caching.
+
+## 03 — Reproducible image
+
+Use existing digest-pinned Intelligence Dockerfile and exact checked-out
+source. Build once into SHA-tagged local image; both isolated fixture and
+scheduler use it with their original runtime limits and no networking.
+The store uses existing Compose digest-pinned images and exact WP/WC
+versions. Upstream WooCommerce ZIP checksum remains a BCI-03 follow-up.
+
+## 04 — Synthetic snapshots
+
+Hosted-only pilot with random credentials and unique Compose project names;
+creates a fresh source from scratch, installs an inert MU guard, snapshots
+using the existing consistency script, verifies SHA256 and restores two
+fresh isolated clones with independent named volumes/internal networks.
+No external WordPress HTTP or email via core hooks after guard installed.
+Snapshot stays in mode-0700 runner temp, never uploaded or cached, removed
+on exit. No real data. Source bootstrap must access public package sources.
+Source and clones use fixed loopback ports; no existing environment touched.
+Same-run hashes detect corruption, not malicious replacement/provenance.
+A future cross-run base must omit secrets and regenerate credentials.
+
+## 05–07 — Browser harness and shared utilities
+
+Shared Playwright library (existing lock, not a new @playwright/test
+dependency) reuses one browser per clone, two concurrent independent
+contexts with service workers blocked and external URLs aborted. New
+storefront smoke at 320/1440; no mutation of shopping state. Shared PHP
+clone assertion verifies markers, COP, empty order set, HTTP/mail gates;
+Python resolved-Compose guard rejects wrong project, shared volumes,
+network, mutable images, unsafe binds and ports. Two clone markers prove
+basic DB separation; this is not a general network/IAM security audit.
+Do not parallelize existing mutable cart/checkout/order fixtures until
+per-worker data ownership is proven. Keep all original accessibility,
+payment, privacy, backup and safety tests. Migration to Playwright Test
+runner and remaining shared PHP/Python helpers is pending equivalence.
+
+## 08–09 — Reports and comparison
+
+Only sanitized phase timings/status uploaded, seven-day retention.
+BTH report distinguishes partial/failed runs and missing phases. No raw
+logs, snapshots or credentials. Compare repeated cold/warm runs with
+original jobs; pilot is NOT full-suite equivalent, so times are not savings.
+Target 3–4 minutes only after full coverage and measurements demonstrate it.
+
+## 10 — Migration gates
+
+Standalone bth-harness.yml is callable by future CI or manually; path
+trigger is narrow to avoid extra cost in unrelated PRs. Existing checks
+remain authoritative. Adoption checklist:
+- Green BTH contract and real synthetic runtime checks.
+- Repeat cold and warm; compare job and elapsed seconds separately.
+- Migrate one suite at a time, preserve assertions and negative fixtures;
+  compare reports and failure injection against legacy on identical SHA.
+- Preserve at least one clean bootstrap and independent restore drill.
+- Coordinate RC2, BCI and BQI; then update existing CI in reviewed PR.
+- If regression or no benefit, revert migration, keep original suite.
+
+No automated deployment or release authority. Final cutover remains NO-GO
+until measured full coverage. All 10 stages addressed; pilot limitations
+are explicit, not a claim that legacy suites have been migrated.
