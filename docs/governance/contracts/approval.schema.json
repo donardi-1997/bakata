@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bakata.store/schemas/bao/approval-v1.schema.json",
+  "title": "BAO approval v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "task_id", "task_revision", "scope_hash", "decision", "approver", "created_at", "expires_at"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^BAO-A-[0-9]{3,}$" },
+    "task_id": { "type": "string", "pattern": "^BAO-[0-9]{2,}-[0-9]{3,}$" },
+    "task_revision": { "type": "integer", "minimum": 1 },
+    "scope_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "decision": { "enum": ["approved", "rejected", "revoked"] },
+    "approver": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": "string", "format": "date-time" }
+  }
+}
