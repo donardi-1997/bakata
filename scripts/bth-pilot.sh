@@ -91,6 +91,7 @@ bootstrap() {
   check_scope source
   bash scripts/bootstrap.sh
   store exec -T wordpress sh -ec 'mkdir -p /var/www/html/wp-content/mu-plugins; cat > /var/www/html/wp-content/mu-plugins/bth-offline.php; chmod 0444 /var/www/html/wp-content/mu-plugins/bth-offline.php' < qa/bth/offline-mu.php
+  wp option update woocommerce_currency COP
   wp option update woocommerce_coming_soon no
   wp option update bth_fixture_marker "$prefix-base"
   assert_clone "$prefix-base"

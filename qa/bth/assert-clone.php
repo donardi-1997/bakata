@@ -13,7 +13,7 @@ if (get_option('bth_fixture_marker') !== $expected
     || !is_wp_error(wp_remote_get('https://bth.invalid/'))
     || wp_remote_get('https://bth.invalid/')->get_error_code() !== 'bth_offline'
     || wp_mail('bth@example.test', 'synthetic', 'synthetic') !== false
-    || is_plugin_active('wc-dropi-integration/wc-dropi-integration.php')) {
+    || in_array('wc-dropi-integration/wc-dropi-integration.php', (array) get_option('active_plugins'), true)) {
     throw new RuntimeException('BTH clone isolation assertion failed');
 }
 echo "BTH synthetic clone verified\n";
