@@ -3,6 +3,7 @@
 .bk-checkout > h1 { margin: 0 0 var(--bk-space-3); color: var(--bk-primary); font-family: var(--bk-heading); }
 .bk-checkout-navigation { margin-block-end: var(--bk-space-5); }
 .bk-checkout-navigation a { display: inline-flex; align-items: center; min-height: 44px; }
+.bk-checkout-navigation .bk-checkout-legal-link { margin-inline-start: var(--bk-space-3); }
 .bk-checkout :is(.bk-checkout-content,.wp-block-woocommerce-checkout,.wc-block-components-main,.wc-block-components-sidebar,.wc-block-checkout__form,.wc-block-components-checkout-step) { box-sizing: border-box; min-width: 0; max-width: 100%; }
 .bk-checkout .wc-block-components-checkout-step__title { color: var(--bk-primary); font-family: var(--bk-heading); line-height: 1.25; }
 .bk-checkout .wc-block-components-checkout-step__description { color: var(--bk-text-muted); }
