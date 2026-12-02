@@ -1,0 +1,39 @@
+{
+  "date": "2026-12-02",
+  "base": "0a7b7e8bdaf95ad6a48e570a790a908cf36f6030",
+  "source_prs": [
+    {
+      "number": 138,
+      "sha": "1e46ca572641993b69cf5b96567da286f27f5f2e",
+      "files": 31
+    },
+    {
+      "number": 147,
+      "sha": "a491453ed10748a72d5d0880b836550b478f5bb6",
+      "files": 28
+    },
+    {
+      "number": 148,
+      "sha": "421b7f597859ca86f99843f3a8731fb33d3a7559",
+      "files": 2
+    }
+  ],
+  "resolution": {
+    ".github/workflows/ci.yml": "RC2 checks job retained byte-for-byte; #148 trigger and deploy_dev retained byte-for-byte"
+  },
+  "release": "NO-GO",
+  "qa": "NO-GO",
+  "merge_to_main": "requires owner/security review; automatic Lightsail CD may run",
+  "deferred": [
+    137,
+    139,
+    140,
+    141,
+    142,
+    143,
+    144,
+    145,
+    146,
+    149
+  ]
+}
