@@ -10,6 +10,8 @@ El encabezado del paquete declara `WC tested up to: 11.0.1`, mientras que Bakat�
 
 La inspección estática de 8.11.0 encontró `ENABLED_DEFAULT = 'no'` para las pasarelas y `getCheckboxCheckoutTestMode()` con fallback `'yes'`; por tanto gateway apagado y modo de prueba por defecto son los valores iniciales que declara el código. No se ejecutó plugin ni se validó la configuración de un sitio; al instalar en fixture se debe verificar además que cada opción queda apagada, que producción permanece apagada y que sin credenciales de prueba no se permite iniciar el checkout.
 
+**Prueba aislada local (2026-12-02):** instancia Compose independiente con WordPress 7.1.5, WooCommerce 11.3.1 y PHP del digest fijado por el proyecto; ZIP oficial instalado y plugin activado solo dentro de ese entorno. WP-CLI confirmó las versiones, inicialización de WooCommerce, registro de `woo-mercado-pago-basic` y `woo-mercado-pago-custom`, ambos con `enabled=no`, y cero pedidos. Aserción: `PASS: active plugin loads on pinned WooCommerce; gateways registered disabled; no orders.` La instancia y volúmenes de fixtures fueron eliminados después de recoger la evidencia. Esto acredita arranque/registro básico, **no** checkout Blocks/HPOS, llamada Sandbox, webhooks, reembolsos ni compatibilidad certificada; estos gates siguen abiertos.
+
 ## Comparación verificable
 
 | Proveedor | COP, PSE y tarjetas | WooCommerce / Blocks / HPOS | Sandbox, webhooks y reembolsos | Costos y conciliación |
