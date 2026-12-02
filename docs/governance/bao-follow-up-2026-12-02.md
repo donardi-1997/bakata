@@ -90,3 +90,10 @@ runtime or inference budget was provided; and REL-01/MVP acceptance plus
 separate Agent Hub authorization are not evidenced. Do not activate profiles,
 run provider-backed delegation, or implement/deploy Agent Hub based on these
 CI results.
+
+### Follow-up validation of this status update
+
+The documentation commit `4f958c33d684ea2e7cefe5d1ac0a8a231c823a50` was
+validated by pull-request run `46887684241`: `checks` **success** and
+`deploy_dev` **skipped**. This validates that commit's CI only; it does not
+change the review, Drive, V2 runtime, or REL-01 blockers above.
