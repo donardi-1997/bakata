@@ -55,9 +55,11 @@ for i in $(seq 1 90); do
   test "$i" -lt 90
   sleep 2
 done
-# WP-CLI runs as www-data; prepare its writable fixture uploads path before
-# WooCommerce activation attempts to install the placeholder product image.
-docker exec "$wp" install -d -o 33 -g 33 /var/www/html/wp-content/uploads
+# WP-CLI runs as www-data; pre-create the current year/month path WooCommerce
+# uses for its placeholder image and verify it is writable before activation.
+uploads="/var/www/html/wp-content/uploads/$(date -u +%Y)/$(date -u +%m)"
+docker exec "$wp" install -d -o 33 -g 33 "$uploads"
+docker exec --user 33:33 "$wp" test -w "$uploads"
 cli() {
   docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" \
     bakata-wp-cli:7.1.5 wp "$@"
