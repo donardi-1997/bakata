@@ -12,7 +12,7 @@ wildcard, `pull_request`, or repository-wide subject.
 | Role | Minimum intended permissions | Hard resource boundary |
 |---|---|---|
 | `bqi-qa-provision` | `sts:GetCallerIdentity`; `ec2:DescribeImages`; `cloudformation:ValidateTemplate`, create/update/describe the fixed stack/change set; `iam:PassRole` | Fixed `bakata-bqi-qa` stack; exact `bqi-qa-cloudformation-execution` role with `iam:PassedToService=cloudformation.amazonaws.com`; no direct EC2, IAM-create, S3, or SSM |
-| `bqi-qa-start` | Stack/instance describes; `ec2:StartInstances`, `ec2:CreateTags` restricted to `BakataExpiresAt`; `ssm:SendCommand`/`GetCommandInvocation` | Instance ID read from fixed stack outputs and carrying both BQI/QA tags; exact `BQI-QA-Bootstrap` document |
+| `bqi-qa-start` | Stack/instance describes; `ec2:StartInstances`, `ec2:CreateTags` restricted to `BakataStartedAt` and `BakataExpiresAt`; `ssm:SendCommand`/`GetCommandInvocation` | Instance ID read from fixed stack outputs and carrying both BQI/QA tags; exact `BQI-QA-Bootstrap` document |
 | `bqi-qa-deploy` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-Deploy` document |
 | `bqi-qa-backup` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-Backup` document |
 | `bqi-qa-stop` | Stack/instance describes; `ssm:SendCommand`/`GetCommandInvocation` | Same fixed instance and exact `BQI-QA-SafeStop` document; no direct stop/start permission |

@@ -115,6 +115,8 @@ def validate_template(template: dict) -> None:
 
     watchdog = resources["QaWatchdogFunction"]["Properties"]["Code"]["ZipFile"]
     require("MAX_HOURS = 4" in watchdog, "external watchdog maximum TTL missing")
+    require("expires > maximum" in watchdog and "expires = maximum" in watchdog,
+            "watchdog must clamp a malformed/extended expiry to the four-hour maximum")
     require("ec2.stop_instances" not in watchdog, "watchdog must not bypass backup/SSM safe-stop")
     require("BQI-QA-SafeStop" in watchdog and "ssm.send_command" in watchdog,
             "watchdog must use only the custom safe-stop")
@@ -280,6 +282,10 @@ def test_negative_mutations() -> None:
         ("IMDSv1", lambda t: t["Resources"]["QaInstance"]["Properties"]["MetadataOptions"].update(HttpTokens="optional")),
         ("unencrypted EBS", lambda t: t["Resources"]["QaInstance"]["Properties"]["BlockDeviceMappings"][0]["Ebs"].update(Encrypted=False)),
         ("NAT Gateway", lambda t: t["Resources"].update(BadNat={"Type": "AWS::EC2::NatGateway", "Properties": {}})),
+        ("unbounded watchdog TTL", lambda t: t["Resources"]["QaWatchdogFunction"]["Properties"]["Code"].update(
+            ZipFile=t["Resources"]["QaWatchdogFunction"]["Properties"]["Code"]["ZipFile"].replace(
+                "expires > maximum", "expires > started"
+            ))),
     ]
     for label, mutate in mutations:
         mutant = deepcopy(TEMPLATE)
