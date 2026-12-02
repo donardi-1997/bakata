@@ -29,6 +29,8 @@ def validate(config, project, root, clone):
                     raise ValueError("unexpected bind mount")
             elif volume["type"] != "volume" or volume["source"] not in {"db_data", "wp_data"}:
                 raise ValueError("unexpected volume")
+        if clone and service.get("ports"):
+            raise ValueError("clone must not publish Docker ports")
         for port in service.get("ports", []):
             if name != "wordpress" or port.get("host_ip") != "127.0.0.1" or str(port.get("published")) not in {"18081", "18082"} or port.get("target") != 80:
                 raise ValueError("non-pilot port")

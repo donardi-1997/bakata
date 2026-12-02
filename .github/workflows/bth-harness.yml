@@ -31,7 +31,8 @@ jobs:
           bash -n scripts/bth-pilot.sh
           php -l qa/bth/offline-mu.php
           php -l qa/bth/assert-clone.php
-          node --test qa/bth/harness.test.mjs
+          php -l qa/bth/relay.php
+          node --test qa/bth/*.test.mjs
   runtime:
     needs: contracts
     runs-on: ubuntu-24.04

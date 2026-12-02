@@ -1,4 +1,7 @@
-# Fresh disposable clone projects, no provider egress.
+# Fresh disposable clone projects: no provider egress or Docker port publication.
+services:
+  wordpress:
+    ports: !reset []
 networks:
   default:
     internal: true

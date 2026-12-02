@@ -15,6 +15,7 @@ mkdir "$work/snapshot"
 timings="$work/timings.tsv"
 touch "$timings"
 report_path="$RUNNER_TEMP/bth-report.json"
+relay_pids=()
 export DB_NAME=bakata DB_USER=bakata
 export DB_PASSWORD="$(openssl rand -hex 24)" DB_ROOT_PASSWORD="$(openssl rand -hex 24)"
 export WP_ADMIN_USER=bth_admin WP_ADMIN_EMAIL=bth@example.test
@@ -29,10 +30,15 @@ cleanup() {
   rc=$?
   trap - EXIT
   set +e
+  for pid in "${relay_pids[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
   python3 scripts/bth_report.py "$timings" "$report_path"
   report_rc=$?
   for role in src a b; do
-    docker compose -f "$repo/compose.yaml" -p "$prefix-$role" --profile tools down -v --remove-orphans >/dev/null 2>&1 || rc=1
+    if [[ $role == src ]]; then
+      docker compose -f "$repo/compose.yaml" -p "$prefix-$role" --profile tools down -v --remove-orphans >/dev/null 2>&1 || rc=1
+    else
+      docker compose -f "$repo/compose.yaml" -f "$repo/infra/bth/compose.isolated.yaml" -p "$prefix-$role" --profile tools down -v --remove-orphans >/dev/null 2>&1 || rc=1
+    fi
   done
   docker compose -f services/intelligence/compose.yaml -f infra/bth/compose.intelligence.yaml -p "$prefix-intel" --profile jobs down -v --remove-orphans >/dev/null 2>&1 || rc=1
   docker image rm "$BTH_INTELLIGENCE_IMAGE" >/dev/null 2>&1 || true
@@ -108,6 +114,24 @@ select_clone() {
   if [[ $1 == a ]]; then export WP_PORT=18081; else export WP_PORT=18082; fi
   export WP_URL="http://127.0.0.1:$WP_PORT"
 }
+start_relay() {
+  local cid pid
+  cid=$(store ps -q wordpress)
+  [[ $cid =~ ^[a-f0-9]{64}$ ]]
+  [[ $(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid") == "$COMPOSE_PROJECT_NAME" ]]
+  [[ $(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$cid") == wordpress ]]
+  [[ $(docker network inspect --format '{{.Internal}}' "${COMPOSE_PROJECT_NAME}_default") == true ]]
+  node qa/bth/relay.mjs "$WP_PORT" "$cid" > "$work/relay-$WP_PORT.log" 2>&1 &
+  pid=$!
+  relay_pids+=("$pid")
+  for attempt in $(seq 1 30); do
+    kill -0 "$pid"
+    if grep -qx "BTH relay ready $WP_PORT" "$work/relay-$WP_PORT.log"; then return 0; fi
+    sleep 0.2
+  done
+  echo "BTH loopback relay not ready" >&2
+  return 1
+}
 restore_clone() {
   select_clone "$1"
   check_scope clone
@@ -126,7 +150,8 @@ restore_clone() {
   assert_clone "$prefix-base"
   wp option update bth_fixture_marker "$prefix-$1"
   assert_clone "$prefix-$1"
-  curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 10 "$WP_URL/" -o /dev/null
+  start_relay
+  curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 20 "$WP_URL/" -o /dev/null
 }
 browser_smoke() {
   select_clone "$1"

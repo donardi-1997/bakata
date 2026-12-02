@@ -41,6 +41,12 @@ class BTHTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate(row, PROJECT, ROOT, True)
 
+    def test_clone_rejects_even_loopback_publication(self):
+        row = fixture()
+        row["services"]["wordpress"]["ports"] = [{"host_ip":"127.0.0.1","published":"18081","target":80}]
+        with self.assertRaises(ValueError):
+            validate(row, PROJECT, ROOT, True)
+
     def test_reject_production_project(self):
         with self.assertRaises(ValueError):
             validate(fixture(), "bakata", ROOT, True)

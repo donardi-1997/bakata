@@ -40,7 +40,11 @@ fresh isolated clones with independent named volumes/internal networks.
 No external WordPress HTTP or email via core hooks after guard installed.
 Snapshot stays in mode-0700 runner temp, never uploaded or cached, removed
 on exit. No real data. Source bootstrap must access public package sources.
-Source and clones use fixed loopback ports; no existing environment touched.
+Source uses a fixed loopback port. Clones publish no Docker ports: a host-only
+TCP relay binds 127.0.0.1 and uses docker exec into the exact verified WordPress
+container, connecting only to its own 127.0.0.1:80. It cannot forward arbitrary
+hosts or give the clone outbound network access. Relay processes are bounded
+and terminated before teardown. No existing environment touched.
 Same-run hashes detect corruption, not malicious replacement/provenance.
 A future cross-run base must omit secrets and regenerate credentials.
 
@@ -83,3 +87,11 @@ remain authoritative. Adoption checklist:
 No automated deployment or release authority. Final cutover remains NO-GO
 until measured full coverage. All 10 stages addressed; pilot limitations
 are explicit, not a claim that legacy suites have been migrated.
+
+## Correction — first pilot 46980257845
+
+Image build/reuse, clean bootstrap and snapshot passed. Clone A passed internal
+WordPress checks but HTTP from host failed on internal-only Docker networking.
+Keep internal networking; remove published ports and use a fixed loopback relay.
+Add negative test rejecting even loopback Docker port publication on clones.
+Foundation original passed 46980257865. Retest both clones before claiming GO.
