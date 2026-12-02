@@ -126,7 +126,14 @@ def validate_template(template: dict) -> None:
         item["Notification"]["Threshold"]
         for item in resources["QaBudget"]["Properties"]["NotificationsWithSubscribers"]
     }
-    require(thresholds == {10, 12}, "USD 10 alert and USD 12 review notice required")
+    require(thresholds == {40, 50}, "USD 40 early warning and USD 50 monthly budget notice required")
+    budget = resources["QaBudget"]["Properties"]["Budget"]
+    require(budget["BudgetLimit"]["Amount"] == {"Ref": "MaxMonthlyBudgetUSD"},
+            "monthly budget must remain fixed to the approved parameter")
+    require(template["Parameters"]["MaxMonthlyBudgetUSD"]["Default"] == 50
+            and template["Parameters"]["MaxMonthlyBudgetUSD"]["MinValue"] == 50
+            and template["Parameters"]["MaxMonthlyBudgetUSD"]["MaxValue"] == 50,
+            "BQI budget must be fixed at the approved USD 50/month")
 
 
 def validate_oidc() -> None:

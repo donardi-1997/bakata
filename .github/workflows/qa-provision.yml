@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       budget_alert_email:
-        description: Approved recipient for the USD 10 monthly budget notification
+        description: Approved recipient for USD 40 early-warning and USD 50 monthly budget notifications
         required: true
         type: string
       reviewed_mariadb_digest:

@@ -19,10 +19,10 @@
     },
     "MaxMonthlyBudgetUSD": {
       "Type": "Number",
-      "Default": 10,
-      "MinValue": 10,
-      "MaxValue": 10,
-      "Description": "Notification threshold only; AWS Budgets is not a spending cap."
+      "Default": 50,
+      "MinValue": 50,
+      "MaxValue": 50,
+      "Description": "Owner-approved monthly BQI operating budget; notifications are not a hard spend cap."
     },
     "ReviewedMariaDbDigest": {
       "Type": "String",
@@ -335,11 +335,11 @@
         },
         "NotificationsWithSubscribers": [
           {
-            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 10, "ThresholdType": "ABSOLUTE"},
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 40, "ThresholdType": "ABSOLUTE"},
             "Subscribers": [{"SubscriptionType": "EMAIL", "Address": {"Ref": "BudgetAlertEmail"}}]
           },
           {
-            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 12, "ThresholdType": "ABSOLUTE"},
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 50, "ThresholdType": "ABSOLUTE"},
             "Subscribers": [{"SubscriptionType": "EMAIL", "Address": {"Ref": "BudgetAlertEmail"}}]
           }
         ]

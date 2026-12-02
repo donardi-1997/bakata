@@ -29,8 +29,10 @@ roles until the owners approve the gates below.
   WordPress runs `WP_ENVIRONMENT_TYPE=staging`, a visible QA banner, and
   `DISALLOW_FILE_MODS`; runtime payment gateways are disabled. The initial
   active plugins are constrained to WooCommerce and Bakatá Core.
-- The CloudFormation budget notifies at USD 10 and USD 12. These notices are
-  not a hard spend cap. A five-minute EventBridge/Lambda watchdog requests a
+- The CloudFormation monthly budget is fixed at USD 50, with notifications
+  above USD 40 and USD 50. These notices are not a hard spend cap; owner approval
+  sets the operating ceiling, and operators must stop QA/review spend at USD 50.
+  A five-minute EventBridge/Lambda watchdog requests a
   *custom* SSM safe-stop, which takes and verifies a backup, checks the shared
   operation lock, and powers off. It does not grant generic SSM RunShellScript
   or directly stop a host when a backup/command is uncertain. If SSM is
@@ -149,14 +151,15 @@ namespace and never be combined with production analytics.
 | BQI-03 Bootstrap | SHA-verified SSM bootstrap, pinned image digests, dated Ubuntu snapshot, idempotent swap/firewall/Compose setup, staging banner. | **Partial.** No host run; Ubuntu snapshot/AMI/SSM agent compatibility, security review, and bootstrap verification remain. |
 | BQI-04 DNS/TLS | Read-only exact A verifier, only `qa.bakata.store`, HTTP-01 and renewal hook. | **Manual DNS fallback.** Spaceship API authorization/credential absent; no DNS/TLS changes made. |
 | BQI-05 CI/CD | Six separate manual workflows with main/SHA/CI/account/phrase/environment gates and lifecycle concurrency. | **Partial.** OIDC roles and protected GitHub environments require owner/admin provisioning and review. |
-| BQI-06 Costs | 1–4 hour expiry, five-minute external-to-host watchdog, USD 10/12 notices, no EIP, stop retains EBS. | **NO-GO.** Watchdog has not run; budgets are alerts, not hard caps. Need alert recipient confirmation and cost measurement. |
+| BQI-06 Costs | 1–4 hour expiry, five-minute external-to-host watchdog, USD 40/50 notices, no EIP, stop retains EBS. | **NO-GO.** Watchdog has not run; budgets are alerts, not hard caps. Need alert recipient confirmation and cost measurement. |
 | BQI-07 Recovery | QA-only S3 versioning/encryption/retention, integrity-verified backup, deploy rollback and safe-stop scripts. | **Partial.** No S3 resources or restore drill; test recovery in disposable QA only. |
 | BQI-08 BQA/BPG | Banner and safe runtime; payment/provider effects disabled; webhook route denied. | **Contract prepared only.** BQA/BPG absent, supported Mercado Pago plugin and test account not approved. |
 | BQI-09 Validation | Offline mutation tests, Compose config, shell/PHP/JSON checks and separate cfn-lint CI. | **CI pending.** cfn-lint and GitHub Actions must pass for the PR SHA; no AWS live validation. |
 
 ### Cost model (estimate, not a quote)
 
-Target USD 5–9/month is a hypothesis, not verified pricing. Cost is primarily
+The owner has set an operating ceiling of USD 50/month. Estimated costs are not
+yet verified, and AWS Budgets notifications cannot guarantee enforcement. Cost is primarily
 30 GiB gp3 retained while the host is stopped, EC2 `t3a.small` hours, dynamic
 public IPv4 hours while running, retained S3 versions/snapshots and small
 watchdog/logging traffic. Compute/IPv4 approximate as:
@@ -167,7 +170,8 @@ watchdog/logging traffic. Compute/IPv4 approximate as:
 `+ measured S3 versions, requests, snapshots, Lambda/EventBridge/SNS`.
 
 Obtain live AWS Pricing Calculator values and inspect billing after an approved
-trial. CloudFormation's USD 10/12 notices do not stop resources automatically.
+trial. CloudFormation's USD 40/50 notices do not stop resources automatically;
+review at USD 40 and stop or obtain renewed approval before exceeding USD 50.
 No current account prices, snapshot growth, backup size, taxes, or future run
 hours were fetched; no cost is claimed as actual.
 
