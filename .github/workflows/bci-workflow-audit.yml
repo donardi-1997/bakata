@@ -1,0 +1,61 @@
+name: BCI workflow audit
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint.y*ml'
+      - 'scripts/bci_metrics.py'
+      - 'scripts/test_bci_metrics.py'
+      - 'docs/ci/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bci-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: bci-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate metrics and reproduce baseline
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_bci_metrics.py -v
+          python3 scripts/bci_metrics.py docs/ci/bci-baseline-2026-12-02.json --sample rc2-pr-1e46ca5
+          python3 scripts/bci_metrics.py docs/ci/bci-baseline-2026-12-02.json --sample main-last-15
+      - name: Install version-pinned actionlint
+        env:
+          GOSUMDB: sum.golang.org
+          GOPROXY: https://proxy.golang.org
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bci-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$RUNNER_TEMP/bci-bin/actionlint" -version
+      - name: Validate workflow syntax, expressions and job contracts
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bci-bin/actionlint" -color -shellcheck= -pyflakes=
+      - name: Negative control rejects an invalid dependency
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/bci-invalid.yml" <<'YAML'
+          name: Invalid fixture
+          on: push
+          jobs:
+            test:
+              needs: nonexistent
+              runs-on: ubuntu-24.04
+              steps:
+                - run: echo synthetic
+          YAML
+          if "$RUNNER_TEMP/bci-bin/actionlint" -shellcheck= -pyflakes= "$RUNNER_TEMP/bci-invalid.yml" > "$RUNNER_TEMP/bci-invalid.log" 2>&1; then
+            echo "Invalid fixture accepted" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/bci-invalid.log"
+          grep -F nonexistent "$RUNNER_TEMP/bci-invalid.log"
