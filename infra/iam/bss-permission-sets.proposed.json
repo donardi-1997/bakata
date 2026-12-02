@@ -1,6 +1,8 @@
 {
   "schema": "bakata-aws-permission-set-proposal-v1",
   "status": "design-only-not-deployable",
+  "fail_closed_scaffold": "infra/iam/bss-permission-sets-deny-all.template.json",
+  "scaffold_grants_permissions": false,
   "account_id": "765761474007",
   "sso_region": "us-east-2",
   "infrastructure_regions": [

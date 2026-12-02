@@ -15,10 +15,18 @@ class PermissionSetProposalTest(unittest.TestCase):
         cls.proposal = json.loads(
             (ROOT / "infra/iam/bss-permission-sets.proposed.json").read_text()
         )
+        cls.template = json.loads(
+            (ROOT / "infra/iam/bss-permission-sets-deny-all.template.json").read_text()
+        )
 
     def test_manifest_is_explicitly_non_deployable(self):
         proposal = self.proposal
         self.assertEqual(proposal["status"], "design-only-not-deployable")
+        self.assertFalse(proposal["scaffold_grants_permissions"])
+        self.assertEqual(
+            proposal["fail_closed_scaffold"],
+            "infra/iam/bss-permission-sets-deny-all.template.json",
+        )
         self.assertFalse(proposal["deployment"]["resource_creation_authorized"])
         self.assertFalse(proposal["deployment"]["assignment_authorized"])
         self.assertEqual(proposal["guardrails"]["managed_policy_arns"], [])
@@ -66,6 +74,33 @@ class PermissionSetProposalTest(unittest.TestCase):
                 self.assertEqual(config[section]["sso_account_id"], "765761474007")
                 self.assertEqual(config[section]["sso_role_name"], role)
                 self.assertEqual(config[section]["region"], "us-east-1")
+
+    def test_identity_center_template_is_fail_closed_and_unassigned(self):
+        resources = self.template["Resources"]
+        expected = {
+            "BakataAdmin": "PT2H",
+            "BakataDeveloper": "PT8H",
+            "BakataQA": "PT8H",
+            "BakataReadOnly": "PT12H",
+            "BakataFinOps": "PT4H",
+        }
+        self.assertEqual(set(resources), set(expected))
+        self.assertFalse(
+            any(item["Type"] == "AWS::SSO::Assignment" for item in resources.values())
+        )
+        for name, duration in expected.items():
+            with self.subTest(permission_set=name):
+                resource = resources[name]
+                self.assertEqual(resource["Type"], "AWS::SSO::PermissionSet")
+                properties = resource["Properties"]
+                self.assertEqual(properties["Name"], name)
+                self.assertEqual(properties["SessionDuration"], duration)
+                self.assertNotIn("ManagedPolicies", properties)
+                statements = properties["InlinePolicy"]["Statement"]
+                self.assertTrue(statements)
+                self.assertTrue(all(statement["Effect"] == "Deny" for statement in statements))
+                self.assertTrue(all(statement["Action"] == "*" for statement in statements))
+                self.assertTrue(all(statement["Resource"] == "*" for statement in statements))
 
 
 if __name__ == "__main__":

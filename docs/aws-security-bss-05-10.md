@@ -54,16 +54,12 @@ records, and 55 active plus 8 inactive ECS task definitions. Direct ECS queries
 found no East 2 cluster, so task definitions are not evidence of running
 workloads. Index searches did not cover the other 15 enabled regions, and the
 service-count sweep is not a complete inventory of every AWS service. Global
-and regional inventory is therefore materially improved but still incomplete.
-
-The regional inventory checked Lightsail, EC2 instances/VPCs/security groups,
-Lambda, ECS clusters, ECR, SSM managed nodes, Secrets Manager metadata, CloudWatch
-log groups, Backup vaults and CloudTrail trail/event-data-store configuration in
-the two requested regions; S3 buckets were listed account-wide. This is not a
-complete AWS Organizations or all-regions asset inventory. Non-indexed and
-unindexed resources, plus resources in the other 15 enabled regions, remain to
-be inventoried. The `us-east-1` VPC named `proyecto-vpc` and the `us-east-2`
-VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
+and regional inventory is materially improved but still incomplete. Detailed
+resource-name, tag and policy review focused on `us-east-1` and `us-east-2`;
+other services/resources in every region, organization-level sharing, and
+unindexed resources still need owner classification. The `us-east-1` VPC named
+`proyecto-vpc` and the `us-east-2` VPC named `MyFirstDemoVPC` are not confidently
+attributable from names alone.
 
 ### IAM, identity, and escalation findings
 
@@ -83,7 +79,7 @@ VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
   omitted. The user's inline `AWSRevokeOlderSessions` policy denies sessions
   whose `aws:TokenIssueTime` predates 2026-08-11; it does **not** disable an
   active long-term access key. Key ownership and legitimate use are unverified.
-   Do not revoke it as part of this audit; promptly confirm ownership and rotate
+  Do not revoke it as part of this audit; promptly confirm ownership and rotate
    or deactivate through an approved response.
 - Each of the other three IAM users also has an active access key.
   `ai-recruiter-deployer` and `ai-recruiter-lightsail` keys report no last-use
@@ -115,7 +111,7 @@ VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
 - `BakataResearchImagePublisher` is OIDC-trusted and its inline policy grants
   ECR upload actions to three Bakatá research repositories; its trust conditions
   and repository IDs must be revalidated before use.
-- Access Analyzer trust-policy validation for `BakataGitHubDeployRole` returned
+- Access Analyzer trust-policy validation for `BakataGitHubDeployDevRole` returned
   one `SUGGESTION` (`CONFIRM_AUDIENCE_CLAIM_TYPE`), with no error findings. An
   `aud` condition exists; workflow federation still needs an approved end-to-end
   test.
@@ -132,8 +128,9 @@ VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
   checks document quality, not whether every permission is necessary or whether
   runtime resource conditions are effective.
 - IAM Identity Center has no other existing permission sets discovered. Access
-  Analyzer analyzers and AWS Config recorders were not found in either region.
-  No CloudTrail trail or event data store was found in either region. This does
+  Analyzer analyzers and AWS Config recorders were not found in the two regions
+  inspected. No CloudTrail trail was found across the enabled regions; event
+  data stores were not found in `us-east-1` or `us-east-2`. This does
   not remove the default CloudTrail Event History, but it means durable,
   centrally configured trail coverage was not evidenced.
 
@@ -178,11 +175,15 @@ control. No migration or account change is included here.
 ## BSS-07 — permission-set and profile proposal
 
 The proposed session durations and guardrails are recorded in
-`infra/iam/bss-permission-sets.proposed.json`. It is a **design manifest, not
-deployable IAM policy**: action lists and resource ARNs require a complete
-ownership inventory, service authorization checks and owner review. In
-particular QA has no verified isolated environment yet. No permission set or
-assignment was created.
+`infra/iam/bss-permission-sets.proposed.json`. The
+`infra/iam/bss-permission-sets-deny-all.template.json` scaffold defines the five
+permission sets with the requested session durations, a required Identity
+Center ARN parameter, explicit deny-all inline policies, and no assignments or
+managed-policy attachments. It grants no access and is **not** a usable
+least-privilege policy. CloudFormation `validate-template` accepted it and
+Access Analyzer policy validation returned no findings for its deny-all
+statement. Do not provision or assign it as a substitute for final policies.
+No permission set or assignment was created.
 
 `infra/iam/aws-config-profiles.example` shows how future profile aliases can
 reuse the existing `sso_session = bakata`. A profile will not work until its
@@ -232,8 +233,9 @@ Never put credentials or secret values in Git, tickets, shell history or logs.
 No CloudTrail trail/event-data-store or AWS Config recorder was found. The
 CloudTrail Event History API returned three `CreateAccessKey` events in
 `us-east-1` on 2026-09-04 attributed to an Identity Center admin session; the
-corresponding `us-east-2` query returned none. Event History is not equivalent to a durable
-multi-region trail. These events and the active IAM keys require owner review;
+corresponding `us-east-2` query returned none. Event History is not equivalent
+to a durable multi-region trail. These events and the active IAM keys require
+owner review;
 they do not prove exposure or establish which key was created. Do not enable a
 trail or paid delivery destination without cost approval.
 
@@ -249,6 +251,10 @@ trail or paid delivery destination without cost approval.
   Eight live Bakatá/Diaglob/application identity policies were also validated
   with no findings. No policy for a proposed permission set was validated
   because none is ready.
+- CloudFormation `validate-template` accepted
+  `bss-permission-sets-deny-all.template.json`; Access Analyzer returned no
+  findings for the fail-closed deny statement. These checks validate syntax and
+  the deny policy only, not functional replacement access or policy scope.
 - IAM simulator confirmed `ai-recruiter-deployer` can read S3 objects and scan
   its named DynamoDB table, while `ai-recruiter-lightsail` can invoke Bedrock
   models and start ingestion jobs on wildcard resources in `us-east-2`.
@@ -301,12 +307,14 @@ in `scripts/test-aws-security-preflight.py`.
 | Workstream | Status |
 |---|---|
 | BSS-01–04 | Reported complete by requester; current SSO profile and STS identity reverified. |
-| BSS-05 | **Partial** — read-only two-region inventory and IAM review; remaining global/region/resource ownership gaps listed above. |
-| BSS-06 | **Design only** — tag schema defined; complete tag inventory and safe changes pending. |
-| BSS-07 | **Not ready** — session durations/profile pattern prepared; deployable least-privilege policies and assignments pending inventory and review. |
+| BSS-05 | **Partial** — 17-region selected-service sweep, Resource Explorer searches in two regions, and IAM review; complete service inventory and ownership classification remain. |
+| BSS-06 | **Partial** — schema and selected current-tag evidence; complete resource-tag audit and approved correction plan remain. |
+| BSS-07 | **Not ready** — session durations/profile pattern and deny-all IaC scaffold tested; functional least-privilege policies and assignments remain blocked on ownership/scope. |
 | BSS-08 | **Partial** — existing boundaries documented; same-account administrator bypass remains; account separation is future work. |
 | BSS-09 | **Partial** — revocation distinctions and response runbook documented; no revocation performed and durable CloudTrail not evidenced. |
-| BSS-10 | **Partial** — admin simulation completed; Access Analyzer, alternate profile sessions and isolation tests not run. |
+| BSS-10 | **Partial** — simulations and eight existing-policy validations completed; Access Analyzer analyzers, alternate-profile sessions and isolation tests not run. |
 
-This report does not claim BSS-05–BSS-10 complete. The local proposal artifacts
-are not yet committed or submitted as a PR.
+This report does not claim BSS-05–BSS-10 complete. Current changes are on
+`security/bss-05-10`, commit `9bc2a00` plus the preceding audit commit, in draft
+PR #149. The latest CI check must pass before the PR can be mergeable; no AWS
+changes are authorized by this PR.
