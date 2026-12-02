@@ -1,0 +1,52 @@
+# BAO-06 — Agent Hub: architecture decision and delivery plan
+
+Status: proposed design only. No runtime, installation, cloud resource, paid inference, credentials, deployment or autonomous execution is authorized. MVP release remains NO-GO. Dependencies: BAO-01 (#139), BAO-02/03 private task and knowledge registers, BAO-04 (#141) actual version/permission/delegation acceptance, BAO-05 first successful scheduled report, and REL-01 before starting implementation. Owner must approve scope and budget separately.
+
+## ADR-001 — Build later, keep the MVP independent
+Current arrangement: ChatGPT conversations and a scheduled read-only report; private Drive/Sheets for tasks, decisions and commercial knowledge; GitHub for code and CI; OpenCode/Codex for manually authorized development. Do not duplicate this work or introduce Agent Hub into WordPress. Consider three options:
+- Keep existing tools: lowest engineering burden; manual handoffs, limited cross-agent execution. Recommended until commercial MVP.
+- Independent local Python service: persistent jobs, auditable execution and adapters; modest operational burden. Recommended first experiment after release gate.
+- Distributed workers/managed orchestration: stronger isolation and horizontal scaling, but higher cost/complexity; defer until measured workload warrants it.
+No pricing claim or budget approval. Start with no external spend in mock mode; estimate actual cost only after measured workload and verified provider terms/rates.
+
+## Proposed architecture
+A separate, private project/repository (owner approval required; no private URLs or business data in this public repository). Python modular monolith with FastAPI or equivalent HTTP layer, standard SQLite transactional storage for a single local worker, a thin private dashboard and typed adapter interfaces. Use installed supported versions and pin dependencies after verification. Local bind only, separate OS identity, no Docker socket, no inherited credentials. No public network listener. If multiple workers become necessary, reassess PostgreSQL, leases and isolation. Avoid Redis, Kubernetes, vector DB or managed queue until justified. No direct WooCommerce DB, no shared mounts or IAM roles with store runtime. External provider adapters disabled by default.
+
+Components: task registry; dependency DAG; policy/approval engine; durable job queue; worker; adapter registry; usage ledger; append-only audit events; artifact references; read-only dashboard. Control plane and execution workers have distinct identities. Agent output is untrusted, never authorization.
+
+## Source-of-truth and migration
+Until explicit cutover, Sheets owns tasks and decisions, Drive owns private artifacts, GitHub owns code and CI. Hub begins with a read-only importer using source ID/revision, import timestamp, content hash and dedup key. Conflicts become review items, never last-write-wins. No automatic bi-directional sync. On later cutover, owner approves one writer and reconciliation with rollback/export. Store sanitized references instead of copying entire private files. Access follows source permissions; never leak private artifact links in public Git. No secrets or customer PII in prompts, logs or test fixtures.
+
+## Logical data model
+Agent(id, role, config_version, adapter_id, capabilities, enabled); Task(id, owner_role, priority, scope_hash, criteria, reviewer_id, status, revision); Dependency(task_id, prerequisite_id); Job(id, task_id, attempt, idempotency_key, lease_until, deadline, status); Approval(id, actor_id, task_id, scope_hash, config_version, max_cost, expires_at, consumed_at); Run(id, job_id, adapter_version, model, timestamps, outcome, usage_status); Artifact(id, run_id, source_ref, revision, hash, classification); UsageReservation(id, run_id, currency, reserved, actual, status); Event(id, entity_id, event_type, actor_id, timestamp, reason, correlation_id).
+Use unique IDs, foreign keys, transactions, optimistic revision checks and explicit migrations. Store money in integer minor units. UTC timestamps, Colombia display. Retain redacted logs on defined policy; do not claim immutable audit unless protected separately. Validate input size and safe paths.
+
+## Task and job lifecycle
+Task proposed -> ready -> running -> review -> accepted; blocked, cancelled and rejected/rework explicit. Only independent authorized reviewer accepts; external gate approvals separate. Ready requires all prerequisites accepted, no cycles, valid scoped authorization, enabled adapter and available budget; missing evidence fails closed. Job queued -> leased -> running -> succeeded/failed/cancelled/unknown. Job success means result captured, never task acceptance. Worker claims transactionally with a lease and attempt id; stale leases and unknown external outcomes are quarantined. At-least-once internal delivery, idempotent effect keys, no blind retry of external effects; reconciliation before retry if outcome uncertain. Bound attempts, timeout, backoff, max depth and concurrency. Cancel pending jobs; running jobs receive cooperative cancel plus process termination for isolated local workers. External effects may not be reversible. Global pause prevents new dispatch; no automatic resume after policy or budget violation.
+
+## Adapter contract
+discover_capabilities(); validate_config(); estimate(request); start(run_request, scoped_grant, deadline); poll(run_id); cancel(run_id); collect(run_id).
+Return typed status, evidence references, usage (observed/estimated/unknown) and errors. MVP adapter is deterministic mock only; no shell or network. OpenCode/Codex adapter later uses a documented interface verified against installed versions and license/terms; do not automate UI, assume subscription API access or embed account tokens. Commercial agents can return structured recommendations with cited inputs; no automatic ads, publication or supplier contacts. Future model/API providers use secret references injected at runtime and isolated tool allowlists; deny unknown capabilities. Do not grant worker arbitrary shell or host access.
+
+## Policy, approvals and budgets
+Deny by default. RBAC roles: owner, coordinator, reviewer, worker identity, viewer. Human identity verified independently of role names. Separate propose/approve/execute; worker cannot issue or broaden its grant. Approvals bind exact scope, task/config version, provider, capability, max cost and expiration; material changes invalidate approval; one-shot effects consume grant atomically. Never allow production changes, real orders/payments, campaigns, external contacts or spending by default. Require explicit owner decision even when an AI recommends it.
+Local mock budget = 0 external spend. For future live runs, preflight verified price/max output/tool charges; reserve worst-case cost atomically before dispatch, enforce per-run/day/agent/global limits, reconcile actual usage and release reservation only after known terminal outcome. Unknown price/usage blocks dispatch or leaves reservation held. Stop new requests at cap; local enforcement is not a guarantee of provider charges, in-flight usage or billing latency. Configure provider-side limits when available. Usage in USD/COP separately, dated FX only for reports, no mixed-currency cap. No automatic top-ups.
+Threats: malicious prompt injection in retrieved docs, privilege escalation, path traversal, secret leakage, duplicate jobs, unbounded retries, budget races, stale approvals, concurrent code edits. Mitigate with structured validation, source-data/instruction separation, sandbox/egress restrictions, least privilege, redaction, per-worktree locks, fail-closed policies and independent review. Do not rely on prompts for security.
+
+## Minimal local interface
+Proposed API, not implemented: GET /agents, GET /tasks, POST /tasks (proposal), POST /tasks/{id}/approve, POST /tasks/{id}/enqueue, POST /tasks/{id}/cancel, POST /tasks/{id}/review, GET /runs/{id}, GET /audit, GET /usage, POST /control/pause. Mutations require authenticated role, expected revision, idempotency key, validated scope; approvals and reviewer identity separate. A resume requires explicit owner action and revalidation. No endpoint to execute arbitrary commands. Dashboard: task state, dependency blockers, active jobs, last results, approval queue, reserved/actual usage, pause status. Label unavailable/unknown; do not invent metrics.
+
+## BAO-06 staged backlog
+| ID | Deliverable | Acceptance |
+|---|---|---|
+| 06A | Design & ADR | Scope, alternatives, source ownership, threat model, release gate and budget controls reviewed. |
+| 06B | Local mock core | Isolated project, migrations, deterministic mock, task DAG, persistent queue and state machine; tests without network. |
+| 06C | Authorization and audit | Independent approval, scope hash/expiry, denial tests, restart and concurrency tests, redacted logs and pause. |
+| 06D | Read-only dashboard and import | Mock dashboard, validated bounded read-only import, duplicate/conflict/revision tests; no live connector until authorized. |
+| 06E | Adapter pilot | Verified OpenCode/Codex contract, isolated worktree and effective permissions, explicit run budget, cancellation and usage reconciliation. |
+| 06F | Operational acceptance | Backup/restore, incident drill, measured resources, cost review, owner acceptance; separate deployment decision. |
+
+Tests: malformed input and cycles; rejected unauthorized transitions; stale/expired approvals; worker crash and lease recovery; duplicate submissions; no double spending under concurrent reservations; unknown provider outcome; cancellation, pause and restart; mock deterministic replay; artifact classification and log redaction; failed connector read; no network with mock; task success not auto-acceptance. No production release based on CI alone.
+
+## Cost and decision gate
+Phase 06A documentation only. Phase 06B local mock, no new infrastructure or paid calls; local machine resources and developer time not free. Estimate later from runs/day × mean tokens × verified rates, tool charges, storage, retention, worker hours, backup and operational support. Compare against time saved and existing tools; stop if benefits do not justify complexity. Do not deploy onto the existing Lightsail store instance. Prior to any implementation, confirm commercial MVP readiness, prior BAO review, project location, budget, authorized identities and rollback plan. Keep BAO-06 in review for design; remaining implementation deferred.
