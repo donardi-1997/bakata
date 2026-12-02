@@ -58,7 +58,7 @@ done
 # WP-CLI runs as www-data; pre-create the current year/month path WooCommerce
 # uses for its placeholder image and verify it is writable before activation.
 uploads="/var/www/html/wp-content/uploads/$(date -u +%Y)/$(date -u +%m)"
-docker exec "$wp" install -d -o 33 -g 33 "$uploads"
+docker exec "$wp" install -d -o 33 -g 33 -m 0775 /var/www/html/wp-content/uploads "$uploads"
 docker exec --user 33:33 "$wp" test -w "$uploads"
 cli() {
   docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" \
