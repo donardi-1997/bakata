@@ -3,6 +3,14 @@
 ## Status
 Thirteen reusable profiles for OpenCode V2. This is a candidate configuration, not an active OpenCode configuration. It is intentionally outside automatic discovery paths. Do not copy it into an existing configuration until version and plugin compatibility are verified. BAO-01 governance PR #139 remains an independent dependency; review before adoption.
 
+Static candidate validation (no agent activation or model calls):
+
+```sh
+python scripts/test_bao_agents_v2.py
+```
+
+This checks the documented V2 agent/rule schema subset, all 13 names, ordered-rule outcomes for synthetic secret/path canaries, default deny, director-only registered subagents, scoped edit approvals, and no shell/MCP/external-directory grants. It is not a substitute for checking effective runtime permissions.
+
 ## Activation checklist (operator)
 1. In the actual installation run `opencode --version`, `opencode --help` and inspect installed OMO version and its documented configuration locations. Do not expose auth files, tokens, environment values or provider credentials. If V1 or an unsupported edition, stop; adapt the profile using the corresponding documented permission schema and independently review it. Do not let unknown fields silently weaken permissions.
 2. Use a disposable clean checkout/worktree on a dedicated branch, with only tracked sanitized code and fixtures. No customer records, environment secrets, provider credentials, production connections, host mounts, personal files, or inherited write-capable MCP servers. Use an isolated account/container where feasible. Do not install new packages or initiate model requests without authorization; inference may incur cost.

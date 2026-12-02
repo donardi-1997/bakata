@@ -286,6 +286,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -513,6 +523,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
@@ -752,6 +772,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -990,6 +1020,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -1217,6 +1257,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
@@ -1446,6 +1496,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -1673,6 +1733,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
@@ -1902,6 +1972,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -2129,6 +2209,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
@@ -2358,6 +2448,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -2585,6 +2685,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
@@ -2814,6 +2924,16 @@
           "action": "edit",
           "resource": "**/qa/reports/**",
           "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
+          "effect": "deny"
         }
       ]
     },
@@ -3041,6 +3161,16 @@
         {
           "action": "edit",
           "resource": "**/qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "qa/reports/**",
+          "effect": "deny"
+        },
+        {
+          "action": "edit",
+          "resource": "qa/reports/**",
           "effect": "deny"
         }
       ]
