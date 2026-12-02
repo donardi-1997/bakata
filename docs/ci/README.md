@@ -69,12 +69,16 @@ not permission to weaken the gate. No required-check setting is changed.
 
 See [dependency migration](dependency-migration.md) and [impact shadow](impact-shadow.md). A separate PR workflow exercises the locked npm cache pilot and emits a conservative impact plan without controlling existing suites. No legacy workflow migration or measured savings is claimed.
 
+## BCI-05/06 — Parallel foundation shadow
+
+See [parallel foundation and strict gate](parallel-foundation.md). Three independent runner lanes preserve the legacy test bodies, with a fourth parity job and an always-evaluated aggregate. Existing CI and branch protection remain unchanged; cross-workflow aggregation and production cutover are pending.
+
 ## Deferred BCI roadmap
 
 | Stage | Scope |
 |---|---|
 | BCI-03 follow-up | Integrate locked cache action; verify WooCommerce ZIP, Python emulator lock and MariaDB digest |
-| BCI-04 follow-up / BCI-05–06 | Validate shadow against representative PRs; split jobs, stable fail-closed aggregate checks |
+| BCI-04–06 follow-up | Compare representative shadow runs; aggregate specialized workflows and promote required gate |
 | BCI-07 | Separate CI/CD and QA-to-prod promotion after BQI |
 | BCI-08 | Verify OIDC trust, review environments and action provenance |
 | BCI-09 | Cancel superseded PR checks, never active deployments |
