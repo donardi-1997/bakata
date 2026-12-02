@@ -5,6 +5,7 @@ if ($peer === false) {
     exit(1);
 }
 stream_set_timeout($peer, 15);
+stream_set_blocking(STDIN, false);
 function bth_write_all($target, string $data): void {
     while ($data !== '') {
         $written = fwrite($target, $data);
