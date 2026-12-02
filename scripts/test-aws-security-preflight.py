@@ -33,6 +33,10 @@ class AwsSecurityPreflightTest(unittest.TestCase):
                     ),
                     stderr="",
                 )
+            if "ec2" in command:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout='["us-east-1","us-east-2"]', stderr=""
+                )
             if "sts" in command:
                 payload = {"Account": MODULE.EXPECTED_ACCOUNT,
                            "Arn": "arn:aws:sts::765761474007:assumed-role/AWSReservedSSO_Test/user"}
@@ -53,12 +57,13 @@ class AwsSecurityPreflightTest(unittest.TestCase):
         self.assertEqual(result["credentials"]["configured_region"], "us-east-2")
         self.assertTrue(result["identity"]["federated_sso_role"])
         self.assertEqual(result["identity"]["role_name"], "AWSReservedSSO_Test")
+        self.assertEqual(result["enabled_regions"], ["us-east-1", "us-east-2"])
         self.assertNotIn("MASKED-DO-NOT-LEAK", json.dumps(result))
         self.assertTrue(all(call[:1] == ["aws"] for call in calls))
         self.assertTrue(
             all(
                 any(action in call for action in (
-                    "configure", "sts", "sso-admin", "s3api", "lightsail"
+                    "configure", "ec2", "sts", "sso-admin", "s3api", "lightsail"
                 ))
                 for call in calls
             )

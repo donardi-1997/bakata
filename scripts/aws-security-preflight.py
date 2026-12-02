@@ -44,6 +44,14 @@ def inventory(profile):
         "regions_checked": list(REGIONS),
         "read_only": True,
         "credentials": {},
+        "enabled_regions": run_aws(
+            profile,
+            "ec2",
+            "describe-regions",
+            "--all-regions",
+            "--query",
+            "Regions[?OptInStatus=='opted-in' || OptInStatus=='opt-in-not-required'].RegionName",
+        ),
         "identity_raw": run_aws(
             profile, "sts", "get-caller-identity", "--region", "us-east-1"
         ),

@@ -24,17 +24,45 @@ simulator and list/describe APIs are not proof of runtime application behavior.
 
 | Scope | Observed resources | Classification / caveat |
 |---|---|---|
-| `us-east-1` | Lightsail `bakata-dev-2gb` running in `us-east-1a`; SSM managed instance online as `mi-03c850e1e5e8f0cc5`; private backup bucket `bakata-dev-backups-765761474007-us-east-1`; one dormant research ECS cluster, one coordinator Lambda, three ECR repositories, research evidence bucket | Bakatá by names, repository documentation and tags. Research environment is separate from the Lightsail host; dormant status and cost should be rechecked before any action. |
-| `us-east-2` | Lightsail `diaglob-prod` stopped; five Bedrock knowledge bases; Cognito pool `diaglob-users`; three Diaglob Secrets Manager entries; Diaglob knowledge S3 bucket; one `/aws/lambda/ai-recruiter-chat` log group; AWS Backup EFS vault | Diaglob-owned production data/services. **Out of scope for modification.** An S3 bucket named `juana-chirimoya` and CodePipeline/CloudFormation buckets require owner confirmation. |
+| `us-east-1` | Lightsail `bakata-dev-2gb` running in `us-east-1a`; SSM managed instance online; private backup bucket; research ECS cluster, coordinator Lambda, three ECR repositories, research evidence bucket; one target group, two CloudFront distributions, WAF ACL, ACM certificate, two Route 53 zones | Bakatá resources identifiable by names/docs/tags are distinct from the legacy networking/CDN resources, whose owners are unconfirmed. No EC2 instance, App Runner service, MemoryDB cluster or ElastiCache cache cluster was returned by the direct list calls. |
+| `us-east-2` | Lightsail `diaglob-prod` stopped; five Bedrock knowledge bases; Cognito pool; three Diaglob Secrets Manager entries; Diaglob knowledge S3 bucket; API Gateway `ApiMoney` with `dev`, `test`, and `prod` stages; one `portfolio-git-to-s3` CodePipeline; one Step Functions state machine; 55 active and 8 inactive ECS task definitions; AWS Backup EFS vault | Diaglob-owned production data/services and some portfolio resources; the API, Step Functions and all task definitions require owner confirmation. `ecs list-clusters` returned no cluster, and the task definitions are not proof of running tasks. **Out of scope for modification.** |
 | Account/global | One active Identity Center instance; one permission set (`CodexAdmin`); GitHub OIDC provider; IAM users and roles; SAML provider; seven listed S3 buckets; organization account is the management account | S3 bucket ownership and several IAM users/resources not named Bakata or Diaglob are **unclassified**. No resource was changed. |
+
+`ec2 describe-regions --all-regions` returned **17 enabled regions**. A
+read-only service-count sweep covered EC2 instances/VPCs/security groups,
+Lambda, ECS clusters, ECR, SSM managed nodes, Secrets Manager, CloudWatch Logs,
+Backup vaults, Lightsail, RDS, API Gateway, Bedrock knowledge bases and
+CloudTrail across those regions. It returned zero EC2/RDS instances and zero
+CloudTrail trails in all 17. The only ECS cluster is in `us-east-1` and is
+`ACTIVE` but has zero services, running/pending tasks and registered container
+instances. Three ECR repositories, one Lambda, and the SSM managed instance
+are in `us-east-1`; three secrets, one Backup vault, one API Gateway REST API
+and five Bedrock knowledge bases are in `us-east-2`. Two CloudWatch log groups
+also appear in `sa-east-1`; their owner is unclassified. Lightsail checks
+returned the two known instances in the infrastructure regions; the API is
+unsupported in `ap-northeast-3` and `us-west-1`, so those two checks are not
+proof of absence. No matching resources were returned in the other regions for
+the queried services.
+
+Resource Explorer has two local indexes (in `us-east-1` and `us-east-2`), with
+no cross-region aggregator. Their `*` searches returned 135 and 187 indexed
+records respectively (including global IAM/service records). The East 1 index
+also contains legacy ElastiCache user/user-group and MemoryDB ACL/parameter
+records; direct list calls found no cache or MemoryDB clusters. The East 2
+index contains 32 API Gateway component records, 4 CodePipeline/webhook
+records, and 55 active plus 8 inactive ECS task definitions. Direct ECS queries
+found no East 2 cluster, so task definitions are not evidence of running
+workloads. Index searches did not cover the other 15 enabled regions, and the
+service-count sweep is not a complete inventory of every AWS service. Global
+and regional inventory is therefore materially improved but still incomplete.
 
 The regional inventory checked Lightsail, EC2 instances/VPCs/security groups,
 Lambda, ECS clusters, ECR, SSM managed nodes, Secrets Manager metadata, CloudWatch
 log groups, Backup vaults and CloudTrail trail/event-data-store configuration in
-the two requested regions; S3 buckets were listed account-wide. It is not a
-complete AWS Organizations or all-regions asset inventory. Global services,
-other regions, non-enumerated services, and untagged/unindexed resources remain
-to be inventoried. The `us-east-1` VPC named `proyecto-vpc` and the `us-east-2`
+the two requested regions; S3 buckets were listed account-wide. This is not a
+complete AWS Organizations or all-regions asset inventory. Non-indexed and
+unindexed resources, plus resources in the other 15 enabled regions, remain to
+be inventoried. The `us-east-1` VPC named `proyecto-vpc` and the `us-east-2`
 VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
 
 ### IAM, identity, and escalation findings
@@ -62,6 +90,20 @@ VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
   data; the Diaglob knowledge-service user was last used by Cognito in
   `us-east-2` on 2026-11-18. Their owners must verify dependencies; no key was
   modified.
+- Two AI-Recruiter IAM users are unclassified relative to this Bakatá/Diaglob
+  boundary. Their policies allow access to application S3/DynamoDB data; one
+  additionally permits `bedrock:InvokeModel` and `bedrock:StartIngestionJob`
+  on `Resource: "*"` in `us-east-2`. IAM simulation confirmed exact-resource
+  `s3:GetObject` and `dynamodb:Scan` for one user, plus the two Bedrock actions
+  for the other; it denied tested IAM key creation, `PassRole`, and secret
+  reads. No application data or model was accessed. Confirm ownership and the
+  unscoped Bedrock actions before treating these keys as acceptable.
+- The Diaglob knowledge-service user's policies are scoped to Diaglob KB/S3
+  resources and include deletion on owned production knowledge data and a
+  `PassRole` to its Bedrock service role. The `PassRole` condition limits the
+  recipient service. A wildcard-resource simulation lacked required resource
+  tags and S3 prefix context, so its implicit-deny results are **not** evidence
+  that valid tagged requests are denied.
 - The account summary reports no root access keys, root password present and
   account MFA enabled. This summary does not verify root MFA device health or
   all human users' MFA.
@@ -84,6 +126,11 @@ VPC named `MyFirstDemoVPC` are not confidently attributable from names alone.
   `BakataGitHubDeployDevRole/BakataDeployDevOnly` policy. Validating the
   repository example instead returned `INVALID_ARN_ACCOUNT` for its intentional
   `AWS_ACCOUNT_ID`/`MANAGED_INSTANCE_ID` placeholders.
+- Access Analyzer `validate-policy` returned no findings for the live
+  Bakatá backup-writer, research ECR-publisher/coordinator, AI-Recruiter
+  deploy/runtime, and Diaglob knowledge inline/managed identity policies. This
+  checks document quality, not whether every permission is necessary or whether
+  runtime resource conditions are effective.
 - IAM Identity Center has no other existing permission sets discovered. Access
   Analyzer analyzers and AWS Config recorders were not found in either region.
   No CloudTrail trail or event data store was found in either region. This does
@@ -102,7 +149,9 @@ Target tag schema:
 | `Component` | `wordpress`, `backup`, `research`, `knowledge-base`, etc. |
 
 The Lightsail instances are tagged with `Project` and `Environment`, but not
-`ManagedBy` or `Component`. The two reported EC2 VPCs and default security
+`ManagedBy` or `Component`; their `Project` values also differ in case
+(`bakata` versus `DIAGLOB`) from the canonical value examples above. The two
+reported EC2 VPCs and default security
 groups have no complete ownership metadata. Read-only ECR tag queries found
 CloudFormation system tags on the three Bakatá research repositories; the
 research evidence bucket also has only CloudFormation system tags. The Bakatá
@@ -197,7 +246,15 @@ trail or paid delivery destination without cost approval.
   `validate-policy` returned an empty findings list for the live
   `BakataGitHubDeployDevRole/BakataDeployDevOnly` policy. The repository example
   produced two `INVALID_ARN_ACCOUNT` errors because it contains placeholders.
-  No policy for a proposed permission set was validated because none is ready.
+  Eight live Bakatá/Diaglob/application identity policies were also validated
+  with no findings. No policy for a proposed permission set was validated
+  because none is ready.
+- IAM simulator confirmed `ai-recruiter-deployer` can read S3 objects and scan
+  its named DynamoDB table, while `ai-recruiter-lightsail` can invoke Bedrock
+  models and start ingestion jobs on wildcard resources in `us-east-2`.
+  Simulation denied the tested IAM key creation, `PassRole`, secret-read and
+  unrelated deletion actions. These identities are not part of the requested
+  Bakatá roles and their owners must classify/approve their continued use.
 - IAM simulation for `BakataGitHubDeployDevRole`, with
   `aws:RequestedRegion=us-east-1`, allowed `ssm:GetCommandInvocation` and
   `ssm:SendCommand` when the exact deploy document and managed-instance ARNs
@@ -233,10 +290,11 @@ trail or paid delivery destination without cost approval.
    application.
 
 The reusable read-only checker is `scripts/aws-security-preflight.py`. It
-confirms credential provenance, STS account/SSO role, configured region, SSO
-instance, account-wide S3 bucket names and Lightsail metadata in both target
-regions. It does not enumerate every service and is not a replacement for this
-full audit. Offline tests are in `scripts/test-aws-security-preflight.py`.
+confirms credential provenance, STS account/SSO role, configured region, the
+enabled-region list, SSO instance, account-wide S3 bucket names and Lightsail
+metadata in both target regions. It does not enumerate every service in every
+enabled region and is not a replacement for this full audit. Offline tests are
+in `scripts/test-aws-security-preflight.py`.
 
 ### BSS progress
 
