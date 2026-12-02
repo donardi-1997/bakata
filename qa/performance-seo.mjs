@@ -39,6 +39,11 @@ async function bytes(url) {
 }
 try {
   await open(base.href);
+  const description = page.locator('meta[name="description"]');
+  assert.equal(await description.count(), 1, 'Homepage must have one description when no SEO plugin is active');
+  const descriptionText = (await description.getAttribute('content') ?? '').trim();
+  assert(descriptionText.length > 0 && descriptionText.length <= 160, 'Homepage description must be concise');
+  report.homepageDescription = descriptionText;
   const hero = page.locator('.bk-hero__media img');
   assert.equal(await hero.getAttribute('fetchpriority'),'high');
   assert.equal(await hero.getAttribute('loading'),'eager');
