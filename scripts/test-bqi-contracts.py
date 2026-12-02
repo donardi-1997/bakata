@@ -120,6 +120,12 @@ def validate_template(template: dict) -> None:
     require("ec2.stop_instances" not in watchdog, "watchdog must not bypass backup/SSM safe-stop")
     require("BQI-QA-SafeStop" in watchdog and "ssm.send_command" in watchdog,
             "watchdog must use only the custom safe-stop")
+    require("recent_success" in watchdog and "reported success but the instance is still running" in watchdog,
+            "watchdog must not repeat safe-stop backups after a recent successful command")
+    log_group = resources["QaWatchdogLogGroup"]
+    require(log_group["Properties"]["RetentionInDays"] == 14
+            and log_group["DeletionPolicy"] == "Delete",
+            "watchdog logs must have bounded retention and stack cleanup")
     require(resources["QaWatchdogSchedule"]["Properties"]["ScheduleExpression"] == "rate(5 minutes)",
             "watchdog must run outside the host every five minutes")
     thresholds = {

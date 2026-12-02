@@ -1,0 +1,116 @@
+# BQI approval evidence and activation gates
+
+**Status: NO-GO.** This is a review packet, not an authorization to apply IAM,
+configure protected GitHub environments, create AWS resources, or publish DNS.
+Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
+
+## Coordinated scope
+
+- BQI remains in PR [#147](https://github.com/donardi-1997/bakata/pull/147).
+- BSS-05–10 is [PR #149](https://github.com/donardi-1997/bakata/pull/149).
+  Its `scripts/aws-security-preflight.py` and proposed SSO permission sets are
+  account-wide security work; do not copy those permission sets into BQI or
+  grant them to GitHub. BQI's separate OIDC workflow roles are scoped in
+  `infra/bqi/workflow-iam-policy-matrix.md`.
+- The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
+  immutable repository identity and exact subject form
+  `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
+  with audience `sts.amazonaws.com`. It describes six roles:
+  `bqi-qa-provision`, `start`, `deploy`, `backup`, `stop`, and `destroy`.
+  No roles exist. The matrix is a permission-boundary design, **not a final
+  deployable IAM policy**; each role's exact action/resource/condition policy
+  still requires generation from the workflows and stack, Access Analyzer and
+  simulator review, and owner approval. Do not fill gaps with broad policies.
+- PR #149's checks completed successfully and deployment was skipped when
+  inspected. Neither PR #147 nor #149 had an approving review recorded.
+
+## MariaDB image review input
+
+| Evidence | Result |
+|---|---|
+| BQI pinned image | `ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7` |
+| Registry/index inspection | OCI multi-arch index; amd64 child `sha256:48982b329c46e80ed926de50441b0ffa264cb2540b9f2584feb837e2e980c16f`, arm64 child `sha256:bd1d17ec77d118ab2dbf12087bdfccd6d9a70d0a052cd92a831a5abd0933f9b9` |
+| Pulled platform and version | `linux/amd64`; MariaDB `11.8.10`, Debian 13; `mariadbd --version` succeeded |
+| Runtime compatibility spot-check | Image defaults to `mysql:mysql`, entrypoint `docker-entrypoint.sh`, command `mariadbd`, `/var/lib/mysql` volume; executable `healthcheck.sh` present. This is not a full application/restore compatibility test. |
+| Docker Scout scan | 200 packages indexed; 0 critical/high detected on the inspected amd64 image at scan time. A zero result is scanner/database-specific and is not proof of absence of vulnerabilities. |
+| SPDX | SPDX-2.3 export had 201 entries (including image metadata); 25 packages had `NOASSERTION` declared license. Local evidence file: `%TEMP%\opencode\bqi-mariadb-sbom.spdx.json`; do not treat this temporary file as a committed signed SBOM. |
+| Provenance concern | Image is from third-party repository `dgcosenza/mariadb`, not the official `mariadb-docker` image repository. OCI labels point to source revision `aebb7894fa4146f1660300da3f49a0f9170b2a60`, a GitHub Actions bot commit that GitHub reports unsigned/unverified. Repository describes daily CVE-gated builds; that description is not independent attestation. |
+
+**Security decision required:** approve this exact third-party digest with its
+provenance limitations, or nominate and review a replacement immutable digest.
+Do not auto-approve or change the pin silently. For comparison, the currently
+inspected official Docker Hub MariaDB digest
+`mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5`
+is `11.4.14-noble` on amd64, but Docker Scout reported 4 critical and 30 high
+findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
+
+## AWS, regions, isolation, alerts, and cost
+
+- SSO profile `bakata` resolved to account `765761474007` and
+  `AWSReservedSSO_CodexAdmin`; Identity Center is in `us-east-2`. The OIDC
+  provider audience is `sts.amazonaws.com`. Run BQI preflight/CloudFormation
+  explicitly in `us-east-1`; never inherit the CLI's `us-east-2` default.
+- Read-only discovery found no BQI stack, BQI EC2/VPC, or `bqi-qa-*` roles.
+  Existing Lightsail `bakata-dev-2gb` is out of scope. No AWS mutations were
+  made. BQI role policies must have no Lightsail permissions and no Diaglob or
+  production resource access; BSS account-wide boundaries remain separately
+  subject to owner review.
+- `BudgetAlertEmail` is a required runtime parameter, not committed. The stack
+  sets the owner-approved USD 50 monthly budget with USD 40/50 notifications.
+  These are alerts, **not** a hard cap. SNS/watchdog email recipients remain
+  unset; do not invent or reuse an unconfirmed address.
+- Cost components include `t3a.small` running hours, public IPv4 hours while
+  running, 30 GiB gp3 retained while stopped, versioned S3 backup storage,
+  requests/snapshots, and small Lambda/EventBridge/CloudWatch/SNS charges.
+  The existing BQI cost note gives the formula; current live price lookup,
+  actual backup growth, and a metered trial were not completed. Therefore no
+  precise monthly estimate or actual cost is asserted. Preparation cost:
+  USD 0 additional; no billable resources were created.
+
+## Changes in this review packet
+
+- The watchdog now owns a 14-day CloudWatch log group and its role no longer
+  needs `logs:CreateLogGroup`.
+- After a recent successful safe-stop command, if EC2 still reports the host
+  running, the watchdog alerts and refuses to issue another backup/safe-stop
+  command. This avoids repeatedly backing up a host on every five-minute
+  watchdog cycle. This is contract-tested, not live-tested.
+- Required reviewer names, alert recipient, final role policies, image
+  approval, AMI ID, and owner authorization remain explicit human gates.
+
+## Approval and recovery sequence
+
+1. Obtain owner/security decision on image digest and provenance; identify
+   authorized GitHub environment reviewers and an approved alert recipient.
+2. Generate and review exact IAM policies for all six OIDC roles plus the
+   separate CloudFormation execution role. Validate every action/resource,
+   exact immutable trust subject, `iam:PassRole` target/service, permission
+   boundary, Access Analyzer findings, and positive/negative simulation. Do
+   not apply them as part of this preparation.
+3. Configure environments `bqi-qa-{provision,start,deploy,backup,stop,destroy}`
+   with named human reviewers and `main`-only deployment branch restrictions;
+   add only the approved account/role variables. No reviewer identities or
+   role ARNs are currently known/configured.
+4. After PR approval/merge and separate explicit authorization, follow the
+   activation order in `docs/bqi-qa-infrastructure.md`. Run its manual
+   workflows only after the gates above. The first billable action is
+   provisioning; no setup command should be run before approvals.
+5. Rollback: stop through the BQI safe-stop workflow (verified backup, lock,
+   containers stopped, then instance powered off); investigate watchdog/SSM
+   failures manually rather than retrying destructive operations. Restore only
+   a verified QA backup through the QA recovery procedure. Destroy only after
+   safe-stop and explicit retention review; the backup bucket is intentionally
+   retained and can continue to incur charges. Do not roll back production,
+   Lightsail, or Diaglob.
+
+## Validation evidence
+
+- `python scripts/test-bqi-contracts.py` passed offline, including negative
+  mutation contracts.
+- `python -m json.tool infra/bqi/qa-stack.json` and `python -m compileall -q
+  scripts` passed.
+- AWS `cloudformation validate-template` in `us-east-1` accepted the template;
+  this validates template syntax only, not IAM permissions or deployment.
+- No infrastructure deployment, IAM simulation, live watchdog/backup/restore,
+  application compatibility test, DNS write, or protected-environment test
+  was performed.

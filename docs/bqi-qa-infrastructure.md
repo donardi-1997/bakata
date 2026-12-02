@@ -1,5 +1,9 @@
 # BQI — Bakatá QA Infrastructure
 
+See [`bqi-approval-evidence.md`](bqi-approval-evidence.md) for the consolidated
+security evidence, BSS coordination, explicit blockers, approval inputs, and
+rollback boundaries.
+
 **Decision: NO-GO to provision or start.** This change prepares an independently
 scoped, reproducible QA stack. It has not called AWS, modified Spaceship DNS,
 retrieved secrets, deployed a stack, started an instance, or touched the
