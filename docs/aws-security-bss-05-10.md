@@ -61,6 +61,17 @@ unindexed resources still need owner classification. The `us-east-1` VPC named
 `proyecto-vpc` and the `us-east-2` VPC named `MyFirstDemoVPC` are not confidently
 attributable from names alone.
 
+### Account-wide regional tag API sweep (2026-12-02)
+
+`aws resourcegroupstaggingapi get-resources` completed successfully in all 17
+enabled regions using the existing SSO profile. It returned 83 tagged-resource
+mappings: 34 in `us-east-1`, 47 in `us-east-2`, and 2 in `sa-east-1`; the
+other 14 regions returned zero mappings. This is a **tagged-resource-only**
+view: it cannot count untagged resources, and service/API coverage varies. The
+two `sa-east-1` resources remain unclassified; the sweep did not persist their
+ARNs or tag values. These counts must not be read as an account-wide asset or
+untagged-resource count.
+
 ### Additional ownership and tag checks (2026-12-02)
 
 Read-only metadata calls extended the classification review; these are leads,
