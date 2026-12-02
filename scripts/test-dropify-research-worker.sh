@@ -46,7 +46,9 @@ for i in $(seq 1 60); do
 done
 # Shared network namespace models Fargate task-local localhost communication.
 # No published ports, production mounts, external routes or Docker socket.
-common=(--pull=never --network "container:$db" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+common=(--pull=never --network "container:$db" --read-only \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+  --tmpfs /opt/bakata/wp/wp-content/uploads:rw,nosuid,nodev,noexec,size=64m,uid=33,gid=33,mode=0775 \
   --memory 768m --cpus .75 --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges \
   -e BAKATA_RESEARCH_FIXTURE=1)
 timeout 180 docker run --name "$worker" "${common[@]}" "$image" > "$temp/pages.jsonl"
