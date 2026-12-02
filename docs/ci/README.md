@@ -73,14 +73,18 @@ See [dependency migration](dependency-migration.md) and [impact shadow](impact-s
 
 See [parallel foundation and strict gate](parallel-foundation.md). Three independent runner lanes preserve the legacy test bodies, with a fourth parity job and an always-evaluated aggregate. Existing CI and branch protection remain unchanged; cross-workflow aggregation and production cutover are pending.
 
+## BCI-07/08 — Offline release/security contracts
+
+See [release and security](release-security.md). Offline promotion evidence validation always returns NO-GO; a separate read-only workflow validates security contracts. Actual CD cutover, environment/IAM settings and BQI integration remain pending.
+
 ## Deferred BCI roadmap
 
 | Stage | Scope |
 |---|---|
 | BCI-03 follow-up | Integrate locked cache action; verify WooCommerce ZIP, Python emulator lock and MariaDB digest |
 | BCI-04–06 follow-up | Compare representative shadow runs; aggregate specialized workflows and promote required gate |
-| BCI-07 | Separate CI/CD and QA-to-prod promotion after BQI |
-| BCI-08 | Verify OIDC trust, review environments and action provenance |
+| BCI-07 follow-up | Authenticate evidence, implement actual CD and rollback after BQI |
+| BCI-08 follow-up | Verify effective OIDC trust, environment controls and action provenance |
 | BCI-09 | Cancel superseded PR checks, never active deployments |
 | BCI-10–12 | Job metrics, dependency updates, regression acceptance |
 
