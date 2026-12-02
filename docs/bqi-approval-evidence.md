@@ -23,6 +23,14 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   provision. The matrix is still an action/resource boundary checklist, **not**
   exact deployable policies. Destructive delete's stopped-instance check is a
   workflow gate, not an IAM-enforceable condition.
+- `scripts/render-bqi-iam-proposal.py` generates
+  `infra/bqi/oidc-role-proposal.json` deterministically: six exact immutable
+  GitHub OIDC subjects/environments plus per-role inline policy proposals.
+  `python scripts/render-bqi-iam-proposal.py --output infra/bqi/oidc-role-proposal.json`
+  is safe and idempotent. No IAM API is called. The generated proposal has no
+  approved permission-boundary ARN, and deliberately does **not** include the
+  distinct CloudFormation execution-role policy; therefore it is not an
+  activation-ready IAM package.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
@@ -124,10 +132,36 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
   against the BSS PR helper using SSO read-only APIs: account, SSO session,
   SSO credential source, `us-east-1` BQI coverage, and `us-east-2` Identity
   Center inventory all passed. The wrapper output reports `read_only: true`.
+- `python scripts/test-bqi-iam-proposal.py` passed six-role trust, action
+  boundary, denial, and deterministic-render contracts. The AWS IAM
+  `SimulateCustomPolicy` API returned the expected decisions for **33/33**
+  positive/negative scenarios on the candidate inline policies. This is a
+  custom-policy simulation only: it does not test trust, an attached boundary,
+  SCPs, resource policies, Access Analyzer, CloudFormation execution-role
+  permissions, or a live workflow.
+- IAM Access Analyzer `validate-policy` checked all 12 generated inline/trust
+  documents: zero `ERROR` or `SECURITY_WARNING` findings. It emitted six
+  repeated `WARNING SPECIFIC_GITHUB_REPO_AND_BRANCH_RECOMMENDED` findings for
+  the six exact environment-subject trust policies, plus six
+  `SUGGESTION CONFIRM_AUDIENCE_CLAIM_TYPE` findings. The trust `sub` values
+  contain no wildcard and use the immutable repository ID; the analyzer warning
+  is generic to GitHub environment subjects without branch claims. The
+  intended branch restriction is configured on the corresponding protected
+  GitHub Environment (`main`), which has not been configured or verified.
+  These findings remain visible for the human IAM/security reviewer; they are
+  not treated as proof the environment control exists.
+- The candidate provision policy was reconciled to AWS CLI
+  `aws-cli/2.36.25`'s published `cloudformation deploy` implementation:
+  DescribeStacks/GetTemplateSummary, CreateChangeSet, DescribeChangeSet,
+  ExecuteChangeSet and the change-set-create/stack waiters, plus the dependent
+  `cloudformation:TagResource` call for the two stack tags. It restricts the
+  stack ARN, generated change-set prefix, region, tag keys/values and passed
+  execution role; it does not allow `UntagResource`. AWS CLI may change;
+  pin/re-audit its behavior before activation.
 - `python -m json.tool infra/bqi/qa-stack.json` and `python -m compileall -q
   scripts` passed.
 - AWS `cloudformation validate-template` in `us-east-1` accepted the template;
   this validates template syntax only, not IAM permissions or deployment.
-- No infrastructure deployment, IAM simulation, live watchdog/backup/restore,
-  application compatibility test, DNS write, or protected-environment test
-  was performed.
+- No infrastructure deployment, live watchdog/backup/restore, application
+  compatibility test, DNS write, or protected-environment test was performed.
+  No IAM roles or policy documents were created in the account.

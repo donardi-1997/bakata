@@ -7,8 +7,7 @@ on:
       - '.github/workflows/qa-*.yml'
       - '.github/workflows/bqi-qa-validation.yml'
       - 'infra/bqi/**'
-      - 'scripts/bqi-*'
-      - 'scripts/test-bqi*.py'
+      - 'scripts/*bqi*.py'
       - 'docs/bqi-approval-evidence.md'
       - 'docs/bqi-qa-infrastructure.md'
   push:
@@ -17,8 +16,7 @@ on:
       - '.github/workflows/qa-*.yml'
       - '.github/workflows/bqi-qa-validation.yml'
       - 'infra/bqi/**'
-      - 'scripts/bqi-*'
-      - 'scripts/test-bqi*.py'
+      - 'scripts/*bqi*.py'
       - 'docs/bqi-approval-evidence.md'
       - 'docs/bqi-qa-infrastructure.md'
   workflow_dispatch:
@@ -42,12 +40,18 @@ jobs:
         run: python3 scripts/test-bqi-contracts.py
       - name: Verify BSS report reuse and BQI regional gates offline
         run: python3 scripts/test-bqi-security-preflight.py
+      - name: Verify deterministic OIDC IAM proposal and least-privilege contracts
+        run: python3 scripts/test-bqi-iam-proposal.py
       - name: Validate JSON and Python syntax
         run: |
           set -euo pipefail
           python3 -m json.tool infra/bqi/qa-stack.json >/dev/null
+          python3 -m json.tool infra/bqi/oidc-role-proposal.json >/dev/null
           python3 -m py_compile scripts/bqi-check-dns.py scripts/bqi-security-preflight.py \
-            scripts/test-bqi-contracts.py scripts/test-bqi-security-preflight.py
+            scripts/render-bqi-iam-proposal.py scripts/simulate-bqi-iam-proposal.py \
+            scripts/validate-bqi-iam-proposal.py \
+            scripts/test-bqi-contracts.py scripts/test-bqi-security-preflight.py \
+            scripts/test-bqi-iam-proposal.py
       - name: Validate all BQI shell scripts
         shell: bash
         run: |
