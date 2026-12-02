@@ -61,6 +61,25 @@ unindexed resources still need owner classification. The `us-east-1` VPC named
 `proyecto-vpc` and the `us-east-2` VPC named `MyFirstDemoVPC` are not confidently
 attributable from names alone.
 
+### Additional ownership and tag checks (2026-12-02)
+
+Read-only metadata calls extended the classification review; these are leads,
+not proof of ownership:
+
+| Finding | Classification / action |
+|---|---|
+| CloudFormation stacks `bakata-research-image-publisher` and `bakata-research-foundation` in `us-east-1` have no user tags | Names suggest Bakatá research, but confirm stack owners and template-managed tag propagation before proposing tag updates. No stack/resource tags were changed. |
+| `ApiMoney` in `us-east-2` returned an empty API Gateway tag set; `portfolio-git-to-s3` returned no CodePipeline tags | Owner and environment remain unconfirmed; no API/pipeline policy scope should be inferred from names. |
+| `demoStateMachine` exists in `us-east-2` and returned no tags | Unclassified; no execution or definition was read. |
+| SSM parameter `/diaglob/prod/shopify/partner-api-token` is `SecureString` and returned no tag metadata | Diaglob production; parameter value was not read. Keep all Bakatá access to its value denied. |
+| CloudFront distribution `adrianguerra.net` points to `portfolio-felipe-guerra` S3 website origin; another distribution is named for AI Recruiter. Route 53 zones include `diaglob.tech` and `adrianguerra.net` | Likely separate application/domain ownership, but confirm with owners; treat as shared/unknown and exclude from Bakatá policies until confirmed. No record values were collected. |
+| `us-east-2` has `MyFirstDemoVPC` subnets named `MyFirstSubRedA/B`; other default VPC subnets have no tags | Demo VPC ownership is unknown. A security group description allows public HTTP/HTTPS for an ECS Express Gateway ALB; direct ENI and ELBv2 queries returned no matching interfaces/load balancers for the inspected groups, so current attachment/runtime was not established. Do not alter network rules without owner and dependency review. |
+
+These targeted calls do not close the all-service inventory: tag APIs differ
+by service, and an empty or inaccessible tag response is not proof that a
+resource is unowned. They do not establish that absent networking attachments
+or current traffic are impossible.
+
 ### IAM, identity, and escalation findings
 
 - The only existing permission set is `CodexAdmin`: session duration **8 hours**
