@@ -35,7 +35,7 @@
 
 ## Puertas de salida
 
-1. **RC técnico:** CI en `1447905` pasó antes del endurecimiento adicional del hook SNS; su run `46786468825` incluyó el backup-consistency/restore-drill, y Browser QA `46786468162` pasó. Esta revisión final debe ejecutar el test mock de alertas en CI. No se creó tag candidato ni se desplegó a producción.
+1. **RC técnico:** Foundation checks para `53db3df97ce33703d5cd5fd8c5b605c1a8790819` pasó en GitHub Actions, run `46872152252` (7m51s), incluidos bootstrap, checkout negativo, backup consistency/restore drill, contrato SNS offline, suites de integración/E2E y limpieza. `deploy_dev` quedó omitido; no hubo despliegue. El test SNS usó mock y no publicó. Browser QA de la revisión checkout/runtime `1447905` pasó en `46786468162`; el SHA `53db3df` añade solo documentación. No se creó tag candidato. Siguen pendientes staging, sandbox comercial y evidencias operativas indicadas en esta matriz.
 2. **Staging privado:** provisionar host aislado y protegido por autenticación; configurar DNS/TLS/cuentas/secretos propios de staging, carga de catálogo sintético y backup separado. Desplegar únicamente el SHA aprobado; demostrar migración, healthcheck, rollback y restore drill. No indexación ni acceso público.
 3. **Sandbox comercial:** pasarela y proveedor autorizados explícitamente; probar firma, reintentos/dedupe, pedido, cancelación/reembolso y conciliación con datos/métodos sandbox. Dropify permanece apagado salvo que supere su gate independiente.
 4. **GO comercial:** aprobación escrita del propietario, legal y operaciones; catálogo/costos/logística revisados; soporte e incident response definidos; alertas/backup/RPO/RTO aceptados. Solo entonces diseñar y aprobar una ventana de producción con reviewers.
