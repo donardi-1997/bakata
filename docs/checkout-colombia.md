@@ -28,6 +28,14 @@ Mientras se investiga, `BAKATA_QA_NEGATIVE=1` activa el escenario negativo compl
 
 **Criterio de reincorporación a CI:** revisar y documentar con tecnología asistiva real el anuncio y la asociación del error, su corrección y ausencia de anuncios duplicados, con combinaciones de navegador/lector identificadas; investigar y resolver el hallazgo en Woo o axe con evidencia y versiones identificadas; y ejecutar el escenario negativo completo en los tres tamaños con cero violaciones axe, sin suprimir reglas, y con los resultados incompletos revisados manualmente. Después habilitarlo explícitamente en CI y conservar sus informes. Hasta entonces no se declara resuelta la accesibilidad.
 
+## Seguimiento RC (2026-12-02)
+
+La rama `bakata-nightly/rc-mvp` añade `checkout-accessibility.js`: conserva `aria-errormessage` de WooCommerce y agrega su ID a `aria-describedby` únicamente mientras el campo está inválido y el mensaje es único y visible. Al corregirse el campo, retira solo la relación que añadió, preserva las relaciones que la aplicación cambió y no reescribe texto ni roles. La prueba de navegador `qa/checkout-accessibility.mjs` verifica inserción dinámica, preservación, reparación y el caso de referencia ausente.
+
+En WordPress 7.1.5 / WooCommerce 11.3.1 aislados por proyecto Docker `bakata-rc`, los flujos positivo y negativo del checkout pasaron en Chromium a 320, 768 y 1440 px. Axe 4.14.1 registró cero violaciones y cero comprobaciones incompletas en los seis informes. La prueba negativa confirma asociación visible del error, tecla Tab y rechazo de correo inválido; ambas pasadas verifican COP, CO-DC, dirección, envío sintético de 12.000 COP, carrito, retorno y cero pedidos enviados. Se probó explícitamente que el Store API acepta el código postal omitido, y luego se usó `110111` sintético para una auditoría de contraste concluyente. Los artefactos quedan en `qa/reports/checkout-runs/` (ignorado por Git).
+
+Esto es evidencia automatizada de Chromium, no prueba con lector de pantalla ni tecnologías asistivas. La validación con combinaciones reales de navegador/lector y la aceptación comercial/legal siguen pendientes; el sandbox no simula pagos reales.
+
 ### Alcance de aislamiento y contadores
 
 `context.route` actúa sobre peticiones HTTP(S) observadas por Playwright: rechaza otros orígenes y POST de las rutas Store API de checkout, `/checkout/` y `wc-ajax=checkout` enumeradas en el script. No es un firewall, no cubre automáticamente solicitudes atendidas por service workers, ni conexiones WebSocket, ni otras rutas de envío; tampoco controla tráfico originado en PHP, WP-CLI u otros procesos del backend. `BAKATA_CI_FIXTURES=1` y verificar localhost no demuestran que el servidor sea desechable ni que esté aislado.

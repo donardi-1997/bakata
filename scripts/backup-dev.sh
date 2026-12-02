@@ -14,11 +14,7 @@ available=$(df -Pk "$base" | awk 'NR==2 {print $4}')
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 stage=$(mktemp -d "$base/.partial.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-docker compose exec -T db sh -ec '
-  export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
-  exec mariadb-dump --user=root --single-transaction --quick --routines --events --triggers --databases "$MARIADB_DATABASE"
-' | gzip -c > "$stage/database.sql.gz"
-docker compose exec -T wordpress tar -C /var/www/html -czf - . > "$stage/wordpress.tar.gz"
+/usr/local/sbin/bakata-consistent-compose-snapshot "$stage"
 tar -C / -czf "$stage/host-config.tar.gz" \
   home/ubuntu/bakata/.env \
   etc/nginx/sites-available/bakata-dev \
