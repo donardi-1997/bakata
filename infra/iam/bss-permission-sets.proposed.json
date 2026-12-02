@@ -1,0 +1,75 @@
+{
+  "schema": "bakata-aws-permission-set-proposal-v1",
+  "status": "design-only-not-deployable",
+  "account_id": "765761474007",
+  "sso_region": "us-east-2",
+  "infrastructure_regions": [
+    "us-east-1"
+  ],
+  "guardrails": {
+    "deny_unapproved_regions": true,
+    "deny_iam_privilege_escalation": true,
+    "deny_unapproved_pass_role": true,
+    "deny_diaglob_secret_values_to_bakata": true,
+    "deny_backup_deletion_except_approved_recovery": true,
+    "tags_are_not_universal_authorization": true,
+    "managed_policy_arns": [],
+    "requires_owner_review": true,
+    "requires_access_analyzer_validation": true
+  },
+  "permission_sets": [
+    {
+      "name": "BakataAdmin",
+      "session_duration_seconds": 7200,
+      "purpose": "Exceptional, time-bounded Bakatá administration only",
+      "readiness": "blocked-pending-resource-inventory-and-reviewed-custom-policy",
+      "must_not_use_administrator_access": true,
+      "must_not_access_diaglob_or_unclassified_resources": true
+    },
+    {
+      "name": "BakataDeveloper",
+      "session_duration_seconds": 28800,
+      "purpose": "Bakatá development resources only",
+      "readiness": "blocked-pending-dev-resource-scope-and-positive-negative-tests",
+      "must_not_access_production_or_diaglob": true,
+      "must_not_manage_iam_or_read_secret_values": true
+    },
+    {
+      "name": "BakataQA",
+      "session_duration_seconds": 28800,
+      "purpose": "Isolated synthetic QA environment only",
+      "readiness": "blocked-no-isolated-qa-environment-verified",
+      "must_not_access_production_or_diaglob": true,
+      "must_not_manage_iam_network_or_security": true
+    },
+    {
+      "name": "BakataReadOnly",
+      "session_duration_seconds": 43200,
+      "purpose": "Bakatá inventory and audit metadata",
+      "readiness": "blocked-pending-resource-scope-and-secret-value-denials",
+      "must_not_read_secret_values_or_customer_data": true,
+      "must_not_mutate_resources": true
+    },
+    {
+      "name": "BakataFinOps",
+      "session_duration_seconds": 14400,
+      "purpose": "Cost and usage reporting without workload data access",
+      "readiness": "blocked-pending-cost-api-validation",
+      "must_not_mutate_resources": true,
+      "must_not_read_secret_values_or_customer_data": true
+    }
+  ],
+  "deployment": {
+    "resource_creation_authorized": false,
+    "assignment_authorized": false,
+    "required_before_provisioning": [
+      "Complete account-wide and global inventory",
+      "Confirm resource ownership and tags with service owners",
+      "Write exact service-specific action/resource policies",
+      "Run Access Analyzer validate-policy",
+      "Run offline positive/negative mutation tests",
+      "Obtain explicit owner approval",
+      "Preserve and test CodexAdmin contingency access"
+    ]
+  }
+}
