@@ -1,0 +1,19 @@
+[Unit]
+Description=Bakatá independent QA Compose stack
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/bqi/qa/repo
+Environment=COMPOSE_FILE=/opt/bqi/qa/repo/infra/bqi/compose.yaml
+Environment=COMPOSE_ENV_FILES=/etc/bqi/qa.env
+ExecStart=/usr/bin/docker compose --project-name bakata-bqi-qa up --detach --wait --wait-timeout 180 db wordpress
+ExecStop=/usr/bin/docker compose --project-name bakata-bqi-qa stop --timeout 30 wordpress db
+TimeoutStartSec=240
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

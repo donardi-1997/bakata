@@ -1,0 +1,63 @@
+name: BQI offline infrastructure validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/qa-*.yml'
+      - '.github/workflows/bqi-qa-validation.yml'
+      - 'infra/bqi/**'
+      - 'scripts/bqi-*'
+      - 'scripts/test-bqi-contracts.py'
+      - 'docs/bqi-qa-infrastructure.md'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/qa-*.yml'
+      - '.github/workflows/bqi-qa-validation.yml'
+      - 'infra/bqi/**'
+      - 'scripts/bqi-*'
+      - 'scripts/test-bqi-contracts.py'
+      - 'docs/bqi-qa-infrastructure.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bqi-qa-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify architecture, controls, and negative cases
+        run: python3 scripts/test-bqi-contracts.py
+      - name: Validate JSON and Python syntax
+        run: |
+          set -euo pipefail
+          python3 -m json.tool infra/bqi/qa-stack.json >/dev/null
+          python3 -m py_compile scripts/bqi-check-dns.py scripts/test-bqi-contracts.py
+      - name: Validate all BQI shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/bqi-bootstrap-host.sh scripts/bqi-qa-ops-lib.sh \
+            scripts/bqi-qa-backup.sh scripts/bqi-qa-safe-stop.sh scripts/bqi-qa-deploy.sh
+      - name: Validate Compose interpolation and isolated service graph
+        run: |
+          docker compose --profile bootstrap --env-file infra/bqi/.env.example -f infra/bqi/compose.yaml config --quiet
+          docker compose --profile bootstrap --env-file infra/bqi/.env.example -f infra/bqi/compose.yaml config --format json |
+            python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; assert set(s)=={"db","wordpress","cli"}; assert s["wordpress"]["ports"][0]["published"]=="8080"; assert s["wordpress"]["ports"][0]["host_ip"]=="127.0.0.1"; assert s["db"].get("ports") is None; assert s["wordpress"]["networks"]=={"qa_private":None}; assert "qa_bootstrap_egress" in s["cli"]["networks"]'
+      - name: Lint the CloudFormation template offline
+        run: |
+          python3 -m venv /tmp/bqi-cfn-lint
+          /tmp/bqi-cfn-lint/bin/pip install 'cfn-lint==1.61.0'
+          /tmp/bqi-cfn-lint/bin/cfn-lint --regions us-east-1 --non-zero-exit-code error --template infra/bqi/qa-stack.json
+      - name: PHP syntax for the QA banner
+        run: docker run --rm -v "$PWD/infra/bqi/mu-plugins:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php -l /src/bqi-qa-banner.php

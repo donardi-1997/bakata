@@ -1,0 +1,585 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "BQI isolated QA host. Explicitly provisioned only; never references Lightsail, production DNS, or production data.",
+  "Parameters": {
+    "UbuntuAmiId": {
+      "Type": "AWS::EC2::Image::Id",
+      "Description": "Reviewed Ubuntu 24.04 amd64 AMI ID for us-east-1. Resolve and review before provisioning; no mutable SSM latest alias."
+    },
+    "BudgetAlertEmail": {
+      "Type": "String",
+      "AllowedPattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+      "Description": "Approved recipient for AWS Budget alerts; not stored in Git."
+    },
+    "InstanceType": {
+      "Type": "String",
+      "Default": "t3a.small",
+      "AllowedValues": ["t3a.small"],
+      "Description": "BQI-01 fixed x86 instance class."
+    },
+    "MaxMonthlyBudgetUSD": {
+      "Type": "Number",
+      "Default": 10,
+      "MinValue": 10,
+      "MaxValue": 10,
+      "Description": "Notification threshold only; AWS Budgets is not a spending cap."
+    },
+    "ReviewedMariaDbDigest": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^sha256:[0-9a-f]{64}$",
+      "Description": "Security-reviewed digest must exactly match the candidate used by infra/bqi/compose.yaml."
+    }
+  },
+  "Rules": {
+    "MariaDbSecurityReviewRequired": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {"Ref": "ReviewedMariaDbDigest"},
+              "sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7"
+            ]
+          },
+          "AssertDescription": "Security must explicitly review the exact pinned MariaDB candidate before BQI provisioning."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "QaVpc": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.91.0.0/16",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [
+          {"Key": "Name", "Value": "bakata-qa-vpc"},
+          {"Key": "BakataEnvironment", "Value": "qa"},
+          {"Key": "BakataManaged", "Value": "bqi"}
+        ]
+      }
+    },
+    "QaInternetGateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {
+        "Tags": [
+          {"Key": "Name", "Value": "bakata-qa-igw"},
+          {"Key": "BakataEnvironment", "Value": "qa"}
+        ]
+      }
+    },
+    "QaVpcGatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {"Ref": "QaVpc"},
+        "InternetGatewayId": {"Ref": "QaInternetGateway"}
+      }
+    },
+    "QaPublicSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {"Ref": "QaVpc"},
+        "CidrBlock": "10.91.1.0/24",
+        "AvailabilityZone": {"Fn::Select": [0, {"Fn::GetAZs": {"Ref": "AWS::Region"}}]},
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {"Key": "Name", "Value": "bakata-qa-public-a"},
+          {"Key": "BakataEnvironment", "Value": "qa"}
+        ]
+      }
+    },
+    "QaRouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {"Ref": "QaVpc"},
+        "Tags": [{"Key": "Name", "Value": "bakata-qa-public"}]
+      }
+    },
+    "QaDefaultRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "QaVpcGatewayAttachment",
+      "Properties": {
+        "RouteTableId": {"Ref": "QaRouteTable"},
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {"Ref": "QaInternetGateway"}
+      }
+    },
+    "QaSubnetRouteTableAssociation": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {"Ref": "QaPublicSubnet"},
+        "RouteTableId": {"Ref": "QaRouteTable"}
+      }
+    },
+    "QaSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "BQI QA web only; no SSH, database, or application ports.",
+        "VpcId": {"Ref": "QaVpc"},
+        "SecurityGroupIngress": [
+          {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "CidrIp": "0.0.0.0/0", "Description": "ACME HTTP-01 and HTTPS redirect only"},
+          {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0", "Description": "Private authenticated QA web; Nginx Basic Auth"}
+        ],
+        "SecurityGroupEgress": [
+          {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "CidrIp": "0.0.0.0/0", "Description": "TLS for SSM, pinned package/image pulls, GitHub and ACME; no provider integration"},
+          {"IpProtocol": "udp", "FromPort": 53, "ToPort": 53, "CidrIp": "10.91.0.2/32", "Description": "VPC DNS resolver only"},
+          {"IpProtocol": "tcp", "FromPort": 53, "ToPort": 53, "CidrIp": "10.91.0.2/32", "Description": "VPC DNS resolver TCP fallback"}
+        ],
+        "Tags": [
+          {"Key": "Name", "Value": "bakata-qa-web"},
+          {"Key": "BakataEnvironment", "Value": "qa"}
+        ]
+      }
+    },
+    "QaBackupBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketName": {"Fn::Sub": "bakata-qa-backups-${AWS::AccountId}-${AWS::Region}"},
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
+          ]
+        },
+        "VersioningConfiguration": {"Status": "Enabled"},
+        "LifecycleConfiguration": {
+          "Rules": [
+            {"Id": "expire-current-qa-backups", "Status": "Enabled", "ExpirationInDays": 30},
+            {"Id": "expire-noncurrent-qa-backups", "Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 7}},
+            {"Id": "abort-incomplete-uploads", "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}
+          ]
+        },
+        "Tags": [
+          {"Key": "BakataEnvironment", "Value": "qa"},
+          {"Key": "BakataManaged", "Value": "bqi"}
+        ]
+      }
+    },
+    "QaBackupBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {"Ref": "QaBackupBucket"},
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {"Fn::GetAtt": ["QaBackupBucket", "Arn"]},
+                {"Fn::Sub": "${QaBackupBucket.Arn}/*"}
+              ],
+              "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+            }
+          ]
+        }
+      }
+    },
+    "QaInstanceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "BQI QA-only SSM and backup access; no production or Lightsail permissions.",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "Policies": [
+          {
+            "PolicyName": "BqiQaSsmAgentChannels",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "UpdateOnlyThisManagedInstance",
+                  "Effect": "Allow",
+                  "Action": ["ssm:UpdateInstanceInformation"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "ReadAgentAssociationState",
+                  "Effect": "Allow",
+                  "Action": ["ssm:DescribeAssociation", "ssm:ListInstanceAssociations"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "ReadOnlyBqiCommandDocuments",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetDocument", "ssm:DescribeDocument"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/BQI-QA-*"}
+                },
+                {
+                  "Sid": "ReceiveManagedRunCommandMessages",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2messages:AcknowledgeMessage",
+                    "ec2messages:DeleteMessage",
+                    "ec2messages:FailMessage",
+                    "ec2messages:GetEndpoint",
+                    "ec2messages:GetMessages",
+                    "ssmmessages:CreateControlChannel",
+                    "ssmmessages:CreateDataChannel",
+                    "ssmmessages:OpenControlChannel",
+                    "ssmmessages:OpenDataChannel"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "BqiQaBackupsOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ListOnlyQaBackupPrefix",
+                  "Effect": "Allow",
+                  "Action": ["s3:ListBucket"],
+                  "Resource": {"Fn::GetAtt": ["QaBackupBucket", "Arn"]},
+                  "Condition": {"StringLike": {"s3:prefix": ["qa/*"]}}
+                },
+                {
+                  "Sid": "WriteAndReadOnlyQaBackupPrefix",
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"],
+                  "Resource": {"Fn::Sub": "${QaBackupBucket.Arn}/qa/*"}
+                },
+                {
+                  "Sid": "ManageOnlyIsolatedSyntheticQaSecrets",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetParameter", "ssm:PutParameter"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bqi/qa/*"}
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [{"Ref": "QaInstanceRole"}],
+        "Path": "/bqi/qa/"
+      }
+    },
+    "QaInstance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {"Ref": "UbuntuAmiId"},
+        "InstanceType": {"Ref": "InstanceType"},
+        "CreditSpecification": {"CPUCredits": "standard"},
+        "IamInstanceProfile": {"Ref": "QaInstanceProfile"},
+        "NetworkInterfaces": [
+          {
+            "DeviceIndex": "0",
+            "SubnetId": {"Ref": "QaPublicSubnet"},
+            "GroupSet": [{"Ref": "QaSecurityGroup"}],
+            "AssociatePublicIpAddress": true,
+            "DeleteOnTermination": true
+          }
+        ],
+        "MetadataOptions": {
+          "HttpEndpoint": "enabled",
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1,
+          "InstanceMetadataTags": "enabled"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "VolumeSize": 30,
+              "VolumeType": "gp3",
+              "Encrypted": true,
+              "DeleteOnTermination": true
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/bash\nset -Eeuo pipefail\ninstall -d -m 0755 /var/lib/bqi\nprintf '%s\\n' 'stack=${AWS::StackName}' 'region=${AWS::Region}' 'backup_bucket=${QaBackupBucket}' 'environment=qa' > /var/lib/bqi/stack.env\nchmod 0644 /var/lib/bqi/stack.env\ncat > /usr/local/sbin/bqi-qa-safe-stop <<'BQI_EOF'\n#!/bin/sh\nset -eu\nif [ -x /usr/local/lib/bqi/bqi-qa-safe-stop.sh ]; then\n  exec /usr/local/lib/bqi/bqi-qa-safe-stop.sh\nfi\ngrep -qx 'environment=qa' /var/lib/bqi/stack.env\nif command -v docker >/dev/null 2>&1 && [ -n \"$(docker ps -q 2>/dev/null || true)\" ]; then\n  echo 'QA containers exist but the verified backup wrapper is not installed; refusing stop.' >&2\n  exit 75\nfi\nsync\nsystemctl poweroff\nBQI_EOF\nchmod 0755 /usr/local/sbin/bqi-qa-safe-stop\nchown root:root /usr/local/sbin/bqi-qa-safe-stop\n"
+          }
+        },
+        "Tags": [
+          {"Key": "Name", "Value": "bakata-qa"},
+          {"Key": "BakataEnvironment", "Value": "qa"},
+          {"Key": "BakataManaged", "Value": "bqi"},
+          {"Key": "BakataExpiresAt", "Value": "UNSET"}
+        ]
+      }
+    },
+    "QaBudget": {
+      "Type": "AWS::Budgets::Budget",
+      "Properties": {
+        "Budget": {
+          "BudgetName": "bakata-bqi-qa-monthly",
+          "BudgetLimit": {"Amount": {"Ref": "MaxMonthlyBudgetUSD"}, "Unit": "USD"},
+          "TimeUnit": "MONTHLY",
+          "BudgetType": "COST",
+          "CostTypes": {"IncludeTax": true, "IncludeSubscription": true, "UseAmortized": false}
+        },
+        "NotificationsWithSubscribers": [
+          {
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 10, "ThresholdType": "ABSOLUTE"},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": {"Ref": "BudgetAlertEmail"}}]
+          },
+          {
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 12, "ThresholdType": "ABSOLUTE"},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": {"Ref": "BudgetAlertEmail"}}]
+          }
+        ]
+      }
+    },
+    "QaBackupDocument": {
+      "Type": "AWS::SSM::Document",
+      "Properties": {
+        "Name": "BQI-QA-Backup",
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Run the QA-only consistent backup; no production targets.",
+          "parameters": {},
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "backupQa",
+              "inputs": {"runCommand": ["sudo /usr/local/sbin/bqi-qa-backup"]}
+            }
+          ]
+        },
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaBootstrapDocument": {
+      "Type": "AWS::SSM::Document",
+      "Properties": {
+        "Name": "BQI-QA-Bootstrap",
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Bootstrap only BQI QA from a full SHA already validated by GitHub CI.",
+          "parameters": {
+            "Sha": {
+              "type": "String",
+              "allowedPattern": "^[0-9a-f]{40}$",
+              "description": "Full Git commit SHA"
+            }
+          },
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "bootstrapQa",
+              "inputs": {
+                "runCommand": [
+                  "set -euo pipefail",
+                  "install -d -o root -g root -m 0755 /opt/bqi/qa",
+                  "if [ ! -d /opt/bqi/qa/repo/.git ]; then git clone --no-checkout https://github.com/donardi-1997/bakata.git /opt/bqi/qa/repo; fi",
+                  "git -C /opt/bqi/qa/repo fetch --no-tags origin '{{ Sha }}'",
+                  "git -C /opt/bqi/qa/repo checkout --detach '{{ Sha }}'",
+                  "test \"$(git -C /opt/bqi/qa/repo rev-parse HEAD)\" = '{{ Sha }}'",
+                  "bash /opt/bqi/qa/repo/scripts/bqi-bootstrap-host.sh"
+                ]
+              }
+            }
+          ]
+        },
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaStopDocument": {
+      "Type": "AWS::SSM::Document",
+      "Properties": {
+        "Name": "BQI-QA-SafeStop",
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Create and verify a QA-only backup and stop the QA instance safely.",
+          "parameters": {},
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "safeStopQa",
+              "inputs": {"runCommand": ["sudo /usr/local/sbin/bqi-qa-safe-stop"]}
+            }
+          ]
+        },
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaDeployDocument": {
+      "Type": "AWS::SSM::Document",
+      "Properties": {
+        "Name": "BQI-QA-Deploy",
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Deploy one CI-verified source commit to the isolated QA fixture only.",
+          "parameters": {
+            "Sha": {
+              "type": "String",
+              "allowedPattern": "^[0-9a-f]{40}$",
+              "description": "Full Git commit SHA"
+            }
+          },
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "deployQa",
+              "inputs": {"runCommand": ["sudo /usr/local/sbin/bqi-qa-deploy '{{ Sha }}'"]}
+            }
+          ]
+        },
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaWatchdogAlerts": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "TopicName": "bakata-bqi-qa-watchdog-alerts",
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaWatchdogAlertSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Properties": {
+        "TopicArn": {"Ref": "QaWatchdogAlerts"},
+        "Protocol": "email",
+        "Endpoint": {"Ref": "BudgetAlertEmail"}
+      }
+    },
+    "QaWatchdogRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "BQI watchdog can request only the QA-safe-stop SSM document and alert the approved recipient.",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "Policies": [
+          {
+            "PolicyName": "BqiQaWatchdog",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "WriteFunctionLogs",
+                  "Effect": "Allow",
+                  "Action": ["logs:CreateLogGroup"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/bakata-bqi-qa-watchdog"}
+                },
+                {
+                  "Sid": "WriteOnlyWatchdogLogStreams",
+                  "Effect": "Allow",
+                  "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                  "Resource": {"Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/bakata-bqi-qa-watchdog:*"}
+                },
+                {
+                  "Sid": "InspectOnlyTaggedQaInstances",
+                  "Effect": "Allow",
+                  "Action": ["ec2:DescribeInstances"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "SendOnlyQaSafeStop",
+                  "Effect": "Allow",
+                  "Action": ["ssm:SendCommand"],
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/BQI-QA-SafeStop"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"}
+                  ],
+                  "Condition": {"StringEquals": {"ssm:resourceTag/BakataEnvironment": "qa"}}
+                },
+                {
+                  "Sid": "InspectCommandStatus",
+                  "Effect": "Allow",
+                  "Action": ["ssm:ListCommands"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "NotifyApprovedRecipient",
+                  "Effect": "Allow",
+                  "Action": ["sns:Publish"],
+                  "Resource": {"Ref": "QaWatchdogAlerts"}
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [{"Key": "BakataEnvironment", "Value": "qa"}]
+      }
+    },
+    "QaWatchdogFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": "bakata-bqi-qa-watchdog",
+        "Description": "Requests a locked, verified-backup QA safe stop after the instance TTL.",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Role": {"Fn::GetAtt": ["QaWatchdogRole", "Arn"]},
+        "Timeout": 30,
+        "MemorySize": 128,
+        "ReservedConcurrentExecutions": 1,
+        "Code": {
+          "ZipFile": "import boto3, datetime, os\n\nec2 = boto3.client('ec2')\nssm = boto3.client('ssm')\nsns = boto3.client('sns')\nTOPIC = os.environ['ALERT_TOPIC']\nDOC = 'BQI-QA-SafeStop'\nMAX_HOURS = 4\n\ndef alert(message):\n    sns.publish(TopicArn=TOPIC, Subject='BQI QA watchdog attention', Message=message[:2000])\n\ndef handler(event, context):\n    now = datetime.datetime.now(datetime.timezone.utc)\n    page = ec2.get_paginator('describe_instances')\n    for result in page.paginate(Filters=[{'Name':'tag:BakataManaged','Values':['bqi']},{'Name':'tag:BakataEnvironment','Values':['qa']},{'Name':'instance-state-name','Values':['running']}], PaginationConfig={'MaxItems':25}):\n        for reservation in result.get('Reservations', []):\n            for instance in reservation.get('Instances', []):\n                iid = instance['InstanceId']\n                tags = {item['Key']: item['Value'] for item in instance.get('Tags', [])}\n                raw = tags.get('BakataExpiresAt', '')\n                try:\n                    expires = datetime.datetime.fromisoformat(raw.replace('Z', '+00:00')) if raw else instance['LaunchTime'] + datetime.timedelta(hours=MAX_HOURS)\n                    if expires.tzinfo is None:\n                        expires = expires.replace(tzinfo=datetime.timezone.utc)\n                except (ValueError, TypeError):\n                    expires = instance['LaunchTime'] + datetime.timedelta(hours=MAX_HOURS)\n                    alert(f'{iid}: invalid expiry tag; applying launch-time maximum TTL.')\n                if now < expires:\n                    continue\n                try:\n                    recent = ssm.list_commands(InstanceId=iid, Filters=[{'key':'DocumentName','value':DOC}], MaxResults=10).get('Commands', [])\n                    pending = any(item.get('Status') in ('Pending','InProgress','Delayed') for item in recent)\n                    failed_recent = any(item.get('Status') in ('Failed','TimedOut','Cancelled') and item.get('RequestedDateTime', now) > now - datetime.timedelta(minutes=10) for item in recent)\n                    if pending:\n                        continue\n                    if failed_recent:\n                        alert(f'{iid}: safe-stop command failed; host remains on. Operator intervention required.')\n                        continue\n                    ssm.send_command(InstanceIds=[iid], DocumentName=DOC, Comment='BQI QA TTL safe stop', TimeoutSeconds=3600)\n                except Exception as exc:\n                    alert(f'{iid}: watchdog could not request safe stop ({type(exc).__name__}); host remains on.')\n    return {'checked': True}\n"
+        },
+        "Environment": {"Variables": {"ALERT_TOPIC": {"Ref": "QaWatchdogAlerts"}}},
+        "Tags": [
+          {"Key": "BakataManaged", "Value": "bqi"},
+          {"Key": "BakataEnvironment", "Value": "qa"}
+        ]
+      }
+    },
+    "QaWatchdogSchedule": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "Name": "bakata-bqi-qa-watchdog-every-five-minutes",
+        "Description": "External-to-host BQI QA TTL watchdog; sends safe-stop request only.",
+        "ScheduleExpression": "rate(5 minutes)",
+        "State": "ENABLED",
+        "Targets": [
+          {"Id": "BqiQaWatchdog", "Arn": {"Fn::GetAtt": ["QaWatchdogFunction", "Arn"]}}
+        ]
+      }
+    },
+    "QaWatchdogInvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {"Ref": "QaWatchdogFunction"},
+        "Action": "lambda:InvokeFunction",
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {"Fn::GetAtt": ["QaWatchdogSchedule", "Arn"]}
+      }
+    }
+  },
+  "Outputs": {
+    "QaInstanceId": {"Value": {"Ref": "QaInstance"}},
+    "QaPublicIPv4": {"Value": {"Fn::GetAtt": ["QaInstance", "PublicIp"]}},
+    "QaBackupBucketName": {"Value": {"Ref": "QaBackupBucket"}},
+    "QaDomain": {"Value": "qa.bakata.store"},
+    "QaEnvironment": {"Value": "qa"},
+    "QaBackupDocumentName": {"Value": {"Ref": "QaBackupDocument"}},
+    "QaBootstrapDocumentName": {"Value": {"Ref": "QaBootstrapDocument"}},
+    "QaStopDocumentName": {"Value": {"Ref": "QaStopDocument"}},
+    "QaDeployDocumentName": {"Value": {"Ref": "QaDeployDocument"}},
+    "QaWatchdogAlertTopicArn": {"Value": {"Ref": "QaWatchdogAlerts"}}
+  }
+}

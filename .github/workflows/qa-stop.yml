@@ -1,0 +1,65 @@
+name: BQI QA safe stop (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Type STOP BQI QA after pending QA work has been reconciled
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bqi-qa-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  stop:
+    if: ${{ inputs.authorization == 'STOP BQI QA after pending QA work has been reconciled' && github.ref == 'refs/heads/main' }}
+    environment: bqi-qa-stop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require QA-only role and account
+        env:
+          ROLE_ARN: ${{ vars.BQI_STOP_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$ROLE_ARN" == "arn:aws:iam::$ACCOUNT_ID:role/bqi-qa-stop" ]]
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: ${{ vars.BQI_STOP_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: bqi-qa-stop-${{ github.run_id }}
+      - name: Back up, verify, and stop only the instance in the QA stack
+        env:
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$ACCOUNT_ID" ]]
+          iid=$(aws cloudformation describe-stacks --stack-name bakata-bqi-qa \
+            --query "Stacks[0].Outputs[?OutputKey=='QaInstanceId'].OutputValue | [0]" --output text)
+          [[ "$iid" =~ ^i-[0-9a-f]{8,17}$ ]]
+          command_id=$(aws ssm send-command --instance-ids "$iid" --document-name BQI-QA-SafeStop \
+            --comment "BQI QA safe stop $GITHUB_RUN_ID" --query 'Command.CommandId' --output text)
+          for _ in $(seq 1 90); do
+            status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$iid" \
+              --query Status --output text 2>/dev/null || true)
+            case "$status" in
+              Success) break ;;
+              Failed|Cancelled|TimedOut) echo "Safe stop refused or failed: $status" >&2; exit 1 ;;
+            esac
+            sleep 10
+          done
+          [[ "${status:-}" == Success ]] || { echo 'Safe stop timed out; instance remains running.' >&2; exit 1; }
+          aws ec2 wait instance-stopped --instance-ids "$iid"

@@ -1,0 +1,31 @@
+{
+  "Description": "Trust-policy examples only; no IAM roles are created by this file. Attach independently reviewed least-privilege permission policies before configuration.",
+  "RepositorySubjectPrefix": "repo:donardi-1997@306037785/bakata@1472601840:environment:",
+  "Audience": "sts.amazonaws.com",
+  "Roles": [
+    {"RoleName": "bqi-qa-provision", "Environment": "bqi-qa-provision"},
+    {"RoleName": "bqi-qa-start", "Environment": "bqi-qa-start"},
+    {"RoleName": "bqi-qa-deploy", "Environment": "bqi-qa-deploy"},
+    {"RoleName": "bqi-qa-backup", "Environment": "bqi-qa-backup"},
+    {"RoleName": "bqi-qa-stop", "Environment": "bqi-qa-stop"},
+    {"RoleName": "bqi-qa-destroy", "Environment": "bqi-qa-destroy"}
+  ],
+  "TrustPolicyTemplate": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {
+          "Federated": "arn:aws:iam::AWS_ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"
+        },
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Condition": {
+          "StringEquals": {
+            "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+            "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:REPLACE_WITH_EXACT_ENVIRONMENT"
+          }
+        }
+      }
+    ]
+  }
+}
