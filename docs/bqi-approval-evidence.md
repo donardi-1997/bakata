@@ -71,6 +71,18 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   that call returned **6/6 expected decisions** using SSO profile `bakata`.
   This applies no role and does not prove real CloudFormation request context.
   The remaining permissions remain an inventory, not a policy.
+- A direct audit of all candidate actions against the AWS Service Authorization
+  Reference snapshot (`infra/bqi/evidence/cfn-iam-service-reference-snapshot.json`)
+  found that the Budgets API's CreateBudget and DeleteBudget operations both
+  authorize through `budgets:ModifyBudget`, not IAM actions named
+  `budgets:CreateBudget`/`budgets:DeleteBudget`. The renderer now lists only
+  `ModifyBudget` and `ViewBudget`, scoped to the named budget ARN. The same
+  reference says `logs:DescribeLogGroups` has no resource type, so that action
+  cannot be constrained to the watchdog log-group ARN; it is explicitly
+  identified as requiring `Resource: *` if retained. The archived-reference
+  contract checks all 113 unique candidate action definitions and calls out
+  resource-independent entries. This is not evidence that the CloudFormation
+  provider's runtime calls or the rest of the policy are complete.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,

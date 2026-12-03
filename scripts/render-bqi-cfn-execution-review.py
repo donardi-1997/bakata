@@ -19,13 +19,11 @@ OUTPUT = ROOT / "infra/bqi/cfn-execution-role-review.json"
 MAPPING = {
     "AWS::Budgets::Budget": {
         "actions": [
-            "budgets:CreateBudget",
             "budgets:ModifyBudget",
-            "budgets:DeleteBudget",
             "budgets:ViewBudget",
         ],
-        "scope": "budget ARN if supported; otherwise isolated action on Resource *",
-        "caution": "Budget APIs and resource ARN support require action-by-action verification.",
+        "scope": "exact arn:aws:budgets::ACCOUNT:budget/bakata-bqi-qa-monthly",
+        "caution": "CreateBudget, DeleteBudget, notifications, and subscriber operations map to budgets:ModifyBudget; verify provider calls and any dependent permissions.",
     },
     "AWS::EC2::Instance": {
         "actions": [
@@ -200,7 +198,7 @@ MAPPING = {
             "logs:DeleteLogGroup",
         ],
         "scope": "exact /aws/lambda/bakata-bqi-qa-watchdog log group ARN",
-        "caution": "Check log ARN suffix conventions for each action.",
+        "caution": "logs:DescribeLogGroups has no resource type in the Service Authorization Reference and requires Resource *; separate it from the exact-log-group actions if retained.",
     },
     "AWS::S3::Bucket": {
         "actions": [

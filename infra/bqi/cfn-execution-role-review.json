@@ -111,13 +111,11 @@
     },
     {
       "candidate_actions": [
-        "budgets:CreateBudget",
         "budgets:ModifyBudget",
-        "budgets:DeleteBudget",
         "budgets:ViewBudget"
       ],
-      "candidate_resource_scope": "budget ARN if supported; otherwise isolated action on Resource *",
-      "caution": "Budget APIs and resource ARN support require action-by-action verification.",
+      "candidate_resource_scope": "exact arn:aws:budgets::765761474007:budget/bakata-bqi-qa-monthly",
+      "caution": "CreateBudget, DeleteBudget, notifications, and subscriber operations map to budgets:ModifyBudget; verify provider calls and any dependent permissions.",
       "deletion_policy": "Delete by default",
       "logical_id": "QaBudget",
       "template_tags": [],
@@ -466,7 +464,7 @@
         "logs:DeleteLogGroup"
       ],
       "candidate_resource_scope": "exact /aws/lambda/bakata-bqi-qa-watchdog log group ARN",
-      "caution": "Check log ARN suffix conventions for each action.",
+      "caution": "logs:DescribeLogGroups has no resource type in the Service Authorization Reference and requires Resource *; separate it from the exact-log-group actions if retained.",
       "deletion_policy": "Delete",
       "logical_id": "QaWatchdogLogGroup",
       "template_tags": [
