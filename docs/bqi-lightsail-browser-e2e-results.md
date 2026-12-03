@@ -1,8 +1,8 @@
-# BQI Lightsail live browser acceptance — partial observations
+# BQI Lightsail browser acceptance — evidence history and current gates
 
 **Target:** `https://qa.bakata.store` only.  
 **Runtime candidate:** `6f4768d`; live browser inspection on 2026-12-03.  
-**Status:** partial; this is not the Playwright suite result and is not a release approval.
+**Current status:** the operator-reported 2026-12-03 five-viewport Playwright acceptance passed with no test failures. BQA-06 payment/provider acceptance and BQA-08 authenticated admin/Intelligence review remain pending/blocked. This is not payment authorization or a general production release approval.
 
 ## Verified live observations
 
@@ -49,7 +49,7 @@ No runtime files were changed by this browser-test PR. Before a separately appro
 
 ## PR gates
 
-PR #151 contains test/docs only. The remaining gates are the private Basic Auth password for the Playwright runner, optional operator-entered WordPress QA admin session for BQA-08, review of the reported product content/localization, owner authorization for any Mercado Pago sandbox account, and a separate SSM approval for mount/debug changes.
+PR #151 contains the offline browser harness and acceptance documentation. Current follow-up gates are BQA-06 sandbox/provider approval, BQA-08 using an explicitly authorized local WordPress session, owner disposition of synthetic catalog content/localization, incomplete performance characterization, and any separately approved SSM mount/debug work. The completed multi-viewport report does not change those gates.
 
 ## Analysis of authenticated Playwright run — 2026-12-03
 
@@ -189,6 +189,35 @@ For the next authorized acceptance, the runner adds a distinct `-AllowValidatedB
 ```
 
 Checkout and all payment/provider pathways remain disabled; no deployment, `main` merge, or checkout/payment authorization is implied by this acceptance record or runner option.
+
+## Multidevice BQA acceptance closure — operator evidence, 2026-12-03
+
+For candidate `ae3c97f`, the operator reports **53 cases: 47 PASS, 0 FAIL, 3 BLOCKED, 2 NOT_OBSERVED, 1 OBSERVATION_ONLY**. Across 320, 375, 768, 1024, and 1440 CSS-pixel viewports, all **15/15 cart operations persisted**. All five batch removals returned outer HTTP `207`, inner HTTP `200`, and `rejectionReasons=[]`. The report recorded **21 axe audits with zero violations and zero horizontal overflow**, `blockedExternal=0`, and `blockedWrites=1` (the checkout POST only). Browser errors, HTTP errors, and `failedRequests` were all zero. The run duration was reported as **279,842 seconds**. SHA-256 of `report.json`: `e9431bb505ae3ab5cf336ac5d02d93260de50ef0f30b680d364cf8967109227d`.
+
+The report recorded **18 canceled font requests**. They are documented as cancellation observations, not failed requests or proof of a font-delivery defect; the run had no corresponding HTTP errors and did not establish persistent font-loading failure. This evidence was supplied by the operator; the report itself was not copied into this repository.
+
+The operator's post-run read-only SSM audit `c7e8d712-c67a-40ed-a654-3213cf87371f` returned `Success`, verified zero orders including drafts, and confirmed guard integrity and the batch feature flag. No new SSM command, deployment, or live run was performed here.
+
+### Scope and remaining limitations
+
+- **Synthetic catalog only:** acceptance covers the three QA synthetic SKUs, not production catalog completeness, category navigation, representative merchandising, or real product media. The earlier catalog review found no assigned images (placeholder imagery), no category assignments/categories, and an empty featured-products section. These remain content/visual sign-off limitations rather than failures of the cart runner.
+- **Performance is not fully characterized:** the runner captures limited navigation timing fields; this report is not a complete performance benchmark. It does not establish repeated cold/warm-cache distributions or representative real-user/Core Web Vitals (including LCP, INP, and CLS) under production-like traffic. Canceled fonts also mean these observations should not be interpreted as a definitive asset-performance result.
+- **BQA-06 remains pending:** checkout presentation and read-only GET passed, but payment acceptance remains blocked. No provider credentials, payment method, order submission, or sandbox transaction was enabled or authorized.
+- **BQA-08 remains pending:** this run did not use an operator-authorized WordPress administrator session and did not inspect the Intelligence panel as an authenticated user. The design for a separate, read-only acceptance is below.
+
+### Next BQA-08 design: authorized local session, read-only
+
+This is a plan only; no admin session was accessed by this PR update.
+
+1. **Authorization and session setup:** the site owner authorizes a dedicated QA user/role and a local workstation session. The operator opens a dedicated, access-controlled browser profile on the QA origin and signs in interactively using the normal WordPress login page. Credentials are entered only into that local UI—not chat, command-line arguments, environment variables, or test source. Keep the browser profile outside the repository with local filesystem permissions; do not export `storageState`, cookies, Authorization headers, REST nonces, tokens, HARs, traces, or remote-debugging dumps. Do not automate login or copy session material to another process/machine.
+2. **Read-only request policy:** use a separately reviewed BQA-08 runner bound to that local authorized browser profile/session. Permit only same-origin GET navigation to `/wp-admin/` and the exact Intelligence screen `/wp-admin/admin.php?page=bakata-intelligence`, plus individually reviewed read-only GET dependencies. Block all cross-origin traffic and all POST/PUT/PATCH/DELETE requests, including `admin-ajax.php`, `admin-post.php`, REST writes, and form submissions. If the screen requires a write-like request to render data, stop and report BLOCKED; do not add an exception.
+3. **No mutation interactions:** navigate directly to the dashboard and Intelligence screen. Inspect only page availability, redirect/login state, required screen landmarks, capability-denial/error state, and non-sensitive aggregate UI presence. Do not click save/apply/delete/refresh-job buttons, bulk actions, toggles, import/export, scheduling, or any control whose effect is unclear. Do not edit options, users, orders, analytics settings, or plugin configuration.
+4. **Data minimization:** reports may contain only sanitized route labels, HTTP status, viewport, presence/absence of approved landmarks, safe request counts/method classes, and test outcome. Do not persist page text, table rows, customer/order values, query values, element attributes that may contain nonces, screenshots, DOM dumps, or response bodies. Redact IDs and all query strings. Assert that every observed write attempt was blocked locally and that `blockedExternal=0`; a required blocked dependency means the page is not accepted, not permission to loosen policy.
+5. **Completion and stop conditions:** record explicit PASS/BLOCKED/NOT_OBSERVED outcomes separately for dashboard and Intelligence. If authentication expires, an unexpected external request or any write-like request appears, stop immediately and let the operator decide next steps. No password reset, user change, settings save, order/payment action, or session export is part of BQA-08. A separately approved read-only audit may confirm no order/configuration side effects without exposing credentials or stored secrets.
+
+### PR #151 consolidation position
+
+PR #151 is stacked on `chatgpt/rc2-bqi-consolidation`, which is the head branch of PR #150; it is therefore prepared as a dependent change over #150, not as a direct change to `main`. Review/merge ordering remains #150 first, then #151 after its own review and checks. This update does not merge either PR or change the base to `main`.
 
 ## Native WooCommerce batch serialization follow-up
 
