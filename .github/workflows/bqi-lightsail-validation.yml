@@ -31,5 +31,7 @@ jobs:
           python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR" < "$RUNNER_TEMP/qa-compose.json"
           python3 scripts/bqi-lightsail-test.py "$RUNNER_TEMP/qa-compose.json" "$PWD" "$QA_FIXTURES_DIR"
           php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
+          bash -n scripts/bqi-lightsail-bootstrap.sh
+          python3 scripts/bqi-lightsail-artifact-test.py
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"

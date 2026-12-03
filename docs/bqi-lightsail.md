@@ -43,3 +43,7 @@ main currently auto-deploys to the existing Lightsail store.
 
 Offline workflow checks resolved Compose and negative mutations, not
 runtime isolation, payment compatibility, actual restore or security approval.
+
+## Offline bootstrap preparation
+
+On 2026-12-02 SSM command be30ed50-f31a-45a3-835d-b5bd7bf6d8c7 fetched WooCommerce 11.3.1 from downloads.wordpress.org. All file SHA-256 checksums matched the publisher manifest and ZIP structure/version passed (6,351 entries). Observed archive SHA-256: `1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09`. Both artifacts are staged under /opt/bakata-qa/fixtures. This establishes integrity against the fetched manifest, not independent signature/provenance approval. `scripts/bqi-lightsail-bootstrap.sh` is a first-install candidate: requires explicit root-only QA approval scoped to exact SHA, target, all images and ZIP; verifies artifacts again; never generates approval. It retains the holding page, creates only fresh synthetic volumes, and stops the candidate on failure. No production merge or proxy cutover. Static tests do not prove runtime correctness. Remaining: approval, live network checks and bootstrap, recovery/backup, authenticated application acceptance, and QA-only SSM deploy workflow.
