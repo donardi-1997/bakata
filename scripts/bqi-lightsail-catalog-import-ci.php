@@ -87,7 +87,9 @@ foreach ($plan['products'] as $p) {
     bqi_check($product->get_name() === $p['name'], 'Existing product drift: name');
     bqi_check($product->get_status() === 'publish', 'Existing product drift: status');
     bqi_check($product->get_description() === $p['description'], 'Existing product drift: description');
-    bqi_check($product->get_image_id() === $media[$sku], 'Existing product drift: image identity');
+    // WooCommerce may hydrate attachment IDs as decimal strings; compare the
+    // exact canonical ID, not the PHP scalar type or a permissive integer cast.
+    bqi_check((string)$product->get_image_id() === (string)$media[$sku], 'Existing product drift: image identity');
     bqi_check($product->get_category_ids() === [$terms[$p['category']]], 'Existing product drift: category identity');
     if (!$p['variants']) {
         bqi_check($product->get_manage_stock() && $product->get_stock_quantity() === $p['stock']
