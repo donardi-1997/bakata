@@ -46,6 +46,8 @@ jobs:
         run: python3 scripts/test-bqi-cfn-execution-review.py
       - name: Verify protected GitHub Environment proposal
         run: python3 scripts/test-bqi-github-environment-proposal.py
+      - name: Verify archived MariaDB scan evidence
+        run: python3 scripts/test-bqi-mariadb-scan-evidence.py
       - name: Validate JSON and Python syntax
         run: |
           set -euo pipefail
@@ -53,13 +55,16 @@ jobs:
           python3 -m json.tool infra/bqi/oidc-role-proposal.json >/dev/null
           python3 -m json.tool infra/bqi/cfn-execution-role-review.json >/dev/null
           python3 -m json.tool infra/bqi/github-environment-proposal.json >/dev/null
+          python3 -m json.tool infra/bqi/evidence/mariadb-official-11.8.10-amd64.sarif.json >/dev/null
+          python3 -m json.tool infra/bqi/evidence/mariadb-pinned-current-amd64.sarif.json >/dev/null
           python3 -m py_compile scripts/bqi-check-dns.py scripts/bqi-security-preflight.py \
             scripts/render-bqi-iam-proposal.py scripts/simulate-bqi-iam-proposal.py \
             scripts/validate-bqi-iam-proposal.py scripts/render-bqi-cfn-execution-review.py \
             scripts/render-bqi-github-environment-proposal.py \
             scripts/test-bqi-contracts.py scripts/test-bqi-security-preflight.py \
             scripts/test-bqi-iam-proposal.py scripts/test-bqi-cfn-execution-review.py \
-            scripts/test-bqi-github-environment-proposal.py
+            scripts/test-bqi-github-environment-proposal.py \
+            scripts/test-bqi-mariadb-scan-evidence.py
       - name: Validate all BQI shell scripts
         shell: bash
         run: |

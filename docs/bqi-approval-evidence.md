@@ -73,8 +73,39 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
 
 **Security decision required:** approve this exact third-party digest with its
 provenance limitations, or nominate and review a replacement immutable digest.
-Do not auto-approve or change the pin silently. For comparison, the currently
-inspected official Docker Hub MariaDB digest
+Do not auto-approve or change the pin silently.
+
+### Official MariaDB 11.8 comparison (2026-12-02)
+
+- `docker.io/library/mariadb:11.8` resolved to OCI index
+  `sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24`.
+  The amd64 manifest is
+  `sha256:18a884978dccdcf201eafc7a38d0ca86fec6d37000abf68da951337e1abb4529`;
+  the arm64/v8 manifest is
+  `sha256:84449b541683ad2a9a5c79000aa7b83cc72b075fd8216f6aef18b8622430ef3d`.
+  Both identify MariaDB `11.8.10-noble`, source
+  `MariaDB/mariadb-docker` revision
+  `611d3f9542fb72c990ade3d07117053a021f6f34`, and base `ubuntu:noble`.
+- Same-time Docker Scout CLI `1.24.0` scan of the official index pinned to its
+  digest, platform `linux/amd64`, found 211 packages from the image
+  attestation and **34 high/critical findings** in
+  `pkg:golang/stdlib@1.24.6`, located in `/usr/local/bin/gosu` (30 high, 4
+  critical). Raw SARIF is committed at
+  `infra/bqi/evidence/mariadb-official-11.8.10-amd64.sarif.json`.
+- Re-scanning the current pinned third-party digest with the same CLI and
+  platform indexed 200 packages and reported no vulnerable package at scan
+  time; its empty SARIF snapshot is
+  `infra/bqi/evidence/mariadb-pinned-current-amd64.sarif.json`. The scanner
+  result is point-in-time and tool/database/VEX-policy dependent, not proof of
+  absence of vulnerabilities or a Security approval.
+- Thus the official image has stronger upstream provenance and matches the
+  pinned MariaDB version/architecture, but the inspected official amd64
+  candidate is **not a clean fallback**. Security must decide whether to
+  accept the existing third-party digest, require the publisher to refresh
+  `gosu`/Go stdlib and rescan a new official digest, or take another approved
+  path. Nothing was changed in Compose; the digest gate remains closed.
+
+For comparison, the previously inspected official Docker Hub MariaDB digest
 `mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5`
 is `11.4.14-noble` on amd64, but Docker Scout reported 4 critical and 30 high
 findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
@@ -200,6 +231,12 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
   GitHub Environment (`main`), which has not been configured or verified.
   These findings remain visible for the human IAM/security reviewer; they are
   not treated as proof the environment control exists.
+- The MariaDB comparison used Docker Scout CLI `1.24.0`, `linux/amd64`, and
+  digest-qualified registry references. The official 11.8.10 scan reported 34
+  findings in `/usr/local/bin/gosu`; the current third-party pin reported no
+  vulnerable package at that scan time. Archived SARIF is contract-checked in
+  CI for counts/package identity. Neither the scan nor its archived output
+  constitutes a Security decision, full compatibility test, or signed SBOM.
 - The candidate provision policy was reconciled to AWS CLI
   `aws-cli/2.36.25`'s published `cloudformation deploy` implementation:
   DescribeStacks/GetTemplateSummary, CreateChangeSet, DescribeChangeSet,
