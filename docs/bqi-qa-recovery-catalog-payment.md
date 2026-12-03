@@ -1,0 +1,40 @@
+# QA recovery, extended catalog and Mercado Pago preparation
+
+Scope: bakata-qa-2gb only. Independent of PR #151/BQA-08; branch based on PR #150, not main. Nothing in this change activates runtime changes or payments.
+
+## Recovery gate — BLOCKED live
+
+2026-12-03 inventory SSM 24b11d3b-be3b-4878-95a1-0510fe179730: base 6f4768d, guard and flag overlays, 50 GiB reported free disk, 1065 MiB available memory, 2047 MiB unused swap. WordPress and MariaDB healthy/running, two named QA volumes. The backup execution request was blocked by a tool security control before an SSM command receipt was returned. No new backup or restoration is claimed. Do not bypass the control; use the approved operator recovery process.
+
+Requirements for an integral application recovery:
+- Identify QA managed node and fixed runtime, guard and feature flag; acquire the existing deployment lock. Announce maintenance and prevent concurrent QA writes for a consistent DB/file point in time.
+- Use the approved private backup mechanism for the logical MariaDB dump, full persistent WordPress volume, actual runtime code overlays and pinned fixtures, and QA-only host configuration. Keep sensitive configuration and private keys protected; never copy them into Git, reports, chat or CI. No production data.
+- Manifest schema bakata-qa-recovery-v1, target bakata-qa-2gb, environment staging, full base_runtime and guard_blob Git SHAs; artifacts map with filename, positive bytes and SHA256 (see verifier). Four required archives: database.sql.gz, wordpress-volume.tar.gz, runtime.tar.gz, qa-host-config.tar.gz. The verifier checks file integrity only; a matching hash is not evidence of consistency, authenticity or successful restore.
+- Verify in a disposable isolated restore target (separate volumes, no public ports, no network egress), using approved pinned images. Compare database schema/table counts and content checks, verify restored files and actual overlays, then boot restored application in isolation with test credentials, confirm expected synthetic SKUs, staging/noindex, blocked mail/payment/outbound, and zero orders. Do not overwrite live QA volumes or DNS. Verify QA resumed and record measured RPO/RTO. Avoid running both full stacks simultaneously on a 2GB host; schedule maintenance or approve additional capacity. Cleanup only explicitly created drill resources. 
+- Local-only copy does not protect against host loss; encrypted off-host retention, access policy and recovery test remain distinct approvals. Do not automatically copy credential-bearing archives to an existing production bucket.
+- No catalog mutation or payment exception before verified recovery point.
+
+## Extended catalog — offline candidate
+
+Generate a fresh local output directory:
+```bash
+python3 scripts/bqi-lightsail-catalog-plan.py --output ./qa-extended-fixture
+```
+12 parent SKUs, 4 categories, 2 variants, 12 deterministic local PNG abstract swatches, discount/low-stock/out-of-stock coverage. No product import, external image retrieval, real supplier or actual payment. Keep original three products and identifiers 10,11,12 unchanged in the existing baseline; extended catalog requires separate approved import and new acceptance profile. The baseline browser runner assumes three products, fixed price/search counts and synthetic session keys; do not overwrite that evidence or broaden the guard. The extended plan deliberately has no live importer. Future importer must be idempotent by exact QA SKU, refuse collisions/non-QA entities, preserve baseline IDs, use WooCommerce CRUD and local media, log sanitized counts and verify post-import with an extended test runner. Variable parent stock is derived from variant stock, not the simple-stock field.
+
+## BQA-06 Mercado Pago sandbox — preparation only
+
+Official WooCommerce testing guide: https://www.mercadopago.com.co/developers/es/docs/woocommerce/integration-test
+Checkout Pro: https://www.mercadopago.com.co/developers/es/docs/woocommerce/payments-configuration/checkout-pro
+Webhooks: https://www.mercadopago.com.co/developers/es/docs/checkout-pro-orders/resources/notifications/webhooks
+
+User already reports two Colombian test accounts; verify seller and buyer are distinct in the provider UI, not by exporting credentials. Select the actual plugin/application test environment using the provider UI and confirm plugin version, compatibility and provenance before installation. Do not infer test credentials from a token prefix alone. Keep production account, secrets and DNS untouched.
+
+Phase P0: offline contract/mocks, identify exact plugin network calls, checkout routes, callback and webhook implementation. Use only synthetic values. No plugin installed/activated by this PR.
+Phase P1: after tested recovery, explicit owner approval of exact QA-only sandbox scope, plugin digest, test account and expiry. Define narrow outbound proxy policy with TLS and destination/route validation; do not connect WordPress generally to the internet. Preserve default deny, mail and supplier blocks, do not permit arbitrary checkout mutations. Review incoming notification delivery separately: QA is behind Basic Auth, so do not open all QA or share the password with provider. Initially simulate authenticated signed notifications offline; any real sandbox callback requires exact path, signature and replay validation, separate approval. No production webhook.
+Phase P2: test only the approved synthetic SKU/account and bounded test transactions. Keep an isolated order namespace/fixture; record before/after order and stock counts. No real cards or money. Never share test access token, public/private account credentials, headers or payment data in logs/chat. Confirm provider test status in dashboard and evidence from WooCommerce.
+Phase P3: restore deny-only after test, verify no real transactions or provider/fulfillment calls, reconcile synthetic orders and stock. Keep evidence and rollback; do not automatically delete records.
+
+Acceptance matrix (all pending): approved, rejected, pending, abandoned/return, duplicate delivery, invalid signature, replay, mismatched amount/currency/reference, delayed or out-of-order notification, network timeout/retry, provider unavailable, stop/rollback. Each case verifies expected order state, stock and exactly-once side effects; invalid messages must not change orders. Reconcile authoritative provider status rather than trusting browser return. No claim of live sandbox readiness.
+
+Offline verification: python3 scripts/bqi-lightsail-recovery-catalog-test.py. No main merge or deployment.

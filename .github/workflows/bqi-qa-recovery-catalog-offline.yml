@@ -1,0 +1,25 @@
+name: BQI QA recovery and catalog preparation offline
+on:
+  push:
+    branches: [chatgpt/bqi-qa-recovery-catalog-payment-prep]
+  pull_request:
+    branches: [chatgpt/rc2-bqi-consolidation]
+    paths:
+      - 'infra/bqi-lightsail/catalog/**'
+      - 'scripts/bqi-lightsail-catalog-plan.py'
+      - 'scripts/bqi-lightsail-recovery-verify.py'
+      - 'scripts/bqi-lightsail-recovery-catalog-test.py'
+      - 'docs/bqi-qa-recovery-catalog-payment.md'
+      - '.github/workflows/bqi-qa-recovery-catalog-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
+      - run: echo 'NO-GO live: backup/restore, import, sandbox activation and production require separate evidence.' >> "$GITHUB_STEP_SUMMARY"

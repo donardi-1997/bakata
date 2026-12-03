@@ -1,0 +1,184 @@
+{
+  "schema": "bakata-qa-catalog-v1",
+  "environment": "staging",
+  "origin": "https://qa.bakata.store",
+  "currency": "COP",
+  "profile": "extended-separate-from-baseline",
+  "categories": [
+    {
+      "slug": "hogar",
+      "name": "[QA] Hogar"
+    },
+    {
+      "slug": "tecnologia",
+      "name": "[QA] Tecnología"
+    },
+    {
+      "slug": "bienestar",
+      "name": "[QA] Bienestar"
+    },
+    {
+      "slug": "accesorios",
+      "name": "[QA] Accesorios"
+    }
+  ],
+  "products": [
+    {
+      "sku": "QA-SYN-001",
+      "name": "[QA] Organizador sintético",
+      "category": "hogar",
+      "regular_price_cop": 59900,
+      "stock": 10,
+      "sale_price_cop": null,
+      "baseline": true,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-001.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-002",
+      "name": "[QA] Botella sintética",
+      "category": "bienestar",
+      "regular_price_cop": 79900,
+      "stock": 10,
+      "sale_price_cop": null,
+      "baseline": true,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-002.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-003",
+      "name": "[QA] Lámpara sintética",
+      "category": "tecnologia",
+      "regular_price_cop": 99900,
+      "stock": 10,
+      "sale_price_cop": null,
+      "baseline": true,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-003.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-004",
+      "name": "[QA] Cesta de escritorio sintética",
+      "category": "hogar",
+      "regular_price_cop": 45900,
+      "stock": 8,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-004.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-005",
+      "name": "[QA] Soporte modular sintético",
+      "category": "tecnologia",
+      "regular_price_cop": 129900,
+      "stock": 6,
+      "sale_price_cop": 109900,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-005.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-006",
+      "name": "[QA] Estuche sintético",
+      "category": "accesorios",
+      "regular_price_cop": 39900,
+      "stock": 0,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-006.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-007",
+      "name": "[QA] Set de viaje sintético",
+      "category": "accesorios",
+      "regular_price_cop": 89900,
+      "stock": 5,
+      "sale_price_cop": 69900,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-007.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-008",
+      "name": "[QA] Tapete sintético",
+      "category": "bienestar",
+      "regular_price_cop": 54900,
+      "stock": 12,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-008.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-009",
+      "name": "[QA] Caja apilable sintética",
+      "category": "hogar",
+      "regular_price_cop": 64900,
+      "stock": 1,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-009.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-010",
+      "name": "[QA] Soporte de lectura sintético",
+      "category": "tecnologia",
+      "regular_price_cop": 149900,
+      "stock": 4,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-010.png",
+      "variants": []
+    },
+    {
+      "sku": "QA-SYN-011",
+      "name": "[QA] Bolsa modular sintética",
+      "category": "accesorios",
+      "regular_price_cop": 69900,
+      "stock": 0,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-011.png",
+      "variants": [
+        {
+          "sku": "QA-SYN-011-A",
+          "attribute": "A",
+          "price_cop": 69900,
+          "stock": 3
+        },
+        {
+          "sku": "QA-SYN-011-B",
+          "attribute": "B",
+          "price_cop": 79900,
+          "stock": 0
+        }
+      ]
+    },
+    {
+      "sku": "QA-SYN-012",
+      "name": "[QA] Banda elástica sintética",
+      "category": "bienestar",
+      "regular_price_cop": 34900,
+      "stock": 15,
+      "sale_price_cop": null,
+      "baseline": false,
+      "description": "Artículo ficticio para pruebas de interfaz. No corresponde a mercancía disponible ni a un proveedor real.",
+      "media": "QA-SYN-012.png",
+      "variants": []
+    }
+  ]
+}
