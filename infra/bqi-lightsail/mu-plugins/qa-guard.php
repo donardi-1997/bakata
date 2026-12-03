@@ -93,15 +93,7 @@ function bqi_qa_batch_locale_query_is_allowed($request) {
     if ($raw_query === '') {
         return $query_params === [];
     }
-    $pairs = explode('&', $raw_query);
-    if (count($pairs) !== 1 || strpos($pairs[0], '=') === false) {
-        return false;
-    }
-    [$raw_name, $raw_value] = explode('=', $pairs[0], 2);
-    $name = urldecode($raw_name);
-    $value = urldecode($raw_value);
-    return $name === '_locale'
-        && $value === 'site'
+    return $raw_query === '_locale=site'
         && $query_params === ['_locale' => 'site'];
 }
 /**
@@ -162,10 +154,16 @@ function bqi_qa_cart_remove_batch_operation($request) {
         || !isset($operation['data']) || !is_array($operation['data'])
         || !isset($operation['body']) || !is_array($operation['body'])
         || !isset($operation['headers']) || !is_array($operation['headers'])
-        || array_keys($operation['headers']) !== ['nonce']
-        || !is_string($operation['headers']['nonce']) || $operation['headers']['nonce'] === ''
         || (array_key_exists('cache', $operation)
             && (!is_string($operation['cache']) || $operation['cache'] !== 'no-store'))) {
+        return false;
+    }
+    if (count($operation['headers']) !== 1) {
+        return false;
+    }
+    $header_name = array_key_first($operation['headers']);
+    $nonce = $operation['headers'][$header_name];
+    if (strtolower((string) $header_name) !== 'nonce' || !is_string($nonce) || $nonce === '') {
         return false;
     }
     $body = $operation['body'];
@@ -176,6 +174,9 @@ function bqi_qa_cart_remove_batch_operation($request) {
         || $data['key'] !== $body['key']) {
         return false;
     }
+    // Canonicalize only the internal preflight view; the WP request remains
+    // untouched so WooCommerce's native header handling/authentication runs.
+    $operation['headers'] = ['nonce' => $nonce];
     return $operation;
 }
 /**

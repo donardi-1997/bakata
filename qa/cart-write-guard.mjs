@@ -124,6 +124,7 @@ export function inspectCartBatch({ method, url, contentType = '', postData = '',
     dataFieldNames:[],
     bodyFieldNames:[],
     headerNames:[],
+    headerCount:0,
     operationMethodType:'missing',
     operationPathType:'missing',
     dataType:'missing',
@@ -156,6 +157,8 @@ export function inspectCartBatch({ method, url, contentType = '', postData = '',
   add(!/^application\/json(?:;|$)/i.test(contentType),'content-type');
 
   const queryPairs=target?[...target.searchParams.entries()]:[];
+  const rawQuery=target?(target.search.startsWith('?')?target.search.slice(1):target.search):'';
+  add(!!target&&rawQuery!==''&&rawQuery!=='_locale=site','query-raw-representation');
   metadata.queryParameterNames=queryPairs.map(([name])=>name==='_locale'?'_locale':'[unexpected]').slice(0,16);
   metadata.queryParameterTypes=queryPairs.map(([,value])=>valueType(value)).slice(0,16);
   const localePairs=queryPairs.filter(([name])=>name==='_locale');
@@ -187,8 +190,14 @@ export function inspectCartBatch({ method, url, contentType = '', postData = '',
   metadata.bodyType=operation&&typeof operation==='object'?valueType(operation.body):'missing';
   metadata.cacheType=operation&&typeof operation==='object'&&Object.hasOwn(operation,'cache')?valueType(operation.cache):'missing';
   metadata.cacheNoStore=metadata.cacheType==='missing'||operation?.cache==='no-store';
-  metadata.headerNames=safeFieldNames(operation?.headers,['nonce']);
-  metadata.nonceType=operation?.headers&&typeof operation.headers==='object'?valueType(operation.headers.nonce):'missing';
+  const rawHeaders=operation?.headers;
+  const headerEntries=rawHeaders&&typeof rawHeaders==='object'&&!Array.isArray(rawHeaders)
+    ?Object.entries(rawHeaders):[];
+  const nonceHeaders=headerEntries.filter(([name])=>name.toLowerCase()==='nonce');
+  metadata.headerCount=headerEntries.length;
+  metadata.headerNames=headerEntries.slice(0,16).map(([name])=>name.toLowerCase()==='nonce'?'nonce':'[unexpected]');
+  const nonceValue=nonceHeaders.length===1?nonceHeaders[0][1]:undefined;
+  metadata.nonceType=nonceHeaders.length===1?valueType(nonceValue):'missing';
   const operationIsObject=!!operation&&typeof operation==='object'&&!Array.isArray(operation);
   add(!operationIsObject
     || Object.keys(operation).some(key=>!batchOperationFields.includes(key))
@@ -211,8 +220,10 @@ export function inspectCartBatch({ method, url, contentType = '', postData = '',
   add(typeof body?.key==='string'&&!allowedCartKeys.has(body.key),'cart-key-not-allowlisted');
   const headers=operationIsObject?operation.headers:undefined;
   add(!headers||typeof headers!=='object'||Array.isArray(headers)
-    ||!onlyKeys(headers,['nonce']),'header-fields');
-  add(onlyKeys(headers,['nonce'])&&(typeof headers.nonce!=='string'||!headers.nonce.length),'nonce-type');
+    ||headerEntries.some(([name])=>name.toLowerCase()!=='nonce'),'header-fields');
+  add(nonceHeaders.length>1,'nonce-header-duplicate');
+  add(nonceHeaders.length!==1,'nonce-header-count');
+  add(nonceHeaders.length===1&&(typeof nonceValue!=='string'||!nonceValue.length),'nonce-type');
 
   const expectedEffective=data&&typeof data==='object'&&!Array.isArray(data)?{...data}:null;
   if(expectedEffective&&localePairs.length===1)expectedEffective._locale=localePairs[0][1];

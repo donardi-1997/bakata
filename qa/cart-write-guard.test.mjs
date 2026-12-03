@@ -15,14 +15,14 @@ const batch = (requests, extra = {}) => json({ requests, ...extra });
 // Mirrors wc-blocks-data.js: each original request's data is copied to body,
 // while the other enumerable fields (including cache) are retained.
 const nativeBatch = (requests) => requests.map(request => ({ ...request, body: request?.data }));
-const removeBatch = {
+const nativeRemoveRequest = {
   method: 'POST',
   path: '/wc/store/v1/cart/remove-item',
   data: { key: 'synthetic-cart-key' },
   cache: 'no-store',
-  body: { key: 'synthetic-cart-key' },
-  headers: { nonce: 'synthetic-nonce' },
+  headers: { Nonce: 'synthetic-nonce' },
 };
+const removeBatch = nativeBatch([nativeRemoveRequest])[0];
 
 const nativeAdd = multipart({
   'bakata_product_redirect': '1',
@@ -34,8 +34,12 @@ assert.equal(isAllowedCartWrite({
 }), true);
 assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
-  ...batch([removeBatch]), allowedCartKeys: allowedKeys,
+  ...batch(nativeBatch([nativeRemoveRequest])), allowedCartKeys: allowedKeys,
 }), true);
+assert.equal(isAllowedCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch?_locale=site`,
+  ...batch([{...removeBatch,headers:{nOnCe:'synthetic-nonce'}}]),allowedCartKeys:allowedKeys,
+}),true);
 assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch?_locale=site`,
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
@@ -44,10 +48,10 @@ assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch(nativeBatch([((({cache,...withoutCache})=>withoutCache)(removeBatch))])), allowedCartKeys: allowedKeys,
 }), true);
-assert.deepEqual(nativeBatch([removeBatch]), [{
+assert.deepEqual(nativeBatch([nativeRemoveRequest]), [{
   method:'POST',path:'/wc/store/v1/cart/remove-item',
   data:{key:'synthetic-cart-key'},cache:'no-store',
-  body:{key:'synthetic-cart-key'},headers:{nonce:'synthetic-nonce'},
+  body:{key:'synthetic-cart-key'},headers:{Nonce:'synthetic-nonce'},
 }]);
 assert.equal(SYNTHETIC_DECREASE_QUANTITY_NAME, 'Reduce quantity of [QA] Organizador sintético');
 assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:true}),true);
@@ -100,6 +104,10 @@ for (const attempt of [
   { ...batch([{ ...removeBatch, body: { key: 'other-session-key' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', order_id: 7 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, headers: { Authorization: 'secret' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { Nonce: 'n', nonce: 'n' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { Nonce: 'n', 'X-Extra': 'n' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { NONCE: '' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { Nonce: ['n'] } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { validation: 'require-all-validate' }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { unexpected: true }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', quantity: 2 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
@@ -116,6 +124,9 @@ for (const attempt of [
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site&_locale=site` },
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale%5B%5D=site` },
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site&extra=x` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?%5Flocale=site` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site&` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site;extra=x` },
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?foo=bar` },
 ]) {
   assert.equal(isAllowedCartBatch({
@@ -159,6 +170,13 @@ assert.deepEqual(combinedInspection.metadata.queryParameterTypes,['string','stri
 assert(combinedInspection.metadata.operationFieldNames.includes('data'));
 assert.equal(JSON.stringify(combinedInspection).includes('private-cart-key'),false);
 assert.equal(JSON.stringify(combinedInspection).includes('sensitive'),false);
+const duplicateNonceInspection=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,
+  ...batch([{...removeBatch,headers:{Nonce:'one',nonce:'two'}}]),allowedCartKeys:allowedKeys,
+});
+assert(duplicateNonceInspection.reasons.includes('nonce-header-duplicate'));
+assert(duplicateNonceInspection.reasons.includes('nonce-header-count'));
+assert.deepEqual(duplicateNonceInspection.metadata.headerNames,['nonce','nonce']);
 const effectiveMismatch=inspectCartBatch({
   method:'POST',url:`${origin}/wp-json/wc/store/v1/batch?_locale=site`,
   ...batch([removeBatch]),allowedCartKeys:allowedKeys,

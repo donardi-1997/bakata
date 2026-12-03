@@ -113,11 +113,12 @@ $validOperation = [
     'data' => ['key' => 'synthetic-cart-key'],
     'cache' => 'no-store',
     'body' => ['key' => 'synthetic-cart-key'],
-    'headers' => ['nonce' => 'valid-nonce'],
+    'headers' => ['Nonce' => 'valid-nonce'],
 ];
 $batch = ['requests' => [$validOperation]];
 $batchCases = [
     [$batch, true, 'captured synthetic remove'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['headers' => ['nOnCe' => 'valid-nonce']])]]), true, 'case-insensitive native Nonce header'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
         'data' => ['key' => 'synthetic-cart-key'], 'body' => ['key' => 'synthetic-cart-key'],
@@ -152,8 +153,11 @@ $batchCases = [
     ]]]), false, 'non-string cart key'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['Nonce' => 'valid-nonce'],
-    ]]]), false, 'unobserved header casing'],
+        'data' => ['key' => 'synthetic-cart-key'], 'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['nOnCe' => ['not-scalar']],
+    ]]]), false, 'non-scalar case-insensitive nonce header'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['headers' => ['Nonce' => 'valid-nonce', 'nonce' => 'valid-nonce']])]]), false, 'duplicate nonce header names'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['headers' => ['Nonce' => 'valid-nonce', 'X-Extra' => 'extra']])]]), false, 'additional inner header'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['headers' => ['NONCE' => '']])]]), false, 'empty case-insensitive nonce header'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
         'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['nonce' => ['not-scalar']],
@@ -180,6 +184,17 @@ $localeRequest = new Request(
     ['QUERY_STRING' => '_locale=site']
 );
 check(is_array(bqi_qa_cart_remove_batch_operation($localeRequest)), 'Exact _locale=site query must be allowed');
+foreach (['_locale=site&', '_locale=site;extra=x', '%5Flocale=site', '_locale=site%26extra%3Dx'] as $rawLocaleQuery) {
+    $unauthorizedLocaleRepresentation = new Request(
+        'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+        ['_locale' => 'site'], [], [], ['requests' => $batch['requests'], '_locale' => 'site'],
+        ['QUERY_STRING' => $rawLocaleQuery]
+    );
+    check(
+        bqi_qa_cart_remove_batch_operation($unauthorizedLocaleRepresentation) === false,
+        "Unauthorized raw query representation accepted: $rawLocaleQuery"
+    );
+}
 $effectiveValidation = new Request(
     'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
     [], [], [], ['requests' => $batch['requests'], 'validation' => 'normal']
@@ -229,7 +244,11 @@ check(bqi_qa_cart_remove_batch_operation($wrongRoute) === false, 'Nested batch r
 // have no such constant unless separately approved for QA deployment.
 define('BQI_QA_ENABLE_CART_REMOVE_BATCH', true);
 $environment = 'staging';
-$validRequest = new Request('POST', '/wc/store/v1/batch', $batch);
+$validRequest = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'site'], [], [], ['requests' => $batch['requests'], '_locale' => 'site'],
+    ['QUERY_STRING' => '_locale=site']
+);
 $wcLoadMode = 'valid';
 $wcLoaded = false;
 $nonceChecks = [];

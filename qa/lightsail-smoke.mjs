@@ -94,6 +94,7 @@ async function contextFor(width) {
             dataBodyKeyMatch:batchInspection.metadata.dataBodyKeyMatch,
             cacheType:batchInspection.metadata.cacheType,
             cacheNoStore:batchInspection.metadata.cacheNoStore,
+            headerCount:batchInspection.metadata.headerCount,
             allowedQueryParameterNames:batchInspection.metadata.allowedQueryParameterNames,
             queryParameterNames:batchInspection.metadata.queryParameterNames,
             queryParameterTypes:batchInspection.metadata.queryParameterTypes,
