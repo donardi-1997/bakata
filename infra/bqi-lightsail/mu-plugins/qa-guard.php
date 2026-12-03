@@ -215,8 +215,20 @@ add_filter('rest_request_before_callbacks', static function ($response, $handler
         return new WP_Error('qa_rest_write_disabled', 'Unable to initialize QA cart session', ['status' => 403]);
     }
     $woo = function_exists('WC') ? WC() : null;
+    $cart = is_object($woo) ? ($woo->cart ?? null) : null;
+    if (!($cart instanceof WC_Cart) || !method_exists($cart, 'get_cart')) {
+        return new WP_Error('qa_rest_write_disabled', 'QA cart initialization failed', ['status' => 403]);
+    }
+    // Match Store API CartController::load_cart(): loading the session with
+    // wc_load_cart() alone does not guarantee cart contents are hydrated.
+    $cart->cart_context = 'store-api';
+    try {
+        $cart->get_cart();
+    } catch (Throwable $error) {
+        return new WP_Error('qa_rest_write_disabled', 'Unable to hydrate QA cart', ['status' => 403]);
+    }
     if (!is_object($woo)
-        || !bqi_qa_is_allowed_cart_batch($request, true, $woo->cart ?? null, $woo->session ?? null)) {
+        || !bqi_qa_is_allowed_cart_batch($request, true, $cart, $woo->session ?? null)) {
         return new WP_Error('qa_rest_write_disabled', 'QA batch cart/session validation failed', ['status' => 403]);
     }
     return $response;

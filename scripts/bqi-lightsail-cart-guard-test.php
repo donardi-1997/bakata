@@ -6,12 +6,18 @@ $environment = 'staging';
 $woo = (object) [];
 $wcLoaded = false;
 $wcLoadMode = 'valid';
+$nonceChecks = [];
 function add_filter($hook, $callback, $priority = 10, $args = 1) { global $hooks; $hooks[$hook] = $callback; }
 function add_action($hook, $callback, $priority = 10, $args = 1) { add_filter($hook, $callback, $priority, $args); }
 function wp_get_environment_type() { global $environment; return $environment; }
 function __return_false() { return false; }
 function is_wp_error($value) { return $value instanceof WP_Error; }
-function wp_verify_nonce($nonce, $action) { return $action === 'wc_store_api' && $nonce === 'valid-nonce'; }
+function wp_verify_nonce($nonce, $action) {
+    global $nonceChecks, $wcLoaded, $woo;
+    $hydrated = isset($woo->cart) && $woo->cart instanceof Cart && $woo->cart->hydrated;
+    $nonceChecks[] = ['sessionInitialized' => $wcLoaded, 'cartHydrated' => $hydrated];
+    return $action === 'wc_store_api' && $nonce === 'valid-nonce';
+}
 function did_action($action) { global $wcLoaded; return $action === 'woocommerce_load_cart_from_session' && $wcLoaded ? 1 : 0; }
 function wc_load_cart() {
     global $woo, $wcLoaded, $wcLoadMode;
@@ -54,8 +60,12 @@ class Request {
 }
 class WC_Cart {}
 class Cart extends WC_Cart {
+    public $hydrated = false;
+    public $cart_context = null;
+    public $getCartCalls = 0;
     public function __construct(private $items) {}
-    public function get_cart_contents() { return $this->items; }
+    public function get_cart() { $this->getCartCalls++; $this->hydrated = true; return $this->items; }
+    public function get_cart_contents() { return $this->hydrated ? $this->items : []; }
 }
 class Session {
     public function __construct(private $customerId, private $active) {}
@@ -162,11 +172,22 @@ $environment = 'staging';
 $validRequest = new Request('POST', '/wc/store/v1/batch', $batch);
 $wcLoadMode = 'valid';
 $wcLoaded = false;
+$nonceChecks = [];
 check($filter($sentinel, null, $validRequest) === $sentinel, 'Enabled exact candidate should reach pre-callback validation only');
 $beforeCallbacks = $hooks['rest_request_before_callbacks'];
 check($beforeCallbacks(null, [], $validRequest) === null, 'Valid initialized session/cart candidate should pass pre-callback guard');
 check($wcLoaded, 'wc_load_cart() should initialize Woo state before ownership validation');
+check(WC()->cart->hydrated && WC()->cart->getCartCalls === 1, 'CartController-equivalent get_cart() must hydrate after wc_load_cart()');
+check(WC()->cart->cart_context === 'store-api', 'Candidate must set the Store API cart context before hydration');
+check(count($nonceChecks) === 2
+    && $nonceChecks[0] === ['sessionInitialized' => false, 'cartHydrated' => false]
+    && $nonceChecks[1] === ['sessionInitialized' => true, 'cartHydrated' => true],
+    'Native-action nonce must verify consistently before and after session/cart initialization');
 check(bqi_qa_is_allowed_cart_batch($validRequest, true, WC()->cart, WC()->session), 'Synthetic item in active session should pass candidate validation');
+$unhydratedCart = new Cart(['synthetic-cart-key' => ['product_id' => 10]]);
+check(!$unhydratedCart->hydrated
+    && !bqi_qa_is_allowed_cart_batch($validRequest, true, $unhydratedCart, new Session('guest-a', true)),
+    'Initialized session with an unhydrated cart must fail closed');
 
 foreach ([
     ['foreign', 'foreign session cart key'],
@@ -182,8 +203,11 @@ $invalidNoncePayload = $batch;
 $invalidNoncePayload['requests'][0]['headers']['nonce'] = 'invalid-nonce';
 $invalidNonceRequest = new Request('POST', '/wc/store/v1/batch', $invalidNoncePayload);
 $wcLoaded = false;
+$nonceChecks = [];
 $result = $beforeCallbacks(null, [], $invalidNonceRequest);
 check($result instanceof WP_Error && !$wcLoaded, 'Invalid nonce must be rejected before Woo session initialization');
+check(count($nonceChecks) === 1 && $nonceChecks[0] === ['sessionInitialized' => false, 'cartHydrated' => false],
+    'Invalid nonce should fail in the pre-initialization check');
 $environment = 'production';
 check(!bqi_qa_batch_candidate_enabled(), 'Feature gate must be staging-only');
 $result = $filter($sentinel, null, new Request('POST', '/wc/store/v1/batch', $batch));
