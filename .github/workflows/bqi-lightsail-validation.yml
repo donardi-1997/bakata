@@ -59,6 +59,7 @@ jobs:
           npm run test:bqa08-outcome
           npx playwright install --with-deps --only-shell chromium
           npm run test:bqa08-transport
+          npm run test:bqa08-session
           node --check lightsail-smoke.mjs
           node --check bqa08-admin-inspect.mjs
       - name: Record release gate

@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { bqa08RouteLabel, classifyBqa08Request } from './bqa08-readonly-guard.mjs';
 import { bqa08ExitCode } from './bqa08-outcome.mjs';
 import { installBqa08Transport } from './bqa08-transport.mjs';
+import { createBqa08Session } from './bqa08-session.mjs';
 
 const require = createRequire(import.meta.url);
 // Live use remains disabled until redirect interception and socket controls have
@@ -27,13 +28,12 @@ function argument(name) {
   return process.argv.find(value => value.startsWith(prefix))?.slice(prefix.length) ?? null;
 }
 
-const phase = argument('phase');
 const profileDir = argument('profile-dir');
-assert(['authenticate', 'inspect'].includes(phase), 'Select the required BQA-08 phase.');
 assert(profileDir && isAbsolute(profileDir), 'A protected local profile directory is required.');
 const basicPassword = process.env.BAKATA_QA_HTTP_PASSWORD;
 assert.equal(process.env.BAKATA_QA_HTTP_USER, 'qa-review', 'QA HTTP Basic Auth user is missing.');
 assert(basicPassword && basicPassword.length >= 16, 'QA HTTP Basic Auth password is missing.');
+const session = createBqa08Session({ origin: ORIGIN, classifyBase: classifyBqa08Request });
 
 const counters = {
   allowedRequests: 0,
@@ -88,7 +88,7 @@ function attachPageTelemetry(context) {
       const decision = classifyBqa08Request({
         method: request.method(),
         rawUrl: request.url(),
-        phase,
+        phase: session.phase,
       });
       if (!decision.allowed) return;
       if (new URL(request.url()).origin === ORIGIN && counters.failedRequests.length < 100) {
@@ -119,13 +119,11 @@ async function launchLocalContext() {
   });
   context.setDefaultTimeout(12000);
   await installBqa08Transport(context, {
-    classify: request => classifyBqa08Request({
-      method: request.method(),
-      rawUrl: request.url(),
-      phase,
-    }),
+    classify: request => session.classify(request),
     onAllowed: () => { counters.allowedRequests++; },
     onBlocked: recordBlocked,
+    onStart: () => session.begin(),
+    onEnd: () => session.end(),
   });
   attachPageTelemetry(context);
   return context;
@@ -142,10 +140,7 @@ function finalPageState(page) {
   };
 }
 
-async function authenticate() {
-  const context = await launchLocalContext();
-  try {
-    const page = context.pages()[0] ?? await context.newPage();
+async function authenticate(page) {
     await page.goto(`${ORIGIN}/wp-admin/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     console.log('Complete WordPress QA sign-in in the visible browser window. Credentials stay in that UI.');
     console.log('After the dashboard loads, return here and press Enter to close the auth phase.');
@@ -157,15 +152,15 @@ async function authenticate() {
       readline.close();
     }
     const state = finalPageState(page);
-    if (!state.adminLocation || state.loginRequired) {
+    const landmarks = await page.evaluate(() =>
+      Boolean(document.querySelector('#wpadminbar') && document.querySelector('#adminmenu')));
+    if (state.route !== 'dashboard' || !state.adminLocation || state.loginRequired || !landmarks) {
       console.error('BQA-08 authentication phase did not reach an admin page; inspection was not started.');
-      process.exitCode = 2;
-      return;
+      return false;
     }
-    console.log('Interactive authentication phase complete; local profile retained for the read-only phase.');
-  } finally {
-    await context.close();
-  }
+    session.transitionToInspect();
+    console.log('Authentication complete; the same context is now irreversibly read-only.');
+    return true;
 }
 
 async function auditPage(page, label) {
@@ -326,15 +321,13 @@ async function inspectIntelligence(page) {
   };
 }
 
-async function inspect() {
+async function inspect(context, page) {
   const reportDir = argument('report-dir');
   assert(reportDir && isAbsolute(reportDir), 'A protected local report directory is required.');
-  const context = await launchLocalContext();
   const started = Date.now();
   const cases = [];
   const axeAudits = [];
   try {
-    const page = context.pages()[0] ?? await context.newPage();
     page.setDefaultNavigationTimeout(30000);
     try {
       cases.push({ name: 'BQA-08 WordPress dashboard read-only', ...(await inspectDashboard(page)) });
@@ -433,8 +426,14 @@ async function inspect() {
 }
 
 try {
-  if (phase === 'authenticate') await authenticate();
-  else await inspect();
+  const context = await launchLocalContext();
+  try {
+    const page = context.pages()[0] ?? await context.newPage();
+    if (await authenticate(page)) await inspect(context, page);
+    else process.exitCode = 2;
+  } finally {
+    await context.close();
+  }
 } catch (error) {
   console.error(error?.name === 'TimeoutError'
     ? 'BQA-08 stopped after a navigation timeout; no request data was recorded.'

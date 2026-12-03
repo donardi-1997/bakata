@@ -49,12 +49,8 @@ try {
 
     Write-Host 'Phase 1/2: interactive authorization in a visible local Chromium profile.'
     Write-Host 'Sign in to WordPress only in the browser window; do not paste credentials into this terminal.'
-    & node $runner '--phase=authenticate' "--profile-dir=$profileDirectory"
-    if ($LASTEXITCODE -ne 0) { throw 'BQA-08 interactive authorization did not complete; inspection was not run.' }
-
-    Write-Host 'Phase 2/2: beginning the separately enforced read-only dashboard/Intelligence inspection.'
-    & node $runner '--phase=inspect' "--profile-dir=$profileDirectory" "--report-dir=$reportDirectory"
-    if ($LASTEXITCODE -ne 0) { throw 'BQA-08 inspection reported a failure; see the sanitized local report.' }
+    & node $runner "--profile-dir=$profileDirectory" "--report-dir=$reportDirectory"
+    if ($LASTEXITCODE -ne 0) { throw 'BQA-08 was blocked or failed; see any sanitized local report.' }
     Write-Host "Sanitized report retained at: $reportDirectory\report.json"
 }
 finally {

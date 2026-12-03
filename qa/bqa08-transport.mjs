@@ -4,7 +4,7 @@
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 
-export async function installBqa08Transport(context, { classify, onBlocked, onAllowed }) {
+export async function installBqa08Transport(context, { classify, onBlocked, onAllowed, onStart = () => {}, onEnd = () => {} }) {
   const pendingNavigations = new WeakMap();
   await context.routeWebSocket('**/*', socket => {
     onBlocked({ method: () => 'WEBSOCKET' }, {
@@ -15,6 +15,7 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
   await context.route('**/*', async route => {
     const request = route.request();
     let decision;
+    let started = false;
     try {
       const frame = request.isNavigationRequest() ? request.frame() : null;
       const pending = frame ? pendingNavigations.get(frame) : null;
@@ -30,6 +31,8 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
         await route.abort('blockedbyclient');
         return;
       }
+      onStart();
+      started = true;
       // maxRedirects: 0 is essential: checking a response after an automatic
       // redirect would already have transmitted the forbidden request.
       let response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 30000 });
@@ -102,6 +105,8 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
     } catch {
       onBlocked(request, { allowed: false, route: 'transport', reason: 'transport-error' });
       try { await route.abort('blockedbyclient'); } catch { /* context already closed */ }
+    } finally {
+      if (started) onEnd();
     }
   });
 }
