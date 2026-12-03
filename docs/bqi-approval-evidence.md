@@ -94,13 +94,35 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
   sets the owner-approved USD 50 monthly budget with USD 40/50 notifications.
   These are alerts, **not** a hard cap. SNS/watchdog email recipients remain
   unset; do not invent or reuse an unconfirmed address.
-- Cost components include `t3a.small` running hours, public IPv4 hours while
-  running, 30 GiB gp3 retained while stopped, versioned S3 backup storage,
-  requests/snapshots, and small Lambda/EventBridge/CloudWatch/SNS charges.
-  The existing BQI cost note gives the formula; current live price lookup,
-  actual backup growth, and a metered trial were not completed. Therefore no
-  precise monthly estimate or actual cost is asserted. Preparation cost:
-  USD 0 additional; no billable resources were created.
+- A read-only AWS Price List API lookup in `us-east-1` returned Linux
+  `t3a.small` On-Demand at **USD 0.0188/hour** (effective 2026-11-01), and
+  single-AZ gp3 at **USD 0.08/GB-month**. AWS's Amazon VPC pricing page lists
+  public IPv4 at **USD 0.005/address-hour**. These are list-rate inputs, not
+  an account quote; no Free Tier, credits, taxes, data transfer, discounts, or
+  organization pricing are assumed.
+- Reproducible fixed-component floor (30-day month, 720 hours): gp3 root
+  volume `30 GB × $0.08 = $2.40/month` even while the EC2 instance is stopped;
+  continuously running compute is `720 × $0.0188 = $13.536`; public IPv4
+  while running is `720 × $0.005 = $3.60`. Thus the known baseline is
+  **$19.54/month** if running all month, before S3, backup/version growth,
+  snapshots, data transfer, watchdog/Lambda/logging, and other usage. For a
+  bounded example of 4 running hours/day (120 hours/month), compute is $2.256,
+  IPv4 is $0.60, plus retained EBS $2.40: **$5.26/month known baseline**,
+  with the same exclusions. When stopped, the current dynamic public IPv4 is
+  released, but retained EBS and any retained backup/snapshot data continue
+  to cost. These are lower-bound scenarios, not an estimate of the complete
+  workload or a spend cap.
+- Actual S3 growth, snapshot bytes, data transfer, watchdog and logging usage
+  remain unmeasured; AWS Budgets notifications are not enforcement. Preparation
+  cost: USD 0 additional; no billable resources were created.
+- Reproduction: with the existing SSO profile, query AWS Price List
+  `get-products --profile bakata --region us-east-1 --service-code AmazonEC2`
+  for Linux/shared/On-Demand `t3a.small` in `US East (N. Virginia)`, and for
+  `volumeApiName=gp3`, `ebsAzConfiguration=single-az` in the same location.
+  IPv4 source: [Amazon VPC pricing](https://aws.amazon.com/vpc/pricing/);
+  gp3 source: [Amazon EBS pricing](https://aws.amazon.com/ebs/pricing/).
+  Refresh these inputs before activation; prices and account discounts can
+  change.
 
 ## Changes in this review packet
 

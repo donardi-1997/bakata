@@ -162,22 +162,37 @@ namespace and never be combined with production analytics.
 
 ### Cost model (estimate, not a quote)
 
-The owner has set an operating ceiling of USD 50/month. Estimated costs are not
-yet verified, and AWS Budgets notifications cannot guarantee enforcement. Cost is primarily
-30 GiB gp3 retained while the host is stopped, EC2 `t3a.small` hours, dynamic
-public IPv4 hours while running, retained S3 versions/snapshots and small
-watchdog/logging traffic. Compute/IPv4 approximate as:
+The owner has set an operating ceiling of USD 50/month. AWS Budgets notifications
+cannot guarantee enforcement. A read-only AWS Price List API lookup (2026-12-02)
+returned `t3a.small` Linux On-Demand at `$0.0188/hour` and single-AZ gp3 at
+`$0.08/GB-month` in `us-east-1`; AWS VPC pricing lists public IPv4 at
+`$0.005/address-hour`. A 30-day, 720-hour month gives the following known
+components, before unknown/variable charges:
+
+| Scenario | EC2 compute | Public IPv4 | Retained 30 GiB gp3 | Known subtotal |
+|---|---:|---:|---:|---:|
+| Instance stopped all month | $0.00 | $0.00 while stopped | $2.40 | **$2.40** |
+| Running 4 h/day (120 h/month) | $2.26 | $0.60 | $2.40 | **$5.26** |
+| Running 24×7 (720 h/month) | $13.54 | $3.60 | $2.40 | **$19.54** |
+
+Stopped EC2 releases its dynamic public IPv4, but does not release the root
+volume. These subtotals are a **lower-bound list-price model**, not a quote or
+complete monthly estimate. They exclude S3 backup versions/requests, snapshots,
+data transfer, watchdog Lambda/EventBridge/CloudWatch/SNS usage, taxes, account
+discounts/credits, and any over-baseline CPU charges. No Free Tier is assumed.
+The budget notifications do not stop resources automatically. Preparation
+cost was USD 0; no billable resources were created.
+
+Compute/IPv4 approximate as:
 
 `monthly running hours × current us-east-1 On-Demand t3a.small hourly rate`
 `+ 30 GiB × current us-east-1 gp3 GB-month rate`
 `+ public IPv4 running hours × current IPv4 hourly rate`
 `+ measured S3 versions, requests, snapshots, Lambda/EventBridge/SNS`.
 
-Obtain live AWS Pricing Calculator values and inspect billing after an approved
-trial. CloudFormation's USD 40/50 notices do not stop resources automatically;
-review at USD 40 and stop or obtain renewed approval before exceeding USD 50.
-No current account prices, snapshot growth, backup size, taxes, or future run
-hours were fetched; no cost is claimed as actual.
+Before activation, refresh list prices, get owner acceptance of the scenario,
+and inspect billing after an approved trial. Review at USD 40 and stop or obtain
+renewed approval before exceeding USD 50.
 
 ## Activation order after all approvals
 
