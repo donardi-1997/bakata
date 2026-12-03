@@ -96,8 +96,14 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   reference contract asserts this classification. Exact resource ARNs do not
   remove the privilege-escalation risk: role trust/inline policies, function
   resource policies, bucket protections/policies, and topic attributes require
-  owner/security review and the still-unresolved permissions boundary before
-  any deployable execution-role policy can be considered.
+   owner/security review and the still-unresolved permissions boundary before
+   any deployable execution-role policy can be considered.
+- The reference contract also cross-checks AWS resource types supported by
+  each scoped action against its CloudFormation resource mapping: **158/158**
+  scoped action references matched, including the Lambda-to-IAM-role
+  `iam:PassRole` edge. This verifies catalog compatibility only; it does not
+  prove exact ARN patterns, dependent authorization, provider read calls, or
+  rollback behavior.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
