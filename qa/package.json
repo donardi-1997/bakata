@@ -8,6 +8,7 @@
     "test:product-link": "node synthetic-product-link.test.mjs",
     "test:bqa08-readonly": "node bqa08-readonly-guard.test.mjs",
     "test:bqa08-outcome": "node bqa08-outcome.test.mjs",
+    "test:bqa08-transport": "node bqa08-transport.test.mjs",
     "empty": "node homepage.mjs empty",
     "lighthouse": "lighthouse http://localhost:8080/ --chrome-flags='--headless --no-sandbox --disable-dev-shm-usage' --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=reports/lighthouse.json --quiet"
   },

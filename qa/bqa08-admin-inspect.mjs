@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
 import { bqa08RouteLabel, classifyBqa08Request } from './bqa08-readonly-guard.mjs';
 import { bqa08ExitCode } from './bqa08-outcome.mjs';
+import { installBqa08Transport } from './bqa08-transport.mjs';
 
 const require = createRequire(import.meta.url);
 // Live use remains disabled until redirect interception and socket controls have
@@ -117,20 +118,14 @@ async function launchLocalContext() {
     },
   });
   context.setDefaultTimeout(12000);
-  await context.route('**/*', async route => {
-    const request = route.request();
-    const decision = classifyBqa08Request({
+  await installBqa08Transport(context, {
+    classify: request => classifyBqa08Request({
       method: request.method(),
       rawUrl: request.url(),
       phase,
-    });
-    if (decision.allowed) {
-      counters.allowedRequests++;
-      await route.continue();
-    } else {
-      recordBlocked(request, decision);
-      await route.abort('blockedbyclient');
-    }
+    }),
+    onAllowed: () => { counters.allowedRequests++; },
+    onBlocked: recordBlocked,
   });
   attachPageTelemetry(context);
   return context;
