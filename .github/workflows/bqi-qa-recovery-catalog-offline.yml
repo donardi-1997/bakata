@@ -22,4 +22,6 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
-      - run: echo 'NO-GO live: backup/restore, import, sandbox activation and production require separate evidence.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record live gate
+        run: |
+          echo 'NO-GO live: backup/restore, import, sandbox activation and production require separate evidence.' >> "$GITHUB_STEP_SUMMARY"
