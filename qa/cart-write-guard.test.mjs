@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest } from './cart-write-guard.mjs';
+import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -16,6 +16,7 @@ const removeBatch = {
   method: 'POST',
   path: '/wc/store/v1/cart/remove-item',
   body: { key: 'synthetic-cart-key' },
+  headers: { nonce: 'synthetic-nonce' },
 };
 
 const nativeAdd = multipart({
@@ -30,6 +31,7 @@ assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
 }), true);
+assert.equal(SYNTHETIC_DECREASE_QUANTITY_NAME, 'Reduce quantity of [QA] Organizador sintético');
 const matchingBatch = batch([removeBatch, {
   method: 'POST', path: '/wc/store/v1/cart/update-item',
   body: { key: 'synthetic-cart-key', quantity: 2 },
@@ -42,9 +44,9 @@ assert.equal(batchOperationStatus({ responses: [{ status: 201 }] }, 0), 201);
 assert.equal(batchOperationStatus([{ body: {} }], 0), null);
 assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
-  ...batch([{ method: 'POST', path: '/wc/store/v1/cart/update-item', body: { key: 'synthetic-cart-key', quantity: 2 }, headers: { Nonce: 'opaque-runtime-value' } }]),
+  ...batch([{ method: 'POST', path: '/wc/store/v1/cart/update-item', body: { key: 'synthetic-cart-key', quantity: 2 }, headers: { nonce: 'synthetic-nonce' } }]),
   allowedCartKeys: allowedKeys,
-}), true);
+}), false);
 assert.equal(isAllowedCartWrite({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/cart/add-item`, ...json({ id: 10, quantity: 1 }),
 }), true);
@@ -79,6 +81,9 @@ for (const attempt of [
   { ...batch([removeBatch], { validation: 'require-all-validate' }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { unexpected: true }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', quantity: 2 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: undefined }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { Nonce: 'n', nonce: 'n' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([removeBatch], { validation: 'normal' }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?foo=bar` },
 ]) {
   assert.equal(isAllowedCartBatch({

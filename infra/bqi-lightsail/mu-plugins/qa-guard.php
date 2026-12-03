@@ -64,30 +64,36 @@ function bqi_qa_json_has_duplicate_object_keys($json) {
     }
     return false;
 }
+function bqi_qa_batch_candidate_enabled() {
+    return defined('BQI_QA_ENABLE_CART_REMOVE_BATCH')
+        && BQI_QA_ENABLE_CART_REMOVE_BATCH === true
+        && wp_get_environment_type() === 'staging';
+}
 /**
- * Validate a synthetic cart batch candidate without initializing WooCommerce
- * state. The caller must explicitly enable the candidate; the REST guard below
- * deliberately does not invoke this validator pending review/approval.
+ * Validate the exact sanitized batch structure observed from Checkout Blocks.
+ * Returns the single operation or false, without touching WooCommerce state.
  */
-function bqi_qa_is_allowed_cart_batch($request, $enabled = false, $cart = null) {
-    if ($enabled !== true || !is_object($request)
+function bqi_qa_cart_remove_batch_operation($request) {
+    if (!is_object($request)
+        || !method_exists($request, 'get_method')
+        || !method_exists($request, 'get_route')
         || !method_exists($request, 'get_json_params')
         || !method_exists($request, 'get_body')
         || !method_exists($request, 'get_content_type')
         || !method_exists($request, 'get_params')
         || !method_exists($request, 'get_query_params')
         || !method_exists($request, 'get_body_params')
-        || !method_exists($request, 'get_url_params')) {
+        || !method_exists($request, 'get_url_params')
+        || $request->get_method() !== 'POST'
+        || $request->get_route() !== '/wc/store/v1/batch') {
         return false;
     }
     $content_type = $request->get_content_type();
     if (!is_array($content_type) || ($content_type['value'] ?? null) !== 'application/json'
         || $request->get_query_params() !== []
         || $request->get_body_params() !== []
-        || $request->get_url_params() !== []) {
-        return false;
-    }
-    if (bqi_qa_json_has_duplicate_object_keys($request->get_body())) {
+        || $request->get_url_params() !== []
+        || bqi_qa_json_has_duplicate_object_keys($request->get_body())) {
         return false;
     }
     try {
@@ -97,10 +103,12 @@ function bqi_qa_is_allowed_cart_batch($request, $enabled = false, $cart = null) 
     }
     $payload = $request->get_json_params();
     $effective = $request->get_params();
-    if (!is_array($decoded) || !is_array($payload) || $payload !== $decoded
-        || !is_array($effective) || $effective !== $payload
-        || array_diff(array_keys($payload), ['requests', 'validation'])
-        || (array_key_exists('validation', $payload) && $payload['validation'] !== 'normal')
+    if (!is_array($decoded) || array_keys($decoded) !== ['requests']
+        || !is_array($payload) || $payload !== $decoded
+        || !is_array($effective)
+        || array_diff(array_keys($effective), ['requests', 'validation'])
+        || ($effective['requests'] ?? null) !== $payload['requests']
+        || (array_key_exists('validation', $effective) && $effective['validation'] !== 'normal')
         || !isset($payload['requests']) || !is_array($payload['requests'])
         || array_keys($payload['requests']) !== [0]) {
         return false;
@@ -109,44 +117,46 @@ function bqi_qa_is_allowed_cart_batch($request, $enabled = false, $cart = null) 
     if (!is_array($operation)
         || array_diff(array_keys($operation), ['method', 'path', 'body', 'headers'])
         || ($operation['method'] ?? null) !== 'POST'
-        || !in_array($operation['path'] ?? null, [
-            '/wc/store/v1/cart/update-item',
-            '/wc/store/v1/cart/remove-item',
-        ], true)
-        || !array_key_exists('body', $operation) || !is_array($operation['body'])) {
+        || ($operation['path'] ?? null) !== '/wc/store/v1/cart/remove-item'
+        || !isset($operation['body']) || !is_array($operation['body'])
+        || !isset($operation['headers']) || !is_array($operation['headers'])
+        || array_keys($operation['headers']) !== ['nonce']
+        || !is_string($operation['headers']['nonce']) || $operation['headers']['nonce'] === '') {
         return false;
     }
-    $headers = array_key_exists('headers', $operation) ? $operation['headers'] : [];
-    if (!is_array($headers) || count($headers) > 1) {
-        return false;
-    }
-    foreach ($headers as $name => $value) {
-        if (strtolower((string) $name) !== 'nonce' || !is_string($value) || $value === '') {
-            return false;
-        }
-    }
-    $is_remove = $operation['path'] === '/wc/store/v1/cart/remove-item';
-    $expected_keys = $is_remove ? ['key'] : ['key', 'quantity'];
     $body = $operation['body'];
-    $body_keys = array_keys($body);
-    sort($expected_keys);
-    sort($body_keys);
-    if ($body_keys !== $expected_keys || !isset($body['key']) || !is_string($body['key'])
-        || $body['key'] === '' || !is_object($cart) || !is_a($cart, 'WC_Cart')
+    if (array_keys($body) !== ['key'] || !isset($body['key'])
+        || !is_string($body['key']) || $body['key'] === '') {
+        return false;
+    }
+    return $operation;
+}
+/**
+ * Validate nonce, active WooCommerce session, and item ownership after the
+ * REST callback lifecycle initialized the cart. The Store API repeats its
+ * native nonce check in the inner remove endpoint.
+ */
+function bqi_qa_is_allowed_cart_batch($request, $enabled = false, $cart = null, $session = null) {
+    if ($enabled !== true || !bqi_qa_batch_candidate_enabled()
+        || !function_exists('wp_verify_nonce')) {
+        return false;
+    }
+    $operation = bqi_qa_cart_remove_batch_operation($request);
+    if (!is_array($operation)
+        || !wp_verify_nonce($operation['headers']['nonce'], 'wc_store_api')
+        || !is_object($session) || !method_exists($session, 'has_session')
+        || !$session->has_session() || !method_exists($session, 'get_customer_id')
+        || !is_string($session->get_customer_id()) || $session->get_customer_id() === ''
+        || !is_object($cart) || !is_a($cart, 'WC_Cart')
         || !method_exists($cart, 'get_cart_contents')) {
         return false;
     }
-    if (!$is_remove && (!isset($body['quantity']) || !is_int($body['quantity'])
-        || $body['quantity'] < 1 || $body['quantity'] > 3)) {
-        return false;
-    }
-    // Do not call get_cart()/wc_load_cart() here: Store API's own cart loader
-    // runs later in the route callback, after rest_pre_dispatch.
     $items = $cart->get_cart_contents();
-    if (!is_array($items) || !isset($items[$body['key']]) || !is_array($items[$body['key']])) {
+    $key = $operation['body']['key'];
+    if (!is_array($items) || !isset($items[$key]) || !is_array($items[$key])) {
         return false;
     }
-    $product_id = $items[$body['key']]['product_id'] ?? null;
+    $product_id = $items[$key]['product_id'] ?? null;
     return is_int($product_id) && in_array($product_id, [10, 11, 12], true);
 }
 add_filter('pre_http_request', static function () {
@@ -170,10 +180,46 @@ add_filter('rest_pre_dispatch', static function ($result, $server, $request) {
         && in_array($route, ['/wc/store/v1/cart/update-item', '/wc/store/v1/cart/remove-item'], true)) {
         return $result;
     }
-    // Batch stays denied in this guard. The validator above is a testable
-    // candidate only; Store API cart state is initialized in the endpoint
-    // callback, after this filter executes.
+    // Disabled by default. With explicit approval, let only the observed shape
+    // reach rest_request_before_callbacks for session/cart validation.
+    if (bqi_qa_batch_candidate_enabled() && $method === 'POST'
+        && $route === '/wc/store/v1/batch'
+        && is_array(bqi_qa_cart_remove_batch_operation($request))) {
+        return $result;
+    }
     return new WP_Error('qa_rest_write_disabled', 'REST writes disabled in QA', ['status' => 403]);
+}, PHP_INT_MAX, 3);
+add_filter('rest_request_before_callbacks', static function ($response, $handler, $request) {
+    if (!bqi_qa_batch_candidate_enabled()
+        || !is_object($request)
+        || $request->get_method() !== 'POST'
+        || $request->get_route() !== '/wc/store/v1/batch') {
+        return $response;
+    }
+    if (is_wp_error($response)) {
+        return $response;
+    }
+    $operation = bqi_qa_cart_remove_batch_operation($request);
+    if (!is_array($operation)
+        || !function_exists('wp_verify_nonce')
+        || !wp_verify_nonce($operation['headers']['nonce'], 'wc_store_api')) {
+        return new WP_Error('qa_rest_write_disabled', 'Invalid QA batch candidate', ['status' => 403]);
+    }
+    try {
+        // WC Store API normally loads the cart in the route callback, which is
+        // after rest_pre_dispatch. Initialize at this pre-callback boundary.
+        if (!did_action('woocommerce_load_cart_from_session')) {
+            wc_load_cart();
+        }
+    } catch (Throwable $error) {
+        return new WP_Error('qa_rest_write_disabled', 'Unable to initialize QA cart session', ['status' => 403]);
+    }
+    $woo = function_exists('WC') ? WC() : null;
+    if (!is_object($woo)
+        || !bqi_qa_is_allowed_cart_batch($request, true, $woo->cart ?? null, $woo->session ?? null)) {
+        return new WP_Error('qa_rest_write_disabled', 'QA batch cart/session validation failed', ['status' => 403]);
+    }
+    return $response;
 }, PHP_INT_MAX, 3);
 add_filter('pre_option_blog_public', static function () { return '0'; }, PHP_INT_MAX);
 add_action('wp_body_open', static function () {

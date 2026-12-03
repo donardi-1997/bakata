@@ -3,10 +3,30 @@
 define('ABSPATH', __DIR__);
 $hooks = [];
 $environment = 'staging';
+$woo = (object) [];
+$wcLoaded = false;
+$wcLoadMode = 'valid';
 function add_filter($hook, $callback, $priority = 10, $args = 1) { global $hooks; $hooks[$hook] = $callback; }
 function add_action($hook, $callback, $priority = 10, $args = 1) { add_filter($hook, $callback, $priority, $args); }
 function wp_get_environment_type() { global $environment; return $environment; }
 function __return_false() { return false; }
+function is_wp_error($value) { return $value instanceof WP_Error; }
+function wp_verify_nonce($nonce, $action) { return $action === 'wc_store_api' && $nonce === 'valid-nonce'; }
+function did_action($action) { global $wcLoaded; return $action === 'woocommerce_load_cart_from_session' && $wcLoaded ? 1 : 0; }
+function wc_load_cart() {
+    global $woo, $wcLoaded, $wcLoadMode;
+    if ($wcLoadMode === 'foreign') {
+        $woo = (object) ['cart' => new Cart(['other-session-key' => ['product_id' => 10]]), 'session' => new Session('guest-a', true)];
+    } elseif ($wcLoadMode === 'wrong-product') {
+        $woo = (object) ['cart' => new Cart(['synthetic-cart-key' => ['product_id' => 99]]), 'session' => new Session('guest-a', true)];
+    } elseif ($wcLoadMode === 'no-session') {
+        $woo = (object) ['cart' => new Cart(['synthetic-cart-key' => ['product_id' => 10]]), 'session' => new Session('', false)];
+    } else {
+        $woo = (object) ['cart' => new Cart(['synthetic-cart-key' => ['product_id' => 10]]), 'session' => new Session('guest-a', true)];
+    }
+    $wcLoaded = true;
+}
+function WC() { global $woo; return $woo; }
 class WP_Error {
     public function __construct(public $code, public $message, public $data = []) {}
 }
@@ -19,12 +39,13 @@ class Request {
         private $contentType = ['value' => 'application/json'],
         private $query = [],
         private $form = [],
-        private $url = []
+        private $url = [],
+        private $effective = null
     ) {}
     public function get_method() { return $this->method; }
     public function get_route() { return $this->route; }
     public function get_json_params() { return $this->body; }
-    public function get_params() { return $this->body; }
+    public function get_params() { return $this->effective ?? $this->body; }
     public function get_body() { return $this->rawBody ?? json_encode($this->body); }
     public function get_content_type() { return $this->contentType; }
     public function get_query_params() { return $this->query; }
@@ -33,7 +54,13 @@ class Request {
 }
 class WC_Cart {}
 class Cart extends WC_Cart {
-    public function get_cart_contents() { return ['synthetic-cart-key' => ['product_id' => 10]]; }
+    public function __construct(private $items) {}
+    public function get_cart_contents() { return $this->items; }
+}
+class Session {
+    public function __construct(private $customerId, private $active) {}
+    public function has_session() { return $this->active; }
+    public function get_customer_id() { return $this->customerId; }
 }
 class CheckoutErrors {
     public $codes = [];
@@ -68,83 +95,97 @@ foreach (['staging','production','development','local'] as $environment) {
         }
     }
 }
-$batch = [
-    'requests' => [[
-        'method' => 'POST',
-        'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key'],
-    ]],
+$validOperation = [
+    'method' => 'POST',
+    'path' => '/wc/store/v1/cart/remove-item',
+    'body' => ['key' => 'synthetic-cart-key'],
+    'headers' => ['nonce' => 'valid-nonce'],
 ];
-$cart = new Cart();
-foreach ([
-    [$batch, true, 'synthetic remove'],
+$batch = ['requests' => [$validOperation]];
+$batchCases = [
+    [$batch, true, 'captured synthetic remove'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/update-item',
-        'body' => ['key' => 'synthetic-cart-key', 'quantity' => 2],
-    ]]]), true, 'synthetic update'],
+        'body' => ['key' => 'synthetic-cart-key', 'quantity' => 2], 'headers' => ['nonce' => 'valid-nonce'],
+    ]]]), false, 'update-item excluded from observed exception'],
     [array_merge($batch, ['requests' => array_merge($batch['requests'], $batch['requests'])]), false, 'multi-op batch'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/checkout',
-        'body' => ['key' => 'synthetic-cart-key'],
+        'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['nonce' => 'valid-nonce'],
     ]]]), false, 'checkout batch'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'other-session-key'],
-    ]]]), false, 'foreign cart key'],
-    [array_merge($batch, ['requests' => [[
-        'method' => 'POST', 'path' => '/wc/store/v1/cart/update-item',
-        'body' => ['key' => 'synthetic-cart-key', 'quantity' => 9],
-    ]]]), false, 'out-of-range quantity'],
+        'body' => ['key' => 'synthetic-cart-key', 'extra' => true], 'headers' => ['nonce' => 'valid-nonce'],
+    ]]]), false, 'unexpected body field'],
+    [array_merge($batch, ['requests' => (object) ['0' => $validOperation]]), false, 'object instead of JSON array'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key', 'extra' => true],
-    ]]]), false, 'unexpected body parameter'],
-    [array_merge($batch, ['requests' => (object) ['0' => $batch['requests'][0]]]), false, 'object instead of JSON array'],
-    [array_merge($batch, ['requests' => [[
-        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 10],
+        'body' => ['key' => 10], 'headers' => ['nonce' => 'valid-nonce'],
     ]]]), false, 'non-string cart key'],
     [array_merge($batch, ['requests' => [[
-        'method' => 'POST', 'path' => '/wc/store/v1/cart/update-item',
-        'body' => ['key' => 'synthetic-cart-key', 'quantity' => '2'],
-    ]]]), false, 'numeric string quantity'],
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['Nonce' => 'valid-nonce'],
+    ]]]), false, 'unobserved header casing'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key'],
-        'headers' => ['Nonce' => ['not-a-scalar']],
-    ]]]), false, 'array nonce header'],
-    [array_merge($batch, ['requests' => [[
-        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key'],
-        'headers' => ['Nonce' => 'n', 'nonce' => 'n'],
-    ]]]), false, 'duplicate normalized headers'],
+        'body' => ['key' => 'synthetic-cart-key'], 'headers' => ['nonce' => ['not-scalar']],
+    ]]]), false, 'array nonce'],
     [array_merge($batch, ['unexpected' => true]), false, 'unexpected root field'],
-    [array_merge($batch, ['validation' => null]), false, 'null validation field'],
-    [array_merge($batch, ['requests' => [[
-        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
-        'body' => ['key' => 'synthetic-cart-key'], 'headers' => null,
-    ]]]), false, 'null headers field'],
-] as [$payload, $should_pass, $label]) {
-    $environment = 'staging';
+    [array_merge($batch, ['validation' => null]), false, 'validation root field not observed'],
+];
+foreach ($batchCases as [$payload, $should_pass, $label]) {
     $request = new Request('POST', '/wc/store/v1/batch', $payload);
-    check(bqi_qa_is_allowed_cart_batch($request, true, $cart) === $should_pass, "Unexpected batch validation: $label");
+    check(is_array(bqi_qa_cart_remove_batch_operation($request)) === $should_pass, "Unexpected observed-shape result: $label");
     $result = $filter($sentinel, null, $request);
-    check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', "Batch was authorized by guard: $label");
+    check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', "Batch candidate must be off by default: $label");
 }
-$validRequest = new Request('POST', '/wc/store/v1/batch', $batch);
-check(!bqi_qa_is_allowed_cart_batch($validRequest, true, null), 'Uninitialized cart must fail closed');
-check(!bqi_qa_is_allowed_cart_batch($validRequest, false, $cart), 'Candidate must be disabled unless explicitly enabled');
+check(!bqi_qa_batch_candidate_enabled(), 'Batch candidate must be disabled without explicit config');
 $malformed = new Request('POST', '/wc/store/v1/batch', $batch, '{"requests":');
-check(!bqi_qa_is_allowed_cart_batch($malformed, true, $cart), 'Malformed raw JSON must fail closed');
+check(bqi_qa_cart_remove_batch_operation($malformed) === false, 'Malformed raw JSON must fail closed');
 $duplicateJson = new Request('POST', '/wc/store/v1/batch', $batch, '{"requests":[],"requests":[]}');
-check(!bqi_qa_is_allowed_cart_batch($duplicateJson, true, $cart), 'Duplicate JSON object keys must fail closed');
+check(bqi_qa_cart_remove_batch_operation($duplicateJson) === false, 'Duplicate JSON object keys must fail closed');
 $queryRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], ['unexpected' => 'x']);
-check(!bqi_qa_is_allowed_cart_batch($queryRequest, true, $cart), 'Unexpected effective query parameter must fail closed');
+check(bqi_qa_cart_remove_batch_operation($queryRequest) === false, 'Unexpected query parameter must fail closed');
 $formRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], [], ['unexpected' => 'x']);
-check(!bqi_qa_is_allowed_cart_batch($formRequest, true, $cart), 'Unexpected form parameter must fail closed');
+check(bqi_qa_cart_remove_batch_operation($formRequest) === false, 'Unexpected form parameter must fail closed');
+$effectiveRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], [], [], [], ['requests' => $batch['requests'], 'unexpected' => 'x']);
+check(bqi_qa_cart_remove_batch_operation($effectiveRequest) === false, 'Unexpected effective parameter must fail closed');
 $contentTypeRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'text/plain']);
-check(!bqi_qa_is_allowed_cart_batch($contentTypeRequest, true, $cart), 'Wrong JSON content type must fail closed');
+check(bqi_qa_cart_remove_batch_operation($contentTypeRequest) === false, 'Wrong content type must fail closed');
+$wrongRoute = new Request('POST', '/wc/store/v1/batch/extra', $batch);
+check(bqi_qa_cart_remove_batch_operation($wrongRoute) === false, 'Nested batch route must fail closed');
+
+// Offline-only opt-in exercises the dormant candidate boundary. Real installs
+// have no such constant unless separately approved for QA deployment.
+define('BQI_QA_ENABLE_CART_REMOVE_BATCH', true);
+$environment = 'staging';
+$validRequest = new Request('POST', '/wc/store/v1/batch', $batch);
+$wcLoadMode = 'valid';
+$wcLoaded = false;
+check($filter($sentinel, null, $validRequest) === $sentinel, 'Enabled exact candidate should reach pre-callback validation only');
+$beforeCallbacks = $hooks['rest_request_before_callbacks'];
+check($beforeCallbacks(null, [], $validRequest) === null, 'Valid initialized session/cart candidate should pass pre-callback guard');
+check($wcLoaded, 'wc_load_cart() should initialize Woo state before ownership validation');
+check(bqi_qa_is_allowed_cart_batch($validRequest, true, WC()->cart, WC()->session), 'Synthetic item in active session should pass candidate validation');
+
+foreach ([
+    ['foreign', 'foreign session cart key'],
+    ['wrong-product', 'non-synthetic product'],
+    ['no-session', 'missing active session'],
+] as [$mode, $label]) {
+    $wcLoadMode = $mode;
+    $wcLoaded = false;
+    $result = $beforeCallbacks(null, [], $validRequest);
+    check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', "Unapproved session/product accepted: $label");
+}
+$invalidNoncePayload = $batch;
+$invalidNoncePayload['requests'][0]['headers']['nonce'] = 'invalid-nonce';
+$invalidNonceRequest = new Request('POST', '/wc/store/v1/batch', $invalidNoncePayload);
+$wcLoaded = false;
+$result = $beforeCallbacks(null, [], $invalidNonceRequest);
+check($result instanceof WP_Error && !$wcLoaded, 'Invalid nonce must be rejected before Woo session initialization');
 $environment = 'production';
+check(!bqi_qa_batch_candidate_enabled(), 'Feature gate must be staging-only');
 $result = $filter($sentinel, null, new Request('POST', '/wc/store/v1/batch', $batch));
 check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', 'Batch must remain denied outside staging');
 check($hooks['pre_http_request']() instanceof WP_Error, 'Outbound HTTP guard missing');

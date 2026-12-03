@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {batchOperationIndex,batchOperationStatus,isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
+import {batchOperationIndex,batchOperationStatus,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
@@ -14,6 +14,7 @@ assert.equal(process.env.BAKATA_QA_LIVE,'YES_QA_ONLY','Explicit QA-only opt-in r
 const focused=process.argv.includes('--focus=cart-checkout');
 const diagnostic=process.argv.includes('--diagnostic');
 assert(!focused||diagnostic,'Focused cart/checkout mode requires --diagnostic; it will block batch writes.');
+const BATCH_REMOVE_CANDIDATE_ENABLED=false;
 const username=process.env.BAKATA_QA_HTTP_USER;
 const password=process.env.BAKATA_QA_HTTP_PASSWORD;
 assert.equal(username,'qa-review','Expected QA reviewer account');
@@ -90,7 +91,8 @@ async function contextFor(width) {
     }
     // Batch remains deny-only. Diagnostic mode records schema metadata before
     // this point, but never authorizes the request.
-    if(isAllowedCartWrite(requestShape))return route.continue();
+    if(isAllowedCartWrite(requestShape)
+        ||(BATCH_REMOVE_CANDIDATE_ENABLED&&isAllowedCartBatch(requestShape)))return route.continue();
     report.blockedWrites++;
     // Deliberately record only method, path and resource type, never body,
     // headers, query strings, cookies, nonces, tokens or cart keys.
@@ -411,7 +413,7 @@ try {
         await waitCartControl(scenarioPage.getByRole('button',{name:/increase quantity/i}).first(),'increase quantity (hydration proxy)');
         const afterReload=await quantityControlsSnapshot(scenarioPage);
         report.quantityControlDom.push({width,scenario:'decrement',beforeReload:before,afterReload});
-        const minus=scenarioPage.getByRole('button',{name:/decrease quantity/i}).first();
+        const minus=scenarioPage.getByRole('button',{name:SYNTHETIC_DECREASE_QUANTITY_NAME}).first();
         await waitCartControl(minus,'decrease quantity');
         await clickCartMutation(scenarioPage,minus,'update-item',initial.items[0].key);
         const afterMutation=await readCart(scenarioPage);
