@@ -87,6 +87,17 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   `Resource: *` access, the inventory now treats acceptance of that exposure
   (or evidence that the provider does not need the call) as a hard blocker;
   it is not silently folded into the exact watchdog-log-group statements.
+- The same AWS reference marks ten candidate actions as permission-management
+  operations: `iam:DeleteRolePolicy`, `iam:PutRolePolicy`,
+  `iam:UpdateAssumeRolePolicy`, `lambda:AddPermission`,
+  `lambda:RemovePermission`, `s3:DeleteBucketPolicy`,
+  `s3:PutBucketOwnershipControls`, `s3:PutBucketPolicy`,
+  `s3:PutBucketPublicAccessBlock`, and `sns:SetTopicAttributes`. The offline
+  reference contract asserts this classification. Exact resource ARNs do not
+  remove the privilege-escalation risk: role trust/inline policies, function
+  resource policies, bucket protections/policies, and topic attributes require
+  owner/security review and the still-unresolved permissions boundary before
+  any deployable execution-role policy can be considered.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,

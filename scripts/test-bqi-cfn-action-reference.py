@@ -23,6 +23,7 @@ def main():
     total = 0
     unique_actions = set()
     global_actions = []
+    permission_management = set()
     for resource in REVIEW["resources"]:
         for qualified in resource["candidate_actions"]:
             service, action = qualified.split(":", 1)
@@ -32,6 +33,9 @@ def main():
                 continue
             total += 1
             unique_actions.add(qualified)
+            properties = definition.get("annotations", {}).get("Properties", {})
+            if properties.get("IsPermissionManagement"):
+                permission_management.add(qualified)
             resource_types = definition.get("resources")
             if not resource_types:
                 global_actions.append((resource["logical_id"], qualified))
@@ -46,6 +50,18 @@ def main():
         action == "logs:DescribeLogGroups"
         for _, action in global_actions
     )
+    assert permission_management == {
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "lambda:AddPermission",
+        "lambda:RemovePermission",
+        "s3:DeleteBucketPolicy",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPolicy",
+        "s3:PutBucketPublicAccessBlock",
+        "sns:SetTopicAttributes",
+    }
     print(
         f"AWS Service Authorization Reference snapshot passed: "
         f"{total}/{total} resource/action references exist, covering "
@@ -54,6 +70,10 @@ def main():
     print(
         "Flagged resource-independent candidate actions: "
         + ", ".join(f"{logical_id}={action}" for logical_id, action in global_actions)
+    )
+    print(
+        "AWS marks these candidate actions as permission-management operations: "
+        + ", ".join(sorted(permission_management))
     )
     print(
         "Budget create/delete map to ModifyBudget; DescribeLogGroups is "
