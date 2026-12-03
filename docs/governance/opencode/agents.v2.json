@@ -297,7 +297,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-cto": {
       "description": "Arquitectura y planificación técnica",
@@ -535,7 +536,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-backend": {
       "description": "Implementación PHP, Python e integraciones en rama aislada",
@@ -783,7 +785,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-frontend": {
       "description": "Implementación de interfaz, accesibilidad y checkout",
@@ -1031,7 +1034,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-qa": {
       "description": "Revisión independiente de código y riesgos",
@@ -1269,7 +1273,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-devops": {
       "description": "Revisión de CI/CD, infraestructura y recuperación",
@@ -1507,7 +1512,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-cio": {
       "description": "Análisis de oportunidades comerciales con evidencia suministrada",
@@ -1745,7 +1751,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-cfo": {
       "description": "Economía unitaria, caja y límites de experimentos",
@@ -1983,7 +1990,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-coo": {
       "description": "Evaluación de proveedores y logística",
@@ -2221,7 +2229,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-cmo": {
       "description": "Diseño de experimentos y adquisición",
@@ -2459,7 +2468,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-creativo": {
       "description": "Marca y contenido comercial",
@@ -2697,7 +2707,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-legal": {
       "description": "Requisitos de cumplimiento y revisión documental",
@@ -2935,7 +2946,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     },
     "bakata-cx": {
       "description": "Base de conocimiento y atención al cliente",
@@ -3173,7 +3185,8 @@
           "resource": "qa/reports/**",
           "effect": "deny"
         }
-      ]
+      ],
+      "model": "openai/gpt-6-luna#high"
     }
   }
 }
