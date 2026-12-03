@@ -175,3 +175,9 @@ The runner now has a separate explicit `-AllowValidatedBatchRemove` opt-in. By d
 ```
 
 No second deployment, live run, payment, order, or `main` merge was initiated by this PR update.
+
+## Native WooCommerce batch serialization follow-up
+
+The operator's SSM inspection of WooCommerce 11.3.1 (`a417a158-74a9-4eea-bbde-45c3d0bf7182`, `70a0b4a2-40ef-45e7-a993-d0b700cb7d3d`) confirmed `wc-blocks-data.js` serializes each batch entry as `{...request, body: request?.data}`. A remove entry retains its original `data: {key}`, `method: "POST"`, and `cache: "no-store"`. JS offline tests now reproduce this transformation; PHP/JS validators require `data.key === body.key`, permit `cache` only when absent or exactly `"no-store"`, and reject all other unobserved operation/data fields. These checks do not relax route, one-operation, session, nonce, product, or checkout restrictions.
+
+Batch diagnostics now report sanitized rejection codes, allowlisted field names (unknown fields only as `[unexpected]`), value types, and whether `data.key` matches `body.key`; no key, nonce, or field value is recorded. Authorization reporting distinguishes `deny-only` (default) from `observed-remove-only-enabled`. The focused runner requires internal batch status `200` and verifies both decrement-to-one and removal-to-empty persist after reload.

@@ -108,12 +108,28 @@ foreach (['staging','production','development','local'] as $environment) {
 $validOperation = [
     'method' => 'POST',
     'path' => '/wc/store/v1/cart/remove-item',
+    'data' => ['key' => 'synthetic-cart-key'],
+    'cache' => 'no-store',
     'body' => ['key' => 'synthetic-cart-key'],
     'headers' => ['nonce' => 'valid-nonce'],
 ];
 $batch = ['requests' => [$validOperation]];
 $batchCases = [
     [$batch, true, 'captured synthetic remove'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'data' => ['key' => 'synthetic-cart-key'], 'body' => ['key' => 'synthetic-cart-key'],
+        'headers' => ['nonce' => 'valid-nonce'],
+    ]]]), true, 'confirmed data/body shape without optional cache'],
+    [array_merge($batch, ['requests' => [
+        array_merge($validOperation, ['data' => ['key' => 'different-private-key']]),
+    ]]), false, 'data/body key mismatch'],
+    [array_merge($batch, ['requests' => [
+        array_merge($validOperation, ['data' => ['key' => 'synthetic-cart-key', 'extra' => true]]),
+    ]]), false, 'extra data field'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['cache' => 'default'])]]), false, 'unsupported cache policy'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['cache' => false])]]), false, 'non-string cache policy'],
+    [array_merge($batch, ['requests' => [array_merge($validOperation, ['unexpected' => true])]]), false, 'unexpected operation field'],
     [array_merge($batch, ['requests' => [[
         'method' => 'POST', 'path' => '/wc/store/v1/cart/update-item',
         'body' => ['key' => 'synthetic-cart-key', 'quantity' => 2], 'headers' => ['nonce' => 'valid-nonce'],

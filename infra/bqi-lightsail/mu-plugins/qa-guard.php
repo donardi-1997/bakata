@@ -115,18 +115,24 @@ function bqi_qa_cart_remove_batch_operation($request) {
     }
     $operation = $payload['requests'][0];
     if (!is_array($operation)
-        || array_diff(array_keys($operation), ['method', 'path', 'body', 'headers'])
+        || array_diff(array_keys($operation), ['method', 'path', 'data', 'cache', 'body', 'headers'])
         || ($operation['method'] ?? null) !== 'POST'
         || ($operation['path'] ?? null) !== '/wc/store/v1/cart/remove-item'
+        || !isset($operation['data']) || !is_array($operation['data'])
         || !isset($operation['body']) || !is_array($operation['body'])
         || !isset($operation['headers']) || !is_array($operation['headers'])
         || array_keys($operation['headers']) !== ['nonce']
-        || !is_string($operation['headers']['nonce']) || $operation['headers']['nonce'] === '') {
+        || !is_string($operation['headers']['nonce']) || $operation['headers']['nonce'] === ''
+        || (array_key_exists('cache', $operation)
+            && (!is_string($operation['cache']) || $operation['cache'] !== 'no-store'))) {
         return false;
     }
     $body = $operation['body'];
-    if (array_keys($body) !== ['key'] || !isset($body['key'])
-        || !is_string($body['key']) || $body['key'] === '') {
+    $data = $operation['data'];
+    if (array_keys($body) !== ['key'] || array_keys($data) !== ['key']
+        || !isset($body['key'], $data['key'])
+        || !is_string($body['key']) || !is_string($data['key']) || $body['key'] === ''
+        || $data['key'] !== $body['key']) {
         return false;
     }
     return $operation;

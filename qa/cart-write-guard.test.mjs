@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, isSafeBatchRemoveOptIn, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
+import { batchOperationIndex, batchOperationStatus, inspectCartBatch, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, isSafeBatchRemoveOptIn, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -12,9 +12,14 @@ const multipart = (fields) => {
 };
 const json = (postData) => ({ contentType: 'application/json', postData: JSON.stringify(postData) });
 const batch = (requests, extra = {}) => json({ requests, ...extra });
+// Mirrors wc-blocks-data.js: each original request's data is copied to body,
+// while the other enumerable fields (including cache) are retained.
+const nativeBatch = (requests) => requests.map(request => ({ ...request, body: request?.data }));
 const removeBatch = {
   method: 'POST',
   path: '/wc/store/v1/cart/remove-item',
+  data: { key: 'synthetic-cart-key' },
+  cache: 'no-store',
   body: { key: 'synthetic-cart-key' },
   headers: { nonce: 'synthetic-nonce' },
 };
@@ -31,6 +36,15 @@ assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
 }), true);
+assert.equal(isAllowedCartBatch({
+  method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
+  ...batch(nativeBatch([((({cache,...withoutCache})=>withoutCache)(removeBatch))])), allowedCartKeys: allowedKeys,
+}), true);
+assert.deepEqual(nativeBatch([removeBatch]), [{
+  method:'POST',path:'/wc/store/v1/cart/remove-item',
+  data:{key:'synthetic-cart-key'},cache:'no-store',
+  body:{key:'synthetic-cart-key'},headers:{nonce:'synthetic-nonce'},
+}]);
 assert.equal(SYNTHETIC_DECREASE_QUANTITY_NAME, 'Reduce quantity of [QA] Organizador sintético');
 assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:true}),true);
 assert.equal(isSafeBatchRemoveOptIn({enabled:false,focused:true,diagnostic:true}),false);
@@ -85,6 +99,12 @@ for (const attempt of [
   { ...batch([removeBatch], { validation: 'require-all-validate' }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { unexpected: true }), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', quantity: 2 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, data: undefined }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, data: { key: 'different-private-key' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, data: { key: 'synthetic-cart-key', extra: 'private-value' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, cache: 'default' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, cache: 0 }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, internalExtra: 'private-value' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, headers: undefined }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, headers: { Nonce: 'n', nonce: 'n' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { validation: 'normal' }), url: `${origin}/wp-json/wc/store/v1/batch` },
@@ -95,6 +115,27 @@ for (const attempt of [
     url: attempt.url, allowedCartKeys: allowedKeys,
   }), false, `Unexpected batch allowed: ${attempt.url}`);
 }
+const mismatchShape={...removeBatch,data:{key:'another-sensitive-cart-key'}};
+const mismatchInspection=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,...batch([mismatchShape]),allowedCartKeys:allowedKeys,
+});
+assert.equal(mismatchInspection.reason,'data-body-key-mismatch');
+assert.equal(mismatchInspection.metadata.dataKeyType,'string');
+assert.equal(mismatchInspection.metadata.bodyKeyType,'string');
+assert.equal(mismatchInspection.metadata.dataBodyKeyMatch,false);
+assert.equal(JSON.stringify(mismatchInspection.metadata).includes('another-sensitive-cart-key'),false);
+const cacheInspection=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,...batch([{...removeBatch,cache:'default'}]),allowedCartKeys:allowedKeys,
+});
+assert.equal(cacheInspection.reason,'cache-policy');
+assert.equal(cacheInspection.metadata.cacheType,'string');
+const extraFieldInspection=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,
+  ...batch([{...removeBatch,privateValue:'must-not-leak'}]),allowedCartKeys:allowedKeys,
+});
+assert.equal(extraFieldInspection.reason,'operation-fields');
+assert(extraFieldInspection.metadata.operationFieldNames.includes('[unexpected]'));
+assert.equal(JSON.stringify(extraFieldInspection.metadata).includes('must-not-leak'),false);
 for (const attempt of [
   { method: 'GET', url: `${origin}/` },
   { method: 'GET', url: `${origin}/wp-json/wc/store/v1/cart` },

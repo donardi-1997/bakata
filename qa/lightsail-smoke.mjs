@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {batchOperationIndex,batchOperationStatus,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,isSafeBatchRemoveOptIn,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
+import {batchOperationIndex,batchOperationStatus,inspectCartBatch,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,isSafeBatchRemoveOptIn,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
@@ -25,7 +25,8 @@ assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization:allowValidatedBatchRemove?'observed-remove-only opt-in':'disabled',cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],quantityControlDom:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
+const batchAuthorization=allowValidatedBatchRemove?'observed-remove-only-enabled':'deny-only';
+const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization,batchRemovalOptIn:allowValidatedBatchRemove,cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],quantityControlDom:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
 const safeStoreRoute=pathname=>{
   const routes=[
     '/wp-json/wc/store/v1/cart','/wp-json/wc/store/v1/cart/add-item',
@@ -72,6 +73,7 @@ async function contextFor(width) {
       // values, or request URLs with query strings.
       try {
         const payload=JSON.parse(requestShape.postData);
+        const batchInspection=inspectCartBatch(requestShape);
         const knownPaths=[
           '/wc/store/v1/cart/add-item','/wc/store/v1/cart/update-item',
           '/wc/store/v1/cart/remove-item','/wc/store/v1/cart/update-customer',
@@ -84,17 +86,28 @@ async function contextFor(width) {
           operations:Array.isArray(payload?.requests)?payload.requests.map(op=>({
             method:['GET','POST','PUT','PATCH','DELETE'].includes(op?.method)?op.method:'[other]',
             path:typeof op?.path==='string'&&knownPaths.includes(op.path.split('?')[0])?op.path.split('?')[0]:'[unknown]',
+            operationFieldNames:batchInspection.metadata.operationFieldNames,
+            dataFieldNames:batchInspection.metadata.dataFieldNames,
+            dataType:batchInspection.metadata.dataType,
+            dataKeyType:batchInspection.metadata.dataKeyType,
+            bodyKeyType:batchInspection.metadata.bodyKeyType,
+            dataBodyKeyMatch:batchInspection.metadata.dataBodyKeyMatch,
+            cacheType:batchInspection.metadata.cacheType,
+            cacheNoStore:batchInspection.metadata.cacheNoStore,
             bodyKeys:op?.body&&typeof op.body==='object'&&!Array.isArray(op.body)
               ?Object.keys(op.body).map(k=>['key','quantity','id'].includes(k)?k:'[unexpected]').sort():[],
             headerNames:op?.headers&&typeof op.headers==='object'&&!Array.isArray(op.headers)
               ?Object.keys(op.headers).map(k=>k.toLowerCase()==='nonce'?'nonce':'[unexpected]').sort():[],
             nestedBatch:typeof op?.path==='string'&&/\/batch(?:\/|$)/.test(op.path),
           })):[],
+          rejectionReason:batchInspection.allowed
+            ?(BATCH_REMOVE_CANDIDATE_ENABLED?null:'feature-disabled')
+            :batchInspection.reason,
         });
-      } catch { report.batchShapes.push({parseable:false}); }
+      } catch { report.batchShapes.push({parseable:false,rejectionReason:'malformed-json'}); }
     }
-    // Batch remains deny-only. Diagnostic mode records schema metadata before
-    // this point, but never authorizes the request.
+    // Batch is deny-only unless the explicit focused acceptance opt-in has
+    // validated the exact removal request shape.
     if(isAllowedCartWrite(requestShape)
         ||(BATCH_REMOVE_CANDIDATE_ENABLED&&isAllowedCartBatch(requestShape)))return route.continue();
     report.blockedWrites++;
@@ -234,7 +247,8 @@ async function clickCartMutation(page,locator,action,expectedCartKey){
   assert(response.ok(),`Outer Store API batch returned ${response.status()}`);
   const data=await response.json();
   const operationStatus=batchOperationStatus(data,match.index);
-  assert(operationStatus,`Batch response is missing an HTTP status for cart ${action}`);
+  assert.notEqual(operationStatus,null,`Batch response is missing an integer HTTP status for cart ${action}`);
+  assert(Number.isInteger(operationStatus),`Batch response status is not an integer for cart ${action}`);
   if(operationStatus===403)throw new Error(`Store API batch operation returned 403 for cart ${action}.`);
   assert(operationStatus>=200&&operationStatus<300,`Store API batch cart ${action} operation returned ${operationStatus}`);
   return {transport:'batch',httpStatus:response.status(),operationStatus};
@@ -422,23 +436,30 @@ try {
         await clickCartMutation(scenarioPage,minus,'update-item',initial.items[0].key);
         const afterMutation=await readCart(scenarioPage);
         assert.equal(afterMutation.items[0].quantity,1,'Decrement should produce quantity 1');
-        return {persistedInitialQuantity:cartAfterReload.items[0].quantity,decrementedQuantity:afterMutation.items[0].quantity};
+        await scenarioPage.reload({waitUntil:'domcontentloaded'});
+        const persistedAfterDecrement=await readCart(scenarioPage);
+        assert.equal(persistedAfterDecrement.items[0].quantity,1,'Decremented quantity must persist after reload');
+        return {persistedInitialQuantity:cartAfterReload.items[0].quantity,decrementedQuantity:afterMutation.items[0].quantity,persistedAfterDecrement:persistedAfterDecrement.items[0].quantity};
       });
-      await runCartScenario('remove (batch diagnostic, deny-only)',1,async(scenarioPage,initial)=>{
+      await runCartScenario(`remove (${batchAuthorization})`,1,async(scenarioPage,initial)=>{
         const remove=scenarioPage.getByRole('button',{name:/remove/i}).first();
         await waitCartControl(remove,'remove');
         const result=await clickCartMutation(scenarioPage,remove,'remove-item',initial.items[0].key);
         if(allowValidatedBatchRemove) {
-          assert.equal(result.transport,'batch','Opt-in acceptance must exercise only the observed batch remove operation');
-          assert.equal(result.operationStatus,200,'Batch removal requires successful internal operation HTTP status');
+          assert(!result.blocked,`Opt-in batch remove was blocked locally; reason: ${report.batchShapes.at(-1)?.rejectionReason??'no sanitized batch shape captured'}`);
+          assert.equal(result.transport,'batch',`Opt-in acceptance expected batch transport, received ${result.transport}`);
+          assert.equal(result.operationStatus,200,`Batch remove expected internal HTTP 200, received ${String(result.operationStatus)}`);
         }
         if(result.blocked) {
           assert(report.batchShapes.length>0,'Blocked batch removal did not produce a sanitized batch shape');
-          return {batchRemovalBlocked:true,removed:false,batchAuthorization:'disabled',transport:result.transport,operationIndex:result.operationIndex,blocked:true};
+          return {batchRemovalBlocked:true,removed:false,batchAuthorization,transport:result.transport,operationIndex:result.operationIndex,blocked:true};
         }
         const cart=await readCart(scenarioPage);
         assert.equal(cart.items.length,0,'Direct remove must empty its isolated synthetic cart');
-        return {batchRemovalBlocked:false,removed:true,batchAuthorization:'disabled',transport:result.transport};
+        await scenarioPage.reload({waitUntil:'domcontentloaded'});
+        const persistedCart=await readCart(scenarioPage);
+        assert.equal(persistedCart.items.length,0,'Removal must remain empty after reload');
+        return {batchRemovalBlocked:false,removed:true,batchAuthorization,transport:result.transport,operationHttpStatus:result.operationStatus??result.httpStatus,persistedEmptyAfterReload:true};
       });
     } finally {await context.close();}
   }
@@ -546,7 +567,7 @@ try {
           status:blockedCheckoutPosts>0?'BLOCKED':'NOT_OBSERVED',
           observedCount:blockedCheckoutPosts,
           blockedCount:blockedCheckoutPostCount,
-          batchAuthorization:'disabled',
+          checkoutMutationPolicy:'blocked',
         });
         assert(checkoutVisible&&checkoutFieldsComplete,'Checkout visual presentation/required guest fields missing');
         return {status:'OBSERVATION_ONLY',...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutApiGetAccepted:checkoutApi.status===200,explicitCheckoutGetMethod:'GET',explicitCheckoutGetStatus:checkoutApi.status,returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutBlockVisible:checkoutVisible,checkoutHydrationRequestObserved:Boolean(checkoutHydrationRequest),checkoutHydrationHttpStatus:checkoutHydrationStatus,checkoutHydrationAccepted:checkoutHydrationStatus===200,checkoutHydrationStatus:checkoutHydrationStatus===200?'PASS':checkoutHydrationRequest?'BLOCKED':'NOT_OBSERVED',checkoutAutoPostObserved:blockedCheckoutPosts>0,checkoutAutoPostBlocked:blockedCheckoutPosts>0,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};

@@ -76,45 +76,98 @@ export function isSafeBatchRemoveOptIn({ enabled = false, focused = false, diagn
   return enabled === true && focused === true && diagnostic === true;
 }
 
+const batchFields = ['requests'];
+const batchOperationFields = ['method', 'path', 'data', 'cache', 'body', 'headers'];
+function safeFieldNames(value, allowed) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  return Object.keys(value).slice(0,16).map(key=>allowed.includes(key)?key:'[unexpected]');
+}
+function valueType(value) {
+  if(value===null)return 'null';
+  if(Array.isArray(value))return 'array';
+  return typeof value;
+}
+
 // Candidate exception is limited to the one sanitized runtime-observed
-// Checkout Blocks removal request. The runner keeps the feature gate off.
-export function isAllowedCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set() }) {
+// Checkout Blocks removal request, including confirmed data/cache properties.
+export function inspectCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set() }) {
+  const metadata={
+    rootFieldNames:[],
+    operationFieldNames:[],
+    dataFieldNames:[],
+    bodyFieldNames:[],
+    headerNames:[],
+    operationMethodType:'missing',
+    operationPathType:'missing',
+    dataType:'missing',
+    bodyType:'missing',
+    dataKeyType:'missing',
+    bodyKeyType:'missing',
+    dataBodyKeyMatch:false,
+    cacheType:'missing',
+    cacheNoStore:false,
+    nonceType:'missing',
+  };
+  const deny=(reason)=>({allowed:false,reason,metadata});
   let target;
   try {
     target = new URL(url);
   } catch {
-    return false;
+    return deny('invalid-url');
   }
-  if (target.origin !== 'https://qa.bakata.store'
-      || method !== 'POST'
-      || !['/wp-json/wc/store/v1/batch', '/wc/store/v1/batch'].includes(target.pathname)
-      || target.search
-      || !/^application\/json(?:;|$)/i.test(contentType)) return false;
+  if (target.origin !== 'https://qa.bakata.store') return deny('wrong-origin');
+  if (method !== 'POST') return deny('wrong-method');
+  if (!['/wp-json/wc/store/v1/batch', '/wc/store/v1/batch'].includes(target.pathname)) return deny('wrong-route');
+  if (target.search) return deny('query-not-allowed');
+  if (!/^application\/json(?:;|$)/i.test(contentType)) return deny('content-type');
 
   let data;
   try {
     data = JSON.parse(postData);
   } catch {
-    return false;
+    return deny('malformed-json');
   }
+  metadata.rootFieldNames=safeFieldNames(data,batchFields);
   if (!data || typeof data !== 'object' || Array.isArray(data)
-      || !onlyKeys(data, ['requests'])
-      || !Array.isArray(data.requests) || data.requests.length !== 1) return false;
+      || !onlyKeys(data, batchFields)) return deny('root-fields');
+  if (!Array.isArray(data.requests) || data.requests.length !== 1) return deny('request-count');
 
   const [operation] = data.requests;
+  metadata.operationFieldNames=safeFieldNames(operation,batchOperationFields);
+  metadata.operationMethodType=operation&&typeof operation==='object'?valueType(operation.method):'missing';
+  metadata.operationPathType=operation&&typeof operation==='object'?valueType(operation.path):'missing';
+  metadata.dataType=operation&&typeof operation==='object'?valueType(operation.data):'missing';
+  metadata.bodyType=operation&&typeof operation==='object'?valueType(operation.body):'missing';
+  metadata.cacheType=operation&&typeof operation==='object'&&Object.hasOwn(operation,'cache')?valueType(operation.cache):'missing';
+  metadata.cacheNoStore=metadata.cacheType==='missing'||operation.cache==='no-store';
+  metadata.headerNames=safeFieldNames(operation?.headers,['nonce']);
+  metadata.nonceType=operation?.headers&&typeof operation.headers==='object'?valueType(operation.headers.nonce):'missing';
   if (!operation || typeof operation !== 'object' || Array.isArray(operation)
-      || !onlyKeys(operation, ['method', 'path', 'body', 'headers'])
-      || operation.method !== 'POST'
-      || operation.path !== '/wc/store/v1/cart/remove-item'
-      || !operation.headers || typeof operation.headers !== 'object' || Array.isArray(operation.headers)
-      || !onlyKeys(operation.headers, ['nonce'])
-      || typeof operation.headers.nonce !== 'string'
-      || !operation.headers.nonce.length) return false;
+      || Object.keys(operation).some(key=>!batchOperationFields.includes(key))
+      || !['method','path','data','body','headers'].every(key=>Object.hasOwn(operation,key))) return deny('operation-fields');
+  if(operation.method!=='POST')return deny('operation-method');
+  if(operation.path!=='/wc/store/v1/cart/remove-item')return deny('operation-path');
+  if(Object.hasOwn(operation,'cache')&&operation.cache!=='no-store')return deny('cache-policy');
 
+  const innerData=operation.data;
   const body = operation.body;
-  if (!onlyKeys(body, ['key'])
-      || typeof body.key !== 'string' || !allowedCartKeys.has(body.key)) return false;
-  return true;
+  metadata.dataFieldNames=safeFieldNames(innerData,['key']);
+  metadata.bodyFieldNames=safeFieldNames(body,['key']);
+  metadata.dataKeyType=innerData&&typeof innerData==='object'?valueType(innerData.key):'missing';
+  metadata.bodyKeyType=body&&typeof body==='object'?valueType(body.key):'missing';
+  metadata.dataBodyKeyMatch=typeof innerData?.key==='string'&&innerData.key===body?.key;
+  if(!onlyKeys(innerData,['key'])||!onlyKeys(body,['key']))return deny('data-or-body-fields');
+  if(typeof innerData.key!=='string'||typeof body.key!=='string')return deny('cart-key-type');
+  if(innerData.key!==body.key)return deny('data-body-key-mismatch');
+  if(!allowedCartKeys.has(body.key))return deny('cart-key-not-allowlisted');
+  const headers=operation.headers;
+  if(!headers||typeof headers!=='object'||Array.isArray(headers)||!onlyKeys(headers,['nonce']))return deny('header-fields');
+  if(typeof headers.nonce!=='string'||!headers.nonce.length)return deny('nonce-type');
+  return {allowed:true,reason:null,metadata};
+}
+
+export function isAllowedCartBatch(input) {
+  return inspectCartBatch(input).allowed;
 }
 
 export function batchOperationIndex(postData, expectedPath, expectedKey) {
@@ -124,7 +177,9 @@ export function batchOperationIndex(postData, expectedPath, expectedKey) {
     const matches = payload.requests.flatMap((operation, index) =>
       operation?.method === 'POST'
         && operation.path === expectedPath
-        && operation.body?.key === expectedKey ? [index] : []);
+        && operation.body?.key === expectedKey
+        && (operation.data === undefined || operation.data?.key === operation.body.key)
+        ? [index] : []);
     return matches.length === 1 ? matches[0] : -1;
   } catch {
     return -1;
