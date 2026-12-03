@@ -11,6 +11,7 @@ on:
       - 'docs/bqi-lightsail-browser-e2e.md'
       - 'docs/bqi-lightsail-browser-e2e-results.md'
       - 'qa/cart-write-guard*'
+      - 'qa/synthetic-product-link*'
       - 'qa/lightsail-smoke.mjs'
       - 'qa/run-lightsail-smoke.ps1'
       - 'qa/package.json'
@@ -50,6 +51,7 @@ jobs:
         run: |
           npm ci
           npm run test:cart-write-guard
+          npm run test:product-link
           node --check lightsail-smoke.mjs
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
 import {isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
+import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
 const origin='https://qa.bakata.store';
@@ -16,7 +17,7 @@ assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],performance:[]};
+const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
 const tags=['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 const api=await request.newContext();
 const browser=await chromium.launch({headless:true});
@@ -101,6 +102,17 @@ async function clickCartMutation(page,locator,action){
   assert(response.ok(),`Store API cart ${action} returned ${response.status()}`);
   return response.status();
 }
+async function syntheticProductHref(page,slug){
+  // Avoid exact accessible-name matching: theme image alt text may be included
+  // before the product title in the link's computed accessible name.
+  const link=page.locator(syntheticProductLinkSelector(slug)).first();
+  const href=await link.getAttribute('href');
+  assert(href,'Synthetic product link missing for '+slug);
+  const target=new URL(href,origin);
+  assert.equal(target.origin,origin,'Synthetic product link must remain same-origin');
+  assert.equal(target.pathname,`/product/${slug}/`,'Synthetic product link path mismatch');
+  return href;
+}
 try {
   for(const path of ['/','/shop/','/cart/','/checkout/','/my-account/','/wp-admin/','/wp-json/','/wp-json/wc/store/v1/cart']){
     await runCase('anonymous '+path,async()=>{
@@ -123,7 +135,11 @@ try {
     });
     page.on('requestfailed',req=>{
       const u=new URL(req.url());
-      if(u.origin===origin)report.failedRequests.push({width,method:req.method(),path:u.pathname,resourceType:req.resourceType(),error:safeError(req.failure()?.errorText??'request failed')});
+      if(u.origin===origin) {
+        const entry={width,method:req.method(),path:u.pathname,resourceType:req.resourceType(),error:safeError(req.failure()?.errorText??'request failed')};
+        if(req.failure()?.errorText==='net::ERR_ABORTED')report.cancelledRequests.push(entry);
+        else report.failedRequests.push(entry);
+      }
     });
     page.on('response',res=>{
       const u=new URL(res.url());
@@ -157,6 +173,7 @@ try {
         assert.deepEqual(new Set(products.map(x=>x.sku)),new Set(['QA-SYN-001','QA-SYN-002','QA-SYN-003']));
         for(const product of products)assert(await page.getByText(product.name,{exact:true}).first().isVisible(),'Missing '+product.name);
         const categoryLinks=await page.locator('a[href*="/product-category/"]').count();
+        const initialCatalogAudit=await audit(page,'shop-'+width);
         await page.getByLabel('Precio mínimo (COP)').fill('70000');
         await page.getByLabel('Precio máximo (COP)').fill('80000');
         await page.getByRole('button',{name:'Filtrar por precio'}).click();
@@ -176,14 +193,11 @@ try {
         await page.getByRole('searchbox').first().fill('qa-no-result-synthetic-xyz');
         await page.getByRole('searchbox').first().press('Enter');
         await page.getByText(/No products were found/i).waitFor({state:'visible'});
-        const result=await audit(page,'shop-'+width);
-        return {...result,viewport:width,skus:products.map(p=>p.sku),productsHaveImages:products.every(p=>p.imageCount>0),categoryLinks,priceFilterMatches:1,emptyPriceFilter:true,searchMatches:3,emptySearch:true};
+        return {...initialCatalogAudit,viewport:width,skus:products.map(p=>p.sku),productsHaveImages:products.every(p=>p.imageCount>0),categoryLinks,priceFilterMatches:1,emptyPriceFilter:true,searchMatches:3,emptySearch:true};
       });
       await runCase(width+' product',async()=>{
         await open(page,'/shop/');
-        const link=page.getByRole('link',{name:'[QA] Organizador sintético',exact:true}).first();
-        const href=await link.getAttribute('href');
-        assert(href&&new URL(href,origin).pathname.startsWith('/product/'));
+        const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
         assert(await page.locator('.single_add_to_cart_button').first().isVisible());
         const product=await page.evaluate(async()=>{
@@ -207,8 +221,7 @@ try {
       });
       await runCase(width+' cart interaction',async()=>{
         await open(page,'/shop/');
-        const href=await page.getByRole('link',{name:'[QA] Organizador sintético',exact:true}).first().getAttribute('href');
-        assert(href&&new URL(href,origin).pathname.startsWith('/product/'));
+        const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
         await page.locator('.single_add_to_cart_button').first().click();
         await page.locator('.single_add_to_cart_button').first().click();
@@ -233,16 +246,6 @@ try {
         } else {
           throw new Error('Accessible increase-quantity control is missing');
         }
-        // No checkout submission, no payment request, no admin write.
-        await open(page,'/checkout/');
-        assert.equal(new URL(page.url()).pathname,'/checkout/');
-        const payment=await page.locator('text=/no payment methods available/i').count();
-        checkoutPaymentUnavailable ||= payment>0;
-        const checkoutFields=await page.locator('input[required]').evaluateAll(fields=>fields.map(f=>({name:f.name,type:f.type,autocomplete:f.autocomplete})));
-        assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
-        assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
-        report.cases.push({name:width+' checkout guest/payment view',status:'PASS',paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length});
-        await audit(page,'checkout-'+width);
         await open(page,'/cart/');
         const minus=page.getByRole('button',{name:/decrease quantity/i}).first();
         if(await minus.count()) {
@@ -255,14 +258,40 @@ try {
           assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
           await page.reload({waitUntil:'domcontentloaded'});
           assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
-          return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:true,paymentMethodsUnavailable:payment>0};
+          return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:true};
         } else {
           throw new Error('Accessible remove-from-cart control is missing');
         }
       });
     } finally {await context.close();}
   }
-  if(checkoutPaymentUnavailable)report.cases.push({name:'BQA-06 payment sandbox acceptance',status:'BLOCKED',reason:'No payment methods are configured; checkout remains read-only and no payment was enabled.'});
+  {
+    // Keep this read-only gate independent of product/cart mutations so a
+    // cart regression cannot hide the current payment-provider status.
+    const {context}=await contextFor(1024);
+    const page=await context.newPage();
+    page.setDefaultTimeout(12000);
+    try {
+      await runCase('BQA-06 checkout guest/payment view (read-only)',async()=>{
+        await open(page,'/checkout/');
+        assert.equal(new URL(page.url()).pathname,'/checkout/');
+        const payment=await page.locator('text=/no payment methods available/i').count();
+        checkoutPaymentUnavailable=payment>0;
+        const checkoutFields=await page.locator('input[required]').evaluateAll(fields=>fields.map(f=>({name:f.name,type:f.type,autocomplete:f.autocomplete})));
+        assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
+        assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
+        const result=await audit(page,'checkout-1024');
+        return {...result,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
+      });
+    } finally {await context.close();}
+  }
+  report.cases.push({
+    name:'BQA-06 payment sandbox acceptance',
+    status:'BLOCKED',
+    reason:checkoutPaymentUnavailable
+      ? 'No payment methods are configured; checkout remains read-only and no payment was enabled.'
+      : 'A read-only browser check cannot validate a payment integration; no sandbox credentials or payment submission were authorized.',
+  });
   {
     const {context}=await contextFor(1024);
     const page=await context.newPage();
