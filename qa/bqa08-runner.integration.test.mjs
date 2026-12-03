@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const marker = 'synthetic-private-marker';
-for (const scenario of ['expired', 'unexpected']) {
+for (const scenario of ['expired', 'unexpected', 'browser-crash']) {
   let signedIn = false;
   let dashboardReads = 0;
   const received = [];
@@ -47,7 +48,10 @@ for (const scenario of ['expired', 'unexpected']) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const root = await mkdtemp(join(tmpdir(), 'bqa08-runner-'));
+  const root = process.platform === 'win32'
+    ? join(process.env.LOCALAPPDATA, 'Temp', `Bakata-BQA08-${randomBytes(16).toString('hex')}`)
+    : await mkdtemp(join(tmpdir(), 'bqa08-runner-'));
+  if (process.platform === 'win32') await mkdir(root);
   const profile = join(root, 'profile');
   const reportDir = join(root, 'report');
   await Promise.all([mkdir(profile), mkdir(reportDir)]);
@@ -59,13 +63,14 @@ for (const scenario of ['expired', 'unexpected']) {
     ], {
       cwd: here,
       env: { ...process.env, BQA08_FIXTURE_PORT: String(server.address().port),
+        BQA08_FIXTURE_CRASH: scenario === 'browser-crash' ? 'yes' : 'no',
         BAKATA_QA_HTTP_USER: 'qa-review', BAKATA_QA_HTTP_PASSWORD: 'synthetic-fixture-password' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let output = '';
     child.stdout.on('data', chunk => {
       output += chunk;
-      if (output.includes('FIXTURE_READY') && !child.stdin.destroyed) child.stdin.end('\n');
+      if (scenario !== 'browser-crash' && output.includes('FIXTURE_READY') && !child.stdin.destroyed) child.stdin.end('\n');
     });
     child.stderr.on('data', chunk => { output += chunk; });
     const timer = setTimeout(() => child.kill(), 45000);
@@ -79,15 +84,27 @@ for (const scenario of ['expired', 'unexpected']) {
     assert(report.status === 'BLOCKED' || report.summary.blocked > 0, `Missing BLOCKED outcome (${scenario}).`);
     if (scenario === 'expired') {
       assert(report.cases.some(item => item.status === 'BLOCKED' && item.redirect === 'login-required'));
-    } else {
+    } else if (scenario === 'unexpected') {
       assert.equal(report.reason, 'unexpected-traffic');
+    } else {
+      assert.equal(report.reason, 'browser-closed');
+      assert(output.includes('FIXTURE_READY'), 'Browser crashed before interactive wait.');
+      assert.equal(dashboardReads, 1);
     }
     assert.equal(received.includes('GET /forbidden'), false);
     assert.equal(received.includes('GET /wp-admin/admin.php'), false);
     assert.equal(text.includes(marker), false);
     assert.equal(output.includes(marker), false);
     assert.equal(text.includes('fixture_auth'), false);
-    await rename(profile, join(root, 'closed-profile'));
+    if (process.platform === 'win32' && scenario === 'browser-crash') {
+      const cleanup = spawnSync('pwsh', ['-NoProfile', '-File',
+        join(here, 'bqa08-profile-cleanup-test-driver.ps1'), root, profile], { encoding: 'utf8' });
+      assert.equal(cleanup.status, 0, 'Wrapper profile cleanup failed after fixture browser crash.');
+      await assert.rejects(access(profile));
+      await access(join(reportDir, 'report.json'));
+    } else {
+      await rename(profile, join(root, 'closed-profile'));
+    }
     console.log(`Full runner loopback fixture ${scenario}: nonzero exit, BLOCKED report, no forbidden or Intelligence request, synthetic values absent.`);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();

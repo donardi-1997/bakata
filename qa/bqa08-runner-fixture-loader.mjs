@@ -23,7 +23,7 @@ export async function load(url, context, nextLoad) {
     source = replaceOnce(source, "throw new Error('BQA-08 live execution disabled pending network hardening.');", '// Offline loopback fixture only.');
     source = replaceOnce(source, 'headless: false,', "headless: true,\n    args: ['--disable-background-networking', '--disable-component-update', '--disable-sync'],");
     source = replaceOnce(source, "const readline = createInterface({ input: process.stdin, output: process.stdout });",
-      "await page.waitForSelector('#adminmenu'); const readline = createInterface({ input: process.stdin, output: process.stdout }); console.log('FIXTURE_READY');");
+      "await page.waitForSelector('#adminmenu'); const readline = createInterface({ input: process.stdin, output: process.stdout }); console.log('FIXTURE_READY'); if (process.env.BQA08_FIXTURE_CRASH === 'yes') { const cdp = await page.context().newCDPSession(page); setTimeout(() => { void cdp.send('Browser.crash').catch(() => {}); }, 250); }");
   }
   return { ...result, source };
 }

@@ -92,3 +92,10 @@ jobs:
         run: |
           ./qa/bqa08-profile-cleanup.test.ps1
           ./qa/bqa08-profile-crash.test.ps1
+          Push-Location qa
+          try {
+            npm run test:bqa08-runner
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }

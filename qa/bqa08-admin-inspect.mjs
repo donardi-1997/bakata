@@ -40,6 +40,13 @@ assert(basicPassword && basicPassword.length >= 16, 'QA HTTP Basic Auth password
 const session = createBqa08Session({ origin: ORIGIN, classifyBase: classifyBqa08Request });
 const interrupted = new AbortController();
 let safetyStopped = false;
+let safetyReason = 'unexpected-traffic';
+let expectedClose = false;
+
+async function closeContext(context) {
+  expectedClose = true;
+  await context.close();
+}
 
 const counters = {
   allowedRequests: 0,
@@ -123,15 +130,23 @@ async function launchLocalContext() {
       origin: ORIGIN,
     },
   });
+  context.on('close', () => {
+    if (!expectedClose && !safetyStopped) {
+      safetyStopped = true;
+      safetyReason = 'browser-closed';
+      interrupted.abort();
+    }
+  });
   context.setDefaultTimeout(12000);
   await installBqa08Transport(context, {
     classify: request => session.classify(request),
     onAllowed: () => { counters.allowedRequests++; },
     onBlocked: (request, decision) => {
       safetyStopped = true;
+      safetyReason = 'unexpected-traffic';
       recordBlocked(request, decision);
       interrupted.abort();
-      void context.close().catch(() => {});
+      void closeContext(context).catch(() => {});
     },
     onStart: () => session.begin(),
     onEnd: () => session.end(),
@@ -394,7 +409,7 @@ async function inspect(context, page) {
       failedRequests: counters.failedRequests.length,
     });
   } finally {
-    await context.close();
+    await closeContext(context);
   }
 
   const report = {
@@ -447,7 +462,7 @@ try {
     if (await authenticate(page)) await inspect(context, page);
     else process.exitCode = 2;
   } finally {
-    await context.close();
+    await closeContext(context);
   }
 } catch (error) {
   console.error(error?.name === 'TimeoutError'
@@ -457,8 +472,8 @@ try {
 } finally {
   if (safetyStopped) {
     try {
-      await writeBqa08BlockedReport(reportDir);
-      console.error('BQA-08 BLOCKED: unexpected traffic; sanitized report retained locally.');
+      await writeBqa08BlockedReport(reportDir, safetyReason);
+      console.error('BQA-08 BLOCKED: sanitized report retained locally.');
       process.exitCode = 2;
     } catch {
       console.error('BQA-08 BLOCKED: could not write sanitized report.');
