@@ -130,3 +130,14 @@ Focused command for the operator, after review and separate approval to run agai
 ```
 
 This runs one viewport's synthetic cart and checkout diagnostics only, records batch operation shape and safe Store API request/response metadata, and **blocks batch requests**. It does not enable checkout submission, orders, payments, batch writes, deployment, SSM, or a `main` merge.
+## Harness correction after focused diagnostic review
+
+The cart page remains on the already-loaded view after the quantity reload; the runner no longer navigates to `/cart/` a second time. It waits explicitly for the visible decrease/remove control after hydration, rather than checking `count()` immediately after `domcontentloaded`. During removal, the runner captures the matching sanitized `batchShapes` metadata and aborts the batch; a blocked removal is reported as `BLOCKED`, not as a successful removal. The harness does not claim persistence for a mutation it prevented.
+
+The explicit checkout GET now sends the `Nonce` returned by the cart GET from the same browser session. The nonce is only held in process memory and is not included in reports, logs, or errors.
+
+Checkout outcomes are distinct report cases: explicit API GET acceptance (`200`, `order_id: 0`, `checkout-draft`), visible checkout presentation/required fields, Checkout Block hydration (HTTP status; if its GET is unauthorized or unavailable it is `BLOCKED`/`NOT_OBSERVED`, never a hydration PASS), and an observed automatic checkout POST. All POST/PUT/PATCH/DELETE checkout requests stay aborted by the local browser guard and the report verifies an observed POST was blocked.
+
+WooCommerce 11.3.1 source investigation: `Checkout::get_response()` dispatches by request method. GET uses `get_route_response()` and, with no pending/failed session order, returns `build_draft_route_response()` without materializing an order. PUT/PATCH uses `get_route_update_response()`; on a fresh session it persists checkout fields to session and returns a draft-shaped response without a `WC_Order`. POST goes through `get_route_post_response()` → `process_order()`, which calls `create_or_update_draft_order()` (creating and persisting an order from the cart), stores its ID in the session, reserves stock, changes status to `pending`, and then invokes payment processing when needed. Therefore the automatic POST is not equivalent to a harmless hydration GET and can create a persisted order / advance checkout; it remains blocked, without attempting to infer its outcome from the browser test. Source: [Checkout.php, WooCommerce 11.3.1](https://github.com/woocommerce/woocommerce/blob/11.3.1/plugins/woocommerce/src/StoreApi/Routes/V1/Checkout.php).
+
+No new live execution was made while correcting the harness. Offline tests and syntax validation are required before any further operator run. No deployment, merge, order, or payment was initiated.

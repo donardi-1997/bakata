@@ -157,33 +157,39 @@ async function readCart(page){
     const response=await fetch('/wp-json/wc/store/v1/cart',{credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw Error('Store cart GET '+response.status);
     const cart=await response.json();
-    return {items:cart.items.map(x=>({id:x.id,key:x.key,quantity:x.quantity})),currency:cart.totals?.currency_code};
+    return {items:cart.items.map(x=>({id:x.id,key:x.key,quantity:x.quantity})),currency:cart.totals?.currency_code,nonce:response.headers.get('Nonce')};
   });
+}
+async function waitCartControl(locator,label){
+  await locator.waitFor({state:'visible',timeout:15000}).catch(()=>{throw new Error(`Cart ${label} control did not become visible after hydration`);});
 }
 async function clickCartMutation(page,locator,action,expectedCartKey){
   const path=`/wc/store/v1/cart/${action}`;
   let match={kind:null,index:-1};
-  const responsePromise=page.waitForResponse(response=>{
-    const u=new URL(response.url());
+  const operationMatches=req=>{
+    const u=new URL(req.url());
     if(u.origin!==origin)return false;
-    const req=response.request();
     if(u.pathname==='/wp-json'+path||u.pathname===path) {
       try {
         const body=JSON.parse(req.postData()||'{}');
-        const matched=req.method()==='POST'&&body.key===expectedCartKey;
-        if(matched)match={kind:'direct',index:-1};
-        return matched;
-      } catch { return false; }
+        if(req.method()==='POST'&&body.key===expectedCartKey){match={kind:'direct',index:-1};return true;}
+      } catch {}
     }
     if(u.pathname==='/wp-json/wc/store/v1/batch'||u.pathname==='/wc/store/v1/batch') {
       const index=batchOperationIndex(req.postData()||'',path,expectedCartKey);
-      if(index>=0)match={kind:'batch',index};
-      return index>=0;
+      if(index>=0){match={kind:'batch',index};return true;}
     }
     return false;
+  };
+  const operationRequestPromise=page.waitForRequest(operationMatches,{timeout:10000}).catch(()=>null);
+  const responsePromise=page.waitForResponse(response=>{
+    return operationMatches(response.request());
   },{timeout:10000}).catch(()=>null);
   await locator.click();
+  const operationRequest=await operationRequestPromise;
   const response=await responsePromise;
+  if(!response&&match.kind==='batch'&&operationRequest)
+    return {transport:'batch',blocked:true,operationIndex:match.index};
   if(!response)throw new Error(`No Store API ${action} response; request may have been locally blocked.`);
   if(match.kind==='direct') {
     if(response.status()===403)throw new Error(`QA REST guard returned 403 for cart ${action}.`);
@@ -325,7 +331,7 @@ try {
           const started=Date.now();
           try {
             const details=await fn();
-            report.cartSubphases.push({width,name,status:'PASS',ms:Date.now()-started});
+            report.cartSubphases.push({width,name,status:details?.blocked?'BLOCKED':'PASS',ms:Date.now()-started,...(details?.blocked?{transport:details.transport,operationIndex:details.operationIndex}:{})});
             return details;
           } catch(error) {
             report.cartSubphases.push({width,name,status:'FAIL',ms:Date.now()-started,error:safeError(error)});
@@ -364,32 +370,32 @@ try {
             await page.reload({waitUntil:'domcontentloaded'});
             const reloaded=await readCart(page);
             assert.equal(reloaded.items[0].quantity,3,'Quantity must persist after reload');
+            const hydratedPlus=page.getByRole('button',{name:/increase quantity/i}).first();
+            await waitCartControl(hydratedPlus,'increase quantity');
           });
         } else {
           throw new Error('Accessible increase-quantity control is missing');
         }
-        await open(page,'/cart/');
         const minus=page.getByRole('button',{name:/decrease quantity/i}).first();
-        if(await minus.count()) {
-          await cartPhase('quantity decrement',async()=>{
-            await clickCartMutation(page,minus,'update-item',initial.items[0].key);
-            assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
-          });
-        } else {
-          throw new Error('Accessible decrease-quantity control is missing');
-        }
+        await cartPhase('quantity decrement',async()=>{
+          await waitCartControl(minus,'decrease quantity');
+          await clickCartMutation(page,minus,'update-item',initial.items[0].key);
+          assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
+        });
         const remove=page.getByRole('button',{name:/remove/i}).first();
-        if(await remove.count()) {
-          await cartPhase('remove + persistence',async()=>{
-            await clickCartMutation(page,remove,'remove-item',initial.items[0].key);
-            assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
-            await page.reload({waitUntil:'domcontentloaded'});
-            assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
-          });
-          return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:true};
-        } else {
-          throw new Error('Accessible remove-from-cart control is missing');
-        }
+        const removeResult=await cartPhase('remove + persistence (batch diagnostic, blocked)',async()=>{
+          await waitCartControl(remove,'remove');
+          const result=await clickCartMutation(page,remove,'remove-item',initial.items[0].key);
+          if(result.blocked) {
+            assert(report.batchShapes.length>0,'Blocked batch removal did not produce a sanitized batch shape');
+            return result;
+          }
+          assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
+          await page.reload({waitUntil:'domcontentloaded'});
+          assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
+          return result;
+        });
+        return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:!removeResult?.blocked,batchRemovalBlocked:Boolean(removeResult?.blocked),batchAuthorization:'disabled'};
       });
     } finally {await context.close();}
   }
@@ -428,32 +434,64 @@ try {
           const u=new URL(req.url());
           return u.origin===origin&&u.pathname==='/wp-json/wc/store/v1/checkout'&&req.method()==='GET';
         },{timeout:5000}).catch(()=>null);
-        const blockedBefore=report.blockedWrites;
         await open(page,'/checkout/');
         assert.equal(new URL(page.url()).pathname,'/checkout/');
         const checkoutHydrationRequest=await checkoutHydrationRequestPromise;
-        const checkoutBlockHydrationObserved=Boolean(checkoutHydrationRequest);
+        let checkoutHydrationStatus=null;
+        if(checkoutHydrationRequest) {
+          const hydrationResponse=await checkoutHydrationRequest.response().catch(()=>null);
+          checkoutHydrationStatus=hydrationResponse?.status()??null;
+        }
         // Independent, explicit Store API GET on this same seeded browser
         // session. It does not stand in for Checkout Block hydration.
-        const checkoutApi=await page.evaluate(async()=>{
-          const response=await fetch('/wp-json/wc/store/v1/checkout',{method:'GET',credentials:'same-origin',cache:'no-store'});
+        const checkoutApi=await page.evaluate(async(nonce)=>{
+          if(!nonce) return {status:0,ok:false,data:null,nonceAvailable:false};
+          const response=await fetch('/wp-json/wc/store/v1/checkout',{method:'GET',credentials:'same-origin',cache:'no-store',headers:{Nonce:nonce}});
           let data=null;
           try { data=await response.json(); } catch {}
-          return {status:response.status,ok:response.ok,data};
-        });
+          return {status:response.status,ok:response.ok,data,nonceAvailable:true};
+        },seededCart.nonce);
         assert.equal(checkoutApi.status,200,'Explicit Store API checkout GET must succeed');
         const checkoutData=checkoutApi.data;
         assert.equal(checkoutData.order_id,0,'Fresh checkout GET must not materialize a draft order');
         assert.equal(checkoutData.status,'checkout-draft','Expected non-persisted checkout draft response');
-        assert.deepEqual(checkoutWrites,[],'Checkout page must not send Store API checkout writes');
-        assert.equal(report.blockedWrites,blockedBefore,'Checkout page attempted a write blocked by the local safety guard');
+        assert(checkoutWrites.every(method=>method==='POST'),'Unexpected non-GET checkout mutation observed');
+        const blockedCheckoutPostCount=report.blockedWriteEvents.filter(event=>event.path==='/wp-json/wc/store/v1/checkout'&&event.method==='POST').length;
+        assert.equal(blockedCheckoutPostCount,checkoutWrites.length,'Every automatic checkout POST must be blocked by the local guard');
         const payment=await page.locator('text=/no payment methods available/i').count();
         checkoutPaymentUnavailable=payment>0;
+        const checkoutVisible=await page.locator('.wp-block-woocommerce-checkout, .wc-block-checkout').first().isVisible().catch(()=>false);
         const checkoutFields=await page.locator('input[required]').evaluateAll(fields=>fields.map(f=>({name:f.name,type:f.type,autocomplete:f.autocomplete})));
-        assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
-        assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
+        const checkoutFieldsComplete=checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email')
+          &&checkoutFields.some(f=>f.name==='billing_first_name');
         const result=await audit(page,'checkout-1024');
-        return {...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutBlockHydrationGetObserved:checkoutBlockHydrationObserved,explicitCheckoutGetMethod:'GET',explicitCheckoutGetStatus:checkoutApi.status,returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
+        const blockedCheckoutPosts=checkoutWrites.filter(method=>method==='POST').length;
+        report.cases.push({
+          name:'Checkout visual presentation',
+          status:checkoutVisible&&checkoutFieldsComplete?'PASS':'FAIL',
+          blockVisible:checkoutVisible,
+          requiredFieldCount:checkoutFields.length,
+          requiredGuestFieldsPresent:checkoutFieldsComplete,
+        });
+        report.cases.push({
+          name:'Explicit checkout API GET',
+          status:checkoutApi.status===200&&checkoutData.order_id===0?'PASS':'FAIL',
+          httpStatus:checkoutApi.status,
+          nonceAvailable:checkoutApi.nonceAvailable,
+          orderId:checkoutData.order_id,
+          returnedStatus:checkoutData.status,
+          persistedOrdersBeforeAfter:'not queried by browser harness',
+        });
+        report.cases.push({
+          name:'Checkout Block hydration',
+          status:checkoutHydrationStatus===200?'PASS':checkoutHydrationRequest?'BLOCKED':'NOT_OBSERVED',
+          httpStatus:checkoutHydrationStatus,
+          requestObserved:Boolean(checkoutHydrationRequest),
+          blockedPostObserved:blockedCheckoutPosts>0,
+          note:checkoutHydrationStatus===200?'Hydration GET succeeded.':'No successful Checkout Block hydration; explicit API GET is reported separately.',
+        });
+        assert(checkoutVisible&&checkoutFieldsComplete,'Checkout visual presentation/required guest fields missing');
+        return {...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutApiGetAccepted:checkoutApi.status===200,explicitCheckoutGetMethod:'GET',explicitCheckoutGetStatus:checkoutApi.status,returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutBlockVisible:checkoutVisible,checkoutHydrationRequestObserved:Boolean(checkoutHydrationRequest),checkoutHydrationHttpStatus:checkoutHydrationStatus,checkoutHydrationAccepted:checkoutHydrationStatus===200,checkoutHydrationStatus:checkoutHydrationStatus===200?'PASS':checkoutHydrationRequest?'BLOCKED':'NOT_OBSERVED',checkoutAutoPostObserved:blockedCheckoutPosts>0,checkoutAutoPostBlocked:blockedCheckoutPosts>0,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
       });
     } finally {await context.close();}
   }
