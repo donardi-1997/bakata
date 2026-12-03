@@ -44,9 +44,12 @@ bash scripts/install-fonts.sh
 dc pull db wordpress
 dc build cli
 # Failure keeps the protected holding page and stops the candidate.
+tmp=
 failure() {
   rc=$?
   trap - EXIT
+  set +e
+  if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi
   if ((rc)); then dc stop --timeout 20 wordpress db || true; fi
   exit "$rc"
 }
@@ -73,7 +76,6 @@ foreach (["169.254.169.254", "1.1.1.1"] as $ip) {
 # Extract only after validating ZIP and publisher manifest. tar streams
 # the verified tree into the named volume; no plugin directory overwrite.
 tmp=$(mktemp -d)
-trap 'rc=$?; rm -rf -- "$tmp"; (exit "$rc"); failure' EXIT
 python3 - "$archive" "$tmp" <<'PY'
 import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
@@ -83,7 +85,7 @@ dc exec -T --user 0 wordpress test ! -e /var/www/html/wp-content/plugins/woocomm
 tar -C "$tmp" -cf - woocommerce | dc exec -T --user 0 wordpress tar -C /var/www/html/wp-content/plugins -xf -
 dc exec -T --user 0 wordpress chown -R 33:33 /var/www/html/wp-content/plugins/woocommerce
 rm -rf -- "$tmp"
-trap failure EXIT
+tmp=
 # The administrator password is already in the root-only env file. No
 # shell tracing or logging of interpolated Compose configuration.
 dc run --rm -T --no-deps cli sh -eu -c '
