@@ -2,11 +2,12 @@
 
 **Estado: configuración de proyecto preparada; ejecución multiagente pendiente.**
 OpenCode cargó los 13 perfiles y la inspección local resolvió el
-modelo/variante/razonamiento configurados. Tras autorización del operador para
-usar únicamente su cuota Plus, se intentó una prueba sintética de
-`bakata-director`; el refresh OAuth terminó en HTTP 401 antes de generar una
-respuesta. No se reintentó ni se probaron los otros agentes. No declarar el
-equipo operativo hasta reparar la autenticación y completar la verificación.
+modelo/variante/razonamiento configurados. Tras reautorizar OAuth y obtener
+confirmación del operador de que corresponde a ChatGPT Plus, una sonda sintética
+de `bakata-director` respondió con metadatos efectivos correctos. La siguiente
+sonda (`bakata-cto`) terminó con código 1 y sin respuesta; no se reintentó ni se
+probaron los demás agentes/delegación. Mantener el equipo NO OPERATIVO hasta
+resolver el error y completar las verificaciones pendientes.
 
 ## Inventario auditado
 
@@ -19,11 +20,9 @@ equipo operativo hasta reparar la autenticación y completar la verificación.
 | Configuración preexistente | La global de OpenCode y `~/.omo/omo.jsonc` se conservaron. Antes de esta configuración no aparecían los perfiles `bakata-*` y las rutas/modelos efectivos eran distintos. |
 | Perfil BAO-04 | Se toma `agents.v2.json` del checkout basado en `test/bao-04-permission-fixtures`, que incluye las correcciones de permisos del PR #144. |
 
-La presencia del ID en el catálogo y de OAuth no demuestra que una solicitud
-funcione ni que el proveedor respete el esfuerzo HIGH. El operador confirmó que
-la OAuth conectada corresponde a ChatGPT Plus, pero el primer refresh falló con
-HTTP 401; no se alcanzó a solicitar una inferencia ni se obtuvo metadato de
-respuesta, uso o coste.
+La presencia del ID en el catálogo y de OAuth no demuestra por sí sola el
+enrutamiento; ahora existe una respuesta sintética que confirma una solicitud
+real del director a través de `openai`.
 
 Inspección sin inferencia, desde este worktree: `opencode agent list` enumeró
 los 13 perfiles. `opencode debug agent <nombre>` resolvió para cada uno
@@ -127,7 +126,7 @@ las rutas de ejecución y de diagnóstico; marca las migraciones como satisfecha
 porque la salida ya usa el formato esperado. Usa los nombres canónicos
 `deep-high`/`deep-low`.
 
-Evidencia posterior de configuración (sin inferencia completada):
+Evidencia de configuración y una sonda real, aislada:
 
 - `opencode debug config --print-logs --log-level DEBUG` terminó con código 0,
   sin rechazo de claves/migración. El hash del `.omo/omo.jsonc` no cambió, no
@@ -139,12 +138,25 @@ Evidencia posterior de configuración (sin inferencia completada):
   Las 14 rutas de agente declaradas se verifican además estáticamente. En las
   líneas de agentes, el texto entre paréntesis que doctor añade corresponde al
   requisito builtin, no al sufijo; el parser OMO convierte `:high` en la
-  variante solicitada.
+   variante solicitada.
+- `scripts/start_bao_opencode.ps1 run --agent bakata-director --format json ...`
+  produjo una respuesta. `opencode export <sesión> --sanitize` confirmó en el
+  mensaje asistente `providerID=openai`, `modelID=gpt-6-luna` y `variant=high`;
+  registró `reasoningEffort=null`, 2.949 tokens de entrada, 83 de salida, 359
+  de razonamiento y coste local reportado 0. La respuesta incluyó el marcador
+  sintético `BAO-07-OK`. Esto verifica el director para esta solicitud, no el
+  resto de agentes ni todas las respuestas futuras.
+- La sonda siguiente de `bakata-cto` salió con código 1. Su exportación
+  sanitizada contiene el mensaje del usuario, pero no mensaje asistente ni
+  metadatos de modelo. El colector no conservó el stderr original; las
+  estadísticas locales permanecieron en 2,9K tokens de entrada/442 de salida,
+  sin uso adicional atribuible. No se reintentó ni se enviaron más sondas.
 
-Esto valida resolución de configuración/modelo, no metadatos de una respuesta,
-ni delegación/concurrencia reales. El intento autorizado del director se detuvo
-en `Token refresh failed: 401`; no se reintentó, no se editó la autenticación y
-no se enviaron solicitudes a modelo.
+El primer intento, anterior a la reautorización, había fallado con
+`Token refresh failed: 401`; después el director sí completó. No se modificaron
+credenciales ni se seleccionó OpenCode Go/API. La causa del fallo de `bakata-cto`
+sigue indeterminada; no se puede atribuir a cuota, autenticación o configuración
+sin el error original. No se hizo delegación real ni se midió concurrencia.
 
 ## Instalación y validación reproducibles
 
@@ -222,9 +234,9 @@ razonamiento, permisos efectivos, coste o límite de concurrencia no coinciden.
 El estado sigue siendo **NO OPERATIVO / NO VERIFICADO** hasta que, con presupuesto
 aprobado y en un entorno aislado, se documenten todos estos puntos:
 
-1. El operador debe reparar/reautorizar el OAuth de OpenAI por el flujo
-   interactivo habitual. Luego, volver a comprobar que la ruta es OAuth de
-   ChatGPT Plus antes de reanudar pruebas; no usar el proveedor Go ni API pagada.
+1. Diagnosticar el código de salida 1 de `bakata-cto` con salida de error
+   preservada. Reanudar pruebas solo sin cambiar de OAuth Plus a OpenCode Go/API
+   y detenerse ante cualquier error de cuota o discrepancia de modelo.
 2. Una delegación real y acotada de `bakata-director` a dos especialistas
    nombrados; rechazo de agente no listado y de delegación recursiva.
 3. Evidencia del proveedor por solicitud que confirme el ID real
