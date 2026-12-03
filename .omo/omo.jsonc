@@ -1,0 +1,374 @@
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
+  "model_fallback": false,
+  "agents": {
+    "OpenCode-Builder": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "atlas": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "build": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "explore": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "hephaestus": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "librarian": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "metis": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "momus": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "multimodal-looker": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "oracle": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "plan": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "prometheus": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "sisyphus": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "sisyphus-junior": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    }
+  },
+  "categories": {
+    "artistry": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "deep": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "quick": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "ultrabrain": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "unspecified-high": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "unspecified-low": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "visual-engineering": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    },
+    "writing": {
+      "model": "openai/gpt-6-luna",
+      "models": [
+        {
+          "model": "openai/gpt-6-luna",
+          "reasoning": "high",
+          "reasoningEffort": "high",
+          "variant": "high"
+        }
+      ],
+      "models_distribution": "sequential",
+      "reasoning": "high",
+      "reasoningEffort": "high",
+      "variant": "high",
+      "fallback_models": []
+    }
+  },
+  "background_task": {
+    "defaultConcurrency": 2,
+    "providerConcurrency": {
+      "openai": 2
+    },
+    "modelConcurrency": {
+      "openai/gpt-6-luna": 2
+    },
+    "maxDepth": 1,
+    "maxLiveDescendantsPerRoot": 2
+  },
+  "team_mode": {
+    "enabled": false
+  }
+}

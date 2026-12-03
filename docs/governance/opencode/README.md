@@ -29,3 +29,12 @@ Input: task ID, assigned role, objective, allowed files, dependencies, acceptanc
 The ordered V2 permissions deny by default and allow selected project reads, named child agents (director only), and approval-gated edit paths (backend/frontend only). They are not a host sandbox; allowed paths can contain sensitive untracked files, so a clean isolated checkout is required. Plugins/global configuration can affect effective behavior. No web, Drive, AWS, external tools or shell is enabled by these profiles. Commercial roles analyze supplied evidence only. Step limits are not cost ceilings; the parent prompt limits delegation but is not a hard concurrency quota. Version/OMO compatibility and live delegation are unverified until the operator runs the checklist.
 
 References: https://opencode.ai/docs/agents/ ; https://opencode.ai/docs/permissions/ ; https://opencode.ai/docs/migrate-v1 ; https://omo.dev/docs
+
+## BAO-07 — OpenCode V1 + OMO
+
+The local activation adapter, static parity tests, exact model routes, bounded
+concurrency, review record, operational guide, and MVP queue are documented in
+[`bao-07-opencode-omo.md`](bao-07-opencode-omo.md). This remains a static
+configuration until the isolated runtime/delegation smoke test and actual
+provider model/reasoning evidence are completed with an approved inference
+budget. Do not describe the profiles as operational before then.
