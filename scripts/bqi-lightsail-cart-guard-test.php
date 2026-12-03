@@ -203,6 +203,7 @@ $invalidNoncePayload = $batch;
 $invalidNoncePayload['requests'][0]['headers']['nonce'] = 'invalid-nonce';
 $invalidNonceRequest = new Request('POST', '/wc/store/v1/batch', $invalidNoncePayload);
 $wcLoaded = false;
+$woo = (object) [];
 $nonceChecks = [];
 $result = $beforeCallbacks(null, [], $invalidNonceRequest);
 check($result instanceof WP_Error && !$wcLoaded, 'Invalid nonce must be rejected before Woo session initialization');
