@@ -139,7 +139,7 @@ Evidencia de configuración y una sonda real, aislada:
   Las 14 rutas de agente declaradas se verifican además estáticamente. En las
   líneas de agentes, el texto entre paréntesis que doctor añade corresponde al
   requisito builtin, no al sufijo; el parser OMO convierte `:high` en la
-   variante solicitada.
+  variante solicitada.
 - `scripts/start_bao_opencode.ps1 run --agent bakata-director --format json ...`
   produjo una respuesta. `opencode export <sesión> --sanitize` confirmó en el
   mensaje asistente `providerID=openai`, `modelID=gpt-6-luna` y `variant=high`;
@@ -159,8 +159,9 @@ El primer intento, anterior a la reautorización, había fallado con
 `Token refresh failed: 401`; después el director sí completó. No se modificaron
 credenciales ni se seleccionó OpenCode Go/API. La causa del fallo de `bakata-cto`
 sigue indeterminada; no se puede atribuir a cuota, autenticación o configuración
-sin inspección de logs del servidor. No se hizo delegación real ni se midió
-concurrencia. El coste/uso de los intentos fallidos no se afirma.
+sin más evidencia. La inspección de las líneas locales de log asociadas solo
+mostró inicialización; no la causa del error. No se hizo delegación real ni se
+midió concurrencia. El coste/uso de los intentos fallidos no se afirma.
 
 ## Instalación y validación reproducibles
 
