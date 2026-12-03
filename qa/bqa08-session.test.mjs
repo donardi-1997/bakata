@@ -67,7 +67,7 @@ try {
     onBlocked: (_req, decision) => { blocked.push(decision.reason); onBlock(decision.reason); },
     onAllowed: () => {},
   });
-  const page = await context.newPage();
+  let page = await context.newPage();
   await page.goto(`${origin}/wp-login.php`);
   await page.evaluate(() => {
     const field = document.createElement('input');
@@ -80,6 +80,8 @@ try {
   await badForm;
   onBlock = () => {};
   assert.equal(posts, 0);
+  await page.close();
+  page = await context.newPage();
   await page.goto(`${origin}/wp-login.php`);
   const reached = page.waitForURL(`${origin}/wp-admin/`);
   await page.locator('button').click();
