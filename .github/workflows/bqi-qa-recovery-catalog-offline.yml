@@ -9,6 +9,8 @@ on:
       - 'scripts/bqi-lightsail-catalog-plan.py'
       - 'scripts/bqi-lightsail-mp-artifact*.py'
       - 'scripts/bqi-lightsail-catalog-import-ci.php'
+      - 'scripts/bqi-lightsail-baseline-seed-ci.php'
+      - 'scripts/bqi-lightsail-catalog-drift-ci.php'
       - 'scripts/bqi-lightsail-qa-import-preflight*.py'
       - 'scripts/bqi-lightsail-recovery-verify.py'
       - 'scripts/bqi-lightsail-recovery-catalog-test.py'
@@ -27,6 +29,8 @@ jobs:
       - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
       - run: python3 scripts/bqi-lightsail-qa-import-preflight-test.py
       - run: php -l scripts/bqi-lightsail-catalog-import-ci.php
+      - run: php -l scripts/bqi-lightsail-baseline-seed-ci.php
+      - run: php -l scripts/bqi-lightsail-catalog-drift-ci.php
       - run: php scripts/test-payment-preview.php
       - run: python3 scripts/bqi-lightsail-mp-artifact-test.py
       - name: Record live gate
@@ -52,6 +56,9 @@ jobs:
           python3 scripts/bqi-lightsail-catalog-plan.py --output "$RUNNER_TEMP/qa-fixture"
           chmod a+rx "$RUNNER_TEMP/qa-fixture" "$RUNNER_TEMP/qa-fixture/media"
           chmod a+r "$RUNNER_TEMP/qa-fixture/catalog-plan.json" "$RUNNER_TEMP/qa-fixture/media/"*.png
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
+            -v "$PWD:/bakata-ci:ro" cli wp eval 'require "/bakata-ci/scripts/bqi-lightsail-baseline-seed-ci.php";' \
+            | tee "$RUNNER_TEMP/baseline.txt"
           for run in 1 2; do
             docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
               -v "$PWD:/bakata-ci:ro" -v "$RUNNER_TEMP/qa-fixture:/qa-fixture:ro" \
@@ -66,11 +73,40 @@ jobs:
               assert len(rows)==1
               return json.loads(rows[0])
           first,second=receipt(1),receipt(2)
-          assert first["counts"]=={"created_products":12,"created_variations":2,"created_categories":4,"created_media":12}
+          assert first["counts"]=={"created_products":9,"created_variations":2,"created_categories":4,"created_media":12,"enriched_baseline":3}
           assert all(v==0 for v in second["counts"].values())
+          baseline=[line[len("BQI_BASELINE_RECEIPT "):] for line in (root/"baseline.txt").read_text().splitlines() if line.startswith("BQI_BASELINE_RECEIPT ")]
+          assert len(baseline)==1 and json.loads(baseline[0])==first["baseline_ids"]==second["baseline_ids"]
           assert first["identity_digest"]==second["identity_digest"]
-          print("PASS disposable WooCommerce catalog and repeat import without duplicates")
+          print("PASS disposable WooCommerce catalog, preserved seeded IDs, repeat without duplicates")
           PY
+      - name: Reject disposable fixture drift and collision
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture() {
+            docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
+              -e BAKATA_CI_DRIFT="$1" -v "$PWD:/bakata-ci:ro" \
+              cli wp eval 'require "/bakata-ci/scripts/bqi-lightsail-catalog-drift-ci.php";'
+          }
+          rejected() {
+            if docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
+              -v "$PWD:/bakata-ci:ro" -v "$RUNNER_TEMP/qa-fixture:/qa-fixture:ro" \
+              cli wp eval 'require "/bakata-ci/scripts/bqi-lightsail-catalog-import-ci.php";' > "$RUNNER_TEMP/rejected.txt" 2>&1; then
+              echo 'Unexpected fixture import success' >&2
+              exit 1
+            fi
+            grep -F "$1" "$RUNNER_TEMP/rejected.txt" > /dev/null
+          }
+          fixture image
+          rejected 'Existing product drift: image identity'
+          fixture restore-image
+          fixture category
+          rejected 'Existing product drift: category identity'
+          fixture restore-category
+          fixture collision
+          rejected 'Non-fixture, duplicate or incompatible SKU'
+          echo 'PASS disposable fixture image/category drift and unowned collision rejected'
       - name: Remove disposable localhost stack
         if: always()
         run: docker compose down -v

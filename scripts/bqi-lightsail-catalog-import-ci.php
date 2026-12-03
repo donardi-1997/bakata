@@ -11,6 +11,14 @@ bqi_check(defined('WP_CLI') && WP_CLI && getenv('BAKATA_CI_EXTENDED_CATALOG') ==
     'Disposable localhost WooCommerce fixture only');
 bqi_check(!wc_get_orders(['limit'=>1,'return'=>'ids','status'=>array_merge(array_keys(wc_get_order_statuses()),['checkout-draft'])]), 'Expected zero orders');
 $marker = '_bakata_qa_extended_fixture_v1';
+$baselineMarker = '_bqi_ci_baseline_fixture';
+$baselineIds = get_option('_bqi_ci_baseline_ids');
+bqi_check(is_array($baselineIds) && count($baselineIds) === 3, 'Missing disposable baseline fixture');
+$baselineKeys = array_keys($baselineIds);
+sort($baselineKeys);
+bqi_check($baselineKeys === ['QA-SYN-001','QA-SYN-002','QA-SYN-003']
+    && count(array_unique(array_map('intval', array_values($baselineIds)))) === 3
+    && min(array_map('intval', array_values($baselineIds))) > 0, 'Invalid disposable baseline fixture');
 $plan = json_decode(file_get_contents('/qa-fixture/catalog-plan.json'), true, 512, JSON_THROW_ON_ERROR);
 $source = json_decode(file_get_contents('/bakata-ci/infra/bqi-lightsail/catalog/extended.json'), true, 512, JSON_THROW_ON_ERROR);
 $hashes = $plan['media_sha256'] ?? [];
@@ -28,13 +36,18 @@ foreach ($plan['products'] as $p) {
 // Never adopt a product based on SKU alone; refuse a non-fixture or duplicate.
 $ids = get_posts(['post_type'=>['product','product_variation'],'post_status'=>'any','posts_per_page'=>-1,'fields'=>'ids']);
 $existing = [];
+$baselinePending = [];
 foreach ($ids as $id) {
     $product = wc_get_product($id);
     bqi_check($product instanceof WC_Product, 'Unknown product');
     $sku = $product->get_sku();
+    $isBaseline = isset($baselineIds[$sku]) && (int)$baselineIds[$sku] === (int)$id
+        && $product->get_meta($baselineMarker, true) === $sku;
     bqi_check(isset($expected[$sku]) && !isset($existing[$sku])
-        && $product->get_meta($marker, true) === $sku && $product->get_type() === $expected[$sku]['type'],
+        && ($product->get_meta($marker, true) === $sku || $isBaseline)
+        && $product->get_type() === $expected[$sku]['type'],
         'Non-fixture, duplicate or incompatible SKU');
+    if ($isBaseline && $product->get_meta($marker, true) !== $sku) { $baselinePending[$sku] = true; }
     if ($expected[$sku]['parent'] !== null) {
         $parent = wc_get_product($product->get_parent_id());
         bqi_check($parent && $parent->get_sku() === $expected[$sku]['parent'], 'Variant parent mismatch');
@@ -44,6 +57,9 @@ foreach ($ids as $id) {
 foreach ($expected as $sku=>$e) {
     $lookup = wc_get_product_id_by_sku($sku);
     bqi_check((int)$lookup === (int)($existing[$sku] ?? 0), 'SKU lookup collision');
+}
+foreach ($baselineIds as $sku=>$id) {
+    bqi_check(isset($existing[$sku]) && (int)$existing[$sku] === (int)$id, 'Baseline fixture missing');
 }
 $terms = [];
 foreach ($plan['categories'] as $c) {
@@ -77,12 +93,25 @@ foreach ($attachments as $id) {
         && hash_file('sha256',$original) === ($hashes[$sku.'.png'] ?? null), 'Attachment drift');
     $media[$sku] = (int)$id;
 }
-$counts = ['created_products'=>0,'created_variations'=>0,'created_categories'=>0,'created_media'=>0];
+$counts = ['created_products'=>0,'created_variations'=>0,'created_categories'=>0,'created_media'=>0,'enriched_baseline'=>0];
 // All existing rows validated before any mutation. Repeated imports verify, not overwrite.
 foreach ($plan['products'] as $p) {
     if (!isset($existing[$p['sku']])) { continue; }
     $product = wc_get_product($existing[$p['sku']]);
     $sku = $p['sku'];
+    if (isset($baselinePending[$sku])) {
+        $categoryIds = array_map('intval', $product->get_category_ids());
+        $defaultCategory = (int)get_option('default_product_cat', 0);
+        bqi_check($p['baseline'] && $product->get_name() === $p['name']
+            && $product->get_description() === $p['description']
+            && $product->get_status() === 'publish' && (int)$product->get_image_id() === 0
+            && ($categoryIds === [] || ($defaultCategory > 0 && $categoryIds === [$defaultCategory]))
+            && $product->get_manage_stock() && $product->get_stock_quantity() === $p['stock']
+            && $product->get_regular_price() === (string)$p['regular_price_cop']
+            && $product->get_sale_price() === '' && $product->get_stock_status() === 'instock',
+            'Baseline fixture drift');
+        continue;
+    }
     bqi_check(isset($terms[$p['category']], $media[$sku]), 'Existing product drift: missing fixture references');
     bqi_check($product->get_name() === $p['name'], 'Existing product drift: name');
     bqi_check($product->get_status() === 'publish', 'Existing product drift: status');
@@ -142,6 +171,14 @@ foreach ($plan['products'] as $p) {
             $counts['created_media']++;
         } finally { if (is_file($tmp)) { unlink($tmp); } }
     }
+    if (isset($baselinePending[$sku])) {
+        $product = wc_get_product($existing[$sku]);
+        $product->set_image_id($media[$sku]);
+        $product->set_category_ids([$terms[$p['category']]]);
+        $product->update_meta_data($marker, $sku);
+        bqi_check((int)$product->save() === (int)$baselineIds[$sku], 'Baseline ID changed');
+        $counts['enriched_baseline']++;
+    }
     if (!isset($existing[$sku])) {
         $product=$p['variants'] ? new WC_Product_Variable() : new WC_Product_Simple();
         $product->set_name($p['name']);
@@ -197,4 +234,5 @@ $variable=wc_get_product($existing['QA-SYN-011']);
 bqi_check(count($variable->get_children())===2 && $variable->is_in_stock(),'Variable stock/children');
 bqi_check(!wc_get_orders(['limit'=>1,'return'=>'ids','status'=>array_merge(array_keys(wc_get_order_statuses()),['checkout-draft'])]),'Unexpected order');
 ksort($existing);ksort($terms);ksort($media);
-echo 'BQI_CATALOG_RECEIPT '.json_encode(['counts'=>$counts,'products'=>12,'variations'=>2,'categories'=>4,'media'=>12,'identity_digest'=>hash('sha256',json_encode([$existing,$terms,$media],JSON_THROW_ON_ERROR))],JSON_THROW_ON_ERROR).PHP_EOL;
+ksort($baselineIds);
+echo 'BQI_CATALOG_RECEIPT '.json_encode(['counts'=>$counts,'products'=>12,'variations'=>2,'categories'=>4,'media'=>12,'baseline_ids'=>$baselineIds,'identity_digest'=>hash('sha256',json_encode([$existing,$terms,$media],JSON_THROW_ON_ERROR))],JSON_THROW_ON_ERROR).PHP_EOL;
