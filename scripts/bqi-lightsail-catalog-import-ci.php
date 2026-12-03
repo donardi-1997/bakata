@@ -58,6 +58,18 @@ $media = [];
 $attachments = get_posts(['post_type'=>'attachment','post_status'=>'any','posts_per_page'=>-1,'fields'=>'ids']);
 foreach ($attachments as $id) {
     $sku = get_post_meta($id,$marker,true);
+    // The standard WooCommerce installation creates one placeholder attachment.
+    // Accept only that exact native option/file, never adopt or modify it.
+    if ($sku === '' && (int)$id === (int)get_option('woocommerce_placeholder_image',0)) {
+        $original = get_attached_file($id);
+        $native = WC()->plugin_path().'/assets/images/placeholder-attachment.webp';
+        $uploads = wp_upload_dir();
+        bqi_check(is_string($original) && $original === $uploads['basedir'].'/woocommerce-placeholder.webp'
+            && get_post_mime_type($id) === 'image/webp'
+            && is_file($original) && !is_link($original) && is_file($native)
+            && hash_file('sha256',$original) === hash_file('sha256',$native), 'Unexpected native placeholder');
+        continue;
+    }
     bqi_check(is_string($sku) && isset($expected[$sku]) && $expected[$sku]['parent'] === null
         && !isset($media[$sku]) && get_post_mime_type($id)==='image/png', 'Non-fixture or duplicate attachment');
     $original = get_attached_file($id);
