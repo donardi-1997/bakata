@@ -273,15 +273,51 @@ try {
     page.setDefaultTimeout(12000);
     try {
       await runCase('BQA-06 checkout guest/payment view (read-only)',async()=>{
+        // WooCommerce correctly redirects an empty-cart checkout to /cart/.
+        // Verify that contract, then seed only the synthetic product using the
+        // already-allowlisted native product form before inspecting checkout.
+        await open(page,'/checkout/');
+        assert.equal(new URL(page.url()).pathname,'/cart/','Empty cart should redirect checkout to cart');
+        assert.equal((await readCart(page)).items.length,0,'Checkout diagnostic context should start empty');
+        await open(page,'/shop/');
+        const productHref=await syntheticProductHref(page,'qa-organizador-sintetico');
+        await open(page,productHref);
+        await page.locator('.single_add_to_cart_button').first().click();
+        await open(page,'/cart/');
+        const seededCart=await readCart(page);
+        assert.equal(seededCart.items.length,1,'Checkout diagnostic must have exactly one synthetic item');
+        assert.equal(seededCart.items[0].id,10,'Checkout diagnostic may use only QA-SYN-001');
+        assert.equal(seededCart.items[0].quantity,1,'Checkout diagnostic quantity must remain one');
+
+        const checkoutWrites=[];
+        page.on('request',req=>{
+          const u=new URL(req.url());
+          if(u.origin===origin&&u.pathname==='/wp-json/wc/store/v1/checkout'&&req.method()!=='GET') {
+            checkoutWrites.push(req.method());
+          }
+        });
+        const checkoutApiPromise=page.waitForResponse(response=>{
+          const u=new URL(response.url());
+          return u.origin===origin&&u.pathname==='/wp-json/wc/store/v1/checkout'&&response.request().method()==='GET';
+        },{timeout:12000}).catch(()=>null);
+        const blockedBefore=report.blockedWrites;
         await open(page,'/checkout/');
         assert.equal(new URL(page.url()).pathname,'/checkout/');
+        const checkoutApi=await checkoutApiPromise;
+        assert(checkoutApi,'Checkout Block did not issue its read-only Store API GET');
+        assert.equal(checkoutApi.status(),200,'Store API checkout GET must succeed');
+        const checkoutData=await checkoutApi.json();
+        assert.equal(checkoutData.order_id,0,'Fresh checkout GET must not materialize a draft order');
+        assert.equal(checkoutData.status,'checkout-draft','Expected non-persisted checkout draft response');
+        assert.deepEqual(checkoutWrites,[],'Checkout page must not send Store API checkout writes');
+        assert.equal(report.blockedWrites,blockedBefore,'Checkout page attempted a write blocked by the local safety guard');
         const payment=await page.locator('text=/no payment methods available/i').count();
         checkoutPaymentUnavailable=payment>0;
         const checkoutFields=await page.locator('input[required]').evaluateAll(fields=>fields.map(f=>({name:f.name,type:f.type,autocomplete:f.autocomplete})));
         assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
         assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
         const result=await audit(page,'checkout-1024');
-        return {...result,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
+        return {...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutApiMethod:'GET',checkoutApiStatus:checkoutApi.status(),returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
       });
     } finally {await context.close();}
   }
