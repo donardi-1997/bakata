@@ -135,6 +135,14 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
   five-minute watchdog cycle. This is contract-tested, not live-tested.
 - Required reviewer names, alert recipient, final role policies, image
   approval, AMI ID, and owner authorization remain explicit human gates.
+- `scripts/render-bqi-github-environment-proposal.py` generates
+  `infra/bqi/github-environment-proposal.json` without calling GitHub. It
+  describes six environments, custom `main`-only branch rules, the variables
+  consumed by each workflow, and no secrets. Reviewer identities and role ARN
+  values are null/unresolved; provision's CloudFormation execution-role ARN
+  remains explicitly blocked. Its offline contract cross-checks the six
+  environment names and variable references against the actual workflow YAML.
+  This artifact does not create environments or enforce reviewer protection.
 
 ## Approval and recovery sequence
 
