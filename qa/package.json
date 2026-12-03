@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node homepage.mjs",
+    "test:cart-write-guard": "node cart-write-guard.test.mjs",
     "empty": "node homepage.mjs empty",
     "lighthouse": "lighthouse http://localhost:8080/ --chrome-flags='--headless --no-sandbox --disable-dev-shm-usage' --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=reports/lighthouse.json --quiet"
   },

@@ -1,0 +1,30 @@
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $repoRoot
+
+if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules/playwright/package.json'))) {
+    throw 'Run npm ci in qa/ before this secure live runner.'
+}
+$secure = Read-Host 'Enter QA Basic Auth password (hidden input; do not paste it into chat)' -AsSecureString
+$ptr = [IntPtr]::Zero
+$plain = $null
+try {
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    if ($plain.Length -lt 16) { throw 'Password length is below the local runner minimum.' }
+    $env:BAKATA_QA_LIVE = 'YES_QA_ONLY'
+    $env:BAKATA_QA_HTTP_USER = 'qa-review'
+    $env:BAKATA_QA_HTTP_PASSWORD = $plain
+    node qa/lightsail-smoke.mjs
+    if ($LASTEXITCODE -ne 0) { throw "Live QA smoke exited with code $LASTEXITCODE." }
+}
+finally {
+    Remove-Item Env:BAKATA_QA_LIVE -ErrorAction SilentlyContinue
+    Remove-Item Env:BAKATA_QA_HTTP_USER -ErrorAction SilentlyContinue
+    Remove-Item Env:BAKATA_QA_HTTP_PASSWORD -ErrorAction SilentlyContinue
+    if ($ptr -ne [IntPtr]::Zero) {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    }
+    $plain = $null
+    $secure = $null
+}

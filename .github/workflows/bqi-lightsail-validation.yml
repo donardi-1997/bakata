@@ -1,13 +1,20 @@
 name: BQI Lightsail offline validation
 on:
   pull_request:
-    branches: [main]
+    branches: [main, chatgpt/rc2-bqi-consolidation]
     paths:
       - 'infra/bqi-lightsail/**'
       - 'infra/bqi/Dockerfile.wp-cli'
       - 'scripts/bqi-lightsail-*'
       - '.github/workflows/bqi-lightsail-validation.yml'
       - 'docs/bqi-lightsail.md'
+      - 'docs/bqi-lightsail-browser-e2e.md'
+      - 'docs/bqi-lightsail-browser-e2e-results.md'
+      - 'qa/cart-write-guard*'
+      - 'qa/lightsail-smoke.mjs'
+      - 'qa/run-lightsail-smoke.ps1'
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,5 +40,16 @@ jobs:
           php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
           bash -n scripts/bqi-lightsail-bootstrap.sh
           python3 scripts/bqi-lightsail-artifact-test.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node.js 24)
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: qa/package-lock.json
+      - name: Check isolated live browser runner guard offline
+        working-directory: qa
+        run: |
+          npm ci
+          npm run test:cart-write-guard
+          node --check lightsail-smoke.mjs
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"

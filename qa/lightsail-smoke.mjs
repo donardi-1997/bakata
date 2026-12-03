@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
+import {isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
 
 const require=createRequire(import.meta.url);
 const origin='https://qa.bakata.store';
@@ -15,19 +16,26 @@ assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,guardResponses:[],axe:[]};
+const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],performance:[]};
 const tags=['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 const api=await request.newContext();
 const browser=await chromium.launch({headless:true});
 function safeError(error) {
-  return String(error?.message??error).split(password).join('[REDACTED]').slice(0,500);
+  return String(error?.message??error).split(password).join('[REDACTED]')
+    .replace(/https?:\/\/[^\s"'<>]+/gi,value=>{try{const u=new URL(value);return u.origin+u.pathname}catch{return '[URL]'}})
+    .replace(/((?:nonce|token|password|authorization|cookie|key)=)[^&\s]+/gi,'$1[REDACTED]')
+    .slice(0,500);
 }
 async function runCase(name,fn) {
   const start=Date.now();
-  try {await fn();report.cases.push({name,status:'PASS',ms:Date.now()-start});}
+  try {
+    const details=await fn();
+    report.cases.push({name,status:details?.status??'PASS',ms:Date.now()-start,...(details??{})});
+  }
   catch(error){report.cases.push({name,status:'FAIL',ms:Date.now()-start,error:safeError(error)});}
 }
 async function contextFor(width) {
+  const allowedCartKeys=new Set();
   const context=await browser.newContext({
     viewport:{width,height:900},locale:'es-CO',reducedMotion:'reduce',
     serviceWorkers:'block',acceptDownloads:false,
@@ -36,16 +44,14 @@ async function contextFor(width) {
   await context.route('**/*',route=>{
     const req=route.request(),u=new URL(req.url()),method=req.method();
     if(u.origin!==origin){report.blockedExternal++;return route.abort();}
-    if(['GET','HEAD','OPTIONS'].includes(method))return route.continue();
-    const rest=u.searchParams.get('rest_route')??u.pathname;
-    const ajax=u.searchParams.get('wc-ajax');
-    const cartApi=/^\/(?:wp-json\/)?wc\/store\/v1\/cart\/(?:add-item|update-item|remove-item)\/?$/.test(rest);
-    const nativeCart=!u.searchParams.has('rest_route')&&!ajax&&(
-      u.pathname==='/cart/'||/^\/product\/[^/]+\/$/.test(u.pathname));
-    if(method==='POST'&&(cartApi||nativeCart))return route.continue();
+    if(isReadOnlyRequest({method,url:u.href}))return route.continue();
+    if(isAllowedCartWrite({
+      method,url:u.href,contentType:req.headers()['content-type']??'',
+      postData:req.postData()??'',allowedCartKeys,
+    }))return route.continue();
     report.blockedWrites++;return route.abort();
   });
-  return context;
+  return {context,allowedCartKeys};
 }
 async function open(page,path) {
   const target=new URL(path,origin);
@@ -53,56 +59,125 @@ async function open(page,path) {
   const res=await page.goto(target.href,{waitUntil:'domcontentloaded',timeout:20000});
   assert.equal(res?.status(),200,'Expected HTTP 200 for '+target.pathname);
   assert.equal(new URL(page.url()).origin,origin);
+  const robots=await page.locator('meta[name="robots"]').getAttribute('content').catch(()=>null);
+  assert(robots?.includes('noindex'),'QA page must be noindex: '+target.pathname);
+  return {statusCode:res.status(),path:target.pathname};
 }
 async function audit(page,label) {
   await page.evaluate(()=>document.fonts.ready);
   const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
-  await page.screenshot({path:join(reportDir,label+'.png'),fullPage:true});
+  const navigation=await page.evaluate(()=>{
+    const n=performance.getEntriesByType('navigation')[0];
+    return n?{duration:Math.round(n.duration),domContentLoaded:Math.round(n.domContentLoadedEventEnd),transferSize:n.transferSize}:null;
+  });
+  report.performance.push({label,navigation});
+  if(label.endsWith('-320')||label.endsWith('-1440')||label.includes('filled-320')||label.includes('filled-1440'))
+    await page.screenshot({path:join(reportDir,label+'.png'),fullPage:true});
   await page.addScriptTag({path:require.resolve('axe-core/axe.min.js')});
   const axe=await page.evaluate(tags=>window.axe.run(document,{runOnly:{type:'tag',values:tags}}),tags);
   const violations=axe.violations.map(v=>({id:v.id,impact:v.impact,nodes:v.nodes.map(n=>n.target)}));
   report.axe.push({label,overflow,violations});
   assert(overflow<=1,'Horizontal overflow at '+label+': '+overflow);
   assert.equal(violations.length,0,'Accessibility violations at '+label);
+  return {overflow,axeViolations:violations.length};
 }
 async function readCart(page){
   return page.evaluate(async()=>{
     const response=await fetch('/wp-json/wc/store/v1/cart',{credentials:'same-origin',cache:'no-store'});
     if(!response.ok)throw Error('Store cart GET '+response.status);
     const cart=await response.json();
-    return {items:cart.items.map(x=>({id:x.id,quantity:x.quantity})),currency:cart.totals?.currency_code};
+    return {items:cart.items.map(x=>({id:x.id,key:x.key,quantity:x.quantity})),currency:cart.totals?.currency_code};
   });
 }
+async function clickCartMutation(page,locator,action){
+  const responsePromise=page.waitForResponse(response=>{
+    const u=new URL(response.url());
+    return u.origin===origin&&u.pathname.includes('/wc/store/v1/cart/'+action);
+  },{timeout:10000}).catch(()=>null);
+  await locator.click();
+  const response=await responsePromise;
+  if(!response)throw new Error(`No Store API ${action} response; request may have been locally blocked.`);
+  if(response.status()===403)throw new Error(`QA REST guard returned 403 for cart ${action}.`);
+  assert(response.ok(),`Store API cart ${action} returned ${response.status()}`);
+  return response.status();
+}
 try {
-  for(const path of ['/','/shop/','/cart/','/wp-admin/','/wp-login.php','/wp-json/']){
+  for(const path of ['/','/shop/','/cart/','/checkout/','/my-account/','/wp-admin/','/wp-json/','/wp-json/wc/store/v1/cart']){
     await runCase('anonymous '+path,async()=>{
       const res=await api.get(origin+path,{maxRedirects:0});
       assert.equal(res.status(),401);
+      return {statusCode:res.status()};
     });
   }
-  for(const width of [375,1440]){
-    const context=await contextFor(width);
+  const redirect=await api.get('http://qa.bakata.store/',{maxRedirects:0});
+  report.cases.push({name:'HTTP redirects to HTTPS',status:redirect.status()===301||redirect.status()===308?'PASS':'FAIL',statusCode:redirect.status(),location:'https://qa.bakata.store/'});
+  assert(['https://qa.bakata.store/','https://qa.bakata.store'].includes(redirect.headers().location),'HTTP must redirect to the QA HTTPS origin');
+  let checkoutPaymentUnavailable=false;
+  for(const width of [320,375,768,1024,1440]){
+    const {context,allowedCartKeys}=await contextFor(width);
     const page=await context.newPage();
     page.setDefaultTimeout(12000);
+    page.on('pageerror',error=>report.browserErrors.push({width,type:'pageerror',message:safeError(error)}));
+    page.on('console',message=>{
+      if(message.type()==='error')report.browserErrors.push({width,type:'console',message:safeError(message.text())});
+    });
+    page.on('requestfailed',req=>{
+      const u=new URL(req.url());
+      if(u.origin===origin)report.failedRequests.push({width,method:req.method(),path:u.pathname,resourceType:req.resourceType(),error:safeError(req.failure()?.errorText??'request failed')});
+    });
     page.on('response',res=>{
       const u=new URL(res.url());
+      if(u.origin===origin&&res.status()>=400)report.httpErrors.push({width,method:res.request().method(),path:u.pathname,status:res.status()});
       if(u.origin===origin&&res.status()===403){
-        const rest=u.searchParams.get('rest_route')??u.pathname;
-        report.guardResponses.push({width,method:res.request().method(),path:rest,status:403});
+        report.guardResponses.push({width,method:res.request().method(),path:u.pathname,status:403});
       }
     });
     try{
       await runCase(width+' homepage',async()=>{
         await open(page,'/');
         assert(await page.getByText('QA — datos sintéticos',{exact:false}).first().isVisible());
-        await audit(page,'home-'+width);
+        const menu=page.locator('summary[aria-label="Menú de navegación"]');
+        if(width<=768) {
+          await menu.focus();
+          await page.keyboard.press('Enter');
+          assert(await menu.evaluate(el=>el.parentElement.open),'Mobile navigation did not open by keyboard');
+          await page.keyboard.press('Enter');
+          assert(!(await menu.evaluate(el=>el.parentElement.open)),'Mobile navigation did not close by keyboard');
+        }
+        const result=await audit(page,'home-'+width);
+        return {...result,viewport:width};
       });
       await runCase(width+' catalog',async()=>{
         await open(page,'/shop/');
-        for(const name of ['[QA] Organizador sintético','[QA] Botella sintética','[QA] Lámpara sintética']){
-          assert(await page.getByText(name,{exact:true}).first().isVisible(),'Missing '+name);
-        }
-        await audit(page,'shop-'+width);
+        const products=await page.evaluate(async()=>{
+          const r=await fetch('/wp-json/wc/store/v1/products?search=QA-SYN-',{credentials:'same-origin',cache:'no-store'});
+          if(!r.ok)throw Error('Store products GET '+r.status);
+          return (await r.json()).map(p=>({sku:p.sku,name:p.name,id:p.id,currency:p.prices?.currency_code,imageCount:p.images?.length}));
+        });
+        assert.deepEqual(new Set(products.map(x=>x.sku)),new Set(['QA-SYN-001','QA-SYN-002','QA-SYN-003']));
+        for(const product of products)assert(await page.getByText(product.name,{exact:true}).first().isVisible(),'Missing '+product.name);
+        const categoryLinks=await page.locator('a[href*="/product-category/"]').count();
+        await page.getByLabel('Precio mínimo (COP)').fill('70000');
+        await page.getByLabel('Precio máximo (COP)').fill('80000');
+        await page.getByRole('button',{name:'Filtrar por precio'}).click();
+        await page.waitForURL('**min_price=70000**');
+        assert.equal(await page.locator('.products .product').count(),1,'Price filter should return one synthetic product');
+        assert(await page.getByText('[QA] Botella sintética',{exact:true}).isVisible(),'Price filter returned wrong product');
+        await page.getByLabel('Precio mínimo (COP)').fill('500000');
+        await page.getByLabel('Precio máximo (COP)').fill('600000');
+        await page.getByRole('button',{name:'Filtrar por precio'}).click();
+        await page.getByText(/No products were found/i).waitFor({state:'visible'});
+        await page.goto(origin+'/shop/',{waitUntil:'domcontentloaded'});
+        const search=page.getByRole('searchbox').first();
+        await search.fill('[QA]');
+        await search.press('Enter');
+        await page.waitForURL('**/?s=%5BQA%5D&post_type=product');
+        assert.equal(await page.locator('.products .product').count(),3,'Search should find all three QA products');
+        await page.getByRole('searchbox').first().fill('qa-no-result-synthetic-xyz');
+        await page.getByRole('searchbox').first().press('Enter');
+        await page.getByText(/No products were found/i).waitFor({state:'visible'});
+        const result=await audit(page,'shop-'+width);
+        return {...result,viewport:width,skus:products.map(p=>p.sku),productsHaveImages:products.every(p=>p.imageCount>0),categoryLinks,priceFilterMatches:1,emptyPriceFilter:true,searchMatches:3,emptySearch:true};
       });
       await runCase(width+' product',async()=>{
         await open(page,'/shop/');
@@ -111,13 +186,24 @@ try {
         assert(href&&new URL(href,origin).pathname.startsWith('/product/'));
         await open(page,href);
         assert(await page.locator('.single_add_to_cart_button').first().isVisible());
-        await audit(page,'product-'+width);
+        const product=await page.evaluate(async()=>{
+          const r=await fetch('/wp-json/wc/store/v1/products?search=QA-SYN-001',{credentials:'same-origin',cache:'no-store'});
+          if(!r.ok)throw Error('Store product GET '+r.status);
+          const p=(await r.json())[0];
+          return {sku:p?.sku,currency:p?.prices?.currency_code,price:p?.prices?.price,stock:p?.is_in_stock,imageCount:p?.images?.length};
+        });
+        assert.equal(product.sku,'QA-SYN-001');
+        assert.equal(product.currency,'COP');
+        assert.equal(product.stock,true);
+        const result=await audit(page,'product-'+width);
+        return {...result,viewport:width,sku:product.sku,currency:product.currency,priceMinor:product.price,stock:product.stock,imageCount:product.imageCount};
       });
       await runCase(width+' empty cart',async()=>{
         await open(page,'/cart/');
         const state=await readCart(page);
         assert.equal(state.items.length,0,'Fresh browser context must start empty');
-        await audit(page,'cart-empty-'+width);
+        const result=await audit(page,'cart-empty-'+width);
+        return {...result,viewport:width,cartItems:state.items.length,currency:state.currency};
       });
       await runCase(width+' cart interaction',async()=>{
         await open(page,'/shop/');
@@ -125,24 +211,87 @@ try {
         assert(href&&new URL(href,origin).pathname.startsWith('/product/'));
         await open(page,href);
         await page.locator('.single_add_to_cart_button').first().click();
+        await page.locator('.single_add_to_cart_button').first().click();
         await open(page,'/cart/');
         const initial=await readCart(page);
-        assert.equal(initial.items.length,1,'Native add-to-cart must create one session item');
-        assert.equal(initial.items[0].quantity,1);
+        assert.equal(initial.items.length,1,'Repeated add must not duplicate the same product line');
+        assert.equal(initial.items[0].quantity,2,'Repeated add should increment the same synthetic product line');
+        assert.equal(initial.items[0].id,10,'Only QA-SYN-001 may be added by this test');
+        assert(initial.items[0].key,'Store API cart item key missing');
+        allowedCartKeys.add(initial.items[0].key);
         assert.equal(initial.currency,'COP');
         await audit(page,'cart-filled-'+width);
+        const plus=page.getByRole('button',{name:/increase quantity/i}).first();
+        if(await plus.count()) {
+          await clickCartMutation(page,plus,'update-item');
+          const increased=await readCart(page);
+          assert.equal(increased.items.length,1,'Quantity update must not duplicate cart item');
+          assert.equal(increased.items[0].quantity,3);
+          await page.reload({waitUntil:'domcontentloaded'});
+          const reloaded=await readCart(page);
+          assert.equal(reloaded.items[0].quantity,3,'Quantity must persist after reload');
+        } else {
+          throw new Error('Accessible increase-quantity control is missing');
+        }
         // No checkout submission, no payment request, no admin write.
         await open(page,'/checkout/');
         assert.equal(new URL(page.url()).pathname,'/checkout/');
+        const payment=await page.locator('text=/no payment methods available/i').count();
+        checkoutPaymentUnavailable ||= payment>0;
+        const checkoutFields=await page.locator('input[required]').evaluateAll(fields=>fields.map(f=>({name:f.name,type:f.type,autocomplete:f.autocomplete})));
+        assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
+        assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
+        report.cases.push({name:width+' checkout guest/payment view',status:'PASS',paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length});
         await audit(page,'checkout-'+width);
+        await open(page,'/cart/');
+        const minus=page.getByRole('button',{name:/decrease quantity/i}).first();
+        if(await minus.count()) {
+          await clickCartMutation(page,minus,'update-item');
+          assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
+        }
+        const remove=page.getByRole('button',{name:/remove/i}).first();
+        if(await remove.count()) {
+          await clickCartMutation(page,remove,'remove-item');
+          assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
+          await page.reload({waitUntil:'domcontentloaded'});
+          assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
+          return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:true,paymentMethodsUnavailable:payment>0};
+        } else {
+          throw new Error('Accessible remove-from-cart control is missing');
+        }
+      });
+    } finally {await context.close();}
+  }
+  if(checkoutPaymentUnavailable)report.cases.push({name:'BQA-06 payment sandbox acceptance',status:'BLOCKED',reason:'No payment methods are configured; checkout remains read-only and no payment was enabled.'});
+  {
+    const {context}=await contextFor(1024);
+    const page=await context.newPage();
+    page.setDefaultTimeout(12000);
+    try {
+      await runCase('BQA-07 account and password-reset read-only',async()=>{
+        await open(page,'/my-account/');
+        assert(await page.getByRole('textbox',{name:/username or email address/i}).count());
+        assert(await page.getByRole('link',{name:/lost your password/i}).count());
+        const register=await page.getByRole('heading',{name:/register/i}).count();
+        await open(page,'/my-account/lost-password/');
+        assert(await page.locator('input[name="user_login"]').isVisible());
+        assert.equal(await page.locator('form').filter({has:page.locator('input[name="wc_reset_password"]')}).count(),1);
+        return {loginVisible:true,registrationVisible:register>0,resetFormVisible:true,resetSubmitted:false,usersCreated:false};
+      });
+      await runCase('BQA-08 wp-admin and Intelligence require operator WP session',async()=>{
+        const admin=await page.goto(origin+'/wp-admin/',{waitUntil:'domcontentloaded'});
+        assert(new URL(page.url()).pathname.includes('wp-login.php'),'wp-admin should require WordPress login');
+        const intelligence=await page.goto(origin+'/wp-admin/admin.php?page=bakata-intelligence',{waitUntil:'domcontentloaded'});
+        assert(new URL(page.url()).pathname.includes('wp-login.php'),'Intelligence should require WordPress login');
+        return {status:'BLOCKED',reason:'No operator-provided WordPress QA session in the isolated Playwright context; no login or admin mutation attempted.',adminStatus:admin?.status(),intelligenceStatus:intelligence?.status()};
       });
     } finally {await context.close();}
   }
 } finally {
   await api.dispose();
   await browser.close();
+  report.summary={passed:report.cases.filter(c=>c.status==='PASS').length,failed:report.cases.filter(c=>c.status==='FAIL').length,blocked:report.cases.filter(c=>c.status==='BLOCKED').length};
   report.finishedAt=new Date().toISOString();
-  report.summary={passed:report.cases.filter(c=>c.status==='PASS').length,failed:report.cases.filter(c=>c.status==='FAIL').length};
   await writeFile(join(reportDir,'report.json'),JSON.stringify(report,null,2),{mode:0o600});
   console.log(JSON.stringify({reportDir,summary:report.summary,blockedExternal:report.blockedExternal,blockedWrites:report.blockedWrites}));
 }
