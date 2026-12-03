@@ -207,6 +207,8 @@ The operator's post-run read-only SSM audit `c7e8d712-c67a-40ed-a654-3213cf87371
 
 ### Next BQA-08 design: authorized local session, read-only
 
+**NO-GO:** live execution is deliberately disabled pending redirect, WebSocket and session hardening with offline integration evidence. The command below is not currently executable for acceptance. Once enabled, the wrapper also requires `BAKATA_QA_LIVE=YES_QA_ONLY`; BLOCKED is a nonzero outcome.
+
 The local runner is implemented as `qa/run-bqa08-admin-inspect.ps1` plus `qa/bqa08-admin-inspect.mjs`; it was not executed live by this PR update.
 
 1. **Authorization and session setup:** the site owner authorizes a dedicated QA user/role and a local workstation session. The PowerShell runner creates a visible Playwright persistent context (`launchPersistentContext`) using a unique profile directory outside the repository, with Windows ACLs restricted to the current user. It first asks locally for storefront HTTP Basic Auth using hidden input; the operator then signs into WordPress interactively in the visible browser. WordPress credentials are entered only into that local UI—not chat, command-line arguments, environment variables, or test source. The authenticated profile is reused only for the second phase, then deleted by the script. No `storageState`, cookies, Authorization headers, REST nonces, tokens, HARs, traces, or remote-debugging dumps are exported or copied.

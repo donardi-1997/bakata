@@ -56,6 +56,7 @@ jobs:
           npm run test:cart-write-guard
           npm run test:product-link
           npm run test:bqa08-readonly
+          npm run test:bqa08-outcome
           node --check lightsail-smoke.mjs
           node --check bqa08-admin-inspect.mjs
       - name: Record release gate

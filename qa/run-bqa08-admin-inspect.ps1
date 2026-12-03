@@ -1,5 +1,8 @@
 param()
 $ErrorActionPreference = 'Stop'
+if ($env:BAKATA_QA_LIVE -cne 'YES_QA_ONLY') {
+    throw 'BQA-08 requires BAKATA_QA_LIVE=YES_QA_ONLY before any live execution.'
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 

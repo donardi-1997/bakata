@@ -4,8 +4,12 @@ import { isAbsolute, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
 import { bqa08RouteLabel, classifyBqa08Request } from './bqa08-readonly-guard.mjs';
+import { bqa08ExitCode } from './bqa08-outcome.mjs';
 
 const require = createRequire(import.meta.url);
+// Live use remains disabled until redirect interception and socket controls have
+// been integration-tested. Do not remove this gate as an acceptance shortcut.
+throw new Error('BQA-08 live execution disabled pending network hardening.');
 const ORIGIN = 'https://qa.bakata.store';
 const MODULES = [
   ['bakata-market', 'market'],
@@ -430,7 +434,7 @@ async function inspect() {
     blockedWrites: counters.blockedWrites,
     blockedUnsafeGet: counters.blockedUnsafeGet,
   }));
-  if (report.summary.failed) process.exitCode = 1;
+  process.exitCode = bqa08ExitCode(report.summary);
 }
 
 try {
