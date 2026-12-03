@@ -7,6 +7,7 @@ on:
     paths:
       - 'infra/bqi-lightsail/catalog/**'
       - 'scripts/bqi-lightsail-catalog-plan.py'
+      - 'scripts/bqi-lightsail-catalog-import-ci.php'
       - 'scripts/bqi-lightsail-recovery-verify.py'
       - 'scripts/bqi-lightsail-recovery-catalog-test.py'
       - 'docs/bqi-qa-recovery-catalog-payment.md'
@@ -22,6 +23,54 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
+      - run: php -l scripts/bqi-lightsail-catalog-import-ci.php
+      - run: php scripts/test-payment-preview.php
       - name: Record live gate
         run: |
           echo 'NO-GO live: backup/restore, import, sandbox activation and production require separate evidence.' >> "$GITHUB_STEP_SUMMARY"
+
+  disposable-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare disposable localhost stack
+        shell: bash
+        run: |
+          cp .env.example .env
+          bash scripts/bootstrap.sh
+      - name: Import extended synthetic catalog twice
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/bqi-lightsail-catalog-plan.py --output "$RUNNER_TEMP/qa-fixture"
+          chmod a+rx "$RUNNER_TEMP/qa-fixture" "$RUNNER_TEMP/qa-fixture/media"
+          chmod a+r "$RUNNER_TEMP/qa-fixture/catalog-plan.json" "$RUNNER_TEMP/qa-fixture/media/"*.png
+          for run in 1 2; do
+            docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
+              -v "$PWD:/bakata-ci:ro" -v "$RUNNER_TEMP/qa-fixture:/qa-fixture:ro" \
+              cli wp eval-file /bakata-ci/scripts/bqi-lightsail-catalog-import-ci.php \
+              | tee "$RUNNER_TEMP/catalog-$run.txt"
+          done
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          def receipt(i):
+              rows=[line[len("BQI_CATALOG_RECEIPT "):] for line in (root/f"catalog-{i}.txt").read_text().splitlines() if line.startswith("BQI_CATALOG_RECEIPT ")]
+              assert len(rows)==1
+              return json.loads(rows[0])
+          first,second=receipt(1),receipt(2)
+          assert first["counts"]=={"created_products":12,"created_variations":2,"created_categories":4,"created_media":12}
+          assert all(v==0 for v in second["counts"].values())
+          assert first["identity_digest"]==second["identity_digest"]
+          print("PASS disposable WooCommerce catalog and repeat import without duplicates")
+          PY
+      - name: Remove disposable localhost stack
+        if: always()
+        run: docker compose down -v
+      - name: Rehearse existing isolated recovery procedure
+        env:
+          BAKATA_BACKUP_RESTORE_DRILL: '1'
+        run: bash scripts/test-backup-restore.sh
