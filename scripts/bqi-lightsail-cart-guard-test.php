@@ -11,15 +11,30 @@ class WP_Error {
     public function __construct(public $code, public $message, public $data = []) {}
 }
 class Request {
-    public function __construct(private $method, private $route, private $body = null) {}
+    public function __construct(
+        private $method,
+        private $route,
+        private $body = null,
+        private $rawBody = null,
+        private $contentType = ['value' => 'application/json'],
+        private $query = [],
+        private $form = [],
+        private $url = []
+    ) {}
     public function get_method() { return $this->method; }
     public function get_route() { return $this->route; }
     public function get_json_params() { return $this->body; }
+    public function get_params() { return $this->body; }
+    public function get_body() { return $this->rawBody ?? json_encode($this->body); }
+    public function get_content_type() { return $this->contentType; }
+    public function get_query_params() { return $this->query; }
+    public function get_body_params() { return $this->form; }
+    public function get_url_params() { return $this->url; }
 }
-class Cart {
-    public function get_cart() { return ['synthetic-cart-key' => ['product_id' => 10]]; }
+class WC_Cart {}
+class Cart extends WC_Cart {
+    public function get_cart_contents() { return ['synthetic-cart-key' => ['product_id' => 10]]; }
 }
-function WC() { return (object) ['cart' => new Cart()]; }
 class CheckoutErrors {
     public $codes = [];
     public function add($code, $message) { $this->codes[] = $code; }
@@ -60,6 +75,7 @@ $batch = [
         'body' => ['key' => 'synthetic-cart-key'],
     ]],
 ];
+$cart = new Cart();
 foreach ([
     [$batch, true, 'synthetic remove'],
     [array_merge($batch, ['requests' => [[
@@ -83,12 +99,51 @@ foreach ([
         'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
         'body' => ['key' => 'synthetic-cart-key', 'extra' => true],
     ]]]), false, 'unexpected body parameter'],
+    [array_merge($batch, ['requests' => (object) ['0' => $batch['requests'][0]]]), false, 'object instead of JSON array'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'body' => ['key' => 10],
+    ]]]), false, 'non-string cart key'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/update-item',
+        'body' => ['key' => 'synthetic-cart-key', 'quantity' => '2'],
+    ]]]), false, 'numeric string quantity'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'body' => ['key' => 'synthetic-cart-key'],
+        'headers' => ['Nonce' => ['not-a-scalar']],
+    ]]]), false, 'array nonce header'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'body' => ['key' => 'synthetic-cart-key'],
+        'headers' => ['Nonce' => 'n', 'nonce' => 'n'],
+    ]]]), false, 'duplicate normalized headers'],
+    [array_merge($batch, ['unexpected' => true]), false, 'unexpected root field'],
+    [array_merge($batch, ['validation' => null]), false, 'null validation field'],
+    [array_merge($batch, ['requests' => [[
+        'method' => 'POST', 'path' => '/wc/store/v1/cart/remove-item',
+        'body' => ['key' => 'synthetic-cart-key'], 'headers' => null,
+    ]]]), false, 'null headers field'],
 ] as [$payload, $should_pass, $label]) {
     $environment = 'staging';
-    $result = $filter($sentinel, null, new Request('POST', '/wc/store/v1/batch', $payload));
-    check($should_pass ? $result === $sentinel : ($result instanceof WP_Error
-        && $result->code === 'qa_rest_write_disabled'), "Unexpected batch decision: $label");
+    $request = new Request('POST', '/wc/store/v1/batch', $payload);
+    check(bqi_qa_is_allowed_cart_batch($request, true, $cart) === $should_pass, "Unexpected batch validation: $label");
+    $result = $filter($sentinel, null, $request);
+    check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', "Batch was authorized by guard: $label");
 }
+$validRequest = new Request('POST', '/wc/store/v1/batch', $batch);
+check(!bqi_qa_is_allowed_cart_batch($validRequest, true, null), 'Uninitialized cart must fail closed');
+check(!bqi_qa_is_allowed_cart_batch($validRequest, false, $cart), 'Candidate must be disabled unless explicitly enabled');
+$malformed = new Request('POST', '/wc/store/v1/batch', $batch, '{"requests":');
+check(!bqi_qa_is_allowed_cart_batch($malformed, true, $cart), 'Malformed raw JSON must fail closed');
+$duplicateJson = new Request('POST', '/wc/store/v1/batch', $batch, '{"requests":[],"requests":[]}');
+check(!bqi_qa_is_allowed_cart_batch($duplicateJson, true, $cart), 'Duplicate JSON object keys must fail closed');
+$queryRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], ['unexpected' => 'x']);
+check(!bqi_qa_is_allowed_cart_batch($queryRequest, true, $cart), 'Unexpected effective query parameter must fail closed');
+$formRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], [], ['unexpected' => 'x']);
+check(!bqi_qa_is_allowed_cart_batch($formRequest, true, $cart), 'Unexpected form parameter must fail closed');
+$contentTypeRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'text/plain']);
+check(!bqi_qa_is_allowed_cart_batch($contentTypeRequest, true, $cart), 'Wrong JSON content type must fail closed');
 $environment = 'production';
 $result = $filter($sentinel, null, new Request('POST', '/wc/store/v1/batch', $batch));
 check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', 'Batch must remain denied outside staging');

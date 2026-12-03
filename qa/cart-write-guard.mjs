@@ -116,6 +116,27 @@ export function isAllowedCartBatch({ method, url, contentType = '', postData = '
   return remove || (Number.isInteger(body.quantity) && body.quantity >= 1 && body.quantity <= 3);
 }
 
+export function batchOperationIndex(postData, expectedPath, expectedKey) {
+  try {
+    const payload = JSON.parse(postData);
+    if (!Array.isArray(payload?.requests)) return -1;
+    const matches = payload.requests.flatMap((operation, index) =>
+      operation?.method === 'POST'
+        && operation.path === expectedPath
+        && operation.body?.key === expectedKey ? [index] : []);
+    return matches.length === 1 ? matches[0] : -1;
+  } catch {
+    return -1;
+  }
+}
+
+export function batchOperationStatus(responseData, operationIndex) {
+  const responses = Array.isArray(responseData) ? responseData : responseData?.responses;
+  if (!Array.isArray(responses) || !Number.isInteger(operationIndex) || operationIndex < 0) return null;
+  const status = responses[operationIndex]?.status;
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
 export function isReadOnlyRequest({ method, url }) {
   let target;
   try {

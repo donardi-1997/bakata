@@ -1,9 +1,16 @@
+param(
+    [switch]$FocusCartCheckout,
+    [switch]$Diagnostic
+)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
 if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules/playwright/package.json'))) {
     throw 'Run npm ci in qa/ before this secure live runner.'
+}
+if ($FocusCartCheckout -and -not $Diagnostic) {
+    throw 'Focused cart/checkout execution requires -Diagnostic; batch requests remain blocked.'
 }
 $secure = Read-Host 'Enter QA Basic Auth password (hidden input; do not paste it into chat)' -AsSecureString
 $ptr = [IntPtr]::Zero
@@ -15,7 +22,10 @@ try {
     $env:BAKATA_QA_LIVE = 'YES_QA_ONLY'
     $env:BAKATA_QA_HTTP_USER = 'qa-review'
     $env:BAKATA_QA_HTTP_PASSWORD = $plain
-    node qa/lightsail-smoke.mjs
+    $runnerArgs = @()
+    if ($FocusCartCheckout) { $runnerArgs += '--focus=cart-checkout' }
+    if ($Diagnostic) { $runnerArgs += '--diagnostic' }
+    node qa/lightsail-smoke.mjs @runnerArgs
     if ($LASTEXITCODE -ne 0) { throw "Live QA smoke exited with code $LASTEXITCODE." }
 }
 finally {

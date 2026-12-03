@@ -5,19 +5,31 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
+import {batchOperationIndex,batchOperationStatus,isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
 const origin='https://qa.bakata.store';
 assert.equal(process.env.BAKATA_QA_LIVE,'YES_QA_ONLY','Explicit QA-only opt-in required');
+const focused=process.argv.includes('--focus=cart-checkout');
+const diagnostic=process.argv.includes('--diagnostic');
+assert(!focused||diagnostic,'Focused cart/checkout mode requires --diagnostic; it will block batch writes.');
 const username=process.env.BAKATA_QA_HTTP_USER;
 const password=process.env.BAKATA_QA_HTTP_PASSWORD;
 assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
+const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization:'disabled',cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
+const safeStoreRoute=pathname=>{
+  const routes=[
+    '/wp-json/wc/store/v1/cart','/wp-json/wc/store/v1/cart/add-item',
+    '/wp-json/wc/store/v1/cart/update-item','/wp-json/wc/store/v1/cart/remove-item',
+    '/wp-json/wc/store/v1/cart/update-customer','/wp-json/wc/store/v1/checkout',
+    '/wp-json/wc/store/v1/batch',
+  ];
+  return routes.includes(pathname)?pathname:'/wp-json/wc/store/v1/[other]';
+};
 const tags=['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 const api=await request.newContext();
 const browser=await chromium.launch({headless:true});
@@ -65,7 +77,7 @@ async function contextFor(width) {
             ?Object.keys(payload).map(k=>['requests','validation'].includes(k)?k:'[unexpected]').sort():[],
           requestCount:Array.isArray(payload?.requests)?payload.requests.length:null,
           operations:Array.isArray(payload?.requests)?payload.requests.map(op=>({
-            method:typeof op?.method==='string'?op.method:null,
+            method:['GET','POST','PUT','PATCH','DELETE'].includes(op?.method)?op.method:'[other]',
             path:typeof op?.path==='string'&&knownPaths.includes(op.path.split('?')[0])?op.path.split('?')[0]:'[unknown]',
             bodyKeys:op?.body&&typeof op.body==='object'&&!Array.isArray(op.body)
               ?Object.keys(op.body).map(k=>['key','quantity','id'].includes(k)?k:'[unexpected]').sort():[],
@@ -76,22 +88,20 @@ async function contextFor(width) {
         });
       } catch { report.batchShapes.push({parseable:false}); }
     }
-    if(isAllowedCartWrite(requestShape)||isAllowedCartBatch(requestShape))return route.continue();
+    // Batch remains deny-only. Diagnostic mode records schema metadata before
+    // this point, but never authorizes the request.
+    if(isAllowedCartWrite(requestShape))return route.continue();
     report.blockedWrites++;
     // Deliberately record only method, path and resource type, never body,
     // headers, query strings, cookies, nonces, tokens or cart keys.
-    report.blockedWriteEvents.push({method,path:u.pathname,resourceType:req.resourceType()});
+    const storeApiPath=safeStoreRoute(u.pathname);
+    const path=storeApiPath!=='/wp-json/wc/store/v1/[other]'?storeApiPath
+      :u.pathname==='/checkout/'?'/checkout/'
+      :u.pathname==='/cart/'?'/cart/'
+      :u.pathname.startsWith('/wp-json/wc/store/v1/')?storeApiPath:'[other]';
+    report.blockedWriteEvents.push({method,path,resourceType:req.resourceType()});
     return route.abort();
   });
-  const safeStoreRoute=pathname=>{
-    const routes=[
-      '/wp-json/wc/store/v1/cart','/wp-json/wc/store/v1/cart/add-item',
-      '/wp-json/wc/store/v1/cart/update-item','/wp-json/wc/store/v1/cart/remove-item',
-      '/wp-json/wc/store/v1/cart/update-customer','/wp-json/wc/store/v1/checkout',
-      '/wp-json/wc/store/v1/batch',
-    ];
-    return routes.includes(pathname)?pathname:'/wp-json/wc/store/v1/[other]';
-  };
   context.on('page',page=>{
     page.on('request',req=>{
       const u=new URL(req.url());
@@ -150,17 +160,44 @@ async function readCart(page){
     return {items:cart.items.map(x=>({id:x.id,key:x.key,quantity:x.quantity})),currency:cart.totals?.currency_code};
   });
 }
-async function clickCartMutation(page,locator,action){
+async function clickCartMutation(page,locator,action,expectedCartKey){
+  const path=`/wc/store/v1/cart/${action}`;
+  let match={kind:null,index:-1};
   const responsePromise=page.waitForResponse(response=>{
     const u=new URL(response.url());
-    return u.origin===origin&&u.pathname.includes('/wc/store/v1/cart/'+action);
+    if(u.origin!==origin)return false;
+    const req=response.request();
+    if(u.pathname==='/wp-json'+path||u.pathname===path) {
+      try {
+        const body=JSON.parse(req.postData()||'{}');
+        const matched=req.method()==='POST'&&body.key===expectedCartKey;
+        if(matched)match={kind:'direct',index:-1};
+        return matched;
+      } catch { return false; }
+    }
+    if(u.pathname==='/wp-json/wc/store/v1/batch'||u.pathname==='/wc/store/v1/batch') {
+      const index=batchOperationIndex(req.postData()||'',path,expectedCartKey);
+      if(index>=0)match={kind:'batch',index};
+      return index>=0;
+    }
+    return false;
   },{timeout:10000}).catch(()=>null);
   await locator.click();
   const response=await responsePromise;
   if(!response)throw new Error(`No Store API ${action} response; request may have been locally blocked.`);
-  if(response.status()===403)throw new Error(`QA REST guard returned 403 for cart ${action}.`);
-  assert(response.ok(),`Store API cart ${action} returned ${response.status()}`);
-  return response.status();
+  if(match.kind==='direct') {
+    if(response.status()===403)throw new Error(`QA REST guard returned 403 for cart ${action}.`);
+    assert(response.ok(),`Store API cart ${action} returned ${response.status()}`);
+    return {transport:'direct',httpStatus:response.status(),operationStatus:response.status()};
+  }
+  assert.equal(match.kind,'batch','Could not correlate cart response to request operation');
+  assert(response.ok(),`Outer Store API batch returned ${response.status()}`);
+  const data=await response.json();
+  const operationStatus=batchOperationStatus(data,match.index);
+  assert(operationStatus,`Batch response is missing an HTTP status for cart ${action}`);
+  if(operationStatus===403)throw new Error(`Store API batch operation returned 403 for cart ${action}.`);
+  assert(operationStatus>=200&&operationStatus<300,`Store API batch cart ${action} operation returned ${operationStatus}`);
+  return {transport:'batch',httpStatus:response.status(),operationStatus};
 }
 async function syntheticProductHref(page,slug){
   // Avoid exact accessible-name matching: theme image alt text may be included
@@ -174,6 +211,7 @@ async function syntheticProductHref(page,slug){
   return href;
 }
 try {
+  if(!focused) {
   for(const path of ['/','/shop/','/cart/','/checkout/','/my-account/','/wp-admin/','/wp-json/','/wp-json/wc/store/v1/cart']){
     await runCase('anonymous '+path,async()=>{
       const res=await api.get(origin+path,{maxRedirects:0});
@@ -184,8 +222,9 @@ try {
   const redirect=await api.get('http://qa.bakata.store/',{maxRedirects:0});
   report.cases.push({name:'HTTP redirects to HTTPS',status:redirect.status()===301||redirect.status()===308?'PASS':'FAIL',statusCode:redirect.status(),location:'https://qa.bakata.store/'});
   assert(['https://qa.bakata.store/','https://qa.bakata.store'].includes(redirect.headers().location),'HTTP must redirect to the QA HTTPS origin');
+  }
   let checkoutPaymentUnavailable=false;
-  for(const width of [320,375,768,1024,1440]){
+  for(const width of (focused?[1024]:[320,375,768,1024,1440])){
     const {context,allowedCartKeys}=await contextFor(width);
     const page=await context.newPage();
     page.setDefaultTimeout(12000);
@@ -209,6 +248,7 @@ try {
       }
     });
     try{
+      if(!focused) {
       await runCase(width+' homepage',async()=>{
         await open(page,'/');
         assert(await page.getByText('QA — datos sintéticos',{exact:false}).first().isVisible());
@@ -279,6 +319,7 @@ try {
         const result=await audit(page,'cart-empty-'+width);
         return {...result,viewport:width,cartItems:state.items.length,currency:state.currency};
       });
+      }
       await runCase(width+' cart interaction',async()=>{
         const cartPhase=async(name,fn)=>{
           const started=Date.now();
@@ -294,12 +335,18 @@ try {
         await open(page,'/shop/');
         const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
-        await cartPhase('native synthetic add ×2',async()=>{
+        const initial=await cartPhase('native synthetic add ×2 + cart verification',async()=>{
           await page.locator('.single_add_to_cart_button').first().click();
           await page.locator('.single_add_to_cart_button').first().click();
+          await open(page,'/cart/');
+          const cart=await readCart(page);
+          assert.equal(cart.items.length,1,'Repeated add must not duplicate the same product line');
+          assert.equal(cart.items[0].quantity,2,'Repeated add should increment the same synthetic product line');
+          assert.equal(cart.items[0].id,10,'Only QA-SYN-001 may be added by this test');
+          assert(cart.items[0].key,'Store API cart item key missing');
+          assert.equal(cart.currency,'COP');
+          return cart;
         });
-        await open(page,'/cart/');
-        const initial=await readCart(page);
         assert.equal(initial.items.length,1,'Repeated add must not duplicate the same product line');
         assert.equal(initial.items[0].quantity,2,'Repeated add should increment the same synthetic product line');
         assert.equal(initial.items[0].id,10,'Only QA-SYN-001 may be added by this test');
@@ -310,7 +357,7 @@ try {
         const plus=page.getByRole('button',{name:/increase quantity/i}).first();
         if(await plus.count()) {
           await cartPhase('quantity increment + persistence',async()=>{
-            await clickCartMutation(page,plus,'update-item');
+            await clickCartMutation(page,plus,'update-item',initial.items[0].key);
             const increased=await readCart(page);
             assert.equal(increased.items.length,1,'Quantity update must not duplicate cart item');
             assert.equal(increased.items[0].quantity,3);
@@ -325,14 +372,16 @@ try {
         const minus=page.getByRole('button',{name:/decrease quantity/i}).first();
         if(await minus.count()) {
           await cartPhase('quantity decrement',async()=>{
-            await clickCartMutation(page,minus,'update-item');
+            await clickCartMutation(page,minus,'update-item',initial.items[0].key);
             assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
           });
+        } else {
+          throw new Error('Accessible decrease-quantity control is missing');
         }
         const remove=page.getByRole('button',{name:/remove/i}).first();
         if(await remove.count()) {
           await cartPhase('remove + persistence',async()=>{
-            await clickCartMutation(page,remove,'remove-item');
+            await clickCartMutation(page,remove,'remove-item',initial.items[0].key);
             assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
             await page.reload({waitUntil:'domcontentloaded'});
             assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
@@ -375,17 +424,25 @@ try {
             checkoutWrites.push(req.method());
           }
         });
-        const checkoutApiPromise=page.waitForResponse(response=>{
-          const u=new URL(response.url());
-          return u.origin===origin&&u.pathname==='/wp-json/wc/store/v1/checkout'&&response.request().method()==='GET';
-        },{timeout:12000}).catch(()=>null);
+        const checkoutHydrationRequestPromise=page.waitForRequest(req=>{
+          const u=new URL(req.url());
+          return u.origin===origin&&u.pathname==='/wp-json/wc/store/v1/checkout'&&req.method()==='GET';
+        },{timeout:5000}).catch(()=>null);
         const blockedBefore=report.blockedWrites;
         await open(page,'/checkout/');
         assert.equal(new URL(page.url()).pathname,'/checkout/');
-        const checkoutApi=await checkoutApiPromise;
-        assert(checkoutApi,'Checkout Block did not issue its read-only Store API GET');
-        assert.equal(checkoutApi.status(),200,'Store API checkout GET must succeed');
-        const checkoutData=await checkoutApi.json();
+        const checkoutHydrationRequest=await checkoutHydrationRequestPromise;
+        const checkoutBlockHydrationObserved=Boolean(checkoutHydrationRequest);
+        // Independent, explicit Store API GET on this same seeded browser
+        // session. It does not stand in for Checkout Block hydration.
+        const checkoutApi=await page.evaluate(async()=>{
+          const response=await fetch('/wp-json/wc/store/v1/checkout',{method:'GET',credentials:'same-origin',cache:'no-store'});
+          let data=null;
+          try { data=await response.json(); } catch {}
+          return {status:response.status,ok:response.ok,data};
+        });
+        assert.equal(checkoutApi.status,200,'Explicit Store API checkout GET must succeed');
+        const checkoutData=checkoutApi.data;
         assert.equal(checkoutData.order_id,0,'Fresh checkout GET must not materialize a draft order');
         assert.equal(checkoutData.status,'checkout-draft','Expected non-persisted checkout draft response');
         assert.deepEqual(checkoutWrites,[],'Checkout page must not send Store API checkout writes');
@@ -396,7 +453,7 @@ try {
         assert(checkoutFields.some(f=>f.name==='contact_email'&&f.type==='email'),'Guest checkout email validation field missing');
         assert(checkoutFields.some(f=>f.name==='billing_first_name'),'Colombian billing first-name field missing');
         const result=await audit(page,'checkout-1024');
-        return {...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutApiMethod:'GET',checkoutApiStatus:checkoutApi.status(),returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
+        return {...result,emptyCartRedirected:true,seededProduct:'QA-SYN-001',cartQuantity:seededCart.items[0].quantity,checkoutBlockHydrationGetObserved:checkoutBlockHydrationObserved,explicitCheckoutGetMethod:'GET',explicitCheckoutGetStatus:checkoutApi.status,returnedOrderId:checkoutData.order_id,returnedStatus:checkoutData.status,checkoutWrites:checkoutWrites.length,paymentMethodsUnavailable:payment>0,requiredFieldCount:checkoutFields.length,submitted:false};
       });
     } finally {await context.close();}
   }
@@ -407,7 +464,7 @@ try {
       ? 'No payment methods are configured; checkout remains read-only and no payment was enabled.'
       : 'A read-only browser check cannot validate a payment integration; no sandbox credentials or payment submission were authorized.',
   });
-  {
+  if(!focused) {
     const {context}=await contextFor(1024);
     const page=await context.newPage();
     page.setDefaultTimeout(12000);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest } from './cart-write-guard.mjs';
+import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -30,6 +30,16 @@ assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
 }), true);
+const matchingBatch = batch([removeBatch, {
+  method: 'POST', path: '/wc/store/v1/cart/update-item',
+  body: { key: 'synthetic-cart-key', quantity: 2 },
+}]).postData;
+assert.equal(batchOperationIndex(matchingBatch, '/wc/store/v1/cart/remove-item', 'synthetic-cart-key'), 0);
+assert.equal(batchOperationIndex(matchingBatch, '/wc/store/v1/cart/update-item', 'synthetic-cart-key'), 1);
+assert.equal(batchOperationIndex(matchingBatch, '/wc/store/v1/cart/remove-item', 'other-key'), -1);
+assert.equal(batchOperationStatus([{ status: 207 }, { status: 403 }], 1), 403);
+assert.equal(batchOperationStatus({ responses: [{ status: 201 }] }, 0), 201);
+assert.equal(batchOperationStatus([{ body: {} }], 0), null);
 assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch([{ method: 'POST', path: '/wc/store/v1/cart/update-item', body: { key: 'synthetic-cart-key', quantity: 2 }, headers: { Nonce: 'opaque-runtime-value' } }]),
