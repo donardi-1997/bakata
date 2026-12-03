@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {batchOperationIndex,batchOperationStatus,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
+import {batchOperationIndex,batchOperationStatus,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,isSafeBatchRemoveOptIn,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
@@ -13,15 +13,19 @@ const origin='https://qa.bakata.store';
 assert.equal(process.env.BAKATA_QA_LIVE,'YES_QA_ONLY','Explicit QA-only opt-in required');
 const focused=process.argv.includes('--focus=cart-checkout');
 const diagnostic=process.argv.includes('--diagnostic');
+const allowValidatedBatchRemove=process.argv.includes('--allow-validated-batch-remove');
 assert(!focused||diagnostic,'Focused cart/checkout mode requires --diagnostic; it will block batch writes.');
-const BATCH_REMOVE_CANDIDATE_ENABLED=false;
+assert(!allowValidatedBatchRemove||isSafeBatchRemoveOptIn({
+  enabled:allowValidatedBatchRemove,focused,diagnostic,
+}),'Batch removal opt-in requires focused cart/checkout diagnostic mode.');
+const BATCH_REMOVE_CANDIDATE_ENABLED=allowValidatedBatchRemove;
 const username=process.env.BAKATA_QA_HTTP_USER;
 const password=process.env.BAKATA_QA_HTTP_PASSWORD;
 assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization:'disabled',cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],quantityControlDom:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
+const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization:allowValidatedBatchRemove?'observed-remove-only opt-in':'disabled',cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],quantityControlDom:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
 const safeStoreRoute=pathname=>{
   const routes=[
     '/wp-json/wc/store/v1/cart','/wp-json/wc/store/v1/cart/add-item',
@@ -424,6 +428,10 @@ try {
         const remove=scenarioPage.getByRole('button',{name:/remove/i}).first();
         await waitCartControl(remove,'remove');
         const result=await clickCartMutation(scenarioPage,remove,'remove-item',initial.items[0].key);
+        if(allowValidatedBatchRemove) {
+          assert.equal(result.transport,'batch','Opt-in acceptance must exercise only the observed batch remove operation');
+          assert.equal(result.operationStatus,200,'Batch removal requires successful internal operation HTTP status');
+        }
         if(result.blocked) {
           assert(report.batchShapes.length>0,'Blocked batch removal did not produce a sanitized batch shape');
           return {batchRemovalBlocked:true,removed:false,batchAuthorization:'disabled',transport:result.transport,operationIndex:result.operationIndex,blocked:true};

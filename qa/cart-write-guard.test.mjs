@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
+import { batchOperationIndex, batchOperationStatus, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, isSafeBatchRemoveOptIn, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -32,6 +32,10 @@ assert.equal(isAllowedCartBatch({
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
 }), true);
 assert.equal(SYNTHETIC_DECREASE_QUANTITY_NAME, 'Reduce quantity of [QA] Organizador sintético');
+assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:true}),true);
+assert.equal(isSafeBatchRemoveOptIn({enabled:false,focused:true,diagnostic:true}),false);
+assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:false,diagnostic:true}),false);
+assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:false}),false);
 const matchingBatch = batch([removeBatch, {
   method: 'POST', path: '/wc/store/v1/cart/update-item',
   body: { key: 'synthetic-cart-key', quantity: 2 },

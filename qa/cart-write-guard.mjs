@@ -72,6 +72,10 @@ export function isAllowedCartWrite({ method, url, contentType = '', postData = '
 
 export const SYNTHETIC_DECREASE_QUANTITY_NAME = 'Reduce quantity of [QA] Organizador sintético';
 
+export function isSafeBatchRemoveOptIn({ enabled = false, focused = false, diagnostic = false }) {
+  return enabled === true && focused === true && diagnostic === true;
+}
+
 // Candidate exception is limited to the one sanitized runtime-observed
 // Checkout Blocks removal request. The runner keeps the feature gate off.
 export function isAllowedCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set() }) {

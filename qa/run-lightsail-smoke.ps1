@@ -1,6 +1,7 @@
 param(
     [switch]$FocusCartCheckout,
-    [switch]$Diagnostic
+    [switch]$Diagnostic,
+    [switch]$AllowValidatedBatchRemove
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -11,6 +12,9 @@ if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules/playwright/package.js
 }
 if ($FocusCartCheckout -and -not $Diagnostic) {
     throw 'Focused cart/checkout execution requires -Diagnostic; batch requests remain blocked.'
+}
+if ($AllowValidatedBatchRemove -and (-not $FocusCartCheckout -or -not $Diagnostic)) {
+    throw '-AllowValidatedBatchRemove requires -FocusCartCheckout -Diagnostic.'
 }
 $secure = Read-Host 'Enter QA Basic Auth password (hidden input; do not paste it into chat)' -AsSecureString
 $ptr = [IntPtr]::Zero
@@ -25,6 +29,7 @@ try {
     $runnerArgs = @()
     if ($FocusCartCheckout) { $runnerArgs += '--focus=cart-checkout' }
     if ($Diagnostic) { $runnerArgs += '--diagnostic' }
+    if ($AllowValidatedBatchRemove) { $runnerArgs += '--allow-validated-batch-remove' }
     node qa/lightsail-smoke.mjs @runnerArgs
     if ($LASTEXITCODE -ne 0) { throw "Live QA smoke exited with code $LASTEXITCODE." }
 }
