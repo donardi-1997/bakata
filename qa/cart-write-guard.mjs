@@ -87,10 +87,37 @@ function valueType(value) {
   if(Array.isArray(value))return 'array';
   return typeof value;
 }
+function hasDuplicateJsonObjectKeys(json) {
+  if(typeof json!=='string')return true;
+  const objects=[];
+  for(let i=0;i<json.length;i++) {
+    if(json[i]==='{'){objects.push(new Set());continue;}
+    if(json[i]==='}'){if(objects.length)objects.pop();continue;}
+    if(json[i]!=='"')continue;
+    const start=i++;
+    while(i<json.length) {
+      if(json[i]==='\\'){i+=2;continue;}
+      if(json[i]==='"')break;
+      i++;
+    }
+    if(i>=json.length)return true;
+    const token=json.slice(start,i+1);
+    let next=i+1;
+    while(next<json.length&&/\s/.test(json[next]))next++;
+    if(json[next]!==':')continue;
+    if(!objects.length)return true;
+    let key;
+    try{key=JSON.parse(token);}catch{return true;}
+    const current=objects[objects.length-1];
+    if(current.has(key))return true;
+    current.add(key);
+  }
+  return false;
+}
 
 // Candidate exception is limited to the one sanitized runtime-observed
 // Checkout Blocks removal request, including confirmed data/cache properties.
-export function inspectCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set() }) {
+export function inspectCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set(), effectiveParams }) {
   const metadata={
     rootFieldNames:[],
     operationFieldNames:[],
@@ -107,63 +134,103 @@ export function inspectCartBatch({ method, url, contentType = '', postData = '',
     cacheType:'missing',
     cacheNoStore:false,
     nonceType:'missing',
+    allowedQueryParameterNames:['_locale'],
+    queryParameterNames:[],
+    queryParameterTypes:[],
+    effectiveParameterNames:[],
+    effectiveParameterTypes:[],
   };
-  const deny=(reason)=>({allowed:false,reason,metadata});
-  let target;
+  const reasons=[];
+  const add=(condition,reason)=>{if(condition&&!reasons.includes(reason))reasons.push(reason);};
+  let target=null;
   try {
     target = new URL(url);
   } catch {
-    return deny('invalid-url');
+    add(true,'invalid-url');
   }
-  if (target.origin !== 'https://qa.bakata.store') return deny('wrong-origin');
-  if (method !== 'POST') return deny('wrong-method');
-  if (!['/wp-json/wc/store/v1/batch', '/wc/store/v1/batch'].includes(target.pathname)) return deny('wrong-route');
-  if (target.search) return deny('query-not-allowed');
-  if (!/^application\/json(?:;|$)/i.test(contentType)) return deny('content-type');
+  if(target) {
+    add(target.origin !== 'https://qa.bakata.store','wrong-origin');
+    add(!['/wp-json/wc/store/v1/batch', '/wc/store/v1/batch'].includes(target.pathname),'wrong-route');
+  }
+  add(method !== 'POST','wrong-method');
+  add(!/^application\/json(?:;|$)/i.test(contentType),'content-type');
 
-  let data;
+  const queryPairs=target?[...target.searchParams.entries()]:[];
+  metadata.queryParameterNames=queryPairs.map(([name])=>name==='_locale'?'_locale':'[unexpected]').slice(0,16);
+  metadata.queryParameterTypes=queryPairs.map(([,value])=>valueType(value)).slice(0,16);
+  const localePairs=queryPairs.filter(([name])=>name==='_locale');
+  const unexpectedQueryNames=queryPairs.some(([name])=>name!=='_locale');
+  add(unexpectedQueryNames,'query-parameter-name');
+  add(queryPairs.some(([name])=>name.endsWith('[]')),'query-parameter-array');
+  add(localePairs.length>1,'query-parameter-duplicate');
+  add(localePairs.some(([,value])=>value!=='site'),'query-parameter-value');
+
+  let data=null;
+  let parsedJson=true;
   try {
     data = JSON.parse(postData);
   } catch {
-    return deny('malformed-json');
+    parsedJson=false;
+    add(true,'malformed-json');
   }
+  if(parsedJson&&hasDuplicateJsonObjectKeys(postData))add(true,'duplicate-json-key');
   metadata.rootFieldNames=safeFieldNames(data,batchFields);
-  if (!data || typeof data !== 'object' || Array.isArray(data)
-      || !onlyKeys(data, batchFields)) return deny('root-fields');
-  if (!Array.isArray(data.requests) || data.requests.length !== 1) return deny('request-count');
-
-  const [operation] = data.requests;
+  add(!data || typeof data !== 'object' || Array.isArray(data)
+    || (data && typeof data==='object' && Object.keys(data).some(key=>!batchFields.includes(key))),'root-fields');
+  const requests=data&&typeof data==='object'&&!Array.isArray(data)?data.requests:undefined;
+  add(!Array.isArray(requests)||requests.length!==1,'request-count');
+  const operation=Array.isArray(requests)?requests[0]:undefined;
   metadata.operationFieldNames=safeFieldNames(operation,batchOperationFields);
   metadata.operationMethodType=operation&&typeof operation==='object'?valueType(operation.method):'missing';
   metadata.operationPathType=operation&&typeof operation==='object'?valueType(operation.path):'missing';
   metadata.dataType=operation&&typeof operation==='object'?valueType(operation.data):'missing';
   metadata.bodyType=operation&&typeof operation==='object'?valueType(operation.body):'missing';
   metadata.cacheType=operation&&typeof operation==='object'&&Object.hasOwn(operation,'cache')?valueType(operation.cache):'missing';
-  metadata.cacheNoStore=metadata.cacheType==='missing'||operation.cache==='no-store';
+  metadata.cacheNoStore=metadata.cacheType==='missing'||operation?.cache==='no-store';
   metadata.headerNames=safeFieldNames(operation?.headers,['nonce']);
   metadata.nonceType=operation?.headers&&typeof operation.headers==='object'?valueType(operation.headers.nonce):'missing';
-  if (!operation || typeof operation !== 'object' || Array.isArray(operation)
-      || Object.keys(operation).some(key=>!batchOperationFields.includes(key))
-      || !['method','path','data','body','headers'].every(key=>Object.hasOwn(operation,key))) return deny('operation-fields');
-  if(operation.method!=='POST')return deny('operation-method');
-  if(operation.path!=='/wc/store/v1/cart/remove-item')return deny('operation-path');
-  if(Object.hasOwn(operation,'cache')&&operation.cache!=='no-store')return deny('cache-policy');
+  const operationIsObject=!!operation&&typeof operation==='object'&&!Array.isArray(operation);
+  add(!operationIsObject
+    || Object.keys(operation).some(key=>!batchOperationFields.includes(key))
+    || !['method','path','data','body','headers'].every(key=>Object.hasOwn(operation,key)),'operation-fields');
+  add(operationIsObject&&operation.method!=='POST','operation-method');
+  add(operationIsObject&&operation.path!=='/wc/store/v1/cart/remove-item','operation-path');
+  add(operationIsObject&&Object.hasOwn(operation,'cache')&&operation.cache!=='no-store','cache-policy');
 
-  const innerData=operation.data;
-  const body = operation.body;
+  const innerData=operationIsObject?operation.data:undefined;
+  const body=operationIsObject?operation.body:undefined;
   metadata.dataFieldNames=safeFieldNames(innerData,['key']);
   metadata.bodyFieldNames=safeFieldNames(body,['key']);
   metadata.dataKeyType=innerData&&typeof innerData==='object'?valueType(innerData.key):'missing';
   metadata.bodyKeyType=body&&typeof body==='object'?valueType(body.key):'missing';
   metadata.dataBodyKeyMatch=typeof innerData?.key==='string'&&innerData.key===body?.key;
-  if(!onlyKeys(innerData,['key'])||!onlyKeys(body,['key']))return deny('data-or-body-fields');
-  if(typeof innerData.key!=='string'||typeof body.key!=='string')return deny('cart-key-type');
-  if(innerData.key!==body.key)return deny('data-body-key-mismatch');
-  if(!allowedCartKeys.has(body.key))return deny('cart-key-not-allowlisted');
-  const headers=operation.headers;
-  if(!headers||typeof headers!=='object'||Array.isArray(headers)||!onlyKeys(headers,['nonce']))return deny('header-fields');
-  if(typeof headers.nonce!=='string'||!headers.nonce.length)return deny('nonce-type');
-  return {allowed:true,reason:null,metadata};
+  add(!onlyKeys(innerData,['key'])||!onlyKeys(body,['key']),'data-or-body-fields');
+  add((onlyKeys(innerData,['key'])&&typeof innerData.key!=='string')
+    ||(onlyKeys(body,['key'])&&typeof body.key!=='string'),'cart-key-type');
+  add(typeof innerData?.key==='string'&&typeof body?.key==='string'&&innerData.key!==body.key,'data-body-key-mismatch');
+  add(typeof body?.key==='string'&&!allowedCartKeys.has(body.key),'cart-key-not-allowlisted');
+  const headers=operationIsObject?operation.headers:undefined;
+  add(!headers||typeof headers!=='object'||Array.isArray(headers)
+    ||!onlyKeys(headers,['nonce']),'header-fields');
+  add(onlyKeys(headers,['nonce'])&&(typeof headers.nonce!=='string'||!headers.nonce.length),'nonce-type');
+
+  const expectedEffective=data&&typeof data==='object'&&!Array.isArray(data)?{...data}:null;
+  if(expectedEffective&&localePairs.length===1)expectedEffective._locale=localePairs[0][1];
+  const actualEffective=effectiveParams===undefined?expectedEffective:effectiveParams;
+  metadata.effectiveParameterNames=safeFieldNames(actualEffective,['requests','_locale','validation']);
+  metadata.effectiveParameterTypes=actualEffective&&typeof actualEffective==='object'&&!Array.isArray(actualEffective)
+    ?Object.entries(actualEffective).slice(0,16).map(([name,value])=>`${['requests','_locale','validation'].includes(name)?name:'[unexpected]'}:${valueType(value)}`):[];
+  const effectiveKeys=actualEffective&&typeof actualEffective==='object'&&!Array.isArray(actualEffective)?Object.keys(actualEffective):[];
+  add(!actualEffective||typeof actualEffective!=='object'||Array.isArray(actualEffective)
+    ||effectiveKeys.some(key=>!['requests','_locale','validation'].includes(key))
+    ||!Object.hasOwn(actualEffective,'requests')
+    ||JSON.stringify(actualEffective.requests)!==JSON.stringify(data?.requests),'effective-parameters');
+  add(!!actualEffective&&Object.hasOwn(actualEffective,'_locale')!==(localePairs.length===1),'effective-locale-presence');
+  add(!!actualEffective&&Object.hasOwn(actualEffective,'_locale')&&actualEffective._locale!=='site','effective-locale');
+  add(!!actualEffective&&Array.isArray(actualEffective._locale),'effective-locale-array');
+  add(!!actualEffective&&Object.hasOwn(actualEffective,'validation')&&actualEffective.validation!=='normal','effective-validation');
+
+  return {allowed:reasons.length===0,reason:reasons[0]??null,reasons,metadata};
 }
 
 export function isAllowedCartBatch(input) {

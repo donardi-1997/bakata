@@ -70,6 +70,41 @@ function bqi_qa_batch_candidate_enabled() {
         && wp_get_environment_type() === 'staging';
 }
 /**
+ * Permit no query string or exactly one literal _locale=site parameter.
+ * Inspect both WP's parsed values and the raw query to reject duplicate keys
+ * that parse_str/WP_REST_Request could otherwise collapse.
+ */
+function bqi_qa_batch_locale_query_is_allowed($request) {
+    if (!is_object($request)
+        || !method_exists($request, 'get_query_params')) {
+        return false;
+    }
+    $query_params = $request->get_query_params();
+    $server_params = method_exists($request, 'get_server_params')
+        ? $request->get_server_params()
+        : $_SERVER;
+    if (!is_array($server_params)) {
+        return false;
+    }
+    $raw_query = $server_params['QUERY_STRING'] ?? '';
+    if (!is_string($raw_query) || !is_array($query_params)) {
+        return false;
+    }
+    if ($raw_query === '') {
+        return $query_params === [];
+    }
+    $pairs = explode('&', $raw_query);
+    if (count($pairs) !== 1 || strpos($pairs[0], '=') === false) {
+        return false;
+    }
+    [$raw_name, $raw_value] = explode('=', $pairs[0], 2);
+    $name = urldecode($raw_name);
+    $value = urldecode($raw_value);
+    return $name === '_locale'
+        && $value === 'site'
+        && $query_params === ['_locale' => 'site'];
+}
+/**
  * Validate the exact sanitized batch structure observed from Checkout Blocks.
  * Returns the single operation or false, without touching WooCommerce state.
  */
@@ -90,7 +125,7 @@ function bqi_qa_cart_remove_batch_operation($request) {
     }
     $content_type = $request->get_content_type();
     if (!is_array($content_type) || ($content_type['value'] ?? null) !== 'application/json'
-        || $request->get_query_params() !== []
+        || !bqi_qa_batch_locale_query_is_allowed($request)
         || $request->get_body_params() !== []
         || $request->get_url_params() !== []
         || bqi_qa_json_has_duplicate_object_keys($request->get_body())) {
@@ -103,11 +138,17 @@ function bqi_qa_cart_remove_batch_operation($request) {
     }
     $payload = $request->get_json_params();
     $effective = $request->get_params();
+    $expected_effective = is_array($payload) ? $payload : [];
+    if (($request->get_query_params()['_locale'] ?? null) === 'site') {
+        $expected_effective['_locale'] = 'site';
+    }
     if (!is_array($decoded) || array_keys($decoded) !== ['requests']
         || !is_array($payload) || $payload !== $decoded
         || !is_array($effective)
-        || array_diff(array_keys($effective), ['requests', 'validation'])
+        || array_diff(array_keys($effective), ['requests', '_locale', 'validation'])
         || ($effective['requests'] ?? null) !== $payload['requests']
+        || (array_key_exists('_locale', $effective) && $effective['_locale'] !== 'site')
+        || (array_key_exists('_locale', $expected_effective) !== array_key_exists('_locale', $effective))
         || (array_key_exists('validation', $effective) && $effective['validation'] !== 'normal')
         || !isset($payload['requests']) || !is_array($payload['requests'])
         || array_keys($payload['requests']) !== [0]) {

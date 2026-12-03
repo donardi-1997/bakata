@@ -46,7 +46,8 @@ class Request {
         private $query = [],
         private $form = [],
         private $url = [],
-        private $effective = null
+        private $effective = null,
+        private $server = ['QUERY_STRING' => '']
     ) {}
     public function get_method() { return $this->method; }
     public function get_route() { return $this->route; }
@@ -57,6 +58,7 @@ class Request {
     public function get_query_params() { return $this->query; }
     public function get_body_params() { return $this->form; }
     public function get_url_params() { return $this->url; }
+    public function get_server_params() { return $this->server; }
 }
 class WC_Cart {}
 class Cart extends WC_Cart {
@@ -172,6 +174,48 @@ $duplicateJson = new Request('POST', '/wc/store/v1/batch', $batch, '{"requests":
 check(bqi_qa_cart_remove_batch_operation($duplicateJson) === false, 'Duplicate JSON object keys must fail closed');
 $queryRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], ['unexpected' => 'x']);
 check(bqi_qa_cart_remove_batch_operation($queryRequest) === false, 'Unexpected query parameter must fail closed');
+$localeRequest = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'site'], [], [], ['requests' => $batch['requests'], '_locale' => 'site'],
+    ['QUERY_STRING' => '_locale=site']
+);
+check(is_array(bqi_qa_cart_remove_batch_operation($localeRequest)), 'Exact _locale=site query must be allowed');
+$effectiveValidation = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    [], [], [], ['requests' => $batch['requests'], 'validation' => 'normal']
+);
+check(is_array(bqi_qa_cart_remove_batch_operation($effectiveValidation)), 'Known normal effective validation parameter must remain aligned');
+$localeEffectiveMismatch = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'site'], [], [], ['requests' => [], '_locale' => 'site'],
+    ['QUERY_STRING' => '_locale=site']
+);
+check(bqi_qa_cart_remove_batch_operation($localeEffectiveMismatch) === false, 'Mismatched effective params must fail closed');
+$localeDuplicate = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'site'], [], [], ['requests' => $batch['requests'], '_locale' => 'site'],
+    ['QUERY_STRING' => '_locale=site&_locale=site']
+);
+check(bqi_qa_cart_remove_batch_operation($localeDuplicate) === false, 'Duplicate raw locale query must fail closed');
+$localeWrongValue = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'user'], [], [], ['requests' => $batch['requests'], '_locale' => 'user'],
+    ['QUERY_STRING' => '_locale=user']
+);
+check(bqi_qa_cart_remove_batch_operation($localeWrongValue) === false, 'Wrong locale value must fail closed');
+$localeArray = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => ['site']], [], [], ['requests' => $batch['requests'], '_locale' => ['site']],
+    ['QUERY_STRING' => '_locale%5B%5D=site']
+);
+check(bqi_qa_cart_remove_batch_operation($localeArray) === false, 'Array locale query must fail closed');
+$localeExtra = new Request(
+    'POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'],
+    ['_locale' => 'site', 'extra' => 'sensitive'], [], [],
+    ['requests' => $batch['requests'], '_locale' => 'site', 'extra' => 'sensitive'],
+    ['QUERY_STRING' => '_locale=site&extra=sensitive']
+);
+check(bqi_qa_cart_remove_batch_operation($localeExtra) === false, 'Additional query parameter must fail closed');
 $formRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], [], ['unexpected' => 'x']);
 check(bqi_qa_cart_remove_batch_operation($formRequest) === false, 'Unexpected form parameter must fail closed');
 $effectiveRequest = new Request('POST', '/wc/store/v1/batch', $batch, null, ['value' => 'application/json'], [], [], [], ['requests' => $batch['requests'], 'unexpected' => 'x']);

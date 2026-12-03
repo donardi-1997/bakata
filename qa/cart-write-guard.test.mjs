@@ -37,6 +37,10 @@ assert.equal(isAllowedCartBatch({
   ...batch([removeBatch]), allowedCartKeys: allowedKeys,
 }), true);
 assert.equal(isAllowedCartBatch({
+  method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch?_locale=site`,
+  ...batch([removeBatch]), allowedCartKeys: allowedKeys,
+}), true);
+assert.equal(isAllowedCartBatch({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
   ...batch(nativeBatch([((({cache,...withoutCache})=>withoutCache)(removeBatch))])), allowedCartKeys: allowedKeys,
 }), true);
@@ -108,6 +112,10 @@ for (const attempt of [
   { ...batch([{ ...removeBatch, headers: undefined }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([{ ...removeBatch, headers: { Nonce: 'n', nonce: 'n' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
   { ...batch([removeBatch], { validation: 'normal' }), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=user` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site&_locale=site` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale%5B%5D=site` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?_locale=site&extra=x` },
   { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?foo=bar` },
 ]) {
   assert.equal(isAllowedCartBatch({
@@ -136,6 +144,50 @@ const extraFieldInspection=inspectCartBatch({
 assert.equal(extraFieldInspection.reason,'operation-fields');
 assert(extraFieldInspection.metadata.operationFieldNames.includes('[unexpected]'));
 assert.equal(JSON.stringify(extraFieldInspection.metadata).includes('must-not-leak'),false);
+const combinedInspection=inspectCartBatch({
+  method:'POST',
+  url:`${origin}/wp-json/wc/store/v1/batch?_locale=user&private_query=sensitive`,
+  ...batch([{...removeBatch,data:{key:'private-cart-key'},path:'/wc/store/v1/cart/update-item'}]),
+  allowedCartKeys:allowedKeys,
+});
+assert(combinedInspection.reasons.includes('query-parameter-value'));
+assert(combinedInspection.reasons.includes('query-parameter-name'));
+assert(combinedInspection.reasons.includes('operation-path'));
+assert(combinedInspection.reasons.includes('data-body-key-mismatch'));
+assert.deepEqual(combinedInspection.metadata.queryParameterNames,['_locale','[unexpected]']);
+assert.deepEqual(combinedInspection.metadata.queryParameterTypes,['string','string']);
+assert(combinedInspection.metadata.operationFieldNames.includes('data'));
+assert.equal(JSON.stringify(combinedInspection).includes('private-cart-key'),false);
+assert.equal(JSON.stringify(combinedInspection).includes('sensitive'),false);
+const effectiveMismatch=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch?_locale=site`,
+  ...batch([removeBatch]),allowedCartKeys:allowedKeys,
+  effectiveParams:{requests:[],_locale:'site'},
+});
+assert(effectiveMismatch.reasons.includes('effective-parameters'));
+assert.deepEqual(effectiveMismatch.metadata.effectiveParameterTypes,['requests:array','_locale:string']);
+const missingEffectiveLocale=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch?_locale=site`,
+  ...batch([removeBatch]),allowedCartKeys:allowedKeys,
+  effectiveParams:{requests:[removeBatch]},
+});
+assert(missingEffectiveLocale.reasons.includes('effective-locale-presence'));
+const effectiveValidation=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,
+  ...batch([removeBatch]),allowedCartKeys:allowedKeys,
+  effectiveParams:{requests:[removeBatch],validation:'normal'},
+});
+assert.equal(effectiveValidation.allowed,true);
+const duplicateJsonInspection=inspectCartBatch({
+  method:'POST',url:`${origin}/wp-json/wc/store/v1/batch`,
+  contentType:'application/json',
+  postData:'{"requests":[],"requests":[{"method":"POST","path":"/wc/store/v1/cart/update-item","data":{"key":"private-a"},"body":{"key":"private-b"},"headers":{"nonce":"private"}}]}',
+  allowedCartKeys:allowedKeys,
+});
+assert(duplicateJsonInspection.reasons.includes('duplicate-json-key'));
+assert(duplicateJsonInspection.reasons.includes('operation-path'));
+assert(duplicateJsonInspection.reasons.includes('data-body-key-mismatch'));
+assert.equal(JSON.stringify(duplicateJsonInspection).includes('private'),false);
 for (const attempt of [
   { method: 'GET', url: `${origin}/` },
   { method: 'GET', url: `${origin}/wp-json/wc/store/v1/cart` },

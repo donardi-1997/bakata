@@ -94,17 +94,22 @@ async function contextFor(width) {
             dataBodyKeyMatch:batchInspection.metadata.dataBodyKeyMatch,
             cacheType:batchInspection.metadata.cacheType,
             cacheNoStore:batchInspection.metadata.cacheNoStore,
+            allowedQueryParameterNames:batchInspection.metadata.allowedQueryParameterNames,
+            queryParameterNames:batchInspection.metadata.queryParameterNames,
+            queryParameterTypes:batchInspection.metadata.queryParameterTypes,
+            effectiveParameterNames:batchInspection.metadata.effectiveParameterNames,
+            effectiveParameterTypes:batchInspection.metadata.effectiveParameterTypes,
             bodyKeys:op?.body&&typeof op.body==='object'&&!Array.isArray(op.body)
               ?Object.keys(op.body).map(k=>['key','quantity','id'].includes(k)?k:'[unexpected]').sort():[],
             headerNames:op?.headers&&typeof op.headers==='object'&&!Array.isArray(op.headers)
               ?Object.keys(op.headers).map(k=>k.toLowerCase()==='nonce'?'nonce':'[unexpected]').sort():[],
             nestedBatch:typeof op?.path==='string'&&/\/batch(?:\/|$)/.test(op.path),
           })):[],
-          rejectionReason:batchInspection.allowed
-            ?(BATCH_REMOVE_CANDIDATE_ENABLED?null:'feature-disabled')
-            :batchInspection.reason,
+          rejectionReasons:batchInspection.allowed
+            ?(BATCH_REMOVE_CANDIDATE_ENABLED?[]:['feature-disabled'])
+            :batchInspection.reasons,
         });
-      } catch { report.batchShapes.push({parseable:false,rejectionReason:'malformed-json'}); }
+      } catch { report.batchShapes.push({parseable:false,rejectionReasons:['malformed-json']}); }
     }
     // Batch is deny-only unless the explicit focused acceptance opt-in has
     // validated the exact removal request shape.
@@ -446,7 +451,7 @@ try {
         await waitCartControl(remove,'remove');
         const result=await clickCartMutation(scenarioPage,remove,'remove-item',initial.items[0].key);
         if(allowValidatedBatchRemove) {
-          assert(!result.blocked,`Opt-in batch remove was blocked locally; reason: ${report.batchShapes.at(-1)?.rejectionReason??'no sanitized batch shape captured'}`);
+          assert(!result.blocked,`Opt-in batch remove was blocked locally; reasons: ${(report.batchShapes.at(-1)?.rejectionReasons??['no-sanitized-batch-shape']).join(',')}`);
           assert.equal(result.transport,'batch',`Opt-in acceptance expected batch transport, received ${result.transport}`);
           assert.equal(result.operationStatus,200,`Batch remove expected internal HTTP 200, received ${String(result.operationStatus)}`);
         }
