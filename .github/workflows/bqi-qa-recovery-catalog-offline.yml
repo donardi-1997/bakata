@@ -51,7 +51,7 @@ jobs:
           for run in 1 2; do
             docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_EXTENDED_CATALOG=1 \
               -v "$PWD:/bakata-ci:ro" -v "$RUNNER_TEMP/qa-fixture:/qa-fixture:ro" \
-              cli wp eval-file /bakata-ci/scripts/bqi-lightsail-catalog-import-ci.php \
+              cli wp eval 'require "/bakata-ci/scripts/bqi-lightsail-catalog-import-ci.php";' \
               | tee "$RUNNER_TEMP/catalog-$run.txt"
           done
           python3 - "$RUNNER_TEMP" <<'PY'
@@ -70,6 +70,14 @@ jobs:
       - name: Remove disposable localhost stack
         if: always()
         run: docker compose down -v
+  disposable-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cp .env.example .env
       - name: Rehearse existing isolated recovery procedure
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
