@@ -89,4 +89,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test interrupted profile cleanup offline
         shell: pwsh
-        run: ./qa/bqa08-profile-cleanup.test.ps1
+        run: |
+          ./qa/bqa08-profile-cleanup.test.ps1
+          ./qa/bqa08-profile-crash.test.ps1
