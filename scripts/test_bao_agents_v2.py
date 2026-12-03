@@ -109,6 +109,11 @@ class AgentProfileStaticChecks(unittest.TestCase):
         ))
         self.assertTrue(all(1 <= profile["steps"] <= 24 for profile in self.agents.values()))
 
+    def test_every_agent_is_pinned_to_luna_high(self):
+        for name, profile in self.agents.items():
+            self.assertEqual(profile.get("model"), "openai/gpt-6-luna#high", name)
+            self.assertNotIn("request", profile, name)  # No alternate request overrides.
+
     def test_default_deny_and_no_broad_or_external_allow(self):
         for name, profile in self.agents.items():
             self.assertEqual(
