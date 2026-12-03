@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { chromium } from 'playwright';
 import { createBqa08Session, validBqa08LoginForm } from './bqa08-session.mjs';
 import { installBqa08Transport } from './bqa08-transport.mjs';
+import { waitForBqa08FinalDocument } from './bqa08-final-document.mjs';
 
 const secret = 'synthetic-fixture-only';
 const fakeRequest = body => ({
@@ -23,6 +24,8 @@ for (const body of [
 
 let posts = 0;
 let authenticatedReads = 0;
+let expired = false;
+let expiryRedirects = 0;
 const server = http.createServer((req, res) => {
   if (req.url === '/wp-login.php' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'text/html' }).end(
@@ -32,6 +35,11 @@ const server = http.createServer((req, res) => {
     req.resume();
     res.writeHead(302, { location: '/wp-admin/', 'set-cookie': 'fixture_auth=synthetic; Path=/' }).end();
   } else if (req.url === '/wp-admin/' && req.method === 'GET') {
+    if (expired) {
+      expiryRedirects++;
+      res.writeHead(302, { location: '/wp-login.php' }).end();
+      return;
+    }
     if (req.headers.cookie?.includes('fixture_auth=synthetic')) authenticatedReads++;
     res.writeHead(200, { 'content-type': 'text/html' }).end('<div id="dashboard">fixture dashboard</div>');
   } else {
@@ -94,6 +102,11 @@ try {
   assert.throws(() => session.transitionToInspect(), /irreversible/);
   await page.goto(`${origin}/wp-admin/`);
   assert.equal(authenticatedReads, 2);
+  expired = true;
+  await page.goto(`${origin}/wp-admin/`);
+  await waitForBqa08FinalDocument(page);
+  assert.equal(page.url(), `${origin}/wp-login.php`);
+  assert.equal(expiryRedirects, 1);
   const result = await page.evaluate(async () => {
     try { await fetch('/wp-login.php', { method: 'POST', body: 'synthetic' }); return 'sent'; }
     catch { return 'blocked'; }
@@ -103,7 +116,7 @@ try {
   assert(blocked.includes('not-allowlisted'));
   assert.equal(JSON.stringify(blocked).includes(secret), false);
   await context.close();
-  console.log('Local session integration: validated synthetic login, same-context authenticated read, irreversible read-only phase and denied POST.');
+  console.log('Local session integration: synthetic login, authenticated read, expired-session redirect, irreversible read-only phase and denied POST.');
 } finally {
   if (browser) await browser.close();
   await new Promise(resolve => server.close(resolve));

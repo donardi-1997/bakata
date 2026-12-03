@@ -5,6 +5,7 @@ if ($env:BAKATA_QA_LIVE -cne 'YES_QA_ONLY') {
 }
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
+. (Join-Path $PSScriptRoot 'bqa08-profile-cleanup.ps1')
 
 $runner = Join-Path $PSScriptRoot 'bqa08-admin-inspect.mjs'
 if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules/playwright/package.json'))) {
@@ -61,7 +62,5 @@ finally {
     }
     $plain = $null
     $secure = $null
-    if (Test-Path -LiteralPath $profileDirectory) {
-        Remove-Item -LiteralPath $profileDirectory -Recurse -Force
-    }
+    Remove-Bqa08Profile $runRoot $profileDirectory
 }

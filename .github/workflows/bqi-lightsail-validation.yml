@@ -15,6 +15,7 @@ on:
       - 'qa/lightsail-smoke.mjs'
       - 'qa/run-lightsail-smoke.ps1'
       - 'qa/bqa08-*.mjs'
+      - 'qa/bqa08-*.ps1'
       - 'qa/run-bqa08-admin-inspect.ps1'
       - 'qa/package.json'
       - 'qa/package-lock.json'
@@ -65,3 +66,13 @@ jobs:
           node --check bqa08-admin-inspect.mjs
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"
+  windows-profile-cleanup:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test interrupted profile cleanup offline
+        shell: pwsh
+        run: ./qa/bqa08-profile-cleanup.test.ps1

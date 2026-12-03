@@ -8,6 +8,7 @@ import { bqa08ExitCode } from './bqa08-outcome.mjs';
 import { installBqa08Transport } from './bqa08-transport.mjs';
 import { createBqa08Session } from './bqa08-session.mjs';
 import { writeBqa08BlockedReport } from './bqa08-block-report.mjs';
+import { waitForBqa08FinalDocument } from './bqa08-final-document.mjs';
 
 const require = createRequire(import.meta.url);
 // Live use remains disabled until redirect interception and socket controls have
@@ -190,11 +191,12 @@ async function auditPage(page, label) {
 
 async function inspectDashboard(page) {
   const response = await page.goto(`${ORIGIN}/wp-admin/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await waitForBqa08FinalDocument(page);
   const state = finalPageState(page);
   if (state.loginRequired) {
     return {
       status: 'BLOCKED',
-      httpStatus: response?.status() ?? null,
+      httpStatus: null,
       redirect: 'login-required',
       landmarks: { adminBar: false, adminMenu: false, pageHeading: false, intelligenceMenuLink: false },
       permissions: { dashboardAccess: false, intelligenceMenuLink: false, capabilityDenied: false },
@@ -250,11 +252,12 @@ async function inspectIntelligence(page) {
     waitUntil: 'domcontentloaded',
     timeout: 30000,
   });
+  await waitForBqa08FinalDocument(page);
   const state = finalPageState(page);
   if (state.loginRequired) {
     return {
       status: 'BLOCKED',
-      httpStatus: response?.status() ?? null,
+      httpStatus: null,
       redirect: 'login-required',
       landmarks: { adminBar: false, adminMenu: false, intelligenceRoot: false, heading: false },
       permissions: { intelligenceAccess: false, capabilityDenied: false },
@@ -352,7 +355,9 @@ async function inspect(context, page) {
     }
     if (safetyStopped) throw new Error('Inspection stopped');
     if (cases[0].axe) axeAudits.push(cases[0].axe);
-    try {
+    if (cases[0].status === 'BLOCKED') {
+      cases.push({ name: 'BQA-08 Bakatá Intelligence read-only', status: 'BLOCKED', redirect: 'dashboard-blocked', axe: null });
+    } else try {
       cases.push({ name: 'BQA-08 Bakatá Intelligence read-only', ...(await inspectIntelligence(page)) });
     } catch {
       cases.push({

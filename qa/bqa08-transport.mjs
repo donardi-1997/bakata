@@ -98,7 +98,7 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
           const encoded = Buffer.from(next.href, 'utf8').toString('base64');
           // The target is validated above and is encoded as data, never markup.
           // The CSP prevents the synthetic document loading other resources.
-          const body = `<!doctype html><meta charset="utf-8"><script>location.replace(atob('${encoded}'))</script>`;
+          const body = `<!doctype html><meta charset="utf-8"><meta name="bqa08-redirect-transition"><script>location.replace(atob('${encoded}'))</script>`;
           await route.fulfill({
             status: 200,
             headers: {
