@@ -28,6 +28,15 @@ def main():
         workflow_path = WORKFLOWS / f"qa-{name.removeprefix('bqi-qa-')}.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         assert re.search(rf"(?m)^\s*environment:\s*{re.escape(name)}\s*$", workflow)
+        workflow_variables = set(re.findall(r"\bvars\.([A-Z][A-Z0-9_]*)", workflow))
+        proposal_variables = set(environment["variables"])
+        assert workflow_variables == proposal_variables, (
+            f"{name}: proposal variable set differs from workflow; "
+            f"workflow={sorted(workflow_variables)}, proposal={sorted(proposal_variables)}"
+        )
+        assert not re.search(r"\bsecrets\.[A-Za-z_]", workflow), (
+            f"{name}: do not add an undocumented GitHub secret dependency"
+        )
         assert environment["required_reviewers"] is None
         assert environment["reviewer_status"] == "human-input-required"
         assert environment["deployment_branch_policy"] == {
