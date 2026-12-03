@@ -12,14 +12,15 @@ equipo operativo hasta completar el smoke test aislado con presupuesto aprobado.
 | --- | --- |
 | OpenCode | `1.18.30`; usa el esquema V1 (`agent`, `prompt`, `permission`, `bash`/`task`). |
 | OMO | Plugin `oh-my-openagent`/OMO `5.1.92` cargado; `5.1.90` también está en caché. El comando standalone `omo` no está disponible. |
-| Proveedores autenticados | OpenAI OAuth y OpenCode Go API; no se inspeccionaron ni copiaron almacenes de credenciales. |
-| Modelo solicitado | Catálogo local: `openai/gpt-6-luna`. El ID incluye el proveedor real `openai`; no sustituir por `opencode/gpt-6-luna`. |
+| Proveedores autenticados | `opencode auth list` mostró OpenAI OAuth y OpenCode Go API; no se inspeccionaron ni copiaron almacenes de credenciales. La lista no demuestra qué cuenta/límite atiende una solicitud. |
+| Modelo solicitado | `opencode models openai` incluye `openai/gpt-6-luna` en el catálogo local. El ID incluye el proveedor real `openai`; no sustituir por `opencode/gpt-6-luna`. |
 | Configuración preexistente | La global de OpenCode y `~/.omo/omo.jsonc` se conservaron. Antes de esta configuración no aparecían los perfiles `bakata-*` y las rutas/modelos efectivos eran distintos. |
 | Perfil BAO-04 | Se toma `agents.v2.json` del checkout basado en `test/bao-04-permission-fixtures`, que incluye las correcciones de permisos del PR #144. |
 
-La presencia del ID en el catálogo y de autenticación no demuestra que una
-solicitud funcione ni que el proveedor respete el esfuerzo HIGH. No se envió una
-solicitud para comprobar disponibilidad, metadatos de respuesta, uso o coste.
+La presencia del ID en el catálogo y de OAuth no demuestra que una solicitud
+use la cuenta ChatGPT Plus, funcione ni que el proveedor respete el esfuerzo
+HIGH. No se envió una solicitud para comprobar disponibilidad, metadatos de
+respuesta, uso o coste.
 
 Inspección sin inferencia, desde este worktree: `opencode agent list` enumeró
 los 13 perfiles. `opencode debug agent <nombre>` resolvió para cada uno
@@ -74,26 +75,37 @@ delegación permitida y denegada, y ediciones fuera de alcance.
 
 ## Enrutamiento OMO y concurrencia
 
-`.omo/omo.jsonc` es una configuración **del proyecto**; OMO 5.1.92 la carga
-después de la configuración de usuario. Todas las rutas enumeradas usan un
-solo modelo y esfuerzo alto:
+`.omo/omo.jsonc` es configuración **del proyecto**. En OMO 5.1.92, los bloques
+legacy `"[opencode]"` del usuario tienen precedencia sobre las rutas base del
+proyecto; por eso se usa el perfil `bakata-gpt6-luna-high`. El launcher BAO lo
+selecciona con `OMO_PROFILE` solo para ese proceso y restaura la variable al
+salir. No cambia la configuración global.
 
 - 14 agentes OMO definidos por el esquema instalado: `OpenCode-Builder`,
   `atlas`, `build`, `explore`, `hephaestus`, `librarian`, `metis`, `momus`,
   `multimodal-looker`, `oracle`, `plan`, `prometheus`, `sisyphus` y
   `sisyphus-junior`.
-- 8 categorías built-in del esquema instalado: `artistry`, `deep`, `quick`,
-  `ultrabrain`, `unspecified-high`, `unspecified-low`, `visual-engineering` y
-  `writing`.
-- Cada ruta especifica `openai/gpt-6-luna`, `reasoning: high`,
-  `reasoningEffort: high`, `variant: high`, distribución secuencial y una
-  lista de un solo modelo. `model_fallback` es `false` y `fallback_models`
-  está vacío: no se permite degradación automática a otro modelo.
-- `background_task` limita a 2 trabajadores por proveedor/modelo, profundidad
-  1 y 2 descendientes vivos. `team_mode` queda explícitamente desactivado: sus
-  herramientas forman una superficie de permisos separada que requiere revisión
-  explícita antes de habilitarla. El prompt del director limita a dos hijos
-  activos en una sesión de trabajo normal.
+- 9 rutas de categorías disponibles en OMO 5.1.92: `artistry`, `deep-high`,
+  `deep-low`, `quick`, `ultrabrain`, `unspecified-high`, `unspecified-low`,
+  `visual-engineering` y `writing`. Se usan los nombres canónicos
+  `deep-high`/`deep-low`; OMO migra el alias heredado `deep` a `deep-low`.
+- Cada ruta declara directamente `model: openai/gpt-6-luna`, `variant: high` y
+  una única entrada en `models[]` para sustituir cadenas globales heredadas al
+  activar el perfil BAO. OMO materializa las cadenas de agentes y elimina el
+  `variant` escalar; por eso el único elemento del agente lleva también el
+  sufijo `:high`, que su parser de modelo convierte al parámetro HIGH. Las
+  categorías fijan tanto `variant: high` como `reasoning: high`. El plugin
+  OpenCode tiene `model_fallback: false`, sin degradación automática. En los 13
+  perfiles nativos de OpenCode se mantienen además `variant: high` y
+  `reasoningEffort: high`.
+- Los ajustes del plugin OpenCode —`model_fallback`, `background_task` y
+  `team_mode`— están bajo el bloque `[opencode]` del perfil, exigido por el
+  esquema unificado OMO 5.1.92. `background_task` limita a 2 trabajadores por
+  proveedor/modelo, profundidad 1 y 2 descendientes vivos. `team_mode` queda
+  explícitamente desactivado: sus herramientas forman una superficie de
+  permisos separada que requiere revisión explícita antes de habilitarla. El
+  prompt del director limita a dos hijos activos en una sesión de trabajo
+  normal.
 
 El gestor de tareas en segundo plano limita a dos trabajadores, pero no hay un
 semáforo global demostrado sobre todas las sesiones ni sobre cualquier uso del
@@ -102,14 +114,33 @@ semáforo global demostrado sobre todas las sesiones ni sobre cualquier uso del
 simultáneas; el tope global duro queda pendiente de verificación. Los canarios
 de permisos rechazan `team_create`, `team_task_create` y `team_send_message`.
 
-**Diagnóstico pendiente:** el primer inicio del plugin imprimió un aviso de
-migración para el archivo OMO del proyecto; el validador de migraciones marcó
-`model_fallback`, `background_task` y `team_mode` como claves no reconocidas,
-aunque están en el esquema TypeScript instalado de OMO 5.1.92. La migración no
-se aplicó. Los hashes de las configuraciones globales OpenCode y OMO siguieron
-idénticos al respaldo privado tras la inspección. No se concluye que las rutas
-OMO estén efectivas: resolver este diagnóstico o validar el enrutamiento de OMO
-sin inferencia es un gate anterior a la prueba facturable.
+**Diagnóstico de esquema resuelto (configuración local, sin inferencia):** el
+primer inicio avisó que `model_fallback`, `background_task` y `team_mode` no
+eran claves válidas en la raíz OMO. El bundle instalado confirma que pertenecen
+al bloque heredado del plugin OpenCode, `[opencode]`; el formato unificado OMO
+mantiene allí ese bloque y las rutas de agentes/categorías en formato moderno.
+El generador emite la misma ruta escalar y de un elemento para que coincidan
+las rutas de ejecución y de diagnóstico; marca las migraciones como satisfechas
+porque la salida ya usa el formato esperado. Usa los nombres canónicos
+`deep-high`/`deep-low`.
+
+Evidencia posterior, sin inferencia:
+
+- `opencode debug config --print-logs --log-level DEBUG` terminó con código 0,
+  sin rechazo de claves/migración. El hash del `.omo/omo.jsonc` no cambió, no
+  se crearon backups adicionales y las configuraciones globales de OpenCode y
+  OMO siguieron iguales a sus hashes previos.
+- `scripts/validate_bao_omo.ps1` pasó con el perfil BAO: OMO doctor informa
+  configuración válida, 11 rutas builtin de agente con
+  `openai/gpt-6-luna:high` y 9 categorías con `openai/gpt-6-luna (high)`.
+  Las 14 rutas de agente declaradas se verifican además estáticamente. En las
+  líneas de agentes, el texto entre paréntesis que doctor añade corresponde al
+  requisito builtin, no al sufijo; el parser OMO convierte `:high` en la
+  variante solicitada.
+
+Esto valida resolución de configuración/modelo, no metadatos de una respuesta,
+disponibilidad bajo ChatGPT Plus ni delegación/concurrencia reales. No se envió
+ninguna solicitud facturable.
 
 ## Instalación y validación reproducibles
 
@@ -120,6 +151,7 @@ python -B scripts/bao_opencode_runtime.py --install
 python -B scripts/bao_opencode_runtime.py --check
 python -B scripts/test_bao_agents_v2.py
 python -B scripts/test_bao_opencode_runtime.py
+.\scripts\validate_bao_omo.ps1
 ```
 
 `--install` crea únicamente `opencode.jsonc` y `.omo/omo.jsonc` del proyecto.
@@ -132,26 +164,36 @@ manual. No cambia archivos globales, proveedores, plugins, credenciales, MCP ni
 AWS y no realiza solicitudes de inferencia.
 
 `--check` compara ambos archivos generados byte por byte con sus fuentes y
-valida JSON. Los tests son offline y sintéticos. No sustituyen la inspección de
-la configuración efectiva final ni las pruebas del proveedor.
+valida JSON. `validate_bao_omo.ps1` selecciona el perfil del proyecto durante
+el proceso, ejecuta OMO doctor y comprueba sus rutas efectivas sin mostrar
+configuración privada ni enviar prompts. Los tests estáticos son sintéticos;
+ninguno sustituye la prueba real del proveedor.
 
 ## Inicio, pausa, supervisión y reanudación
 
-**No iniciar solicitudes hasta aprobar explícitamente el presupuesto de
-inferencia y acordar el alcance de la prueba.** La apertura de la TUI y los
-comandos de listado no están diseñados para generar respuestas del modelo; enviar
-una tarea sí puede generar consumo facturable.
+El techo presupuestario acordado es el uso disponible de la cuenta ChatGPT Plus;
+no usar API pagada, créditos comprados ni OpenCode Go. Antes de la primera
+inferencia aislada hay que verificar que el provider `openai` resuelva por OAuth
+de Plus y fijar el prompt sintético. Abrir la TUI y ejecutar listados/doctor no
+envía solicitudes; una tarea sí genera una inferencia.
 
-Después de la aprobación, desde este proyecto:
+Para iniciar siempre con el perfil OMO BAO (no abrir `opencode` directamente,
+porque usaría los overrides globales del usuario):
 
 ```powershell
-opencode --agent bakata-director
+.\scripts\start_bao_opencode.ps1
 ```
 
-Esto abre la TUI con el director como agente primario explícito; no modifica el
-agente predeterminado del usuario. La tecla `Tab` permite cambiar entre agentes
-primarios. Para una sesión de una sola tarea también existe
-`opencode run --agent bakata-director "..."`, que **sí** envía una solicitud.
+Esto abre la TUI con `bakata-director` como agente primario explícito; no
+modifica el agente predeterminado ni la configuración global. El launcher fija
+`OMO_PROFILE=bakata-gpt6-luna-high` para ese proceso y restaura el valor previo
+al salir. La tecla `Tab` permite cambiar entre agentes primarios. Para una
+sesión de una sola tarea, pasar argumentos al launcher; eso **sí** envía una
+solicitud:
+
+```powershell
+.\scripts\start_bao_opencode.ps1 run --agent bakata-director "tarea sintética autorizada"
+```
 
 - **Pausar/cancelar:** `Esc` cancela la generación actual; `Ctrl+C` detiene la
   TUI. No dejar tareas en segundo plano activas al cerrar.
@@ -159,9 +201,10 @@ primarios. Para una sesión de una sola tarea también existe
   `opencode session list` enumera sesiones y `opencode stats --models` muestra
   uso/coste registrado localmente. No compartir logs o exportaciones sin
   revisarlos por datos privados.
-- **Reanudar:** `opencode --session <ID> --agent bakata-director` o
-  `opencode --continue --agent bakata-director`; confirmar el proyecto y el
-  estado antes de enviar otro mensaje.
+- **Reanudar:** `.\scripts\start_bao_opencode.ps1 --session <ID> --agent
+  bakata-director` o `.\scripts\start_bao_opencode.ps1 --continue --agent
+  bakata-director`; confirmar el proyecto y el estado antes de enviar otro
+  mensaje para conservar el perfil OMO BAO.
 - **Detener el equipo:** cancelar generación, comprobar que no quedan tareas
   hijas activas en la sesión y salir. El apagado de team-mode puede requerir
   cerrar sus miembros desde el flujo de OMO antes de salir.
@@ -175,9 +218,9 @@ razonamiento, permisos efectivos, coste o límite de concurrencia no coinciden.
 El estado sigue siendo **NO OPERATIVO / NO VERIFICADO** hasta que, con presupuesto
 aprobado y en un entorno aislado, se documenten todos estos puntos:
 
-1. Resolver el aviso de migración de OMO y demostrar que las rutas de agentes y
-   categorías del proyecto se cargan efectivamente, sin editar la configuración
-   global ni debilitar permisos.
+1. Confirmar que la ruta `openai` realmente usa el OAuth de ChatGPT Plus y que
+   la prueba aislada queda dentro del límite aprobado; no usar el proveedor Go
+   ni API pagada.
 2. Una delegación real y acotada de `bakata-director` a dos especialistas
    nombrados; rechazo de agente no listado y de delegación recursiva.
 3. Evidencia del proveedor por solicitud que confirme el ID real

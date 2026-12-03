@@ -20,6 +20,11 @@ OPENCODE_CONFIG = ROOT / "opencode.jsonc"
 OMO_CONFIG = ROOT / ".omo" / "omo.jsonc"
 MODEL = "openai/gpt-6-luna"
 REASONING = "high"
+OMO_PROFILE = "bakata-gpt6-luna-high"
+OMO_MIGRATION_MARKERS = (
+    "2026-08-reasoning-unification",
+    "2026-09-category-deep-split",
+)
 
 # These IDs and fields are pinned to the locally audited OMO OpenCode plugin
 # schema. Update only with a reviewed schema/version change.
@@ -41,7 +46,8 @@ OMO_AGENTS = (
 )
 OMO_CATEGORIES = (
     "artistry",
-    "deep",
+    "deep-high",
+    "deep-low",
     "quick",
     "ultrabrain",
     "unspecified-high",
@@ -136,48 +142,54 @@ def build_opencode_config() -> dict:
     }
 
 
-def omo_route() -> dict:
-    selection = {
+def omo_agent_route() -> dict:
+    # OMO materializes sequential agent model chains and drops the scalar
+    # variant. Encode HIGH as a model suffix too; the delegate resolver parses
+    # it back into the requested variant. The singleton chain replaces any
+    # existing global chain without modifying the global file.
+    return {
         "model": MODEL,
-        "models": [
-            {
-                "model": MODEL,
-                "reasoning": REASONING,
-                "reasoningEffort": REASONING,
-                "variant": REASONING,
-            }
-        ],
-        "models_distribution": "sequential",
-        "reasoning": REASONING,
-        "reasoningEffort": REASONING,
         "variant": REASONING,
-        "fallback_models": [],
+        "models": [{"model": f"{MODEL}:{REASONING}", "reasoning": REASONING}],
     }
-    return dict(selection)
+
+
+def omo_category_route() -> dict:
+    return {
+        "model": MODEL,
+        "variant": REASONING,
+        "models": [{"model": MODEL, "reasoning": REASONING}],
+    }
 
 
 def build_omo_config() -> dict:
+    profile = {
+        "agents": {name: omo_agent_route() for name in OMO_AGENTS},
+        "categories": {name: omo_category_route() for name in OMO_CATEGORIES},
+        # OpenCode plugin settings belong in the profile harness block.
+        "[opencode]": {
+            "model_fallback": False,
+            "background_task": {
+                "defaultConcurrency": 2,
+                "providerConcurrency": {"openai": 2},
+                "modelConcurrency": {MODEL: 2},
+                "maxDepth": 1,
+                "maxLiveDescendantsPerRoot": 2,
+            },
+            "team_mode": {"enabled": False},
+        },
+    }
     return {
         "$schema": (
             "https://raw.githubusercontent.com/code-yeongyu/"
             "oh-my-openagent/dev/assets/omo.schema.json"
         ),
-        "model_fallback": False,
-        "agents": {name: omo_route() for name in OMO_AGENTS},
-        "categories": {name: omo_route() for name in OMO_CATEGORIES},
-        # Bound OMO's background-task manager to two delegated workers.
-        "background_task": {
-            "defaultConcurrency": 2,
-            "providerConcurrency": {"openai": 2},
-            "modelConcurrency": {MODEL: 2},
-            "maxDepth": 1,
-            "maxLiveDescendantsPerRoot": 2,
-        },
-        # Team mode adds a separate tool family; keep it off until those
-        # permissions receive an explicit security review.
-        "team_mode": {
-            "enabled": False,
-        },
+        # Routes already use the canonical forms of these pinned migrations.
+        "_migrations": list(OMO_MIGRATION_MARKERS),
+        # Project routes live in a selected profile so they can intentionally
+        # override pre-existing user-level [opencode] model preferences without
+        # modifying that global configuration.
+        "profiles": {OMO_PROFILE: profile},
     }
 
 

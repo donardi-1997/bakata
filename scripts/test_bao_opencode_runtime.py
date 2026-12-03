@@ -188,22 +188,37 @@ class RuntimeConfigTests(unittest.TestCase):
         )
 
     def test_omo_agent_and_category_routes_are_single_model_high_only(self):
-        self.assertFalse(self.omo["model_fallback"])
-        self.assertEqual(set(self.omo["agents"]), set(runtime.OMO_AGENTS))
-        self.assertEqual(set(self.omo["categories"]), set(runtime.OMO_CATEGORIES))
-        for section in ("agents", "categories"):
-            for name, route in self.omo[section].items():
-                self.assertEqual(route["model"], "openai/gpt-6-luna", f"{section}.{name}")
-                self.assertEqual(route["reasoning"], "high", f"{section}.{name}")
-                self.assertEqual(route["reasoningEffort"], "high", f"{section}.{name}")
-                self.assertEqual(route["variant"], "high", f"{section}.{name}")
-                self.assertEqual(route["fallback_models"], [], f"{section}.{name}")
-                self.assertEqual(route["models_distribution"], "sequential")
-                self.assertEqual(len(route["models"]), 1)
-                self.assertEqual(route["models"][0]["model"], "openai/gpt-6-luna")
+        profile = self.omo["profiles"][runtime.OMO_PROFILE]
+        plugin = profile["[opencode]"]
+        self.assertFalse(plugin["model_fallback"])
+        self.assertEqual(
+            set(self.omo["_migrations"]), set(runtime.OMO_MIGRATION_MARKERS)
+        )
+        self.assertEqual(set(profile["agents"]), set(runtime.OMO_AGENTS))
+        self.assertEqual(set(profile["categories"]), set(runtime.OMO_CATEGORIES))
+        for name, route in profile["agents"].items():
+            self.assertEqual(route["model"], "openai/gpt-6-luna", name)
+            self.assertEqual(route["variant"], "high", name)
+            self.assertEqual(len(route["models"]), 1, name)
+            self.assertEqual(
+                route["models"][0]["model"], "openai/gpt-6-luna:high", name
+            )
+            self.assertEqual(route["models"][0]["reasoning"], "high", name)
+            self.assertNotIn("fallback_models", route, name)
+        for name, route in profile["categories"].items():
+            self.assertEqual(route["model"], "openai/gpt-6-luna", name)
+            self.assertEqual(route["variant"], "high", name)
+            self.assertEqual(
+                route["models"],
+                [{"model": "openai/gpt-6-luna", "reasoning": "high"}],
+                name,
+            )
+            self.assertNotIn("fallback_models", route)
 
     def test_omo_background_worker_concurrency_is_two(self):
-        background = self.omo["background_task"]
+        profile = self.omo["profiles"][runtime.OMO_PROFILE]
+        plugin = profile["[opencode]"]
+        background = plugin["background_task"]
         self.assertEqual(background["defaultConcurrency"], 2)
         self.assertEqual(background["providerConcurrency"], {"openai": 2})
         self.assertEqual(
@@ -211,7 +226,7 @@ class RuntimeConfigTests(unittest.TestCase):
         )
         self.assertEqual(background["maxLiveDescendantsPerRoot"], 2)
         self.assertEqual(background["maxDepth"], 1)
-        self.assertFalse(self.omo["team_mode"]["enabled"])
+        self.assertFalse(plugin["team_mode"]["enabled"])
 
     def test_bakata_director_is_primary_but_default_agent_is_unchanged(self):
         self.assertEqual(self.config["agent"]["bakata-director"]["mode"], "primary")
