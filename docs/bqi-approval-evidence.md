@@ -172,7 +172,11 @@ findings in `stdlib 1.24.6`; it is **not** a cleared fallback.
 ## Validation evidence
 
 - `python scripts/test-bqi-contracts.py` passed offline, including negative
-  mutation contracts.
+  mutation contracts. The workflow contract now additionally checks explicit
+  `us-east-1`, approved Ubuntu owner/architecture, exact MariaDB digest gate,
+  full-main-SHA and both-CI requirements, 1-4 hour TTL, backup-first safe-stop,
+  and stopped-state guard before destroy. These are static offline checks, not
+  an end-to-end execution or AWS permission test.
 - `python scripts/test-bqi-security-preflight.py` passed account/SSO/region
   positive and negative fixtures without AWS calls. The wrapper was also run
   against the BSS PR helper using SSO read-only APIs: account, SSO session,

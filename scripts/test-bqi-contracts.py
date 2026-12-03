@@ -238,6 +238,44 @@ def validate_workflows() -> None:
         text = path.read_text(encoding="utf-8")
         require("workflow_run:" not in text and "push:" not in text and "pull_request:" not in text,
                 f"{path.name}: QA mutations may not run automatically")
+        require("aws-region: us-east-1" in text,
+                f"{path.name}: AWS region must be explicit and BQI-scoped")
+
+    provision = (ROOT / ".github/workflows/qa-provision.yml").read_text(encoding="utf-8")
+    for input_name in ("ubuntu_ami_id", "budget_alert_email", "reviewed_mariadb_digest"):
+        require(input_name in provision, f"provision: required approval input {input_name} missing")
+    require("099720109477" in provision and '"x86_64"' in provision
+            and "ubuntu-noble-24.04-amd64-server" in provision,
+            "provision must verify the official Ubuntu owner, architecture, and release")
+    reviewed_digest = (
+        "sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7"
+    )
+    require(reviewed_digest in provision and '[[ "$MARIADB_DIGEST" ==' in provision,
+            "provision must fail closed on the exact Security-reviewed MariaDB digest")
+
+    for name in ("qa-start.yml", "qa-deploy.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+        require("^[0-9a-f]{40}$" in text, f"{name}: full immutable SHA must be required")
+        require("git merge-base --is-ancestor" in text,
+                f"{name}: requested SHA must be reachable from main")
+        require("ci.yml" in text and "dropify-catalog-validation.yml" in text,
+                f"{name}: both required CI workflows must pass for requested SHA")
+    start = (ROOT / ".github/workflows/qa-start.yml").read_text(encoding="utf-8")
+    require('[[ "$TTL_HOURS" =~ ^[1-4]$ ]]' in start,
+            "start must enforce the 1-4 hour TTL range")
+
+    stop = (ROOT / ".github/workflows/qa-stop.yml").read_text(encoding="utf-8")
+    require("--document-name BQI-QA-SafeStop" in stop and "instance-stopped" in stop,
+            "safe stop must invoke the custom backup-first document and wait for EC2 stop")
+    destroy = (ROOT / ".github/workflows/qa-destroy.yml").read_text(encoding="utf-8")
+    require('[[ "$state" == stopped ]]' in destroy,
+            "destroy must fail closed unless the QA instance is stopped")
+    require(destroy.index('[[ "$state" == stopped ]]') < destroy.index(
+        "aws cloudformation delete-stack"
+    ), "destroy must check stopped state before deleting the stack")
+    require("qa-backup.yml" in (
+        ROOT / "docs/bqi-qa-infrastructure.md"
+    ).read_text(encoding="utf-8"), "approval runbook must retain the backup workflow")
 
 
 def validate_host_operations() -> None:
@@ -370,7 +408,10 @@ def main() -> int:
     validate_host_operations()
     test_dns_contract()
     test_negative_mutations()
-    print("BQI offline architecture, least-exposure, manual-gate, DNS, and negative mutation contracts passed.")
+    print(
+        "BQI offline architecture, least-exposure, activation/rollback gates, "
+        "DNS, and negative mutation contracts passed."
+    )
     print("No AWS APIs, DNS writes, secrets, public endpoints, or billable resources were used.")
     return 0
 
