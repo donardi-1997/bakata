@@ -1,10 +1,11 @@
 // Never fulfill a 3xx into Chromium: Playwright may not route its next hop.
-// Only same-origin GET subresource redirects are followed here. Navigation and
-// write redirects remain denied until their browser semantics can be preserved.
+// Navigations use a synthetic document to initiate a fresh, intercepted GET.
+// POST may only become GET on 301/302/303; preserving a write is forbidden.
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 
 export async function installBqa08Transport(context, { classify, onBlocked, onAllowed }) {
+  const pendingNavigations = new WeakMap();
   await context.routeWebSocket('**/*', socket => {
     onBlocked({ method: () => 'WEBSOCKET' }, {
       allowed: false, route: 'websocket', reason: 'websocket-blocked',
@@ -15,6 +16,14 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
     const request = route.request();
     let decision;
     try {
+      const frame = request.isNavigationRequest() ? request.frame() : null;
+      const pending = frame ? pendingNavigations.get(frame) : null;
+      if (pending && (request.method() !== 'GET' || request.url() !== pending.url)) {
+        pendingNavigations.delete(frame);
+        onBlocked(request, { allowed: false, route: 'redirect', reason: 'redirect-navigation-mismatch' });
+        await route.abort('blockedbyclient');
+        return;
+      }
       decision = classify(request);
       if (!decision.allowed) {
         onBlocked(request, decision);
@@ -25,15 +34,16 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
       // redirect would already have transmitted the forbidden request.
       let response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 30000 });
       let current = new URL(request.url());
-      let hops = 0;
+      let hops = pending?.hops ?? 0;
       while (response.status() >= 300 && response.status() < 400) {
         const reject = async reason => {
           onBlocked(request, { allowed: false, route: 'redirect', reason });
           await response.dispose();
           await route.abort('blockedbyclient');
         };
-        if (!REDIRECTS.has(response.status()) || request.method() !== 'GET'
-            || request.isNavigationRequest()) {
+        const allowedMethod = request.method() === 'GET'
+          || (frame && request.method() === 'POST' && [301, 302, 303].includes(response.status()));
+        if (!REDIRECTS.has(response.status()) || !allowedMethod) {
           await reject('redirect-blocked');
           return;
         }
@@ -60,6 +70,24 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
           await reject('redirect-destination-blocked');
           return;
         }
+        if (frame) {
+          pendingNavigations.set(frame, { url: next.href, hops });
+          await response.dispose();
+          const encoded = Buffer.from(next.href, 'utf8').toString('base64');
+          // The target is validated above and is encoded as data, never markup.
+          // The CSP prevents the synthetic document loading other resources.
+          const body = `<!doctype html><meta charset="utf-8"><script>location.replace(atob('${encoded}'))</script>`;
+          await route.fulfill({
+            status: 200,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'",
+              'cache-control': 'no-store',
+            },
+            body,
+          });
+          return;
+        }
         await response.dispose();
         current = next;
         // The browser context's request client shares its cookie jar, but no
@@ -68,6 +96,7 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
           maxRedirects: 0, maxRetries: 0, timeout: 30000,
         });
       }
+      if (frame) pendingNavigations.delete(frame);
       onAllowed();
       await route.fulfill({ response });
     } catch {

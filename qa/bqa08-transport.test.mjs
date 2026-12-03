@@ -7,6 +7,7 @@ import { installBqa08Transport } from './bqa08-transport.mjs';
 const hits = [];
 const upgrades = [];
 let intermediateCookieObserved = false;
+let loginCookieObserved = false;
 const destination = http.createServer((req, res) => {
   hits.push(`destination:${req.method}:${req.url}`);
   res.end('unexpected');
@@ -30,11 +31,20 @@ const source = http.createServer((req, res) => {
     intermediateCookieObserved = req.headers.cookie?.includes('fixture_session=synthetic') === true;
     res.writeHead(307, { location: '/chain-end' }).end();
   } else if (req.url === '/chain-end') {
+    if (req.headers.cookie?.includes('fixture_login=synthetic')) loginCookieObserved = true;
     res.writeHead(200, { 'content-type': 'text/plain' }).end('safe chain');
   } else if (req.url === '/chain-escape') {
     res.writeHead(302, { location: '/external' }).end();
   } else if (req.url === '/loop') {
     res.writeHead(302, { location: '/loop' }).end();
+  } else if (req.url === '/login-form') {
+    res.writeHead(200, { 'content-type': 'text/html' }).end(
+      '<form method="post" action="/login-submit"><input name="log" value="fixture"><input name="pwd" value="fixture"><button>Login</button></form>');
+  } else if (req.url === '/login-form-307') {
+    res.writeHead(200, { 'content-type': 'text/html' }).end(
+      '<form method="post" action="/preserve-post"><button>Login</button></form>');
+  } else if (req.url === '/login-submit') {
+    res.writeHead(302, { location: '/chain-end', 'set-cookie': 'fixture_login=synthetic; Path=/' }).end();
   } else {
     res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>safe fixture</title>');
   }
@@ -48,16 +58,17 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const blocked = [];
+  let notifyBlocked = () => {};
   await installBqa08Transport(context, {
     classify: request => {
       const url = new URL(request.url());
       const allowed = url.origin === origin
         && (request.method() === 'GET' && ['/safe', '/external', '/internal', '/chain-start',
-          '/chain-middle', '/chain-end', '/chain-escape', '/loop'].includes(url.pathname)
-          || request.method() === 'POST' && url.pathname === '/preserve-post');
+          '/chain-middle', '/chain-end', '/chain-escape', '/loop', '/login-form', '/login-form-307'].includes(url.pathname)
+          || request.method() === 'POST' && ['/preserve-post', '/login-submit'].includes(url.pathname));
       return { allowed, route: 'fixture', reason: allowed ? null : 'not-allowlisted' };
     },
-    onBlocked: (_request, decision) => blocked.push(decision.reason),
+    onBlocked: (_request, decision) => { blocked.push(decision.reason); notifyBlocked(decision.reason); },
     onAllowed: () => {},
   });
   const page = await context.newPage();
@@ -92,15 +103,44 @@ try {
   assert.deepEqual(upgrades, []);
   assert.equal(hits.some(hit => hit.startsWith('destination:')), false);
   assert.equal(hits.includes('source:GET:/forbidden'), false);
-  assert.equal(blocked.filter(reason => reason === 'redirect-blocked').length, 3);
-  assert.equal(blocked.filter(reason => reason === 'redirect-origin-blocked').length, 2);
+  assert.equal(blocked.filter(reason => reason === 'redirect-blocked').length, 1);
+  assert.equal(blocked.filter(reason => reason === 'redirect-origin-blocked').length, 3);
   assert(blocked.includes('redirect-destination-blocked'));
   assert(blocked.includes('redirect-limit'));
   assert.equal(hits.filter(hit => hit === 'source:GET:/loop').length, 6);
   assert(blocked.includes('websocket-blocked'));
   assert(blocked.includes('not-allowlisted'));
+  const navigation = await context.newPage();
+  const reached = navigation.waitForURL(`${origin}/chain-end`, { waitUntil: 'load' });
+  await navigation.goto(`${origin}/chain-start`).catch(() => {});
+  await reached;
+  assert.equal(navigation.url(), `${origin}/chain-end`);
+  await navigation.goto(`${origin}/login-form`);
+  const loggedIn = navigation.waitForURL(`${origin}/chain-end`, { waitUntil: 'load' });
+  await navigation.locator('button').click();
+  await loggedIn;
+  assert.equal(navigation.url(), `${origin}/chain-end`);
+  assert.equal(hits.filter(hit => hit === 'source:POST:/login-submit').length, 1);
+  assert.equal(loginCookieObserved, true);
+  await navigation.goto(`${origin}/login-form-307`);
+  const writeRedirectBlocked = new Promise(resolve => {
+    notifyBlocked = reason => { if (reason === 'redirect-blocked') resolve(); };
+  });
+  await navigation.locator('button').click({ noWaitAfter: true });
+  await writeRedirectBlocked;
+  notifyBlocked = () => {};
+  assert.equal(hits.some(hit => hit.startsWith('destination:')), false);
+  const loopBefore = hits.filter(hit => hit === 'source:GET:/loop').length;
+  const navigationLoopBlocked = new Promise(resolve => {
+    notifyBlocked = reason => { if (reason === 'redirect-limit') resolve(); };
+  });
+  await navigation.goto(`${origin}/loop`).catch(() => {});
+  await navigationLoopBlocked;
+  notifyBlocked = () => {};
+  assert.equal(hits.filter(hit => hit === 'source:GET:/loop').length - loopBefore, 6);
+  await navigation.close();
   await context.close();
-  console.log('Local transport integration: allowed GET chain followed; forbidden hops, loops, navigation and POST redirects blocked; WebSocket handshake never reached server.');
+  console.log('Local transport integration: navigation URL and synthetic login session preserved; forbidden hops, loops and POST 307 blocked; WebSocket handshake never reached server.');
 } finally {
   if (browser) await browser.close();
   await Promise.all([
