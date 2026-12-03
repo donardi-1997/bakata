@@ -44,6 +44,8 @@ jobs:
         run: python3 scripts/test-bqi-iam-proposal.py
       - name: Verify CloudFormation execution-role review inventory
         run: python3 scripts/test-bqi-cfn-execution-review.py
+      - name: Verify CloudFormation PassRole candidate scenarios
+        run: python3 scripts/test-bqi-cfn-passrole.py
       - name: Verify protected GitHub Environment proposal
         run: python3 scripts/test-bqi-github-environment-proposal.py
       - name: Verify archived MariaDB scan evidence
@@ -61,8 +63,10 @@ jobs:
             scripts/render-bqi-iam-proposal.py scripts/simulate-bqi-iam-proposal.py \
             scripts/validate-bqi-iam-proposal.py scripts/render-bqi-cfn-execution-review.py \
             scripts/render-bqi-github-environment-proposal.py \
+            scripts/simulate-bqi-cfn-passrole.py \
             scripts/test-bqi-contracts.py scripts/test-bqi-security-preflight.py \
             scripts/test-bqi-iam-proposal.py scripts/test-bqi-cfn-execution-review.py \
+            scripts/test-bqi-cfn-passrole.py \
             scripts/test-bqi-github-environment-proposal.py \
             scripts/test-bqi-mariadb-scan-evidence.py
       - name: Validate all BQI shell scripts

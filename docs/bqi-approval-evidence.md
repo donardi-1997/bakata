@@ -57,6 +57,20 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   CreateChangeSet/ExecuteChangeSet service-role assumption. Do not attach it
   or silently fall back to a broad trust; establish the actual request context
   through authoritative AWS guidance or approved non-production validation.
+- The CloudFormation execution role's two `iam:PassRole` edges are separately
+  constrained in `scripts/simulate-bqi-cfn-passrole.py`: exact
+  `/bqi/qa/` instance role to `ec2.amazonaws.com` and watchdog role to
+  `lambda.amazonaws.com`. AWS IAM documents [exact-role `iam:PassRole`
+  scoping](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html)
+  and the [`iam:PassedToService` condition key](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.md).
+  Six scenarios (the two intended allows,
+  swapped services, a production-role negative, and an attempt to pass the
+  instance role back to CloudFormation) are covered offline. The script can
+  optionally call the read-only `SimulateCustomPolicy` API with
+  `python scripts/simulate-bqi-cfn-passrole.py --aws-simulate --profile bakata`;
+  that call returned **6/6 expected decisions** using SSO profile `bakata`.
+  This applies no role and does not prove real CloudFormation request context.
+  The remaining permissions remain an inventory, not a policy.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
