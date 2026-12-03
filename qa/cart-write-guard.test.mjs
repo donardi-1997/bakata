@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isAllowedCartWrite, isReadOnlyRequest } from './cart-write-guard.mjs';
+import { isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -11,6 +11,12 @@ const multipart = (fields) => {
   return { contentType: `multipart/form-data; boundary=${boundary}`, postData: body };
 };
 const json = (postData) => ({ contentType: 'application/json', postData: JSON.stringify(postData) });
+const batch = (requests, extra = {}) => json({ requests, ...extra });
+const removeBatch = {
+  method: 'POST',
+  path: '/wc/store/v1/cart/remove-item',
+  body: { key: 'synthetic-cart-key' },
+};
 
 const nativeAdd = multipart({
   'bakata_product_redirect': '1',
@@ -19,6 +25,15 @@ const nativeAdd = multipart({
 });
 assert.equal(isAllowedCartWrite({
   method: 'POST', url: `${origin}/product/qa-organizador-sintetico/`, ...nativeAdd,
+}), true);
+assert.equal(isAllowedCartBatch({
+  method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
+  ...batch([removeBatch]), allowedCartKeys: allowedKeys,
+}), true);
+assert.equal(isAllowedCartBatch({
+  method: 'POST', url: `${origin}/wp-json/wc/store/v1/batch`,
+  ...batch([{ method: 'POST', path: '/wc/store/v1/cart/update-item', body: { key: 'synthetic-cart-key', quantity: 2 }, headers: { Nonce: 'opaque-runtime-value' } }]),
+  allowedCartKeys: allowedKeys,
 }), true);
 assert.equal(isAllowedCartWrite({
   method: 'POST', url: `${origin}/wp-json/wc/store/v1/cart/add-item`, ...json({ id: 10, quantity: 1 }),
@@ -41,6 +56,25 @@ for (const attempt of [
   { method: 'POST', url: 'https://www.bakata.store/wp-json/wc/store/v1/cart/add-item', ...json({ id: 10, quantity: 1 }) },
 ]) {
   assert.equal(isAllowedCartWrite(attempt), false, `Unexpected write allowed: ${attempt.url}`);
+}
+for (const attempt of [
+  { ...batch([removeBatch, removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch` }, // no multi-op batches
+  { ...batch([{ ...removeBatch, path: '/wc/store/v1/checkout' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, path: '/wc/store/v1/batch' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, path: '/wc/store/v1/cart/remove-item?key=x' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, method: 'DELETE' }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, body: { key: 'other-session-key' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', order_id: 7 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, headers: { Authorization: 'secret' } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([removeBatch], { validation: 'require-all-validate' }), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([removeBatch], { unexpected: true }), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([{ ...removeBatch, body: { key: 'synthetic-cart-key', quantity: 2 } }]), url: `${origin}/wp-json/wc/store/v1/batch` },
+  { ...batch([removeBatch]), url: `${origin}/wp-json/wc/store/v1/batch?foo=bar` },
+]) {
+  assert.equal(isAllowedCartBatch({
+    method: 'POST', contentType: attempt.contentType, postData: attempt.postData,
+    url: attempt.url, allowedCartKeys: allowedKeys,
+  }), false, `Unexpected batch allowed: ${attempt.url}`);
 }
 for (const attempt of [
   { method: 'GET', url: `${origin}/` },

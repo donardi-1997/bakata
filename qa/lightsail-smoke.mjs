@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
+import {isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
@@ -17,7 +17,7 @@ assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
+const report={origin,startedAt:new Date().toISOString(),cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
 const tags=['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];
 const api=await request.newContext();
 const browser=await chromium.launch({headless:true});
@@ -46,11 +46,71 @@ async function contextFor(width) {
     const req=route.request(),u=new URL(req.url()),method=req.method();
     if(u.origin!==origin){report.blockedExternal++;return route.abort();}
     if(isReadOnlyRequest({method,url:u.href}))return route.continue();
-    if(isAllowedCartWrite({
+    const requestShape={
       method,url:u.href,contentType:req.headers()['content-type']??'',
       postData:req.postData()??'',allowedCartKeys,
-    }))return route.continue();
-    report.blockedWrites++;return route.abort();
+    };
+    if(u.pathname==='/wp-json/wc/store/v1/batch'||u.pathname==='/wc/store/v1/batch') {
+      // Keep only schema metadata. Never persist body values, keys, headers'
+      // values, or request URLs with query strings.
+      try {
+        const payload=JSON.parse(requestShape.postData);
+        const knownPaths=[
+          '/wc/store/v1/cart/add-item','/wc/store/v1/cart/update-item',
+          '/wc/store/v1/cart/remove-item','/wc/store/v1/cart/update-customer',
+          '/wc/store/v1/checkout','/wc/store/v1/batch',
+        ];
+        report.batchShapes.push({
+          rootKeys:payload&&typeof payload==='object'&&!Array.isArray(payload)
+            ?Object.keys(payload).map(k=>['requests','validation'].includes(k)?k:'[unexpected]').sort():[],
+          requestCount:Array.isArray(payload?.requests)?payload.requests.length:null,
+          operations:Array.isArray(payload?.requests)?payload.requests.map(op=>({
+            method:typeof op?.method==='string'?op.method:null,
+            path:typeof op?.path==='string'&&knownPaths.includes(op.path.split('?')[0])?op.path.split('?')[0]:'[unknown]',
+            bodyKeys:op?.body&&typeof op.body==='object'&&!Array.isArray(op.body)
+              ?Object.keys(op.body).map(k=>['key','quantity','id'].includes(k)?k:'[unexpected]').sort():[],
+            headerNames:op?.headers&&typeof op.headers==='object'&&!Array.isArray(op.headers)
+              ?Object.keys(op.headers).map(k=>k.toLowerCase()==='nonce'?'nonce':'[unexpected]').sort():[],
+            nestedBatch:typeof op?.path==='string'&&/\/batch(?:\/|$)/.test(op.path),
+          })):[],
+        });
+      } catch { report.batchShapes.push({parseable:false}); }
+    }
+    if(isAllowedCartWrite(requestShape)||isAllowedCartBatch(requestShape))return route.continue();
+    report.blockedWrites++;
+    // Deliberately record only method, path and resource type, never body,
+    // headers, query strings, cookies, nonces, tokens or cart keys.
+    report.blockedWriteEvents.push({method,path:u.pathname,resourceType:req.resourceType()});
+    return route.abort();
+  });
+  const safeStoreRoute=pathname=>{
+    const routes=[
+      '/wp-json/wc/store/v1/cart','/wp-json/wc/store/v1/cart/add-item',
+      '/wp-json/wc/store/v1/cart/update-item','/wp-json/wc/store/v1/cart/remove-item',
+      '/wp-json/wc/store/v1/cart/update-customer','/wp-json/wc/store/v1/checkout',
+      '/wp-json/wc/store/v1/batch',
+    ];
+    return routes.includes(pathname)?pathname:'/wp-json/wc/store/v1/[other]';
+  };
+  context.on('page',page=>{
+    page.on('request',req=>{
+      const u=new URL(req.url());
+      if(u.origin===origin&&u.pathname.startsWith('/wp-json/wc/store/v1/')) {
+        const route=safeStoreRoute(u.pathname);
+        const kind=route.endsWith('/batch')?'batch'
+          :route.endsWith('/update-customer')?'client-customer-update'
+          :route.endsWith('/checkout')?'checkout-api'
+          :route.endsWith('/cart')&&req.method()==='GET'?'cart-hydration'
+          :'store-api';
+        report.storeApiEvents.push({event:'request',method:req.method(),path:route,kind});
+      }
+    });
+    page.on('response',response=>{
+      const u=new URL(response.url());
+      if(u.origin===origin&&u.pathname.startsWith('/wp-json/wc/store/v1/')) {
+        report.storeApiEvents.push({event:'response',method:response.request().method(),path:safeStoreRoute(u.pathname),status:response.status()});
+      }
+    });
   });
   return {context,allowedCartKeys};
 }
@@ -220,11 +280,24 @@ try {
         return {...result,viewport:width,cartItems:state.items.length,currency:state.currency};
       });
       await runCase(width+' cart interaction',async()=>{
+        const cartPhase=async(name,fn)=>{
+          const started=Date.now();
+          try {
+            const details=await fn();
+            report.cartSubphases.push({width,name,status:'PASS',ms:Date.now()-started});
+            return details;
+          } catch(error) {
+            report.cartSubphases.push({width,name,status:'FAIL',ms:Date.now()-started,error:safeError(error)});
+            throw error;
+          }
+        };
         await open(page,'/shop/');
         const href=await syntheticProductHref(page,'qa-organizador-sintetico');
         await open(page,href);
-        await page.locator('.single_add_to_cart_button').first().click();
-        await page.locator('.single_add_to_cart_button').first().click();
+        await cartPhase('native synthetic add ×2',async()=>{
+          await page.locator('.single_add_to_cart_button').first().click();
+          await page.locator('.single_add_to_cart_button').first().click();
+        });
         await open(page,'/cart/');
         const initial=await readCart(page);
         assert.equal(initial.items.length,1,'Repeated add must not duplicate the same product line');
@@ -236,28 +309,34 @@ try {
         await audit(page,'cart-filled-'+width);
         const plus=page.getByRole('button',{name:/increase quantity/i}).first();
         if(await plus.count()) {
-          await clickCartMutation(page,plus,'update-item');
-          const increased=await readCart(page);
-          assert.equal(increased.items.length,1,'Quantity update must not duplicate cart item');
-          assert.equal(increased.items[0].quantity,3);
-          await page.reload({waitUntil:'domcontentloaded'});
-          const reloaded=await readCart(page);
-          assert.equal(reloaded.items[0].quantity,3,'Quantity must persist after reload');
+          await cartPhase('quantity increment + persistence',async()=>{
+            await clickCartMutation(page,plus,'update-item');
+            const increased=await readCart(page);
+            assert.equal(increased.items.length,1,'Quantity update must not duplicate cart item');
+            assert.equal(increased.items[0].quantity,3);
+            await page.reload({waitUntil:'domcontentloaded'});
+            const reloaded=await readCart(page);
+            assert.equal(reloaded.items[0].quantity,3,'Quantity must persist after reload');
+          });
         } else {
           throw new Error('Accessible increase-quantity control is missing');
         }
         await open(page,'/cart/');
         const minus=page.getByRole('button',{name:/decrease quantity/i}).first();
         if(await minus.count()) {
-          await clickCartMutation(page,minus,'update-item');
-          assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
+          await cartPhase('quantity decrement',async()=>{
+            await clickCartMutation(page,minus,'update-item');
+            assert.equal((await readCart(page)).items[0].quantity,2,'Decrease quantity must update Store API cart');
+          });
         }
         const remove=page.getByRole('button',{name:/remove/i}).first();
         if(await remove.count()) {
-          await clickCartMutation(page,remove,'remove-item');
-          assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
-          await page.reload({waitUntil:'domcontentloaded'});
-          assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
+          await cartPhase('remove + persistence',async()=>{
+            await clickCartMutation(page,remove,'remove-item');
+            assert.equal((await readCart(page)).items.length,0,'Remove must empty the synthetic cart');
+            await page.reload({waitUntil:'domcontentloaded'});
+            assert.equal((await readCart(page)).items.length,0,'Removal must persist after reload');
+          });
           return {viewport:width,addedProduct:'QA-SYN-001',duplicateAddsMerged:true,quantityPersisted:true,removed:true};
         } else {
           throw new Error('Accessible remove-from-cart control is missing');

@@ -70,6 +70,52 @@ export function isAllowedCartWrite({ method, url, contentType = '', postData = '
     && fields.quantity === '1';
 }
 
+// The real WooCommerce payload has not yet been captured by this harness.
+// This deliberately accepts only a single operation; broaden only after a
+// sanitized runtime capture confirms the exact Blocks request shape.
+export function isAllowedCartBatch({ method, url, contentType = '', postData = '', allowedCartKeys = new Set() }) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  if (target.origin !== 'https://qa.bakata.store'
+      || method !== 'POST'
+      || !['/wp-json/wc/store/v1/batch', '/wc/store/v1/batch'].includes(target.pathname)
+      || target.search
+      || !/^application\/json(?:;|$)/i.test(contentType)) return false;
+
+  let data;
+  try {
+    data = JSON.parse(postData);
+  } catch {
+    return false;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)
+      || Object.keys(data).some(key => !['requests', 'validation'].includes(key))
+      || (data.validation !== undefined && data.validation !== 'normal')
+      || !Array.isArray(data.requests) || data.requests.length !== 1) return false;
+
+  const [operation] = data.requests;
+  if (!operation || typeof operation !== 'object' || Array.isArray(operation)
+      || Object.keys(operation).some(key => !['method', 'path', 'body', 'headers'].includes(key))
+      || operation.method !== 'POST'
+      || !['/wc/store/v1/cart/update-item', '/wc/store/v1/cart/remove-item'].includes(operation.path)
+      || (operation.headers !== undefined
+        && (!operation.headers || typeof operation.headers !== 'object' || Array.isArray(operation.headers)
+          || Object.keys(operation.headers).length > 1
+          || Object.keys(operation.headers).some(key => key.toLowerCase() !== 'nonce')
+          || (operation.headers.Nonce !== undefined && typeof operation.headers.Nonce !== 'string')
+          || (operation.headers.nonce !== undefined && typeof operation.headers.nonce !== 'string')))) return false;
+
+  const remove = operation.path.endsWith('/remove-item');
+  const body = operation.body;
+  if (!onlyKeys(body, remove ? ['key'] : ['key', 'quantity'])
+      || typeof body.key !== 'string' || !allowedCartKeys.has(body.key)) return false;
+  return remove || (Number.isInteger(body.quantity) && body.quantity >= 1 && body.quantity <= 3);
+}
+
 export function isReadOnlyRequest({ method, url }) {
   let target;
   try {
