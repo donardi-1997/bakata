@@ -12,6 +12,7 @@ on:
       - 'scripts/bqi-lightsail-baseline-seed-ci.php'
       - 'scripts/bqi-lightsail-catalog-drift-ci.php'
       - 'scripts/bqi-lightsail-qa-import-preflight*.py'
+      - 'scripts/bqi-lightsail-recovery-attestation*.mjs'
       - 'scripts/bqi-lightsail-recovery-verify.py'
       - 'scripts/bqi-lightsail-recovery-catalog-test.py'
       - 'docs/bqi-qa-recovery-catalog-payment.md'
@@ -28,6 +29,7 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
       - run: python3 scripts/bqi-lightsail-qa-import-preflight-test.py
+      - run: node scripts/bqi-lightsail-recovery-attestation-test.mjs
       - run: php -l scripts/bqi-lightsail-catalog-import-ci.php
       - run: php -l scripts/bqi-lightsail-baseline-seed-ci.php
       - run: php -l scripts/bqi-lightsail-catalog-drift-ci.php
