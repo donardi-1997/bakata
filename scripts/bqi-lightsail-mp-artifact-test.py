@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import hashlib
+import importlib.util
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+spec = importlib.util.spec_from_file_location("artifact",Path(__file__).with_name("bqi-lightsail-mp-artifact.py"))
+mp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mp)
+HEADER = b"<?php\n/*\n * Version: 8.11.0\n * Author: Mercado Pago\n * WC tested up to: 11.0.1\n */\n"
+
+class ArtifactTests(unittest.TestCase):
+    def make(self, path, extra=(), header=HEADER):
+        with zipfile.ZipFile(path,"w") as archive:
+            archive.writestr(mp.MAIN,header)
+            for name,content in extra:
+                archive.writestr(name,content)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_valid_fixture_and_exact_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.zip"
+            digest=self.make(path)
+            receipt=mp.verify(path,expected=digest)
+            self.assertEqual(receipt["result"],"INTEGRITY_ONLY")
+            self.assertFalse(receipt["installation_authorized"])
+            with self.assertRaises(ValueError):
+                mp.verify(path)
+
+    def test_negative_structure_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.zip"
+            symlink=zipfile.ZipInfo(mp.ROOT+"/link")
+            symlink.create_system=3
+            symlink.external_attr=(stat.S_IFLNK|0o777)<<16
+            cases=[
+                ([(mp.ROOT+"/../outside.php",b"x")],HEADER),
+                ([("/absolute.php",b"x")],HEADER),
+                ([(mp.ROOT+"/a\\b",b"x")],HEADER),
+                ([(mp.MAIN.upper(),b"x")],HEADER),
+                ([(mp.ROOT+"/foo",b"x"),(mp.ROOT+"/foo/bar",b"x")],HEADER),
+                ([(symlink,b"../outside")],HEADER),
+                ([],HEADER.replace(b"8.11.0",b"8.10.0")),
+                ([],HEADER.replace(b"Mercado Pago",b"Other")),
+                ([],HEADER.replace(b"11.0.1",b"11.3.1")),
+            ]
+            for extra,header in cases:
+                with self.subTest(extra=extra,header=header):
+                    digest=self.make(path,extra,header)
+                    with self.assertRaises(ValueError):
+                        mp.verify(path,expected=digest)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                digest=self.make(path,[(mp.MAIN,b"x")])
+            with self.assertRaises(ValueError):
+                mp.verify(path,expected=digest)
+
+if __name__=="__main__":
+    unittest.main()

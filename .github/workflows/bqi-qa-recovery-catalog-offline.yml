@@ -7,6 +7,7 @@ on:
     paths:
       - 'infra/bqi-lightsail/catalog/**'
       - 'scripts/bqi-lightsail-catalog-plan.py'
+      - 'scripts/bqi-lightsail-mp-artifact*.py'
       - 'scripts/bqi-lightsail-catalog-import-ci.php'
       - 'scripts/bqi-lightsail-recovery-verify.py'
       - 'scripts/bqi-lightsail-recovery-catalog-test.py'
@@ -25,6 +26,7 @@ jobs:
       - run: python3 scripts/bqi-lightsail-recovery-catalog-test.py
       - run: php -l scripts/bqi-lightsail-catalog-import-ci.php
       - run: php scripts/test-payment-preview.php
+      - run: python3 scripts/bqi-lightsail-mp-artifact-test.py
       - name: Record live gate
         run: |
           echo 'NO-GO live: backup/restore, import, sandbox activation and production require separate evidence.' >> "$GITHUB_STEP_SUMMARY"
