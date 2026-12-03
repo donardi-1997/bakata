@@ -279,7 +279,7 @@ foreach ([
     check($result instanceof WP_Error && $result->code === 'qa_rest_write_disabled', "Unapproved session/product accepted: $label");
 }
 $invalidNoncePayload = $batch;
-$invalidNoncePayload['requests'][0]['headers']['nonce'] = 'invalid-nonce';
+$invalidNoncePayload['requests'][0]['headers']['Nonce'] = 'invalid-nonce';
 $invalidNonceRequest = new Request('POST', '/wc/store/v1/batch', $invalidNoncePayload);
 $wcLoaded = false;
 $woo = (object) [];
