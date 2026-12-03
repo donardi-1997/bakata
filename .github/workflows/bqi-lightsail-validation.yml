@@ -62,6 +62,7 @@ jobs:
           npm run test:bqa08-transport
           npm run test:bqa08-session
           npm run test:bqa08-halt
+          npm run test:bqa08-runner
           node --check lightsail-smoke.mjs
           node --check bqa08-admin-inspect.mjs
       - name: Record release gate
