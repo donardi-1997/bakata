@@ -1,10 +1,12 @@
 # BAO-07 — OpenCode + OMO activation
 
 **Estado: configuración de proyecto preparada; ejecución multiagente pendiente.**
-No se inició una inferencia ni se hizo una llamada a proveedor. OpenCode cargó
-los 13 perfiles y su inspección local resolvió el modelo/variante/razonamiento
-configurados; eso no demuestra qué usó una solicitud real. No declarar el
-equipo operativo hasta completar el smoke test aislado con presupuesto aprobado.
+OpenCode cargó los 13 perfiles y la inspección local resolvió el
+modelo/variante/razonamiento configurados. Tras autorización del operador para
+usar únicamente su cuota Plus, se intentó una prueba sintética de
+`bakata-director`; el refresh OAuth terminó en HTTP 401 antes de generar una
+respuesta. No se reintentó ni se probaron los otros agentes. No declarar el
+equipo operativo hasta reparar la autenticación y completar la verificación.
 
 ## Inventario auditado
 
@@ -18,8 +20,9 @@ equipo operativo hasta completar el smoke test aislado con presupuesto aprobado.
 | Perfil BAO-04 | Se toma `agents.v2.json` del checkout basado en `test/bao-04-permission-fixtures`, que incluye las correcciones de permisos del PR #144. |
 
 La presencia del ID en el catálogo y de OAuth no demuestra que una solicitud
-use la cuenta ChatGPT Plus, funcione ni que el proveedor respete el esfuerzo
-HIGH. No se envió una solicitud para comprobar disponibilidad, metadatos de
+funcione ni que el proveedor respete el esfuerzo HIGH. El operador confirmó que
+la OAuth conectada corresponde a ChatGPT Plus, pero el primer refresh falló con
+HTTP 401; no se alcanzó a solicitar una inferencia ni se obtuvo metadato de
 respuesta, uso o coste.
 
 Inspección sin inferencia, desde este worktree: `opencode agent list` enumeró
@@ -124,7 +127,7 @@ las rutas de ejecución y de diagnóstico; marca las migraciones como satisfecha
 porque la salida ya usa el formato esperado. Usa los nombres canónicos
 `deep-high`/`deep-low`.
 
-Evidencia posterior, sin inferencia:
+Evidencia posterior de configuración (sin inferencia completada):
 
 - `opencode debug config --print-logs --log-level DEBUG` terminó con código 0,
   sin rechazo de claves/migración. El hash del `.omo/omo.jsonc` no cambió, no
@@ -139,8 +142,9 @@ Evidencia posterior, sin inferencia:
   variante solicitada.
 
 Esto valida resolución de configuración/modelo, no metadatos de una respuesta,
-disponibilidad bajo ChatGPT Plus ni delegación/concurrencia reales. No se envió
-ninguna solicitud facturable.
+ni delegación/concurrencia reales. El intento autorizado del director se detuvo
+en `Token refresh failed: 401`; no se reintentó, no se editó la autenticación y
+no se enviaron solicitudes a modelo.
 
 ## Instalación y validación reproducibles
 
@@ -218,9 +222,9 @@ razonamiento, permisos efectivos, coste o límite de concurrencia no coinciden.
 El estado sigue siendo **NO OPERATIVO / NO VERIFICADO** hasta que, con presupuesto
 aprobado y en un entorno aislado, se documenten todos estos puntos:
 
-1. Confirmar que la ruta `openai` realmente usa el OAuth de ChatGPT Plus y que
-   la prueba aislada queda dentro del límite aprobado; no usar el proveedor Go
-   ni API pagada.
+1. El operador debe reparar/reautorizar el OAuth de OpenAI por el flujo
+   interactivo habitual. Luego, volver a comprobar que la ruta es OAuth de
+   ChatGPT Plus antes de reanudar pruebas; no usar el proveedor Go ni API pagada.
 2. Una delegación real y acotada de `bakata-director` a dos especialistas
    nombrados; rechazo de agente no listado y de delegación recursiva.
 3. Evidencia del proveedor por solicitud que confirme el ID real
