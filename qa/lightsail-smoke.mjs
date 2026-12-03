@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium,request} from 'playwright';
-import {batchOperationIndex,batchOperationStatus,inspectCartBatch,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,isSafeBatchRemoveOptIn,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
+import {batchOperationIndex,batchOperationStatus,inspectCartBatch,isAllowedCartBatch,isAllowedCartWrite,isReadOnlyRequest,isSafeBatchRemoveFullSuiteOptIn,isSafeBatchRemoveOptIn,SYNTHETIC_DECREASE_QUANTITY_NAME} from './cart-write-guard.mjs';
 import {syntheticProductLinkSelector} from './synthetic-product-link.mjs';
 
 const require=createRequire(import.meta.url);
@@ -13,11 +13,17 @@ const origin='https://qa.bakata.store';
 assert.equal(process.env.BAKATA_QA_LIVE,'YES_QA_ONLY','Explicit QA-only opt-in required');
 const focused=process.argv.includes('--focus=cart-checkout');
 const diagnostic=process.argv.includes('--diagnostic');
-const allowValidatedBatchRemove=process.argv.includes('--allow-validated-batch-remove');
+const allowFocusedBatchRemove=process.argv.includes('--allow-validated-batch-remove');
+const allowFullSuiteBatchRemove=process.argv.includes('--allow-validated-batch-remove-full-suite');
+assert(!(allowFocusedBatchRemove&&allowFullSuiteBatchRemove),'Choose only one batch remove opt-in.');
 assert(!focused||diagnostic,'Focused cart/checkout mode requires --diagnostic; it will block batch writes.');
-assert(!allowValidatedBatchRemove||isSafeBatchRemoveOptIn({
-  enabled:allowValidatedBatchRemove,focused,diagnostic,
-}),'Batch removal opt-in requires focused cart/checkout diagnostic mode.');
+assert(!allowFocusedBatchRemove||isSafeBatchRemoveOptIn({
+  enabled:allowFocusedBatchRemove,focused,diagnostic,
+}),'Focused batch removal opt-in requires --focus=cart-checkout --diagnostic.');
+assert(!allowFullSuiteBatchRemove||isSafeBatchRemoveFullSuiteOptIn({
+  enabled:allowFullSuiteBatchRemove,focused,diagnostic,
+}),'Full-suite batch removal opt-in requires --diagnostic and the complete non-focused suite.');
+const allowValidatedBatchRemove=allowFocusedBatchRemove||allowFullSuiteBatchRemove;
 const BATCH_REMOVE_CANDIDATE_ENABLED=allowValidatedBatchRemove;
 const username=process.env.BAKATA_QA_HTTP_USER;
 const password=process.env.BAKATA_QA_HTTP_PASSWORD;
@@ -25,7 +31,8 @@ assert.equal(username,'qa-review','Expected QA reviewer account');
 assert(password && password.length>=16,'Supply QA HTTP password locally');
 const reportDir=join(tmpdir(),'bakata-qa-'+randomUUID());
 await mkdir(reportDir,{mode:0o700});
-const batchAuthorization=allowValidatedBatchRemove?'observed-remove-only-enabled':'deny-only';
+const batchAuthorization=allowFocusedBatchRemove?'observed-remove-only-focused-enabled'
+  :allowFullSuiteBatchRemove?'observed-remove-only-full-suite-enabled':'deny-only';
 const report={origin,startedAt:new Date().toISOString(),diagnosticMode:diagnostic,focus:focused?'cart-checkout':'full',batchAuthorization,batchRemovalOptIn:allowValidatedBatchRemove,cases:[],blockedExternal:0,blockedWrites:0,blockedWriteEvents:[],storeApiEvents:[],batchShapes:[],cartSubphases:[],quantityControlDom:[],guardResponses:[],axe:[],browserErrors:[],httpErrors:[],failedRequests:[],cancelledRequests:[],performance:[]};
 const safeStoreRoute=pathname=>{
   const routes=[

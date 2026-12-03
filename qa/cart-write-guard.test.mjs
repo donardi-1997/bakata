@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { batchOperationIndex, batchOperationStatus, inspectCartBatch, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, isSafeBatchRemoveOptIn, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
+import { batchOperationIndex, batchOperationStatus, inspectCartBatch, isAllowedCartBatch, isAllowedCartWrite, isReadOnlyRequest, isSafeBatchRemoveFullSuiteOptIn, isSafeBatchRemoveOptIn, SYNTHETIC_DECREASE_QUANTITY_NAME } from './cart-write-guard.mjs';
 
 const origin = 'https://qa.bakata.store';
 const allowedKeys = new Set(['synthetic-cart-key']);
@@ -58,6 +58,9 @@ assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:true})
 assert.equal(isSafeBatchRemoveOptIn({enabled:false,focused:true,diagnostic:true}),false);
 assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:false,diagnostic:true}),false);
 assert.equal(isSafeBatchRemoveOptIn({enabled:true,focused:true,diagnostic:false}),false);
+assert.equal(isSafeBatchRemoveFullSuiteOptIn({enabled:true,focused:false,diagnostic:true}),true);
+assert.equal(isSafeBatchRemoveFullSuiteOptIn({enabled:true,focused:true,diagnostic:true}),false);
+assert.equal(isSafeBatchRemoveFullSuiteOptIn({enabled:true,focused:false,diagnostic:false}),false);
 const matchingBatch = batch([removeBatch, {
   method: 'POST', path: '/wc/store/v1/cart/update-item',
   body: { key: 'synthetic-cart-key', quantity: 2 },

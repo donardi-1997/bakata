@@ -75,6 +75,9 @@ export const SYNTHETIC_DECREASE_QUANTITY_NAME = 'Reduce quantity of [QA] Organiz
 export function isSafeBatchRemoveOptIn({ enabled = false, focused = false, diagnostic = false }) {
   return enabled === true && focused === true && diagnostic === true;
 }
+export function isSafeBatchRemoveFullSuiteOptIn({ enabled = false, focused = false, diagnostic = false }) {
+  return enabled === true && focused === false && diagnostic === true;
+}
 
 const batchFields = ['requests'];
 const batchOperationFields = ['method', 'path', 'data', 'cache', 'body', 'headers'];

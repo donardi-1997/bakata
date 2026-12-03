@@ -176,6 +176,20 @@ The runner now has a separate explicit `-AllowValidatedBatchRemove` opt-in. By d
 
 No second deployment, live run, payment, order, or `main` merge was initiated by this PR update.
 
+## Focused BQA acceptance closure and complete-suite opt-in
+
+The operator reports focused Chromium BQA acceptance on 2026-12-03 for candidate `dd5357f`: **5 PASS, 0 FAIL, 2 BLOCKED, 2 NOT_OBSERVED, 1 OBSERVATION_ONLY**. Cart increment `2→3` and decrement `2→1` persisted; the isolated batch removal returned outer HTTP `207`, inner HTTP `200`, `persistedEmptyAfterReload=true`, and `rejectionReasons=[]`. `blockedExternal=0`; the sole blocked write was the checkout POST. Checkout visual and GET checks passed. Checkout at 1024px had zero browser errors and zero axe violations.
+
+The operator also reports guard deployment SSM command `fb3245ca-4e2a-482c-85bd-d4acfc726211` succeeded with 29 negative tests passed, followed by audit command `40767da1-3def-435a-9084-66836f24c533` succeeding with zero orders (including checkout drafts), guard integrity verified, and the batch feature flag confirmed. This evidence is operator-provided; this PR change performs no deployment or live acceptance.
+
+For the next authorized acceptance, the runner adds a distinct `-AllowValidatedBatchRemoveFullSuite` switch. It is accepted only with `-Diagnostic`, without focused mode, and cannot be combined with the focused batch opt-in. That runs the complete existing suite at 320, 375, 768, 1024, and 1440px, enabling only the exact session-key-bound synthetic `remove-item` batch; checkout POST remains blocked. Without an explicit batch opt-in, report authorization remains `deny-only`. Command:
+
+```powershell
+.\qa\run-lightsail-smoke.ps1 -Diagnostic -AllowValidatedBatchRemoveFullSuite
+```
+
+Checkout and all payment/provider pathways remain disabled; no deployment, `main` merge, or checkout/payment authorization is implied by this acceptance record or runner option.
+
 ## Native WooCommerce batch serialization follow-up
 
 The operator's SSM inspection of WooCommerce 11.3.1 (`a417a158-74a9-4eea-bbde-45c3d0bf7182`, `70a0b4a2-40ef-45e7-a993-d0b700cb7d3d`) confirmed `wc-blocks-data.js` serializes each batch entry as `{...request, body: request?.data}`. A remove entry retains its original `data: {key}`, `method: "POST"`, and `cache: "no-store"`. JS offline tests now reproduce this transformation; PHP/JS validators require `data.key === body.key`, permit `cache` only when absent or exactly `"no-store"`, and reject all other unobserved operation/data fields. These checks do not relax route, one-operation, session, nonce, product, or checkout restrictions.
