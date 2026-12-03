@@ -10,6 +10,7 @@
     "test:bqa08-outcome": "node bqa08-outcome.test.mjs",
     "test:bqa08-transport": "node bqa08-transport.test.mjs",
     "test:bqa08-session": "node bqa08-session.test.mjs",
+    "test:bqa08-halt": "node bqa08-halt.test.mjs",
     "empty": "node homepage.mjs empty",
     "lighthouse": "lighthouse http://localhost:8080/ --chrome-flags='--headless --no-sandbox --disable-dev-shm-usage' --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=reports/lighthouse.json --quiet"
   },

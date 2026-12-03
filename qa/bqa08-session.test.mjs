@@ -61,6 +61,7 @@ try {
   const blocked = [];
   let onBlock = () => {};
   await installBqa08Transport(context, {
+    haltOnBlocked: false, // Exercise malformed and valid forms in this fixture; halt has a separate test.
     classify: request => session.classify(request),
     onStart: () => session.begin(),
     onEnd: () => session.end(),

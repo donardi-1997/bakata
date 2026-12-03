@@ -7,6 +7,7 @@ import { bqa08RouteLabel, classifyBqa08Request } from './bqa08-readonly-guard.mj
 import { bqa08ExitCode } from './bqa08-outcome.mjs';
 import { installBqa08Transport } from './bqa08-transport.mjs';
 import { createBqa08Session } from './bqa08-session.mjs';
+import { writeBqa08BlockedReport } from './bqa08-block-report.mjs';
 
 const require = createRequire(import.meta.url);
 // Live use remains disabled until redirect interception and socket controls have
@@ -30,10 +31,14 @@ function argument(name) {
 
 const profileDir = argument('profile-dir');
 assert(profileDir && isAbsolute(profileDir), 'A protected local profile directory is required.');
+const reportDir = argument('report-dir');
+assert(reportDir && isAbsolute(reportDir), 'A protected local report directory is required.');
 const basicPassword = process.env.BAKATA_QA_HTTP_PASSWORD;
 assert.equal(process.env.BAKATA_QA_HTTP_USER, 'qa-review', 'QA HTTP Basic Auth user is missing.');
 assert(basicPassword && basicPassword.length >= 16, 'QA HTTP Basic Auth password is missing.');
 const session = createBqa08Session({ origin: ORIGIN, classifyBase: classifyBqa08Request });
+const interrupted = new AbortController();
+let safetyStopped = false;
 
 const counters = {
   allowedRequests: 0,
@@ -121,7 +126,12 @@ async function launchLocalContext() {
   await installBqa08Transport(context, {
     classify: request => session.classify(request),
     onAllowed: () => { counters.allowedRequests++; },
-    onBlocked: recordBlocked,
+    onBlocked: (request, decision) => {
+      safetyStopped = true;
+      recordBlocked(request, decision);
+      interrupted.abort();
+      void context.close().catch(() => {});
+    },
     onStart: () => session.begin(),
     onEnd: () => session.end(),
   });
@@ -147,7 +157,7 @@ async function authenticate(page) {
     const { createInterface } = await import('node:readline/promises');
     const readline = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      await readline.question('');
+      await readline.question('', { signal: interrupted.signal });
     } finally {
       readline.close();
     }
@@ -322,8 +332,6 @@ async function inspectIntelligence(page) {
 }
 
 async function inspect(context, page) {
-  const reportDir = argument('report-dir');
-  assert(reportDir && isAbsolute(reportDir), 'A protected local report directory is required.');
   const started = Date.now();
   const cases = [];
   const axeAudits = [];
@@ -342,6 +350,7 @@ async function inspect(context, page) {
         axe: null,
       });
     }
+    if (safetyStopped) throw new Error('Inspection stopped');
     if (cases[0].axe) axeAudits.push(cases[0].axe);
     try {
       cases.push({ name: 'BQA-08 Bakatá Intelligence read-only', ...(await inspectIntelligence(page)) });
@@ -358,6 +367,7 @@ async function inspect(context, page) {
         axe: null,
       });
     }
+    if (safetyStopped) throw new Error('Inspection stopped');
     if (cases[1].axe) axeAudits.push(cases[1].axe);
     cases.push({
       name: 'BQA-08 read-only request policy',
@@ -439,4 +449,15 @@ try {
     ? 'BQA-08 stopped after a navigation timeout; no request data was recorded.'
     : 'BQA-08 stopped safely; details were withheld from output.');
   process.exitCode = 1;
+} finally {
+  if (safetyStopped) {
+    try {
+      await writeBqa08BlockedReport(reportDir);
+      console.error('BQA-08 BLOCKED: unexpected traffic; sanitized report retained locally.');
+      process.exitCode = 2;
+    } catch {
+      console.error('BQA-08 BLOCKED: could not write sanitized report.');
+      process.exitCode = 1;
+    }
+  }
 }

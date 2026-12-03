@@ -60,6 +60,7 @@ try {
   const blocked = [];
   let notifyBlocked = () => {};
   await installBqa08Transport(context, {
+    haltOnBlocked: false, // Isolate individual policy cases; halt behavior has a separate integration test.
     classify: request => {
       const url = new URL(request.url());
       const allowed = url.origin === origin

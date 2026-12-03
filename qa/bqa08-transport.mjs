@@ -4,10 +4,16 @@
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 
-export async function installBqa08Transport(context, { classify, onBlocked, onAllowed, onStart = () => {}, onEnd = () => {} }) {
+export async function installBqa08Transport(context, { classify, onBlocked, onAllowed, onStart = () => {}, onEnd = () => {}, haltOnBlocked = true }) {
   const pendingNavigations = new WeakMap();
+  let stopped = false;
+  const block = (request, decision) => {
+    if (stopped) return;
+    if (haltOnBlocked) stopped = true;
+    onBlocked(request, decision);
+  };
   await context.routeWebSocket('**/*', socket => {
-    onBlocked({ method: () => 'WEBSOCKET' }, {
+    block({ method: () => 'WEBSOCKET' }, {
       allowed: false, route: 'websocket', reason: 'websocket-blocked',
     });
     socket.close({ code: 1008, reason: 'Blocked' });
@@ -17,17 +23,21 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
     let decision;
     let started = false;
     try {
+      if (stopped) {
+        await route.abort('blockedbyclient');
+        return;
+      }
       const frame = request.isNavigationRequest() ? request.frame() : null;
       const pending = frame ? pendingNavigations.get(frame) : null;
       if (pending && (request.method() !== 'GET' || request.url() !== pending.url)) {
         pendingNavigations.delete(frame);
-        onBlocked(request, { allowed: false, route: 'redirect', reason: 'redirect-navigation-mismatch' });
+        block(request, { allowed: false, route: 'redirect', reason: 'redirect-navigation-mismatch' });
         await route.abort('blockedbyclient');
         return;
       }
       decision = classify(request);
       if (!decision.allowed) {
-        onBlocked(request, decision);
+        block(request, decision);
         await route.abort('blockedbyclient');
         return;
       }
@@ -36,11 +46,16 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
       // maxRedirects: 0 is essential: checking a response after an automatic
       // redirect would already have transmitted the forbidden request.
       let response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 30000 });
+      if (stopped) {
+        await response.dispose();
+        await route.abort('blockedbyclient');
+        return;
+      }
       let current = new URL(request.url());
       let hops = pending?.hops ?? 0;
       while (response.status() >= 300 && response.status() < 400) {
         const reject = async reason => {
-          onBlocked(request, { allowed: false, route: 'redirect', reason });
+          block(request, { allowed: false, route: 'redirect', reason });
           await response.dispose();
           await route.abort('blockedbyclient');
         };
@@ -76,6 +91,10 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
         if (frame) {
           pendingNavigations.set(frame, { url: next.href, hops });
           await response.dispose();
+          if (stopped) {
+            await route.abort('blockedbyclient');
+            return;
+          }
           const encoded = Buffer.from(next.href, 'utf8').toString('base64');
           // The target is validated above and is encoded as data, never markup.
           // The CSP prevents the synthetic document loading other resources.
@@ -92,21 +111,36 @@ export async function installBqa08Transport(context, { classify, onBlocked, onAl
           return;
         }
         await response.dispose();
+        if (stopped) {
+          await route.abort('blockedbyclient');
+          return;
+        }
         current = next;
         // The browser context's request client shares its cookie jar, but no
         // original headers, body, authorization or query values are logged.
         response = await context.request.get(current.href, {
           maxRedirects: 0, maxRetries: 0, timeout: 30000,
         });
+        if (stopped) {
+          await response.dispose();
+          await route.abort('blockedbyclient');
+          return;
+        }
+      }
+      if (stopped) {
+        await response.dispose();
+        await route.abort('blockedbyclient');
+        return;
       }
       if (frame) pendingNavigations.delete(frame);
       onAllowed();
       await route.fulfill({ response });
     } catch {
-      onBlocked(request, { allowed: false, route: 'transport', reason: 'transport-error' });
+      block(request, { allowed: false, route: 'transport', reason: 'transport-error' });
       try { await route.abort('blockedbyclient'); } catch { /* context already closed */ }
     } finally {
       if (started) onEnd();
     }
   });
+  return Object.freeze({ get stopped() { return stopped; } });
 }
