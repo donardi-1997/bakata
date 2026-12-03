@@ -9,6 +9,7 @@ import { installBqa08Transport } from './bqa08-transport.mjs';
 import { createBqa08Session } from './bqa08-session.mjs';
 import { writeBqa08BlockedReport } from './bqa08-block-report.mjs';
 import { waitForBqa08FinalDocument } from './bqa08-final-document.mjs';
+import { BQA08_CHROMIUM_ARGS } from './bqa08-browser-network.mjs';
 
 const require = createRequire(import.meta.url);
 // Live use remains disabled until redirect interception and socket controls have
@@ -123,6 +124,7 @@ async function launchLocalContext() {
     viewport: { width: 1280, height: 900 },
     locale: 'es-CO',
     serviceWorkers: 'block',
+    args: [...BQA08_CHROMIUM_ARGS],
     acceptDownloads: false,
     httpCredentials: {
       username: 'qa-review',
