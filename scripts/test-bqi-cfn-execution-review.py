@@ -29,6 +29,8 @@ def main():
     assert "remain unverified" in report["trust_policy_candidate"]["basis"]
     assert any("aws:SourceArn condition is only a candidate" in blocker
                for blocker in report["hard_blockers"])
+    assert any("logs:DescribeLogGroups has no resource-level authorization type"
+               in blocker for blocker in report["hard_blockers"])
     assert len(report["resources"]) == len(TEMPLATE["Resources"]) == 25
     expected = {
         (logical_id, resource["Type"])

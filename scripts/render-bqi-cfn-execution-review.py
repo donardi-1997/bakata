@@ -333,6 +333,7 @@ def render(account):
             "Reviewed Ubuntu AMI ID is not selected; ec2:RunInstances cannot yet be narrowed to the approved image.",
             "Resource-provider API calls, replacement, and rollback behavior have not been observed in CloudTrail; no stack exists and preparation is constrained to USD 0.",
             "The CloudFormation service-role aws:SourceArn condition is only a candidate; the normal stack-operation AssumeRole context must be verified before relying on it.",
+            "logs:DescribeLogGroups has no resource-level authorization type and would require Resource *; decide whether account-wide log-group metadata access is acceptable or prove the provider does not require it.",
             "No owner-approved permissions-boundary ARN is known.",
             "This generated inventory is not a policy; do not attach it or apply any IAM changes.",
         ],

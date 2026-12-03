@@ -83,6 +83,10 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   contract checks all 113 unique candidate action definitions and calls out
   resource-independent entries. This is not evidence that the CloudFormation
   provider's runtime calls or the rest of the policy are complete.
+  Because retaining `logs:DescribeLogGroups` would require account-wide
+  `Resource: *` access, the inventory now treats acceptance of that exposure
+  (or evidence that the provider does not need the call) as a hard blocker;
+  it is not silently folded into the exact watchdog-log-group statements.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,
