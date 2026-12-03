@@ -83,10 +83,12 @@ foreach ($plan['products'] as $p) {
     if (!isset($existing[$p['sku']])) { continue; }
     $product = wc_get_product($existing[$p['sku']]);
     $sku = $p['sku'];
-    bqi_check(isset($terms[$p['category']], $media[$sku]) && $product->get_name() === $p['name']
-        && $product->get_status() === 'publish' && $product->get_description() === $p['description']
-        && $product->get_image_id() === $media[$sku]
-        && $product->get_category_ids() === [$terms[$p['category']]], 'Existing product drift');
+    bqi_check(isset($terms[$p['category']], $media[$sku]), 'Existing product drift: missing fixture references');
+    bqi_check($product->get_name() === $p['name'], 'Existing product drift: name');
+    bqi_check($product->get_status() === 'publish', 'Existing product drift: status');
+    bqi_check($product->get_description() === $p['description'], 'Existing product drift: description');
+    bqi_check($product->get_image_id() === $media[$sku], 'Existing product drift: image identity');
+    bqi_check($product->get_category_ids() === [$terms[$p['category']]], 'Existing product drift: category identity');
     if (!$p['variants']) {
         bqi_check($product->get_manage_stock() && $product->get_stock_quantity() === $p['stock']
             && $product->get_regular_price() === (string)$p['regular_price_cop']
