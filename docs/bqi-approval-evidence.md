@@ -47,6 +47,16 @@ Preparation used no paid AWS resources. Evidence below is dated 2026-12-02.
   rollback cannot be observed under the USD 0/no-provisioning constraint; and
   no approved permissions-boundary ARN is known. Do not convert the candidate
   inventory into an attached policy without those reviews and simulations.
+- The execution-role trust also has an unresolved condition: AWS's
+  [CloudFormation service-role guide](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html)
+  documents `cloudformation.amazonaws.com` as the service principal. AWS's
+  [`aws:SourceArn`/`aws:SourceAccount` examples](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cross-service-confused-deputy-prevention.html)
+  are for registry extensions; the [StackSets guide](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html)
+  documents StackSet ARNs. The candidate `bakata-bqi-qa` stack ARN condition
+  in the inventory is therefore explicitly **unverified** for normal
+  CreateChangeSet/ExecuteChangeSet service-role assumption. Do not attach it
+  or silently fall back to a broad trust; establish the actual request context
+  through authoritative AWS guidance or approved non-production validation.
 - The BQI trust skeleton in `infra/bqi/github-oidc-trust.json` uses the
   immutable repository identity and exact subject form
   `repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-<operation>`,

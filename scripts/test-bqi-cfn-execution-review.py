@@ -22,6 +22,13 @@ def main():
     artifact = json.loads(ARTIFACT_PATH.read_text(encoding="utf-8"))
     assert report == artifact, "CFN execution review inventory is stale; rerender it"
     assert report["status"] == "inventory-only-not-an-iam-policy"
+    assert report["trust_policy_candidate"]["principal"] == "cloudformation.amazonaws.com"
+    assert report["trust_policy_candidate"]["source_arn_verification_status"] == (
+        "unverified-do-not-attach"
+    )
+    assert "remain unverified" in report["trust_policy_candidate"]["basis"]
+    assert any("aws:SourceArn condition is only a candidate" in blocker
+               for blocker in report["hard_blockers"])
     assert len(report["resources"]) == len(TEMPLATE["Resources"]) == 25
     expected = {
         (logical_id, resource["Type"])
