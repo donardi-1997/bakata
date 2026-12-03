@@ -5,9 +5,10 @@ OpenCode cargó los 13 perfiles y la inspección local resolvió el
 modelo/variante/razonamiento configurados. Tras reautorizar OAuth y obtener
 confirmación del operador de que corresponde a ChatGPT Plus, una sonda sintética
 de `bakata-director` respondió con metadatos efectivos correctos. La siguiente
-sonda (`bakata-cto`) terminó con código 1 y sin respuesta; no se reintentó ni se
+sonda (`bakata-cto`) terminó con código 1 y sin respuesta. Se autorizó un único
+intento diagnóstico; también terminó con error de servidor genérico. No se
 probaron los demás agentes/delegación. Mantener el equipo NO OPERATIVO hasta
-resolver el error y completar las verificaciones pendientes.
+diagnosticar el fallo y completar las verificaciones pendientes.
 
 ## Inventario auditado
 
@@ -148,15 +149,18 @@ Evidencia de configuración y una sonda real, aislada:
   resto de agentes ni todas las respuestas futuras.
 - La sonda siguiente de `bakata-cto` salió con código 1. Su exportación
   sanitizada contiene el mensaje del usuario, pero no mensaje asistente ni
-  metadatos de modelo. El colector no conservó el stderr original; las
-  estadísticas locales permanecieron en 2,9K tokens de entrada/442 de salida,
-  sin uso adicional atribuible. No se reintentó ni se enviaron más sondas.
+  metadatos de modelo. El primer colector no conservó el stderr original.
+- Con autorización del operador se realizó un solo intento diagnóstico de
+  `bakata-cto`; terminó con `UnknownError: Unexpected server error. Check
+  server logs for details.` No se repitió. Los otros 11 perfiles y la
+  delegación siguen sin prueba real.
 
 El primer intento, anterior a la reautorización, había fallado con
 `Token refresh failed: 401`; después el director sí completó. No se modificaron
 credenciales ni se seleccionó OpenCode Go/API. La causa del fallo de `bakata-cto`
 sigue indeterminada; no se puede atribuir a cuota, autenticación o configuración
-sin el error original. No se hizo delegación real ni se midió concurrencia.
+sin inspección de logs del servidor. No se hizo delegación real ni se midió
+concurrencia. El coste/uso de los intentos fallidos no se afirma.
 
 ## Instalación y validación reproducibles
 
@@ -234,9 +238,9 @@ razonamiento, permisos efectivos, coste o límite de concurrencia no coinciden.
 El estado sigue siendo **NO OPERATIVO / NO VERIFICADO** hasta que, con presupuesto
 aprobado y en un entorno aislado, se documenten todos estos puntos:
 
-1. Diagnosticar el código de salida 1 de `bakata-cto` con salida de error
-   preservada. Reanudar pruebas solo sin cambiar de OAuth Plus a OpenCode Go/API
-   y detenerse ante cualquier error de cuota o discrepancia de modelo.
+1. Diagnosticar el error de servidor de `bakata-cto` antes de reanudar pruebas.
+   Reanudar solo con OAuth Plus, sin cambiar a OpenCode Go/API; detenerse ante
+   cualquier error de cuota o discrepancia de modelo.
 2. Una delegación real y acotada de `bakata-director` a dos especialistas
    nombrados; rechazo de agente no listado y de delegación recursiva.
 3. Evidencia del proveedor por solicitud que confirme el ID real
