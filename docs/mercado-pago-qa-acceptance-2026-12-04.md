@@ -1,15 +1,18 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado autoritativo — 2026-12-04 21:15 UTC:** prevalece la matriz del
-> Addendum 5. #17 fue reembolsado totalmente por el flujo nativo. #18 recibió
+> **Estado autoritativo — 2026-12-04 22:05 UTC:** prevalece la matriz vigente y
+> la evidencia del Addendum 6; los Addenda 1–5 son snapshots históricos. #17
+> fue reembolsado totalmente por el flujo nativo. #18 recibió
 > pago sandbox aprobado y fue recuperado automáticamente por preferencia aunque
-> empezó sin payment ID; segunda ejecución del timer no duplicó inventario. La
-> red QA y metadata quedaron protegidas; Checkout Blocks limpió el carrito
-> sintético y rechazó duplicados concurrentes/reintento. **NO-GO** para E2E
-> completo: pendientes rechazo/cancelación/reembolso parcial, callback
-> autenticado, versionado/revisión del QA Guard runtime, rollback de servicio
-> activo y prueba independiente de invalidación del password DB anterior.
-> Addenda 1/2/3/4 y baselines son evidencia histórica.
+> empezó sin payment ID; la repetición del timer no duplicó inventario. Se
+> probó además un reembolso parcial nativo de `1000 COP` en #18: Mercado Pago lo
+> confirmó aprobado, WooCommerce registró un único reembolso y el stock no se
+> repuso. La red QA y metadata quedaron protegidas; Checkout Blocks limpió el
+> carrito sintético y rechazó duplicados concurrentes/reintento. **NO-GO** para
+> E2E completo: pendientes rechazo/pendiente/cancelación, callback autenticado,
+> versionado/revisión del QA Guard runtime, rollback de servicio activo y prueba
+> independiente de invalidación del password DB anterior. Addenda 1/2/3/4/5 y
+> baselines son evidencia histórica.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -376,6 +379,8 @@ recuperación pendiente real ni regresión.
   invalidación del valor anterior no puede revalidarse de forma independiente
   y queda **BLOCKED** (no se recuperó ni imprimió el valor anterior).
 
+### Matriz de aceptación vigente (actualizada 22:05 UTC)
+
 | Objetivo | Estado a este snapshot | Evidencia/límite |
 |---|---|---|
 | Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Redes inspeccionadas; API seller HTTP 200 tras DOCKER-USER; probe Compose con DNS/TLS verificado y TCP metadata bloqueado; DB privada. |
@@ -385,9 +390,42 @@ recuperación pendiente real ni regresión.
 | Recuperación automática por preferencia sin payment ID | **PASS — ejecución + repetición** | Timer hizo `pending→processing`; estado/fecha/stock por reconciliación oficial; segundo timer no duplicó la mutación. Latencia 19m24s. |
 | Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
 | Callback/relay autenticado | **BLOCKED** | Ruta nativa registrada; solicitud anónima al endpoint Woo 401 por Basic Auth. No se verificó firma/autenticación de un callback real ni el contrato del relay. |
-| Rechazo/pendiente/cancelación/reembolso parcial | **PENDING/BLOCKED** | No se repitió compra; quedan transacciones sandbox separadas por ejecutar. |
+| Reembolso parcial sandbox #18 | **PASS — un caso** | Woo #21 y API reembolso `3599984513`, `1000 COP`, aprobado; pedido `processing`, stock 9, sin reposición. Solo una mutación; no se verificó aún repetición por timer. |
+| Rechazo/pendiente/cancelación | **PENDING/BLOCKED** | No se ejecutaron transacciones sandbox separadas con esos resultados; no se repitió el pago aprobado. |
 | Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
 | E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
+
+## Addendum 6: reembolso parcial sandbox de #18
+
+- Preflight de solo lectura inmediatamente antes de la mutación confirmó
+  `/users/me` HTTP 200 como seller `3898725550` con etiqueta `test_user`; el
+  pago `193362899780` seguía `approved`, referencia `WCQA-18`, `59900 COP` y
+  reembolsado `0`; #18 estaba `processing`, con fecha de pago, cero reembolsos,
+  `_order_stock_reduced=true`, stock `QA-SYN-001=9` y soporte `refunds` del
+  gateway oficial.
+- La llamada a `wc_create_refund()` desde PHP CLI (sin sesión admin autenticada)
+  devolvió un error genérico; no se determinó una causa más específica. Una
+  lectura REST de Woo confirmó cero reembolsos; el POST REST
+  administrativo con `api_refund=true`/`api_restock=false` quedó bloqueado por
+  el QA Guard (`qa_rest_write_disabled`). Ninguna ruta REST/CLI se reintentó ni
+  se usó para eludir el guard.
+- Con `qa-admin`, se usó el formulario de reembolso nativo de WooCommerce sobre
+  #18, con importe `1000 COP`, motivo sintético y la casilla **Restock refunded
+  items** desmarcada. Tras el diálogo explícito de confirmación, el botón nativo
+  **Refund via Mercado Pago - Checkout Pro** invocó el gateway oficial 8.11.0;
+  no se llamó directamente a un endpoint de reembolso ni se cambió el estado
+  del pedido. Se registró una sola devolución Woo `#21`.
+- La lectura autenticada posterior de la API respondió HTTP 200 con el pago
+  todavía `approved`, `transaction_amount_refunded=1000` y un reembolso
+  `3599984513` de `1000 COP`, estado `approved`. WooCommerce CRUD/HPOS confirmó
+  un único reembolso local por `1000 COP`, `refunded_payment=true`; #18
+  permaneció `processing`, la fecha de pago no cambió, el marcador de stock
+  siguió activo y el inventario permaneció en 9 (sin reposición). **Reembolso
+  parcial sandbox y no-restock: PASS.**
+- El worker periódico no se ejecutó manualmente para esta prueba; el último
+  trigger observado del timer fue `22:01:45 UTC`, anterior a la devolución. No
+  se afirma una comprobación post-reembolso por timer ni idempotencia del evento
+  de devolución más allá de la única mutación confirmada en API y Woo.
 
 ## Addendum 2: consulta API y conciliación nativa de #17
 
