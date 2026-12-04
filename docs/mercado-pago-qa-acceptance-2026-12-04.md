@@ -1,6 +1,6 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado más reciente — 2026-12-04 18:38 UTC:** prevalece el Addendum 3. #17
+> **Estado más reciente — 2026-12-04 18:52 UTC:** prevalece el Addendum 3. #17
 > fue conciliado por el flujo nativo y luego reembolsado por el flujo nativo de
 > WooCommerce/Mercado Pago; la devolución total quedó confirmada por API y el
 > inventario sintético se restituyó una sola vez. El timer QA sigue operativo,
@@ -113,8 +113,9 @@
   versiona y no se aprovisionan credenciales; el guard del bootstrap continúa
   con pasarela y egreso deshabilitados. La descarga oficial local pasó la
   verificación (907 entradas); las pruebas de artefacto positivas/negativas
-  pasan. No se ejecutó bootstrap sobre la QA activa y la corrida de GitHub
-  Actions aún está pendiente.
+  pasan. GitHub Actions `offline` pasó en el commit `fa8aa9e` (run
+  `47402271216`); valida sin checkout ni llamadas AWS. No se ejecutó bootstrap
+  sobre la QA activa.
 - El respaldo anterior al reembolso permite rollback de base; el respaldo del
   guard conserva los archivos activos exactos. No se aplicó rollback porque
   reembolso y conciliación quedaron confirmados por API/CRUD.
@@ -135,7 +136,7 @@
 | Reembolso parcial | **BLOCKED** | #17 se reembolsó por completo; no queda saldo para un caso parcial. |
 | Rechazado/cancelado y pago pendiente real | **BLOCKED** | No se creó una transacción nueva; #18 carece de payment ID. |
 | Regresión E2E completa | **BLOCKED** | Falta finalizar pago #18 con comprador de pruebas y ejecutar la matriz de estados. |
-| Reproducibilidad/rollback/PR | **PARTIAL** | Worktree fija plugin oficial 8.11.0 por SHA-256 y añade prueba CI de artefacto, además del cron runner/timer; guard fuente aún no coincide con runtime y faltan CI/commit/publicación del update. |
+| Reproducibilidad/rollback/PR | **PARTIAL** | Commit `fa8aa9e` en PR #156 fija plugin oficial 8.11.0, CI offline pasa y añade cron runner/timer; guard fuente aún no coincide con runtime y el bootstrap candidato no se ejecutó sobre QA activa. |
 
 **Dictamen vigente: NO-GO para aceptación completa.** Quedan probados el pago
 aprobado y reconciliado de #17, el reembolso total por flujo nativo, su
