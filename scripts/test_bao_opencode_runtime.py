@@ -98,13 +98,22 @@ class RuntimeConfigTests(unittest.TestCase):
             "edit",
             "write",
             "apply_patch",
+            "glob",
+            "grep",
+            "list",
             "bash",
             "task",
+            "skill",
+            "lsp",
             "webfetch",
             "websearch",
             "mcp-google-drive_list_files",
             "call_omo_agent",
             "teammate",
+            "team_create",
+            "team_task_create",
+            "team_send_message",
+            "background_cancel",
             "external_directory",
         }
         for name, source in self.source.items():
@@ -165,6 +174,37 @@ class RuntimeConfigTests(unittest.TestCase):
             for resource in canaries:
                 for action in ("read", "edit"):
                     self.assertEqual(v1_decision(agent, action, resource), "deny")
+
+    def test_root_and_unlisted_tool_access_are_denied_but_allowlisted_files_work(self):
+        for name, agent in self.config["agent"].items():
+            for root in ("", ".", ".."):
+                self.assertEqual(v1_decision(agent, "read", root), "deny", name)
+                self.assertEqual(v1_decision(agent, "edit", root), "deny", name)
+            for action in (
+                "glob",
+                "grep",
+                "list",
+                "skill",
+                "lsp",
+                "write",
+                "apply_patch",
+                "webfetch",
+                "websearch",
+                "mcp-google-drive_list_files",
+                "call_omo_agent",
+                "teammate",
+                "team_create",
+                "team_task_create",
+                "team_send_message",
+                "background_cancel",
+            ):
+                self.assertEqual(v1_decision(agent, action, "*"), "deny", name)
+            self.assertEqual(
+                v1_decision(agent, "read", ".github/workflows/ci.yml"),
+                "allow",
+                name,
+            )
+            self.assertEqual(v1_decision(agent, "read", "docs/README.md"), "allow", name)
 
     def test_scoped_changes_still_ask_and_other_edits_deny(self):
         backend = self.config["agent"]["bakata-backend"]
@@ -232,7 +272,10 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(self.config["agent"]["bakata-director"]["mode"], "primary")
         self.assertNotIn("default_agent", self.config)
         self.assertNotIn("default_run_agent", self.omo)
-        self.assertIn("dos especialistas activos", self.config["agent"]["bakata-director"]["prompt"])
+        prompt = self.config["agent"]["bakata-director"]["prompt"]
+        self.assertIn("una sola sesión raíz de director", prompt)
+        self.assertIn("dos especialistas activos", prompt)
+        self.assertIn("tres agentes en total", prompt)
 
 
 if __name__ == "__main__":

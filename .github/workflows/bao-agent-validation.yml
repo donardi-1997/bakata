@@ -1,0 +1,53 @@
+name: BAO agent configuration
+
+on:
+  push:
+    branches:
+      - "feat/bao-*"
+      - "test/bao-*"
+    paths:
+      - "opencode.jsonc"
+      - ".omo/omo.jsonc"
+      - "docs/governance/opencode/**"
+      - "scripts/bao_opencode_runtime.py"
+      - "scripts/test_bao_agents_v2.py"
+      - "scripts/test_bao_opencode_runtime.py"
+      - ".github/workflows/bao-agent-validation.yml"
+  pull_request:
+    branches:
+      - main
+      - test/bao-04-permission-fixtures
+    paths:
+      - "opencode.jsonc"
+      - ".omo/omo.jsonc"
+      - "docs/governance/opencode/**"
+      - "scripts/bao_opencode_runtime.py"
+      - "scripts/test_bao_agents_v2.py"
+      - "scripts/test_bao_opencode_runtime.py"
+      - ".github/workflows/bao-agent-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bao-agent-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate generated configs and JSON
+        run: |
+          python3 scripts/bao_opencode_runtime.py --check
+          python3 -m json.tool opencode.jsonc > /dev/null
+          python3 -m json.tool .omo/omo.jsonc > /dev/null
+      - name: Run static profile permission canaries
+        run: python3 scripts/test_bao_agents_v2.py
+      - name: Run OpenCode V1 and OMO offline acceptance canaries
+        run: python3 scripts/test_bao_opencode_runtime.py

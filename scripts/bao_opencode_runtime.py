@@ -116,13 +116,6 @@ def build_opencode_config() -> dict:
     generated = OrderedDict()
     for name, profile in agents.items():
         prompt = profile["system"]
-        if name == "bakata-director":
-            prompt += (
-                "\n\nLímite operativo: coordina como máximo dos especialistas activos "
-                "a la vez (tres agentes en total contando al director). Espera a que "
-                "termine una tarea antes de liberar otra plaza. Este límite también "
-                "aplica a rondas de delegación."
-            )
         generated[name] = {
             "description": profile["description"],
             "mode": profile["mode"],
