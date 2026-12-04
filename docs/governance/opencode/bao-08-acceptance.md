@@ -282,10 +282,9 @@ La revisión QA terminó en 41 segundos según el resultado del task. No se afir
 un total de tokens completo ni duración activa exacta para toda la campaña.
 
 El PR #155 permanece abierto en borrador sobre `feat/bao-08-operational-acceptance`.
-El último commit remoto verificado es `19a5f90b239c28c3b030bab76caa911c8b02d284`;
-CI `47237735989` terminó `success`. Ese CI corresponde al commit remoto previo,
-no a los cambios locales de configuración ni a la corrección aún no autorizada
-del defecto P2. El cuerpo del PR se actualizó para reflejar el resultado NO-GO.
+El commit de evidencia `4b1c7f3` pasó CI `47325385098` (`success`); ese workflow
+valida configuración offline, no la regresión ARIA ni su corrección. El cuerpo
+del PR se actualizó para reflejar el resultado NO-GO.
 
 ## Decisión
 
