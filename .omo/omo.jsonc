@@ -251,7 +251,7 @@
             "openai/gpt-6-luna": 2
           },
           "maxDepth": 1,
-          "maxLiveDescendantsPerRoot": 2
+          "maxLiveDescendantsPerRoot": 12
         },
         "team_mode": {
           "enabled": false

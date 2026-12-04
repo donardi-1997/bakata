@@ -167,7 +167,10 @@ def build_omo_config() -> dict:
                 "providerConcurrency": {"openai": 2},
                 "modelConcurrency": {MODEL: 2},
                 "maxDepth": 1,
-                "maxLiveDescendantsPerRoot": 2,
+                # Sync subagent sessions are retained for 10 minutes by OMO.
+                # Keep the session-retention ceiling above the campaign size;
+                # active workers remain capped at two by the concurrency keys.
+                "maxLiveDescendantsPerRoot": 12,
             },
             "team_mode": {"enabled": False},
         },

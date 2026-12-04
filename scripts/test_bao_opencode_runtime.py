@@ -264,7 +264,7 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(
             background["modelConcurrency"], {"openai/gpt-6-luna": 2}
         )
-        self.assertEqual(background["maxLiveDescendantsPerRoot"], 2)
+        self.assertEqual(background["maxLiveDescendantsPerRoot"], 12)
         self.assertEqual(background["maxDepth"], 1)
         self.assertFalse(plugin["team_mode"]["enabled"])
 
