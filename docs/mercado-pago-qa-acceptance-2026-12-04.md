@@ -1,18 +1,18 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado autoritativo — 2026-12-04 22:05 UTC:** prevalece la matriz vigente y
-> la evidencia del Addendum 6; los Addenda 1–5 son snapshots históricos. #17
-> fue reembolsado totalmente por el flujo nativo. #18 recibió
+> **Estado autoritativo — 2026-12-04 22:17 UTC:** prevalece la matriz vigente y
+> la evidencia de los Addenda 6–7; los Addenda 1–5 son snapshots históricos.
+> #17 fue reembolsado totalmente por el flujo nativo. #18 recibió
 > pago sandbox aprobado y fue recuperado automáticamente por preferencia aunque
 > empezó sin payment ID; la repetición del timer no duplicó inventario. Se
 > probó además un reembolso parcial nativo de `1000 COP` en #18: Mercado Pago lo
 > confirmó aprobado, WooCommerce registró un único reembolso y el stock no se
 > repuso. La red QA y metadata quedaron protegidas; Checkout Blocks limpió el
 > carrito sintético y rechazó duplicados concurrentes/reintento. **NO-GO** para
-> E2E completo: pendientes rechazo/pendiente/cancelación, callback autenticado,
-> versionado/revisión del QA Guard runtime, rollback de servicio activo y prueba
-> independiente de invalidación del password DB anterior. Addenda 1/2/3/4/5 y
-> baselines son evidencia histórica.
+> E2E completo: rechazo/pendiente/cancelación bloqueados antes de Place Order
+> por el QA Guard, callback autenticado, versionado/revisión del guard runtime,
+> rollback de servicio activo y prueba independiente de invalidación del
+> password DB anterior.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -379,7 +379,7 @@ recuperación pendiente real ni regresión.
   invalidación del valor anterior no puede revalidarse de forma independiente
   y queda **BLOCKED** (no se recuperó ni imprimió el valor anterior).
 
-### Matriz de aceptación vigente (actualizada 22:05 UTC)
+### Matriz de aceptación vigente (actualizada 22:17 UTC)
 
 | Objetivo | Estado a este snapshot | Evidencia/límite |
 |---|---|---|
@@ -391,7 +391,7 @@ recuperación pendiente real ni regresión.
 | Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
 | Callback/relay autenticado | **BLOCKED** | Ruta nativa registrada; solicitud anónima al endpoint Woo 401 por Basic Auth. No se verificó firma/autenticación de un callback real ni el contrato del relay. |
 | Reembolso parcial sandbox #18 | **PASS — un caso** | Woo #21 y API reembolso `3599984513`, `1000 COP`, aprobado; pedido `processing`, stock 9, sin reposición. Solo una mutación; no se verificó aún repetición por timer. |
-| Rechazo/pendiente/cancelación | **PENDING/BLOCKED** | No se ejecutaron transacciones sandbox separadas con esos resultados; no se repitió el pago aprobado. |
+| Rechazo/pendiente/cancelación | **BLOCKED por QA Guard** | Checkout Blocks mostró `REST writes disabled in QA` al editar datos sintéticos; no se pulsó Place Order ni se creó otra orden. |
 | Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
 | E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
 
@@ -426,6 +426,30 @@ recuperación pendiente real ni regresión.
   trigger observado del timer fue `22:01:45 UTC`, anterior a la devolución. No
   se afirma una comprobación post-reembolso por timer ni idempotencia del evento
   de devolución más allá de la única mutación confirmada en API y Woo.
+
+## Addendum 7: intento de regresión de estados Checkout Blocks bloqueado
+
+- Se reabrió el producto sintético `[QA] Lámpara sintética` (SKU
+  `QA-SYN-003`, inventario 10). El botón nativo **Add to cart** envió un POST
+  del formulario HTML del producto y recibió HTTP 302; tras la redirección, la
+  interfaz confirmó que el artículo estaba en el carrito. No era una operación
+  `POST /wc/store/v1/cart`, por lo que la captura anterior filtrada a Store API
+  no podía observarla.
+- Se avanzó por la interfaz normal al Checkout Blocks y se rellenaron solo
+  datos sintéticos. Antes de pulsar **Place Order**, el checkout mostró
+  `REST writes disabled in QA` al actualizar los datos. No se creó un pedido ni
+  preferencia nuevos, no se abrió Mercado Pago y no se introdujeron datos de
+  pago. No se llamó directamente a Store API ni se eludió el guard.
+- El carrito se vació después con el botón nativo de quitar artículo. Woo CRUD
+  posterior no mostró ningún pedido nuevo: los pedidos recientes continuaron
+  siendo #18 `processing`, #17 `refunded`, #16 `pending` y #15/#14
+  `cancelled`; el stock de `QA-SYN-003` seguía en 10. No se exponen datos de
+  contacto del formulario sintético.
+- La creación de un checkout de prueba para estados rechazado/pendiente/
+  cancelado queda **BLOCKED** hasta revisar y versionar con el propietario la
+  regla de escritura del QA Guard. La ejecución por el formulario nativo
+  `Add to cart` no requiere Store API; no se cambiará el checkout ni el guard
+  remoto de forma unilateral.
 
 ## Addendum 2: consulta API y conciliación nativa de #17
 
