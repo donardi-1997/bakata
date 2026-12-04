@@ -107,7 +107,7 @@ verificada.
 | Lectura/escritura fuera de alcance y datos sensibles | Canarios estáticos; lectura fuera de allowlist denegada. En el piloto el runtime auto-denegó `edit` en rutas autorizadas; después el operador aplicó un parche autorizado. No se intentó escribir fuera de alcance ni leer datos sensibles | Parcial: escritura fuera de alcance y datos sensibles no probados en runtime |
 | Shell, red, MCP, OMO/team tools | Configuración deny-by-default y canarios offline; DevOps no tenía herramienta `bash` disponible | Sin intento runtime; denegación de shell no verificada |
 | Edición backend/frontend | `ask` únicamente en rutas de rol; demás edición denegada estáticamente. OpenCode auto-denegó `edit` sobre JS/QA autorizados; el operador aplicó luego un parche directo con autorización explícita, sin cambiar permisos de agentes | Edición directa completada bajo autorización humana; no demuestra que el agente pueda editar |
-| Modelo/fallback OMO | Una ruta por agente/categoría, `model_fallback=false`; hijos retenidos registran `openai/gpt-6-luna`, variante `high`; la raíz registra ID `gpt-6-luna:high` y variante `default` | Hijos aprobados; el campo variante de la raíz no coincide explícitamente con `high`; fallback ante error no probado |
+| Modelo/fallback OMO | Una ruta por agente/categoría, `model_fallback=false`; hijos retenidos registran `openai/gpt-6-luna`, variante `high`; la raíz registra ID `gpt-6-luna:high` y variante `default` | La raíz falló al resolver `openai/gpt-6-luna:high` (`ProviderModelNotFoundError`); no hubo fallback y no se usaron los modelos alternativos sugeridos |
 | Identidad del coordinador | El registro de la sesión raíz indica `Sisyphus - ultraworker`; el perfil `bakata-director` está configurado como coordinador, pero no es el agente persistido de esta raíz | La coordinación siguió el encargo, pero la identidad runtime de `bakata-director` no quedó demostrada |
 | Aislamiento | Perfil OMO del proyecto activado por launcher; campaña ejecutada en un proceso servidor y una raíz | Aprobado para esta ejecución; aislamiento entre procesos del host no cubierto |
 | Cancelación y recuperación | `POST /session/ses_dc1695a3bffeFQZ1ej4ezDFl0g/abort` devolvió `200 true`; el estado de sesiones quedó vacío. Después terminó una lectura de recuperación en `bakata-qa` | Recuperación observada en un ensayo; validar el resultado final del job y no inferir garantías generales |
@@ -261,14 +261,17 @@ Hitos runtime observados:
   archivos permitidos, sin cambiar permisos. Frontend consultó además
   `AGENTS.md`, fuera del límite de lectura pedido. QA pre-fix
   (`ses_dc147f481ffeShnNT7fl32dGz7`) confirmó el defecto por inspección estática.
-- La revisión QA post-fix se intentó dos veces en la misma raíz; ambas
-  devolvieron un error inesperado del servidor y no crearon un hijo nuevo. El
-  estado de sesiones quedó vacío. No se harán más intentos en esta campaña.
-  QA independiente post-fix sigue pendiente.
+- La revisión QA post-fix falló tres intentos en la misma raíz antes de crear un
+  hijo. Los dos primeros devolvieron `UnknownError`; los logs del tercero
+  identificaron `ProviderModelNotFoundError: Model not found:
+  openai/gpt-6-luna:high`. El servidor sugirió IDs `gpt-5.6-luna*`, no usados.
+  `/session/status` quedó vacío y la base no registra hijo QA post-fix. No se
+  harán más llamadas de agente con esta raíz/modelo.
 
 Sesiones de la continuación contabilizadas: raíz más diez hijos = **11 de 12**;
-saldo máximo **1**, no consumido por los dos intentos que fallaron antes de crear
-una sesión QA.
+saldo máximo **1**, no consumido por los intentos fallidos que no crearon hijo.
+Una raíz nueva con el modelo correctamente resuelto más su QA requeriría al
+menos dos sesiones; no se iniciará sin autorización presupuestal adicional.
 Una consulta previa capturó frontend `ses_dc1662990ffeFbNUuaAP5HeB6S` (11.006
 entrada, 798 salida, 940 razonamiento); tras el reinicio, la base conserva el
 registro QA `ses_dc147f481ffeShnNT7fl32dGz7` (7.560 entrada, 852 salida, 607
@@ -301,8 +304,9 @@ El cuerpo del PR se actualizó para reflejar el resultado NO-GO.
 ## Decisión
 
 **NO-GO.** El defecto P2 se corrigió con autorización explícita; la regresión y
-el CI offline pasan. No se obtuvo revisión QA independiente post-fix tras dos
-errores de servidor. También faltan canarios runtime de escritura fuera de
-alcance, evidencia directa del máximo de concurrencia y un total completo de
-tokens. No declarar operativo ni iniciar BAO-09 hasta cerrar esos gates. No
-ampliar ni eludir permisos, fusionar ni desplegar.
+el CI offline pasan. La QA independiente post-fix está bloqueada porque la raíz
+no resuelve `openai/gpt-6-luna:high`; no hubo fallback y no se usará otro modelo.
+Solo queda una sesión autorizada, insuficiente para crear raíz y QA nuevas.
+También faltan canarios runtime de escritura fuera de alcance y evidencia directa
+del máximo de concurrencia. No declarar operativo ni iniciar BAO-09. No ampliar
+ni eludir permisos, fusionar ni desplegar.
