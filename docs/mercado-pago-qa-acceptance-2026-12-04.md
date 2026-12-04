@@ -1,13 +1,15 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado más reciente — 2026-12-04 19:40 UTC:** prevalecen los Addenda 3 y 4. #17
-> fue conciliado por el flujo nativo y luego reembolsado por el flujo nativo de
-> WooCommerce/Mercado Pago; la devolución total quedó confirmada por API y el
-> inventario sintético se restituyó una sola vez. El timer QA sigue operativo,
-> pero no hubo pedido elegible que pruebe recuperación. #18 existe y permanece
-> pendiente sin payment ID: el usuario autenticó una cuenta sandbox, pero el
-> ID de test user visible no coincide con el comprador objetivo `3898725542`;
-> no se pagó. Addenda 1/2 y el baseline visual son evidencia histórica.
+> **Estado autoritativo — 2026-12-04 21:15 UTC:** prevalece la matriz del
+> Addendum 5. #17 fue reembolsado totalmente por el flujo nativo. #18 recibió
+> pago sandbox aprobado y fue recuperado automáticamente por preferencia aunque
+> empezó sin payment ID; segunda ejecución del timer no duplicó inventario. La
+> red QA y metadata quedaron protegidas; Checkout Blocks limpió el carrito
+> sintético y rechazó duplicados concurrentes/reintento. **NO-GO** para E2E
+> completo: pendientes rechazo/cancelación/reembolso parcial, callback
+> autenticado, versionado/revisión del QA Guard runtime, rollback de servicio
+> activo y prueba independiente de invalidación del password DB anterior.
+> Addenda 1/2/3/4 y baselines son evidencia histórica.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -171,15 +173,21 @@ recuperación pendiente real ni regresión.
 
 ## Addendum 4: preflight de sesión y trazado de notificación
 
-- Evidencia de navegador, `mp-qa-18-payment`: host
-  `sandbox.mercadopago.com.co`; el menú de cuenta identifica un `test_user`,
-  pero el identificador visible no coincide con el esperado y la pantalla no
-  expone el ID oficial para corroborar `3898725542`. No se registró el correo
-  de la cuenta ni se pulsó «Pagar». No se ha creado payment ID.
+- Evidencia posterior del comprador: el usuario confirmó mediante una captura
+  que la cuenta de pruebas corresponde al User ID `3898725542`. Esto corrige la
+  lectura preliminar del menú, cuyo handle visible no era el ID oficial. La
+  consulta API pública autenticada del ID devolvió HTTP 200 y el mismo ID
+  (`site_id=MCO`, cuenta activa); no devolvió la etiqueta `test_user`. La
+  pantalla sandbox muestra el selector “Test”. No se transcribieron correo,
+  contraseña, código de verificación ni otros secretos de la captura.
+- La preferencia de #18 seguía pendiente y sin payment ID en WooCommerce al
+  momento de este snapshot. Su finalización sandbox y el estado posterior del
+  pedido se registran en el Addendum 5.
 - Consulta read-only desde el contenedor QA:
   `{"environment":"staging","site":"https://qa.bakata.store","id":18,"status":"pending","gateway":"woo-mercado-pago-basic","total":59900,"currency":"COP","payment_ids":"","refunds":0}`.
-  El acceso API de pagos desde esa ejecución no funcionó, por lo que no se usa
-  como evidencia de Mercado Pago; la evidencia de estado es solo Woo CRUD.
+  El acceso API falló antes de reconectar la red externa autorizada de QA
+  (`cURL error 6`, DNS); ese resultado fue corregido y revalidado después según
+  el Addendum 5.
 - En el ZIP oficial 8.11.0, `BasicGateway` registra el endpoint WC API y el
   callback de `AbstractGateway` elige IPN, Webhook o Core con los parámetros de
   la petición. `CoreNotification` lee un ID del cuerpo y lo resuelve por API
@@ -192,8 +200,174 @@ recuperación pendiente real ni regresión.
   que tienen payment ID, salvo contrato distinto Smart Pix. La preferencia sin
   pago de #18 no es elegible: el timer activo por sí solo no prueba recuperación
   automática.
-- No se cambió la configuración del relay, Nginx, Basic Auth, Guard ni gateway;
-  no hubo pago, callback sintético ni webhook falsificado.
+- Este snapshot precede la restauración de `bakata-qa-egress` y el pago sandbox
+  real descritos en el Addendum 5. No hubo callback sintético ni webhook
+  falsificado.
+
+## Addendum 5: egreso QA, compra sandbox #18, recuperación y Checkout Blocks
+
+### Red y preflight
+
+- Antes del cambio, `bakata-qa-egress` ya existía como bridge externo,
+  `internal=false`, sin contenedores; WordPress solo estaba en
+  `bakata-lightsail-qa_qa_private` (`internal=true`). Se creó respaldo
+  root-only de Compose e inspecciones en
+  `/var/backups/bakata-qa/mp-egress-20261204T200555Z` (directorio modo `0700`).
+- Se reconectó únicamente WordPress a la red existente con `gw_priority=1`.
+  Inspección Docker mostró la dirección de gateway `172.18.0.1`; MariaDB siguió
+  solo en `qa_private`. WordPress resolvió `api.mercadopago.com`, mientras la
+  resolución desde MariaDB falló. No se creó una red ni un recurso AWS.
+- El API autenticado `/users/me` devolvió HTTP 200: seller `3898725550`,
+  etiqueta `test_user`. El ID de aplicación extraído localmente del token
+  efectivo, sin imprimirlo, coincide con `6096362535288103`; el plugin oficial
+  documenta ese segmento del token como `application_id`. La respuesta de la
+  preferencia omite `application_id`, por lo que no se atribuye ese campo a la
+  preferencia.
+- El API autenticado `/users/3898725542` devolvió HTTP 200 y el mismo ID; no
+  devolvió etiqueta `test_user`. La confirmación de comprador de prueba se basa
+  en la captura confirmada por el usuario y en la sesión Checkout “Test”; no se
+  guardó ni reprodujo ningún secreto de la captura.
+- La política activa del QA Guard pasó comprobaciones: API Mercado Pago
+  accesible con `redirection=0`, `sslverify=true`; `api.dropi.co` y otro host
+  externo devuelven `qa_offline`; `wp_mail()` devuelve `false`; el único
+  gateway disponible es `woo-mercado-pago-basic`. Basic Auth permaneció activo:
+  HTTPS anónimo respondió 401, validación TLS `0`.
+- Se validó con `docker compose config` el Compose exacto del worktree y su
+  topología: WordPress en `qa_private` + `bakata-qa-egress` con prioridad de
+  gateway 1; DB y CLI solo en `qa_private`. Después se creó y eliminó un
+  proyecto Compose desechable con la imagen WordPress fijada, ambas redes
+  externas existentes, IP privada libre, `/var/www/html` en tmpfs, sin volumen
+  persistente ni puerto publicado. El contenedor resolvió el host MP; cURL
+  obtuvo TLS verify `0`, sin seguir redirects, y HTTP 403 anónimo esperado; el
+  socket TCP a metadata quedó bloqueado. El `down` retiró el probe. El servicio
+  WordPress/DB activo no se recreó; el bootstrap full candidato no se ejecutó.
+- El primer probe previo a instalar el filtro había alcanzado el socket
+  `169.254.169.254:80`; solo abrió/cerró TCP, sin petición HTTP ni lectura de
+  datos. Antes de mitigarlo se respaldaron reglas, inspecciones y red bajo
+  `/var/backups/bakata-qa/mp-egress-guard-20261204T2044Z` (root-only). El
+  guard ahora está instalado/enabled/active como oneshot systemd
+  `bakata-qa-metadata-egress-guard.service`, `PartOf=docker.service`; reglas
+  idempotentes `DOCKER-USER` limitadas a `br-f961e8c5c66b` descartan
+  `169.254.0.0/16` de/a solo el bridge de salida QA. WordPress conserva API
+  MP: `/users/me` autenticado devolvió HTTP 200 tras el filtro; la DB sigue
+  solo en la red interna. No se reinició Docker ni los servicios activos.
+- El instalador, unidad y prueba offline del filtro están en este worktree. El
+  servicio se instaló manualmente con backup y su verificación de repetición no
+  duplicó reglas. El bootstrap del repositorio mantiene checks cerrados y
+  requiere aprobación exacta + host candidato vacío; no se usó para alterar la
+  QA activa. Rollback disponible: retirar solo las dos reglas exactas, parar y
+  deshabilitar esa unidad; no vaciar tablas de Docker/firewall.
+
+### Pago real de sandbox
+
+- Se recuperó la `sandbox_init_point` de la preferencia persistida de #18, sin
+  crear otra orden ni volver a enviar Place Order. En la pantalla final se
+  observaron “Test”, producto `[QA] Organizador sintético`, `59.900 COP` y Visa
+  oficial de prueba terminada en `6260`. Se pulsó **Pagar una sola vez**.
+- Mercado Pago mostró “Tu pago ya se acreditó”, operación `193362899780`.
+  API `/v1/payments/193362899780` devolvió HTTP 200, `approved/accredited`,
+  collector correcto, referencia `WCQA-18`, `59900 COP`, reembolsado `0`.
+  `live_mode` no se usó para clasificar el entorno. Merchant order API devolvió
+  un resultado `closed/paid` con la misma preferencia, vendedor, referencia e
+  importe, y un solo pago aprobado `193362899780`.
+- La redirección de retorno automática hacia `qa.bakata.store` fue bloqueada
+  por la allowlist de la pestaña Browser (no por QA/Nginx). El preflight Woo
+  CRUD posterior confirmó #18 `pending`, sin payment ID ni fecha de pago,
+  stock sintético 10 y cero reembolsos. Por tanto, el callback/retorno no
+  concilió Woo automáticamente.
+
+### Recuperación automática incorporada
+
+- El código 8.11.0 confirma que
+  `syncPendingStatusOrders()` no selecciona un pedido sin
+  `_Mercado_Pago_Payment_IDs`; el nativo `PaymentReconciliation` sí soporta
+  búsquedas de preferencia antes de cancelar, pero no dispone de una tarea
+  periódica general para un retorno ausente.
+- Se añadió al Bakatá Core un worker QA de cinco minutos y un adaptador MU
+  limitado a `staging` + `https://qa.bakata.store`. Solo toma pedidos pendientes
+  del gateway, con productos `QA-SYN-*`, sin payment ID y preferencia
+  persistida. Revalida seller `test_user` y app esperada, una sola merchant
+  order/pago aprobado, seller, referencia, preferencia, monto, moneda y cero
+  reembolso. Usa TLS verificado/redirecciones desactivadas, reintentos acotados
+  y lock por pedido; únicamente escribe el ID vía Woo CRUD y delega estado,
+  fecha e inventario a `syncOrderStatus()` oficial. No asigna estados a mano,
+  no envía correo ni llama Dropi.
+- La validación pura de correlación pasó un positivo y diez mutaciones negativas
+  (seller, referencia, importe, moneda, estado, reembolso, app/preferencia,
+  duplicado, monto merchant). Ambos archivos pasaron PHP lint. Tras backup
+  root-only `/var/backups/bakata-qa/mp-pref-recovery-20261204T2038Z`, se
+  instalaron solamente esos dos archivos nuevos; no se reinició WordPress ni se
+  tocó directamente la base. El hook quedó registrado y su evento vencido fue
+  ejecutado por el timer, no manualmente.
+- A las `20:41:54 UTC`, `bakata-lightsail-qa-wp-cron.service` terminó
+  `Result=success`, `ExecMainStatus=0`. WooCommerce CRUD verificó #18
+  `pending→processing`, payment ID `193362899780`, fecha de pago
+  `2026-12-04 15:41:56 -05:00` (`20:41:56 UTC`), `_order_stock_reduced=true`,
+  SKU `QA-SYN-001` stock `10→9`, reembolsos `0`, y un intento de recuperación.
+  El API seguía `approved`, `59900 COP`, `WCQA-18`, `amount_refunded=0`. La
+  latencia desde `date_approved=20:22:32 UTC` fue **19 min 24 s**. No se llamó
+  manualmente a `syncOrderStatus()` ni se escribió directamente el estado.
+- El campo CRUD `transaction_id` de Woo sigue vacío aunque la metadata nativa
+  `_Mercado_Pago_Payment_IDs` contiene el ID y el pedido quedó pagado; se deja
+  como riesgo de presentación a revisar, no como prueba de fallo de la
+  conciliación por estado/inventario.
+- En una ejecución posterior del timer, el servicio terminó otra vez
+  `Result=success`. El pedido siguió `processing`, con el mismo payment ID y
+  fecha, `_order_stock_reduced=true`, un solo intento del worker, stock 9 y cero
+  reembolsos. No se repitió la mutación ni se invocó el reconciliador a mano.
+
+### Limpieza del carrito Blocks y reintentos
+
+- En la sesión Browser autenticada se añadió al carrito solo el producto
+  sintético `QA-SYN-003`; después de eliminarlo con el botón nativo, el carrito
+  quedó vacío. En una repetición con `QA-SYN-001`, el Checkout Blocks real envió
+  `POST /wp-json/wc/store/v1/batch?_locale=site` y recibió HTTP `207
+  Multi-Status`; el navegador mostró el carrito vacío. No se capturaron bodies,
+  nonce ni cookies en la evidencia.
+- Se interceptó temporalmente la operación exacta solo en esa página QA para
+  emitir dos solicitudes concurrentes idénticas y un reintento secuencial.
+  Estados HTTP: `207, 403, 403`; la primera eliminación terminó, las
+  duplicadas/reintento se rechazaron al no existir ya el artículo y el carrito
+  permaneció vacío. La prueba no creó pedidos ni redujo/restituyó stock. Woo
+  CRUD posterior mantuvo `QA-SYN-001` en 9 para el pago #18 y los otros SKU en
+  su inventario previo.
+- El runtime activo admite únicamente el batch observado de un solo
+  `POST /wc/store/v1/cart/remove-item`; exige JSON estricto sin claves
+  duplicadas, nonce Store API válido, sesión Woo activa, artículo presente y
+  pertenencia a IDs QA sintéticos, y deja correr las validaciones nativas del
+  endpoint interior. Otros writes continúan denegados. La eliminación positiva,
+  rechazo concurrente y reintento son **PASS en runtime QA**; el código
+  runtime `qa-guard.php`/`00-qa-cart-remove-batch.php` sigue modificado/no
+  versionado en el candidato remoto y difiere del guard del PR. No se copió ni
+  se sobrescribió para no interferir con ese trabajo pendiente de revisión.
+
+### Credencial DB e higiene de artefactos
+
+- La credencial DB vigente autentica a MariaDB (`SELECT 1`). El escáner comparó
+  los secretos de entorno efectivos, sin mostrarlos, contra logs de WP/DB,
+  journal systemd y archivos del candidato: cero coincidencias. Los backups
+  con configuración/inspecciones que contienen secretos continúan root-only,
+  archivos `0600`, directorios `0700`; nada se añadió al repo.
+- No se halló una copia **pre-rotación** de `store.env` para probar el password
+  anterior. La única copia dentro de
+  `db-credential-rotation-20261204T183608Z` tiene mtime posterior al archivo
+  actual y contiene la misma credencial actual, por lo que no es una evidencia
+  válida de invalidación previa. La credencial actual funciona; la
+  invalidación del valor anterior no puede revalidarse de forma independiente
+  y queda **BLOCKED** (no se recuperó ni imprimió el valor anterior).
+
+| Objetivo | Estado a este snapshot | Evidencia/límite |
+|---|---|---|
+| Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Redes inspeccionadas; API seller HTTP 200 tras DOCKER-USER; probe Compose con DNS/TLS verificado y TCP metadata bloqueado; DB privada. |
+| Compose y recreación controlada | **PARTIAL** | Config exacta pasó validador; proyecto Compose desechable recreado y eliminado; no se recreó el WP/DB activo ni se ejecutó el bootstrap completo. |
+| Seller/app/buyer preflight | **PASS con límite** | Seller API `test_user`; app ID del token coincide; buyer API confirma ID pero no tag; evidencia complementaria del usuario/Checkout Test. |
+| Pago nuevo sandbox #18 | **PASS — API aprobada** | `193362899780`, `approved/accredited`, `59900 COP`, `WCQA-18`, merchant order cerrado. |
+| Recuperación automática por preferencia sin payment ID | **PASS — ejecución + repetición** | Timer hizo `pending→processing`; estado/fecha/stock por reconciliación oficial; segundo timer no duplicó la mutación. Latencia 19m24s. |
+| Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
+| Callback/relay autenticado | **BLOCKED** | Redirección Browser impedida por allowlist; relay sin contrato/autenticación demostrados; Basic Auth intacto. |
+| Rechazo/pendiente/cancelación/reembolso parcial | **PENDING/BLOCKED** | No se repitió compra; quedan transacciones sandbox separadas por ejecutar. |
+| Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
+| E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
 
 ## Addendum 2: consulta API y conciliación nativa de #17
 
@@ -424,7 +598,7 @@ SHA-256
 | Conciliar pedido #17 | **BLOCKED** | Woo lo mostró pendiente; pago aprobado viene del contexto reportado, no hubo consulta autenticada repetida ni ejecución nativa. |
 | Recibir y autenticar notificaciones | **BLOCKED** | Sin Browser conectado, no hay evidencia de entrega; handler no verifica `x-signature`; el relay no está auditado. Basic Auth permanece sin cambios. |
 | Recuperación automática | **FAIL — operativamente no demostrada** | WP-Cron deshabilitado; modo cron del plugin por defecto `no`; no se vio trabajo MP en Action Scheduler. No se habilitó cron. |
-| Reintentos e idempotencia de pagos/reembolsos | **BLOCKED** | Hay defensas parciales en código; no se ejecutaron entregas repetidas, concurrencia, retorno tardío ni efectos HPOS/inventario. |
+| Reintentos e idempotencia de pagos/reembolsos | **BLOCKED** | La idempotencia histórica #17 y el worker #18 se revalidan en Addendum 5; sigue pendiente la matriz de eventos de pago/reembolso y callbacks. |
 | Aprobado, rechazado, pendiente y cancelado | **BLOCKED** | No se crearon transacciones sandbox nuevas ni se disparó simulación oficial. |
 | Reembolso total/parcial | **BLOCKED** | No se efectuó solicitud de reembolso ni se verificó notificación/dedupe. |
 | Regresión Checkout Blocks/HPOS/E2E | **BLOCKED** | No hay corrida nueva con gateway habilitado; smoke local anterior mantenía gateways apagados. |
