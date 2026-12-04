@@ -1,12 +1,13 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado más reciente — 2026-12-04 18:52 UTC:** prevalece el Addendum 3. #17
+> **Estado más reciente — 2026-12-04 19:40 UTC:** prevalecen los Addenda 3 y 4. #17
 > fue conciliado por el flujo nativo y luego reembolsado por el flujo nativo de
 > WooCommerce/Mercado Pago; la devolución total quedó confirmada por API y el
 > inventario sintético se restituyó una sola vez. El timer QA sigue operativo,
 > pero no hubo pedido elegible que pruebe recuperación. #18 existe y permanece
-> pendiente sin payment ID: el pago se detuvo al detectar una cuenta personal
-> en Checkout. Addenda 1/2 y el baseline visual son evidencia histórica.
+> pendiente sin payment ID: el usuario autenticó una cuenta sandbox, pero el
+> ID de test user visible no coincide con el comprador objetivo `3898725542`;
+> no se pagó. Addenda 1/2 y el baseline visual son evidencia histórica.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -47,12 +48,15 @@
   `POST /wp-json/wc/store/v1/batch` recibió HTTP 403 `REST writes disabled in
   QA` al intentar limpiar el carrito. El 403 no fue la respuesta del checkout:
   no se repitió Place Order ni se amplió el guard para permitir lotes genéricos.
-- El navegador siguió la preferencia #18 al Checkout sandbox, pero la sesión
-  abierta mostraba una cuenta personal con un medio de pago guardado y no
-  mostraba identidad de comprador de prueba. No se seleccionó medio de pago ni
-  se pulsó «Pagar»; no se inició cobro. El pedido permanece pendiente sin
-  payment ID. Se requiere que la sesión del navegador use el comprador de
-  pruebas `3898725542` antes de continuar con una compra.
+- El navegador siguió la preferencia #18 al Checkout sandbox. En la sesión
+  anterior el menú mostraba una cuenta personal y no se pagó. Tras el aviso de
+  que el login se completó, el menú actualizado mostró una identidad
+  `test_user` con un identificador visible distinto al esperado; la pantalla
+  no expone el ID oficial para corroborar `3898725542`. No se
+  seleccionó un medio ni se pulsó «Pagar». Una consulta local de solo lectura
+  confirmó QA `staging`, sitio `https://qa.bakata.store`, #18 `pending`,
+  `59900 COP`, gateway Basic y payment ID vacío. Se mantiene sin pago hasta que
+  la sesión muestre la cuenta de prueba objetivo.
 - `_mp_cron_sync_mode=5minutes`; el timer systemd está `enabled/active`. La
   última ejecución observada a las `18:26:48 UTC` terminó `Result=success`,
   `ExecMainStatus=0`. Tras recrear únicamente el contenedor WordPress durante
@@ -75,12 +79,29 @@
   `WebhookNotification`, `IpnNotification`, `PaymentReconciliation`,
   `OrderStatus` y `Helpers/Cron`; los seis coinciden con el ZIP oficial
   inspeccionado. `BasicGateway` registra
-  `?wc-api=WC_WooMercadoPago_Basic_Gateway`; el constructor estándar de
-  `AbstractTransaction` genera la URL de WooCommerce con `source_news=ipn`.
+  `?wc-api=WC_WooMercadoPago_Basic_Gateway`; si no se establece un dominio
+  personalizado, `AbstractTransaction` genera la URL directa de WooCommerce
+  con `source_news=ipn`.
   `NotificationFactory` selecciona Webhook por `type=payment` +
   `source_news=webhooks`, IPN por `topic=merchant_order` + `source_news=ipn`,
-  y Core en el resto. IPN consulta merchant order/pagos; Webhook consulta pago;
-  Core reconsulta la entidad mediante API autenticada.
+  y Core en el resto. El URL efectivo guardado en la preferencia #18 es el relay
+  externo, no esa URL directa; no hay evidencia de a qué handler ni cómo
+  reenvía.
+- El código de `WebhookNotification` toma `data_id`, consulta
+  `/v1/payments/{id}` con el access token del vendedor y procesa la respuesta
+  autenticada; no verifica `x-signature`. `IpnNotification` procesa
+  `merchant_order` consultándolo con el token del vendedor. La ruta Core acepta
+  una notificación `P-{id}` o `M-{id}` y consulta
+  `/v1/asgard/notification/{notification_id}` con `Authorization: Bearer` y
+  headers de contexto; la fuente del paquete tampoco valida una firma entrante.
+  Esa consulta autenticada trae el objeto canónico, pero no autentica quién
+  pudo invocar el endpoint de la tienda.
+- La [documentación oficial IPN de Mercado Pago](https://www.mercadopago.com.co/developers/es/docs/woocommerce/additional-content/your-integrations/notifications/ipn)
+  indica que IPN está en desuso, que aunque incluye `x-Signature` no permite
+  validar con clave secreta y recomienda migrar a Webhooks. La documentación
+  también describe `notification_url` por preferencia y exige responder 200/201
+  para confirmar recepción. La dirección `melisystems.com` de esta preferencia
+  no aparece identificada por el código del plugin ni por esa documentación.
 - El `notification_url` persistido por la API sigue siendo
   `https://eplatforms-core-notification.melisystems.com/v1/notification/merchant-order`,
   distinto del endpoint Woo que construye el paquete. DNS público devuelve
@@ -107,14 +128,14 @@
   no se copió a Git porque incluye un verificador derivado de la credencial y
   requiere revisión/rediseño antes de versionarlo. El lote fallido no se
   reprodujo ni se debilitó la validación: el POST de checkout sí fue 200.
-- El candidato reproducible del PR ahora fija el ZIP oficial Mercado Pago
+- El candidato reproducible del PR fija el ZIP oficial Mercado Pago
   8.11.0 (`07e8eadb…e3989`), exige el mismo SHA en la aprobación out-of-band,
   valida versión/paths y lo instala solo en un volumen QA nuevo. El ZIP no se
   versiona y no se aprovisionan credenciales; el guard del bootstrap continúa
   con pasarela y egreso deshabilitados. La descarga oficial local pasó la
   verificación (907 entradas); las pruebas de artefacto positivas/negativas
-  pasan. GitHub Actions `offline` pasó en el commit `fa8aa9e` (run
-  `47402271216`); valida sin checkout ni llamadas AWS. No se ejecutó bootstrap
+  pasan. GitHub Actions `offline` pasó en el commit `791f89b` (run
+  `47403299538`); valida sin checkout ni llamadas AWS. No se ejecutó bootstrap
   sobre la QA activa.
 - El dump de las 18:20 UTC es un snapshot pre-reembolso para recuperación de
   incidentes; restaurarlo después de la devolución confirmada dejaría WooCommerce
@@ -134,19 +155,45 @@
 | Reembolso total | **PASS** | Woo reembolso #19; API `refunded`, una devolución por `239700 COP`. |
 | Idempotencia de reembolso/stock | **PASS — caso único** | Dos sincronizaciones nativas adicionales no duplicaron reembolso ni reposición; stock quedó 10. |
 | Checkout Blocks / creación #18 | **PARTIAL** | Checkout POST 200 y pedido/preferencia correlacionados; batch de limpieza posterior recibió 403. |
-| Compra sandbox nueva | **BLOCKED** | Sesión MP no era el comprador de prueba; no se pulsó pagar. |
+| Compra sandbox nueva | **BLOCKED** | Login visible como otra identidad `test_user`, distinta del buyer objetivo `3898725542`; no se pulsó pagar. |
 | Timer y cron del plugin | **PASS — sin pedido elegible** | Timer enabled/active, worker exit 0, modo plugin 5 min; no se probó conciliación automática de pago pendiente. |
-| Notificación, firma y relay | **BLOCKED** | URL remota confirmada, pero sin callback real, firma validada ni forwarding acreditado; Basic Auth intacto. |
+| Notificación, firma y relay | **BLOCKED** | Código y contrato IPN/Core inspeccionados; sin callback real, firma entrante, autenticación del relay ni forwarding acreditados; Basic Auth intacto. |
 | Logs sanitizados | **BLOCKED** | Debug/telemetría apagados; sin filtro de redacción probado. |
 | Reembolso parcial | **BLOCKED** | #17 se reembolsó por completo; no queda saldo para un caso parcial. |
 | Rechazado/cancelado y pago pendiente real | **BLOCKED** | No se creó una transacción nueva; #18 carece de payment ID. |
 | Regresión E2E completa | **BLOCKED** | Falta finalizar pago #18 con comprador de pruebas y ejecutar la matriz de estados. |
-| Reproducibilidad/rollback/PR | **PARTIAL** | Commit `fa8aa9e` en PR #156 fija plugin oficial 8.11.0, CI offline pasa y añade cron runner/timer; guard fuente aún no coincide con runtime y el bootstrap candidato no se ejecutó sobre QA activa. |
+| Reproducibilidad/rollback/PR | **PARTIAL** | Commits `fa8aa9e`–`791f89b` en PR #156 fijan plugin oficial 8.11.0; CI offline pasa y añade cron runner/timer. Guard fuente aún no coincide con runtime y el bootstrap candidato no se ejecutó sobre QA activa. |
 
 **Dictamen vigente: NO-GO para aceptación completa.** Quedan probados el pago
 aprobado y reconciliado de #17, el reembolso total por flujo nativo, su
 idempotencia y el scheduler vacío. No declarar PASS de pagos nuevos, callbacks,
 recuperación pendiente real ni regresión.
+
+## Addendum 4: preflight de sesión y trazado de notificación
+
+- Evidencia de navegador, `mp-qa-18-payment`: host
+  `sandbox.mercadopago.com.co`; el menú de cuenta identifica un `test_user`,
+  pero el identificador visible no coincide con el esperado y la pantalla no
+  expone el ID oficial para corroborar `3898725542`. No se registró el correo
+  de la cuenta ni se pulsó «Pagar». No se ha creado payment ID.
+- Consulta read-only desde el contenedor QA:
+  `{"environment":"staging","site":"https://qa.bakata.store","id":18,"status":"pending","gateway":"woo-mercado-pago-basic","total":59900,"currency":"COP","payment_ids":"","refunds":0}`.
+  El acceso API de pagos desde esa ejecución no funcionó, por lo que no se usa
+  como evidencia de Mercado Pago; la evidencia de estado es solo Woo CRUD.
+- En el ZIP oficial 8.11.0, `BasicGateway` registra el endpoint WC API y el
+  callback de `AbstractGateway` elige IPN, Webhook o Core con los parámetros de
+  la petición. `CoreNotification` lee un ID del cuerpo y lo resuelve por API
+  autenticada; `WebhookNotification` resuelve el payment por API autenticada.
+  `AbstractNotification` escribe el arreglo de datos recibido al logger de
+  archivo (`Received data content`) sin redacción visible, así que dejar el
+  debug apagado sigue siendo necesario hasta demostrar sanitización. El Core API `/v1/asgard/` del
+  plugin no debe confundirse con el host relay `melisystems.com`.
+- `Hooks/Order::syncPendingStatusOrders()` solo selecciona pedidos pendientes
+  que tienen payment ID, salvo contrato distinto Smart Pix. La preferencia sin
+  pago de #18 no es elegible: el timer activo por sí solo no prueba recuperación
+  automática.
+- No se cambió la configuración del relay, Nginx, Basic Auth, Guard ni gateway;
+  no hubo pago, callback sintético ni webhook falsificado.
 
 ## Addendum 2: consulta API y conciliación nativa de #17
 
