@@ -10,10 +10,16 @@ import zipfile
 
 EXPECTED = "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09"
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
 def verify(archive, manifest, expected=EXPECTED):
-    with archive.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            raise ValueError("archive hash mismatch")
+    if sha256_file(archive) != expected:
+        raise ValueError("archive hash mismatch")
     files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
     with zipfile.ZipFile(archive) as z:
         rows = z.infolist()

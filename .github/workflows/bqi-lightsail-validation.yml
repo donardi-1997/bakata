@@ -1,9 +1,10 @@
 name: BQI Lightsail offline validation
 on:
   pull_request:
-    branches: [main]
+    branches: [main, chatgpt/rc2-bqi-consolidation]
     paths:
       - 'infra/bqi-lightsail/**'
+      - 'infra/systemd/bakata-lightsail-qa-wp-cron.*'
       - 'infra/bqi/Dockerfile.wp-cli'
       - 'scripts/bqi-lightsail-*'
       - '.github/workflows/bqi-lightsail-validation.yml'
@@ -33,6 +34,15 @@ jobs:
           php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
           php scripts/bqi-lightsail-cart-guard-test.php
           bash -n scripts/bqi-lightsail-bootstrap.sh
+          bash -n scripts/bqi-lightsail-wp-cron.sh
+          python3 scripts/bqi-lightsail-cron-test.py
           python3 scripts/bqi-lightsail-artifact-test.py
+          python3 scripts/bqi-lightsail-mp-artifact-test.py
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py \
+            "$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"

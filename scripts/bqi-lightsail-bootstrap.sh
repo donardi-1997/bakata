@@ -26,6 +26,7 @@ assert p["database_image"]=="ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499
 assert p["wordpress_image"]=="wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 assert p["wpcli_source"]=="wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
 assert p["woocommerce_sha256"]=="1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09"
+assert p["mercadopago_sha256"]=="07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989"
 assert isinstance(p["review_reference"],str) and p["review_reference"].strip()
 PY
 [[ -z $(docker ps -aq) && -z $(docker volume ls -q) ]]
@@ -36,6 +37,14 @@ export QA_FIXTURES_DIR=/opt/bakata-qa/fixtures
 archive="$QA_FIXTURES_DIR/woocommerce.11.3.1.zip"
 manifest="$QA_FIXTURES_DIR/woocommerce.11.3.1.checksums.json"
 python3 scripts/bqi-lightsail-artifact.py "$archive" "$manifest"
+mp_archive="$QA_FIXTURES_DIR/woocommerce-mercadopago.8.11.0.zip"
+python3 - "$mp_archive" <<'PY'
+import os,stat,sys
+s=os.stat(sys.argv[1],follow_symlinks=False)
+assert stat.S_ISREG(s.st_mode) and s.st_uid==0
+assert not s.st_mode & (stat.S_IWGRP|stat.S_IWOTH)
+PY
+python3 scripts/bqi-lightsail-mp-artifact.py "$mp_archive"
 dc() { docker compose -p bakata-lightsail-qa --env-file /etc/bakata-qa/store.env -f infra/bqi-lightsail/compose.yaml "$@"; }
 dc --profile bootstrap config --format json | python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR"
 ip -4 route | python3 -c 'import ipaddress,sys; net=ipaddress.ip_network("172.29.240.0/24"); routes=[ipaddress.ip_network(s.split()[0],strict=False) for s in sys.stdin if s.strip() and s.split()[0]!="default"]; assert not any(net.overlaps(r) for r in routes)'
@@ -81,9 +90,16 @@ import sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     z.extractall(sys.argv[2])
 PY
+python3 - "$mp_archive" "$tmp" <<'PY'
+import sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    z.extractall(sys.argv[2])
+PY
 dc exec -T --user 0 wordpress test ! -e /var/www/html/wp-content/plugins/woocommerce
 tar -C "$tmp" -cf - woocommerce | dc exec -T --user 0 wordpress tar -C /var/www/html/wp-content/plugins -xf -
+tar -C "$tmp" -cf - woocommerce-mercadopago | dc exec -T --user 0 wordpress tar -C /var/www/html/wp-content/plugins -xf -
 dc exec -T --user 0 wordpress chown -R 33:33 /var/www/html/wp-content/plugins/woocommerce
+dc exec -T --user 0 wordpress chown -R 33:33 /var/www/html/wp-content/plugins/woocommerce-mercadopago
 rm -rf -- "$tmp"
 tmp=
 # The administrator password is already in the root-only env file. No
@@ -97,7 +113,7 @@ dc run --rm -T --no-deps cli sh -eu -c '
   wp option update woocommerce_default_country CO
   wp option update blog_public 0
   test "$(wp plugin get woocommerce --field=version)" = 11.3.1
-  wp plugin activate woocommerce bakata-core
+  wp plugin activate woocommerce bakata-core woocommerce-mercadopago
   wp theme activate bakata
   wp rewrite structure "/%postname%/"
   wp rewrite flush
@@ -107,8 +123,18 @@ dc run --rm -T --no-deps cli sh -eu -c '
     if (!is_wp_error(wp_remote_get(\"https://qa.invalid/\")) || wp_mail(\"qa@example.invalid\",\"QA\",\"QA\") !== false) exit(4);
     if (WC()->payment_gateways()->get_available_payment_gateways()) exit(5);
     \$active=(array)get_option(\"active_plugins\"); sort(\$active);
-    if (\$active!==[\"bakata-core/bakata-core.php\",\"woocommerce/woocommerce.php\"]) exit(6);
+    if (\$active!==[\"bakata-core/bakata-core.php\",\"woocommerce/woocommerce.php\",\"woocommerce-mercadopago/woocommerce-mercadopago.php\"]) exit(6);
   "
 '
 curl --noproxy '*' --fail --silent --show-error --max-time 15 -H 'Host: qa.bakata.store' -H 'X-Forwarded-Proto: https' http://172.29.240.10/wp-login.php -o /dev/null
+install -o root -g root -m 0755 scripts/bqi-lightsail-wp-cron.sh \
+  /usr/local/sbin/bqi-lightsail-wp-cron
+install -o root -g root -m 0644 infra/systemd/bakata-lightsail-qa-wp-cron.service \
+  /etc/systemd/system/bakata-lightsail-qa-wp-cron.service
+install -o root -g root -m 0644 infra/systemd/bakata-lightsail-qa-wp-cron.timer \
+  /etc/systemd/system/bakata-lightsail-qa-wp-cron.timer
+systemctl daemon-reload
+systemctl enable --now bakata-lightsail-qa-wp-cron.timer
+systemctl start bakata-lightsail-qa-wp-cron.service
+systemctl is-active --quiet bakata-lightsail-qa-wp-cron.timer
 printf 'QA synthetic installation verified at %s. Holding page retained; proxy cutover needs separate tests.\n' "$sha"
