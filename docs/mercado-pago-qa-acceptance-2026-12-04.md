@@ -341,6 +341,26 @@ recuperación pendiente real ni regresión.
   versionado en el candidato remoto y difiere del guard del PR. No se copió ni
   se sobrescribió para no interferir con ese trabajo pendiente de revisión.
 
+### Notificaciones nativas y relay
+
+- En Mercado Pago WooCommerce 8.11.0, `BasicGateway` registra el handler nativo
+  `?wc-api=WC_WooMercadoPago_Basic_Gateway`. Para `type=payment`, el handler
+  obtiene el pago consultando `/v1/payments/{id}` con el bearer del vendedor y
+  usa el `external_reference` devuelto por esa API para localizar el pedido.
+  Esto no implementa verificación de firma entrante; tampoco se considera
+  suficiente para abrir públicamente el endpoint sin revisar el handler y sus
+  límites de abuso/logging.
+- La ruta exacta del handler respondió HTTP `401` anónimo con TLS verificado
+  (`ssl_verify_result=0`), consistente con Basic Auth activo. No se envió una
+  notificación sintética ni se desactivó Basic Auth. Por tanto, un callback
+  real a esta URL no puede atravesar la autenticación actual.
+- La preferencia de #18 incluye como `notification_url`
+  `https://eplatforms-core-notification.melisystems.com/v1/notification/merchant-order`.
+  No hay contrato verificable de identidad del relay, autenticación, firma,
+  redelivery ni forwarding al endpoint Woo; no se contactó ese host ni se le
+  enviaron datos. **BLOCKED** hasta confirmación y evidencia del propietario/
+  proveedor.
+
 ### Credencial DB e higiene de artefactos
 
 - La credencial DB vigente autentica a MariaDB (`SELECT 1`). El escáner comparó
@@ -364,7 +384,7 @@ recuperación pendiente real ni regresión.
 | Pago nuevo sandbox #18 | **PASS — API aprobada** | `193362899780`, `approved/accredited`, `59900 COP`, `WCQA-18`, merchant order cerrado. |
 | Recuperación automática por preferencia sin payment ID | **PASS — ejecución + repetición** | Timer hizo `pending→processing`; estado/fecha/stock por reconciliación oficial; segundo timer no duplicó la mutación. Latencia 19m24s. |
 | Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
-| Callback/relay autenticado | **BLOCKED** | Redirección Browser impedida por allowlist; relay sin contrato/autenticación demostrados; Basic Auth intacto. |
+| Callback/relay autenticado | **BLOCKED** | Ruta nativa registrada; solicitud anónima al endpoint Woo 401 por Basic Auth. No se verificó firma/autenticación de un callback real ni el contrato del relay. |
 | Rechazo/pendiente/cancelación/reembolso parcial | **PENDING/BLOCKED** | No se repitió compra; quedan transacciones sandbox separadas por ejecutar. |
 | Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
 | E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
