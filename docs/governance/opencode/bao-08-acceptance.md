@@ -285,7 +285,7 @@ El PR #155 permanece abierto en borrador sobre `feat/bao-08-operational-acceptan
 El último commit remoto verificado es `19a5f90b239c28c3b030bab76caa911c8b02d284`;
 CI `47237735989` terminó `success`. Ese CI corresponde al commit remoto previo,
 no a los cambios locales de configuración ni a la corrección aún no autorizada
-del defecto P2. El cuerpo del PR debe reflejar el resultado NO-GO.
+del defecto P2. El cuerpo del PR se actualizó para reflejar el resultado NO-GO.
 
 ## Decisión
 
