@@ -19,10 +19,18 @@ def validate(cfg, root, fixture):
     require(cfg["name"] == "bakata-lightsail-qa", "wrong Compose project")
     require(set(cfg["services"]) == set(EXPECTED), "unexpected services")
     net = cfg["networks"]
-    require(set(net) == {"qa_private"}, "unexpected networks")
+    require(set(net) == {"qa_private", "qa_egress"}, "unexpected networks")
     n = net["qa_private"]
     require(n.get("internal") is True and n.get("driver") == "bridge" and not n.get("external"), "network is not internal")
     require(n["ipam"]["config"] == [{"subnet":"172.29.240.0/24"}], "wrong QA subnet")
+    egress = net["qa_egress"]
+    require(
+        egress.get("external") is True
+        and egress.get("name") == "bakata-qa-egress"
+        and not egress.get("internal")
+        and not egress.get("driver"),
+        "sandbox egress must use the pre-existing external QA bridge",
+    )
     require(set(cfg["volumes"]) == {"db_data","wp_data"}, "unexpected volume")
     for k,v in cfg["volumes"].items():
         require(v["name"] == "bakata-lightsail-qa_"+k and not v.get("external"), "volume scope")
@@ -34,7 +42,10 @@ def validate(cfg, root, fixture):
     for name,s in cfg["services"].items():
         require(s["image"] == EXPECTED[name], "unexpected image "+name)
         require(s.get("platform") == "linux/amd64", "platform")
-        require(set(s["networks"]) == {"qa_private"}, "extra network")
+        expected_networks = {"qa_private", "qa_egress"} if name == "wordpress" else {"qa_private"}
+        require(set(s["networks"]) == expected_networks, "extra network")
+        if name == "wordpress":
+            require(s["networks"]["qa_egress"].get("gw_priority") == 1, "sandbox egress is not the default route")
         require(not s.get("ports"), "published ports forbidden")
         require(not any(s.get(k) for k in ("privileged","network_mode","pid","ipc","devices","cap_add","container_name","volumes_from")), "unsafe service")
         require("no-new-privileges:true" in s.get("security_opt", []), "security option")

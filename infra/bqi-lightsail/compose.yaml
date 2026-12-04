@@ -54,6 +54,8 @@ services:
     networks:
       qa_private:
         ipv4_address: 172.29.240.10
+      qa_egress:
+        gw_priority: 1
   cli:
     image: bakata-lightsail-qa-wp-cli:7.1.5
     build:
@@ -90,6 +92,9 @@ networks:
     ipam:
       config:
         - subnet: 172.29.240.0/24
+  qa_egress:
+    name: bakata-qa-egress
+    external: true
 volumes:
   db_data:
     name: bakata-lightsail-qa_db_data

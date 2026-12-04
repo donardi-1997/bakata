@@ -5,6 +5,7 @@ on:
     paths:
       - 'infra/bqi-lightsail/**'
       - 'infra/systemd/bakata-lightsail-qa-wp-cron.*'
+      - 'infra/systemd/bakata-qa-metadata-egress-guard.service'
       - 'infra/bqi/Dockerfile.wp-cli'
       - 'scripts/bqi-lightsail-*'
       - '.github/workflows/bqi-lightsail-validation.yml'
@@ -32,9 +33,14 @@ jobs:
           python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR" < "$RUNNER_TEMP/qa-compose.json"
           python3 scripts/bqi-lightsail-test.py "$RUNNER_TEMP/qa-compose.json" "$PWD" "$QA_FIXTURES_DIR"
           php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
+          php -l infra/bqi-lightsail/mu-plugins/mp-preference-recovery.php
+          php -l wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php
+          php scripts/test-mp-preference-recovery.php
           php scripts/bqi-lightsail-cart-guard-test.php
           bash -n scripts/bqi-lightsail-bootstrap.sh
+          bash -n scripts/bqi-lightsail-metadata-egress-guard.sh
           bash -n scripts/bqi-lightsail-wp-cron.sh
+          python3 scripts/bqi-lightsail-metadata-egress-guard-test.py
           python3 scripts/bqi-lightsail-cron-test.py
           python3 scripts/bqi-lightsail-artifact-test.py
           python3 scripts/bqi-lightsail-mp-artifact-test.py

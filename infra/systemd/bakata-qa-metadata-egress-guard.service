@@ -1,0 +1,13 @@
+[Unit]
+Description=Block QA Docker egress to cloud link-local metadata
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bakata-qa-metadata-egress-guard
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

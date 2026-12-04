@@ -46,9 +46,22 @@ assert not s.st_mode & (stat.S_IWGRP|stat.S_IWOTH)
 PY
 python3 scripts/bqi-lightsail-mp-artifact.py "$mp_archive"
 dc() { docker compose -p bakata-lightsail-qa --env-file /etc/bakata-qa/store.env -f infra/bqi-lightsail/compose.yaml "$@"; }
+docker network inspect bakata-qa-egress | python3 -c '
+import json,sys
+n=json.load(sys.stdin)[0]
+assert n["Name"]=="bakata-qa-egress" and n["Driver"]=="bridge" and not n["Internal"]
+'
+install -o root -g root -m 0755 scripts/bqi-lightsail-metadata-egress-guard.sh \
+  /usr/local/sbin/bakata-qa-metadata-egress-guard
+install -o root -g root -m 0644 infra/systemd/bakata-qa-metadata-egress-guard.service \
+  /etc/systemd/system/bakata-qa-metadata-egress-guard.service
+systemctl daemon-reload
+systemctl enable --now bakata-qa-metadata-egress-guard.service
+systemctl is-active --quiet bakata-qa-metadata-egress-guard.service
 dc --profile bootstrap config --format json | python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR"
 ip -4 route | python3 -c 'import ipaddress,sys; net=ipaddress.ip_network("172.29.240.0/24"); routes=[ipaddress.ip_network(s.split()[0],strict=False) for s in sys.stdin if s.strip() and s.split()[0]!="default"]; assert not any(net.overlaps(r) for r in routes)'
-# Only after approval. Host downloads assets, container egress remains disabled.
+# Only after approval. Host downloads assets; only WordPress receives the
+# pre-existing QA sandbox egress bridge. MariaDB and the one-shot CLI stay private.
 bash scripts/install-fonts.sh
 dc pull db wordpress
 dc build cli
@@ -69,18 +82,24 @@ for ((i=0;i<90;i++)); do
   ((i<89)) || exit 1
   sleep 2
 done
-# Check actual isolation, not just Compose. Host reachability is checked
-# without enabling the external reverse proxy. Any external default route
-# or direct metadata reachability aborts activation.
+# Check actual network attachment, not just Compose. No container ports are
+# published; only WordPress gets the authorized egress network. MariaDB stays
+# on the internal bridge. The QA Guard remains responsible for HTTP/mail policy.
 for service in db wordpress; do
   id=$(dc ps -q "$service")
-  docker inspect "$id" | python3 -c 'import json,sys; x=json.load(sys.stdin)[0]; assert len(x["NetworkSettings"]["Networks"])==1 and not x["HostConfig"]["PortBindings"]'
+  docker inspect "$id" | python3 -c '
+import json,sys
+x=json.load(sys.stdin)[0]
+n=set(x["NetworkSettings"]["Networks"])
+expected={"bakata-lightsail-qa_qa_private"}
+if sys.argv[1]=="wordpress": expected.add("bakata-qa-egress")
+assert n==expected and not x["HostConfig"]["PortBindings"]
+' "$service"
 done
+# Metadata service access remains forbidden despite WordPress sandbox egress.
 dc exec -T wordpress php -r '
-foreach (["169.254.169.254", "1.1.1.1"] as $ip) {
-    $s=@stream_socket_client("tcp://".$ip.":80",$e,$m,2);
-    if ($s !== false) { fclose($s); exit(1); }
-}
+$s=@stream_socket_client("tcp://169.254.169.254:80",$e,$m,2);
+if ($s !== false) { fclose($s); exit(1); }
 '
 # Extract only after validating ZIP and publisher manifest. tar streams
 # the verified tree into the named volume; no plugin directory overwrite.

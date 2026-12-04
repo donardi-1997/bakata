@@ -4,13 +4,72 @@ Owner selected Lightsail instead of EC2. Existing QA host bakata-qa-2gb,
 us-east-1a, 2 GiB RAM, 2 GiB swap, 60 GB disk, fixed IPv4 34.197.184.42,
 SSM mi-0a10430256ad6f22d and independent BakataQaSSMRole. Base USD 12/month
 even stopped. DNS qa.bakata.store, Let's Encrypt and Basic Auth verified;
-HTTP 301 and unauthenticated HTTPS 401. No application containers started.
+HTTP 301 and unauthenticated HTTPS 401. The initial offline-candidate snapshot
+had no application containers; the pre-existing QA runtime is tracked
+separately below and was not replaced by this candidate.
 
 This directory is a **candidate**, not an activation. The EC2 BQI workflows
 are historical alternative designs; do not dispatch them for this host.
 No CloudFormation, EC2, new OIDC role or extra infrastructure required by
 this offline validation. Do not merge RC2 into main merely to test QA:
 main currently auto-deploys to the existing Lightsail store.
+
+## Existing QA sandbox egress
+
+The existing QA WordPress container previously used only the internal
+`bakata-lightsail-qa_qa_private` bridge. On 2026-12-04, after confirming that
+the already-authorized `bakata-qa-egress` bridge existed but had no members,
+that existing network was attached to **WordPress only** with gateway priority
+1. No network was created. WordPress then resolved `api.mercadopago.com` and
+the credential configured in the plugin returned HTTP 200 for `/users/me`,
+identifying test seller `3898725550` with the `test_user` tag. MariaDB remained
+on the internal bridge and could not resolve the provider host.
+
+The reproducible Compose declares `bakata-qa-egress` as an external network;
+it must already exist and the bootstrap fails closed if it does not. Only
+WordPress joins it; MariaDB and the one-shot CLI remain on `qa_private`. This
+is network-layer outbound connectivity, not a provider-host firewall. A host
+`DOCKER-USER` guard blocks IPv4 `169.254.0.0/16` in both directions for only
+the pre-existing QA egress bridge, including cloud metadata/link-local
+services; public provider HTTPS remains available. The guard is an idempotent
+root-owned systemd oneshot ordered after Docker and tied to Docker restarts.
+MariaDB and CLI are not attached to the egress bridge. The active runtime QA
+Guard was observed to allow WordPress HTTPS requests to
+`api.mercadopago.com:443` only with TLS verification and redirects disabled,
+and to block other WordPress HTTP and mail. Its source differs from the
+fail-closed first-install Guard in this candidate tree; do not replace the
+active Guard or deploy this candidate as a sandbox release without separately
+reviewing that mismatch and the payment gate. The external network adds no
+AWS resource or recurring charge. A rollback is
+`docker network disconnect bakata-qa-egress bakata-lightsail-qa-wordpress-1`;
+the pre-change Compose and container/network inspection are root-only under
+`/var/backups/bakata-qa/mp-egress-20261204T200555Z`.
+The host-filter baseline and Docker/network inspection are separately backed
+up root-only under `/var/backups/bakata-qa/mp-egress-guard-20261204T2044Z`.
+Firewall-only rollback removes the two exact `DOCKER-USER` rules and disables
+`bakata-qa-metadata-egress-guard.service`; it must not flush Docker or host
+firewall rules.
+
+### Controlled runtime probe — 2026-12-04
+
+The exact worktree Compose file resolved through `scripts/bqi-lightsail-validate.py`.
+A separate disposable Compose project using the pinned WordPress image was
+created on the two **existing** bridges and removed again. It used a tmpfs for
+the image's declared document-root volume, no persistent mounts, no ports, and
+the authorized egress bridge at gateway priority 1. The probe resolved the
+provider API, completed a TLS-verified request (redirects disabled; anonymous
+API returned 403), and could not open TCP to `169.254.169.254:80`. The host
+metadata guard is installed, enabled and active; repeat invocation preserved
+exactly one inbound and one outbound link-local rule. Active WordPress and
+MariaDB were not restarted or recreated; MariaDB remains only on `qa_private`.
+
+The full first-install bootstrap is still **not executed**: it is intentionally
+limited to a fresh empty host with a source-SHA-specific root approval, and the
+active QA instance has live state. Do not treat the disposable network probe as
+a complete application deployment or data-restore rehearsal. The runtime QA
+Guard has pending changes in `/opt/bakata-qa/candidate`; it differs from the
+fail-closed guard in this PR worktree and must be reviewed/versioned before a
+reproducible rollout.
 
 ## Gates
 
@@ -27,9 +86,12 @@ main currently auto-deploys to the existing Lightsail store.
 3. Check subnet against host routes. No Docker published ports. Host Nginx
    connects directly to fixed internal container address 172.29.240.10.
    Internal bridge permits host-to-container communication by design;
-   runtime test still required on this Docker version. Validate no external
-   routes/metadata access and host service access boundaries. Keep HTTPS
-   holding page until both positive and negative tests pass.
+   runtime test still required on this Docker version. WordPress alone uses
+   the pre-existing external `bakata-qa-egress` bridge for approved sandbox
+   API calls; MariaDB and CLI have no egress. Verify metadata remains
+   unreachable, the QA Guard blocks non-provider HTTP/mail, and host service
+   access boundaries. Keep HTTPS holding page until both positive and
+   negative tests pass.
 4. Verify runtime HTTP/mail blocks, no checkout submission, REST writes
    denied, no provider plugins, staging and noindex. No real credentials,
    checkout, webhooks or external provider traffic. Before any sandbox
@@ -41,12 +103,14 @@ main currently auto-deploys to the existing Lightsail store.
 6. Retain Lightsail recovery access. Do not run legacy EC2 lifecycle
    workflows. Adapt backup/stop procedures to Lightsail and review costs.
 
-Offline workflow checks resolved Compose and negative mutations, not
-runtime isolation, payment compatibility, actual restore or security approval.
+Offline workflow checks resolve Compose and negative mutations. The controlled
+network probe above adds runtime egress/metadata evidence, but not full
+application isolation, payment compatibility, actual restore or security
+approval.
 
 ## Offline bootstrap preparation
 
-On 2026-12-02 SSM command be30ed50-f31a-45a3-835d-b5bd7bf6d8c7 fetched WooCommerce 11.3.1 from downloads.wordpress.org. All file SHA-256 checksums matched the publisher manifest and ZIP structure/version passed (6,351 entries). Observed archive SHA-256: `1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09`. Both artifacts are staged under /opt/bakata-qa/fixtures. This establishes integrity against the fetched manifest, not independent signature/provenance approval. `scripts/bqi-lightsail-bootstrap.sh` is a first-install candidate: requires explicit root-only QA approval scoped to exact SHA, target, all images and ZIP; verifies artifacts again; never generates approval. It retains the holding page, creates only fresh synthetic volumes, and stops the candidate on failure. No production merge or proxy cutover. Static tests do not prove runtime correctness. Remaining: approval, live network checks and bootstrap, recovery/backup, authenticated application acceptance, and QA-only SSM deploy workflow.
+On 2026-12-02 SSM command be30ed50-f31a-45a3-835d-b5bd7bf6d8c7 fetched WooCommerce 11.3.1 from downloads.wordpress.org. All file SHA-256 checksums matched the publisher manifest and ZIP structure/version passed (6,351 entries). Observed archive SHA-256: `1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09`. Both artifacts are staged under /opt/bakata-qa/fixtures. This establishes integrity against the fetched manifest, not independent signature/provenance approval. `scripts/bqi-lightsail-bootstrap.sh` is a first-install candidate: requires explicit root-only QA approval scoped to exact SHA, target, all images and ZIP; verifies artifacts again; never generates approval. It retains the holding page, creates only fresh synthetic volumes, and stops the candidate on failure. No production merge or proxy cutover. Static tests do not prove runtime correctness. The focused egress/metadata probe passed as recorded above; remaining: approval, full bootstrap and rollback/data-restore rehearsal, authenticated application acceptance, and QA-only SSM deploy workflow.
 
 The first-install candidate additionally pins the official Mercado Pago for
 WooCommerce 8.11.0 archive at SHA-256
