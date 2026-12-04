@@ -18,6 +18,22 @@ def require(condition, message):
 def validate(cfg, root, fixture):
     require(cfg["name"] == "bakata-lightsail-qa", "wrong Compose project")
     require(set(cfg["services"]) == set(EXPECTED), "unexpected services")
+    wp_environment = cfg["services"]["wordpress"].get("environment", {})
+    require(
+        wp_environment.get("BQI_QA_MP_SANDBOX_APPROVED") == "0",
+        "first-install sandbox approval must default to disabled",
+    )
+    require(
+        "BQI_QA_MP_SANDBOX_APPROVED" not in cfg["services"]["cli"].get("environment", {}),
+        "bootstrap CLI must not inherit sandbox approval",
+    )
+    wp_config = wp_environment.get("WORDPRESS_CONFIG_EXTRA", "")
+    require(
+        "define('WP_ENVIRONMENT_TYPE', 'staging');" in wp_config
+        and "define('WP_HOME', 'https://qa.bakata.store');" in wp_config
+        and "define('WP_SITEURL', 'https://qa.bakata.store');" in wp_config,
+        "sandbox approval must be bound to the QA site and staging environment",
+    )
     net = cfg["networks"]
     require(set(net) == {"qa_private", "qa_egress"}, "unexpected networks")
     n = net["qa_private"]

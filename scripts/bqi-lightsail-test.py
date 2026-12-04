@@ -27,6 +27,9 @@ mutations = [
     lambda x: x["services"]["cli"]["build"].update(dockerfile="Dockerfile"),
     lambda x: x["services"]["wordpress"]["networks"]["qa_private"].update(ipv4_address="172.29.240.11"),
     lambda x: x["services"]["wordpress"]["volumes"].append({"type":"bind","source":"/etc","target":"/host","read_only":True}),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_SANDBOX_APPROVED="1"),
+    lambda x: x["services"]["cli"]["environment"].update(BQI_QA_MP_SANDBOX_APPROVED="1"),
+    lambda x: x["services"]["wordpress"]["environment"].update(WORDPRESS_CONFIG_EXTRA=x["services"]["wordpress"]["environment"]["WORDPRESS_CONFIG_EXTRA"].replace("staging", "production")),
 ]
 for mutate in mutations:
     candidate = copy.deepcopy(cfg)

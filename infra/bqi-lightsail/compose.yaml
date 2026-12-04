@@ -45,7 +45,9 @@ services:
       db:
         condition: service_healthy
     security_opt: ["no-new-privileges:true"]
-    environment: *wp-env
+    environment:
+      <<: *wp-env
+      BQI_QA_MP_SANDBOX_APPROVED: ${BQI_QA_MP_SANDBOX_APPROVED:-0}
     volumes:
       - wp_data:/var/www/html
       - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
