@@ -294,15 +294,15 @@ La revisión QA terminó en 41 segundos según el resultado del task. No se afir
 un total de tokens completo ni duración activa exacta para toda la campaña.
 
 El PR #155 permanece abierto en borrador sobre `feat/bao-08-operational-acceptance`.
-El commit de evidencia `4b1c7f3` pasó CI `47325385098` (`success`); ese workflow
-valida configuración offline, no la regresión ARIA ni su corrección. El cuerpo
-del PR se actualizó para reflejar el resultado NO-GO.
+El commit de fix `0573202` pasó CI `47328344144` (`success`); ese workflow valida
+configuración offline, no revisión QA post-fix ni controles runtime pendientes.
+El cuerpo del PR se actualizó para reflejar el resultado NO-GO.
 
 ## Decisión
 
-**NO-GO.** El defecto P2 se corrigió con autorización explícita y la prueba local
-de regresión pasa, pero no se obtuvo revisión QA independiente post-fix tras dos
+**NO-GO.** El defecto P2 se corrigió con autorización explícita; la regresión y
+el CI offline pasan. No se obtuvo revisión QA independiente post-fix tras dos
 errores de servidor. También faltan canarios runtime de escritura fuera de
 alcance, evidencia directa del máximo de concurrencia y un total completo de
-tokens. No declarar operativo ni iniciar BAO-09 hasta cerrar esos gates y
-verificar CI del fix. No ampliar ni eludir permisos, fusionar ni desplegar.
+tokens. No declarar operativo ni iniciar BAO-09 hasta cerrar esos gates. No
+ampliar ni eludir permisos, fusionar ni desplegar.
