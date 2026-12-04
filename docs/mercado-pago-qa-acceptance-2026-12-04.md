@@ -116,9 +116,14 @@
   pasan. GitHub Actions `offline` pasó en el commit `fa8aa9e` (run
   `47402271216`); valida sin checkout ni llamadas AWS. No se ejecutó bootstrap
   sobre la QA activa.
-- El respaldo anterior al reembolso permite rollback de base; el respaldo del
-  guard conserva los archivos activos exactos. No se aplicó rollback porque
-  reembolso y conciliación quedaron confirmados por API/CRUD.
+- El dump de las 18:20 UTC es un snapshot pre-reembolso para recuperación de
+  incidentes; restaurarlo después de la devolución confirmada dejaría WooCommerce
+  y Mercado Pago desincronizados, por lo que no debe usarse para deshacer el
+  reembolso. El dump de las 18:36 UTC preserva el estado posterior al reembolso
+  antes de la rotación DB. En el backup root-only se reemplazó la copia de
+  `store.env` por la configuración vigente, para que un rollback no reactive la
+  contraseña invalidada. El respaldo del guard conserva los archivos activos
+  exactos. No se aplicó rollback porque API y CRUD confirmaron los cambios.
 
 ### Matriz de aceptación vigente
 
