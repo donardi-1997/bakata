@@ -1,18 +1,17 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado autoritativo — 2026-12-04 22:17 UTC:** prevalece la matriz vigente y
-> la evidencia de los Addenda 6–7; los Addenda 1–5 son snapshots históricos.
-> #17 fue reembolsado totalmente por el flujo nativo. #18 recibió
-> pago sandbox aprobado y fue recuperado automáticamente por preferencia aunque
-> empezó sin payment ID; la repetición del timer no duplicó inventario. Se
-> probó además un reembolso parcial nativo de `1000 COP` en #18: Mercado Pago lo
-> confirmó aprobado, WooCommerce registró un único reembolso y el stock no se
-> repuso. La red QA y metadata quedaron protegidas; Checkout Blocks limpió el
-> carrito sintético y rechazó duplicados concurrentes/reintento. **NO-GO** para
-> E2E completo: rechazo/pendiente/cancelación bloqueados antes de Place Order
-> por el QA Guard, callback autenticado, versionado/revisión del guard runtime,
-> rollback de servicio activo y prueba independiente de invalidación del
-> password DB anterior.
+> **Estado autoritativo — 2026-12-04 22:58 UTC:** prevalecen la matriz vigente
+> y los Addenda 6–8; los Addenda 1–5 son snapshots históricos. #17 fue
+> reembolsado totalmente por flujo nativo. #18 recibió pago sandbox aprobado y
+> fue recuperado automáticamente por preferencia aunque empezó sin payment ID;
+> la repetición del timer no duplicó inventario. El reembolso parcial nativo de
+> `1000 COP` fue confirmado por Mercado Pago sin reposición de stock. El egress
+> QA quedó declarado y probado tras recrear únicamente WordPress; MariaDB/CLI
+> siguen privados, metadata bloqueada y Basic Auth activo. La captura del
+> Checkout Blocks identificó `POST /wc/store/v1/cart/update-customer` dentro de
+> un batch como la escritura que el guard rechaza; no se pulsó Place Order.
+> **NO-GO** para E2E completo: rechazo/pendiente/cancelación, callback
+> autenticado y versionado/revisión del QA Guard siguen bloqueados.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -379,19 +378,19 @@ recuperación pendiente real ni regresión.
   invalidación del valor anterior no puede revalidarse de forma independiente
   y queda **BLOCKED** (no se recuperó ni imprimió el valor anterior).
 
-### Matriz de aceptación vigente (actualizada 22:17 UTC)
+### Matriz de aceptación vigente (actualizada 22:58 UTC)
 
 | Objetivo | Estado a este snapshot | Evidencia/límite |
 |---|---|---|
-| Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Redes inspeccionadas; API seller HTTP 200 tras DOCKER-USER; probe Compose con DNS/TLS verificado y TCP metadata bloqueado; DB privada. |
-| Compose y recreación controlada | **PARTIAL** | Config exacta pasó validador; proyecto Compose desechable recreado y eliminado; no se recreó el WP/DB activo ni se ejecutó el bootstrap completo. |
+| Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Compose activo y runtime inspeccionados tras recrear WP; solo WordPress usa la red egress existente con prioridad 1; MariaDB/CLI solo `qa_private`; `/users/me` HTTPS HTTP 200 con `sslverify=true`, `redirection=0`; metadata bloqueada. |
+| Compose y recreación controlada | **PASS — alcance egress** | Compose resuelto con perfil `bootstrap`; solo WP recreado, volumen preservado, DB ID y network ID sin cambio; rollback de preflight ejercitado. Bootstrap de primera instalación y rollback de datos siguen pendientes. |
 | Seller/app/buyer preflight | **PASS con límite** | Seller API `test_user`; app ID del token coincide; buyer API confirma ID pero no tag; evidencia complementaria del usuario/Checkout Test. |
 | Pago nuevo sandbox #18 | **PASS — API aprobada** | `193362899780`, `approved/accredited`, `59900 COP`, `WCQA-18`, merchant order cerrado. |
 | Recuperación automática por preferencia sin payment ID | **PASS — ejecución + repetición** | Timer hizo `pending→processing`; estado/fecha/stock por reconciliación oficial; segundo timer no duplicó la mutación. Latencia 19m24s. |
 | Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
 | Callback/relay autenticado | **BLOCKED** | Ruta nativa registrada; solicitud anónima al endpoint Woo 401 por Basic Auth. No se verificó firma/autenticación de un callback real ni el contrato del relay. |
 | Reembolso parcial sandbox #18 | **PASS — un caso** | Woo #21 y API reembolso `3599984513`, `1000 COP`, aprobado; pedido `processing`, stock 9, sin reposición. Solo una mutación; no se verificó aún repetición por timer. |
-| Rechazo/pendiente/cancelación | **BLOCKED por QA Guard** | Checkout Blocks mostró `REST writes disabled in QA` al editar datos sintéticos; no se pulsó Place Order ni se creó otra orden. |
+| Rechazo/pendiente/cancelación | **BLOCKED por QA Guard** | `POST /wp-json/wc/store/v1/batch` devolvió 403 para una única operación interna `POST /wc/store/v1/cart/update-customer`; no se pulsó Place Order ni se creó otra orden. |
 | Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
 | E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
 
@@ -450,6 +449,45 @@ recuperación pendiente real ni regresión.
   regla de escritura del QA Guard. La ejecución por el formulario nativo
   `Add to cart` no requiere Store API; no se cambiará el checkout ni el guard
   remoto de forma unilateral.
+
+## Addendum 8: egress persistente y diagnóstico Store API — 2026-12-04 22:58 UTC
+
+- La inspección de solo lectura encontró que el contenedor WP activo tenía
+  conectada manualmente la red externa `bakata-qa-egress`, pero el Compose en
+  `/opt/bakata-qa/candidate` no la declaraba. El Compose del PR sí tenía el
+  cambio correcto; se sincronizó solo ese archivo en el candidato runtime, sin
+  tocar los demás cambios locales del host.
+- Antes de recrear se adquirió `/run/lock/bakata-lightsail-qa.lock` y se creó
+  respaldo root-only en
+  `/var/backups/bakata-qa/compose-egress-recreate-20261204T225830Z`
+  (directorio `0700`, archivos `0600`), con el Compose previo e inspecciones
+  sanitizadas. No se hizo dump de DB: el servicio DB no se recreó ni se modificó.
+- `docker compose --profile bootstrap config` validó la definición: WP solo
+  agrega la red externa ya existente con `gw_priority=1`; DB y CLI permanecen
+  en `qa_private`. Después se recreó únicamente WP. Su volumen persistente se
+  mantuvo, la DB conservó su ID, la red conservó su ID y quedó conectada solo a
+  WP. El Compose runtime tiene SHA-256
+  `a5b7af7f9bdd315c5019c0518870f89818902e00dd8da19388020dde7a8adc18`, igual al
+  archivo versionado tras normalizar finales de línea.
+- Luego de la recreación, la API HTTP de WordPress consultó
+  `https://api.mercadopago.com/users/me` con redirection desactivado y
+  verificación TLS activa: HTTP 200, seller `3898725550`, `site_id=MCO`,
+  etiqueta `test_user`; el ID de aplicación configurado coincidió con
+  `6096362535288103`. No se imprimió ni guardó la credencial. Metadata siguió
+  inaccesible por TCP; el servicio guard estuvo activo y la portada QA siguió
+  respondiendo 401 anónimo (Basic Auth). El timer de WP-Cron permaneció activo.
+- Los fallos anteriores de preflight ejercitaron el rollback automático:
+  restauraron el Compose anterior y preservaron el attach manual, sin tocar DB.
+  No se reejecutaron pagos aprobados ni se pulsó Place Order.
+- Una captura de red al rellenar solo datos sintéticos confirmó la causa
+  concreta del bloqueo: `POST /wp-json/wc/store/v1/batch` devolvió 403; el
+  cuerpo observado contenía una única operación `POST
+  /wc/store/v1/cart/update-customer`. No se intentó permitir el batch ni cambiar
+  el QA Guard en este paso; queda pendiente una excepción mínima que preserve
+  las validaciones nativas de WooCommerce y pruebas negativas correspondientes.
+- **Resultado:** egress persistente/recreación de WordPress **PASS**.
+  Checkout States **BLOCKED** hasta versionar y probar el guard. La aceptación
+  E2E sigue **NO-GO**.
 
 ## Addendum 2: consulta API y conciliación nativa de #17
 

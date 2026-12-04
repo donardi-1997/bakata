@@ -63,6 +63,39 @@ metadata guard is installed, enabled and active; repeat invocation preserved
 exactly one inbound and one outbound link-local rule. Active WordPress and
 MariaDB were not restarted or recreated; MariaDB remains only on `qa_private`.
 
+### Persistencia tras recreación controlada — 2026-12-04 22:58 UTC
+
+La inspección del runtime encontró que WordPress estaba conectado manualmente a
+`bakata-qa-egress`, pero el Compose desplegado en `/opt/bakata-qa/candidate`
+todavía no declaraba esa red; una recreación habría perdido el acceso. Se
+sincronizó solo `compose.yaml` con la definición ya versionada en este PR. El
+Compose resuelto, incluyendo el perfil `bootstrap`, confirma que WordPress usa
+`qa_private` y la red externa existente con `gw_priority: 1`, mientras MariaDB
+y CLI usan exclusivamente `qa_private`. No se creó ninguna red.
+
+Con `/run/lock/bakata-lightsail-qa.lock` adquirido, se guardaron Compose e
+inspecciones sanitizadas root-only en
+`/var/backups/bakata-qa/compose-egress-recreate-20261204T225830Z` (directorio
+`0700`, archivos `0600`). Se recreó solo WordPress: su volumen nombrado se
+conservó, el ID de MariaDB no cambió y el ID de `bakata-qa-egress` permaneció
+igual; después, la red seguía conectada solo a WordPress con prioridad 1.
+El SHA-256 Linux del Compose runtime coincide con el contenido normalizado del
+archivo versionado en el PR:
+`a5b7af7f9bdd315c5019c0518870f89818902e00dd8da19388020dde7a8adc18`.
+
+Después de la recreación, WordPress resolvió y completó por HTTPS una llamada
+autenticada a `/users/me` mediante la API HTTP de WP (`redirection=0`,
+`sslverify=true`): HTTP 200, vendedor `3898725550`, `site_id=MCO`,
+`test_user=true`; el ID de aplicación configurado coincide con
+`6096362535288103`. La conexión TCP a `169.254.169.254:80` siguió bloqueada,
+`bakata-qa-metadata-egress-guard.service` y el timer de WP-Cron continuaron
+activos y la portada QA siguió devolviendo 401 sin Basic Auth. Los fallos de
+preflight previos ejercitaron el rollback automático: se restauró el Compose
+anterior y se preservó la conexión manual; no se recreó ni modificó MariaDB.
+Esta prueba valida persistencia del egress, no el bootstrap de primera
+instalación ni un rollback completo de despliegue/datos. La revisión y
+versionado del QA Guard runtime siguen pendientes.
+
 The full first-install bootstrap is still **not executed**: it is intentionally
 limited to a fresh empty host with a source-SHA-specific root approval, and the
 active QA instance has live state. Do not treat the disposable network probe as
@@ -103,10 +136,10 @@ reproducible rollout.
 6. Retain Lightsail recovery access. Do not run legacy EC2 lifecycle
    workflows. Adapt backup/stop procedures to Lightsail and review costs.
 
-Offline workflow checks resolve Compose and negative mutations. The controlled
-network probe above adds runtime egress/metadata evidence, but not full
-application isolation, payment compatibility, actual restore or security
-approval.
+Offline workflow checks resolve Compose and negative mutations. The disposable
+network probe and controlled active-WordPress recreation above establish
+egress, metadata isolation and persistence, but not full application
+isolation, payment compatibility, actual data restore or security approval.
 
 ## Offline bootstrap preparation
 
