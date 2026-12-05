@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -7,7 +8,8 @@ from unittest.mock import patch
 
 from bpr_qa_artifact import REQUIRED, build
 from bpr_qa_overlay import blob, sha
-from bpr_qa_stage import OVERLAY_CORE, stage
+from bpr_qa_stage import (OVERLAY_CORE, stage, stage_consolidated,
+                          CONSOLIDATED_PATHS, PINNED_PATHS, ROLLBACK_KEYS, MANIFEST_PATH)
 
 
 class BprQaStageTests(unittest.TestCase):
@@ -86,6 +88,52 @@ class BprQaStageTests(unittest.TestCase):
         self.staging.chmod(0o755)
         with self.assertRaises(ValueError):
             self.run_stage()
+
+    def make_consolidated(self, change=None):
+        for name in CONSOLIDATED_PATHS - {MANIFEST_PATH}:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(("fixture " + name + "\n").encode())
+        source = {key: sha((self.repo / path).read_bytes())
+                  for key, path in PINNED_PATHS.items()}
+        manifest = {"schema": 1, "source_sha256": source,
+                    "rollback_sha256": {key: source[key] for key in ROLLBACK_KEYS}}
+        if change is not None:
+            change(manifest)
+        (self.repo / MANIFEST_PATH).write_text(json.dumps(manifest))
+        self.commit = self.save()
+        self.archive = self.root / "consolidated.zip"
+        self.result = build(self.repo, self.archive, self.commit)
+
+    def run_consolidated(self):
+        return stage_consolidated(self.staging, self.archive,
+                                  self.result["artifact_sha256"], self.commit, self.repo)
+
+    def test_consolidated_same_commit_and_separate_overlay(self):
+        self.make_consolidated()
+        (self.repo / PINNED_PATHS["qa_guard"]).write_text("dirty active tree ignored")
+        receipt = self.run_consolidated()
+        self.assertEqual(receipt["overlay_reference_commit"], self.commit)
+        self.assertEqual(receipt["overlay_source"], "consolidated-same-commit")
+        self.assertEqual(receipt["overlay_files"], len(CONSOLIDATED_PATHS))
+        final = self.staging / "verified"
+        self.assertEqual((final / "code" / OVERLAY_CORE).read_bytes(),
+                         (final / "qa-overlay" / OVERLAY_CORE).read_bytes())
+        self.assertFalse((final / "code" / PINNED_PATHS["qa_guard"]).exists())
+        self.assertFalse(receipt["deployment_authorized"])
+        self.assertFalse(receipt["active_service_rollback_proven"])
+
+    def test_consolidated_stale_guard_pin_rejected(self):
+        self.make_consolidated(lambda m: m["source_sha256"].update(qa_guard="0"*64))
+        with self.assertRaisesRegex(ValueError, "source-hash-mismatch"):
+            self.run_consolidated()
+        self.assertEqual(list(self.staging.iterdir()), [])
+
+    def test_consolidated_stale_rollback_pin_rejected(self):
+        self.make_consolidated(lambda m: m["rollback_sha256"].update(qa_guard="0"*64))
+        with self.assertRaisesRegex(ValueError, "rollback-hash-mismatch"):
+            self.run_consolidated()
+        self.assertEqual(list(self.staging.iterdir()), [])
 
     def test_bad_archive_fails_without_partial_release(self):
         self.archive.chmod(0o600)

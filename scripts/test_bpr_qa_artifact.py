@@ -7,6 +7,7 @@ import unittest
 import zipfile
 
 from bpr_qa_artifact import REQUIRED, MANIFEST, build, inspect
+from bpr_qa_stage import stage_consolidated
 
 
 class BprQaArtifactTests(unittest.TestCase):
@@ -58,6 +59,13 @@ class BprQaArtifactTests(unittest.TestCase):
         report = build(root, target, commit)
         self.assertEqual(report, inspect(target, report["artifact_sha256"], commit))
         self.assertGreaterEqual(report["files"], len(REQUIRED))
+        scratch = self.root / "bakata-stage-actual"
+        scratch.mkdir(mode=0o700)
+        staged = stage_consolidated(scratch, target, report["artifact_sha256"], commit, root)
+        self.assertEqual(staged["overlay_reference_commit"], commit)
+        self.assertEqual(staged["overlay_files"], 8)
+        self.assertFalse(staged["deployment_authorized"])
+        self.assertFalse(staged["active_service_rollback_proven"])
 
     def test_wrong_hash_commit_and_overwrite(self):
         path = self.root / "release.zip"

@@ -14,12 +14,23 @@ import shutil
 import stat
 import tempfile
 
-from bpr_qa_artifact import canonical, read_verified
+from bpr_qa_artifact import canonical, read_verified, COMMIT, SHA256
 from bpr_qa_overlay import ROWS, REFERENCE_COMMIT, match
 from bpr_qa_rehearsal import _git_blob, exercise_release_pointer
 
 OVERLAY_CORE = "wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php"
 MAX_BYTES = 2 * 1024 * 1024
+MANIFEST_PATH = "infra/bqi-lightsail/runtime-manifest.json"
+PINNED_PATHS = {
+    "compose": "infra/bqi-lightsail/compose.yaml",
+    "qa_guard": "infra/bqi-lightsail/mu-plugins/qa-guard.php",
+    "cart_batch_helper": "infra/bqi-lightsail/mu-plugins/00-qa-cart-remove-batch.php",
+    "compose_wrapper": "scripts/bqi-lightsail-compose.sh",
+    "validator": "scripts/bqi-lightsail-validate.py",
+}
+ROLLBACK_KEYS = frozenset(("compose", "qa_guard", "cart_batch_helper"))
+CONSOLIDATED_PATHS = frozenset((*PINNED_PATHS.values(), MANIFEST_PATH,
+    "infra/bqi-lightsail/mu-plugins/mp-preference-recovery.php", OVERLAY_CORE))
 
 
 def _hash(data):
@@ -72,15 +83,71 @@ def _verify(root, files):
         raise ValueError("staged-file-digest-mismatch")
 
 
-def stage(root, artifact, digest, commit, reference_repo):
-    """Create separate code/overlay trees with a digest-bound local receipt."""
-    root = _root(root)
-    report, code = read_verified(artifact, digest, commit)
+def _historical_overlay(reference_repo):
     overlays = {}
     for row in ROWS:
         data = _git_blob(reference_repo, REFERENCE_COMMIT, row[0])
         match(data, row, allow_normalization=False)
         overlays[row[0]] = data
+    return overlays
+
+
+def consolidated_overlay(reference_repo, commit):
+    """Read the consolidated QA overlay from the exact code commit.
+
+    Manifest pins are integrity checks, not approval or active-host evidence.
+    Historic #156 bytes remain independently verifiable.
+    """
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        raise ValueError("invalid-consolidated-overlay-commit")
+    overlays = {name: _git_blob(reference_repo, commit, name)
+                for name in sorted(CONSOLIDATED_PATHS)}
+    if any(not 0 < len(data) <= MAX_BYTES for data in overlays.values()):
+        raise ValueError("consolidated-overlay-size")
+
+    def unique_pairs(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError("duplicate-overlay-manifest-key")
+            out[key] = value
+        return out
+
+    manifest = json.loads(overlays[MANIFEST_PATH], object_pairs_hook=unique_pairs)
+    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1:
+        raise ValueError("invalid-overlay-manifest-schema")
+    source = manifest.get("source_sha256")
+    rollback = manifest.get("rollback_sha256")
+    if (not isinstance(source, dict) or set(source) != set(PINNED_PATHS)
+            or not isinstance(rollback, dict) or set(rollback) != ROLLBACK_KEYS):
+        raise ValueError("invalid-overlay-manifest-pins")
+    for key, path in PINNED_PATHS.items():
+        actual = _hash(overlays[path].replace(b"\r\n", b"\n"))
+        expected = source[key]
+        if not isinstance(expected, str) or not SHA256.fullmatch(expected) or actual != expected:
+            raise ValueError("consolidated-overlay-source-hash-mismatch")
+        if key in ROLLBACK_KEYS and rollback[key] != expected:
+            raise ValueError("consolidated-overlay-rollback-hash-mismatch")
+    return overlays
+
+
+def stage(root, artifact, digest, commit, reference_repo):
+    """Preserve the historical #156 overlay rehearsal contract."""
+    return _stage(root, artifact, digest, commit, reference_repo, consolidated=False)
+
+
+def stage_consolidated(root, artifact, digest, commit, reference_repo):
+    """Stage current consolidated code and QA-only overlay; never install."""
+    return _stage(root, artifact, digest, commit, reference_repo, consolidated=True)
+
+
+def _stage(root, artifact, digest, commit, reference_repo, *, consolidated):
+    root = _root(root)
+    report, code = read_verified(artifact, digest, commit)
+    overlays = (consolidated_overlay(reference_repo, commit) if consolidated
+                else _historical_overlay(reference_repo))
+    if consolidated and code.get(OVERLAY_CORE) != overlays.get(OVERLAY_CORE):
+        raise ValueError("consolidated-core-overlay-missing-or-different")
     # Never silently replace a newer upstream implementation with an old QA
     # overlay. This conflict needs an explicit reconciliation.
     overlap = set(code) & set(overlays)
@@ -93,7 +160,8 @@ def stage(root, artifact, digest, commit, reference_repo):
         "source_commit": commit,
         "base_artifact_sha256": digest,
         "base_manifest_sha256": report["manifest_sha256"],
-        "overlay_reference_commit": REFERENCE_COMMIT,
+        "overlay_reference_commit": commit if consolidated else REFERENCE_COMMIT,
+        "overlay_source": "consolidated-same-commit" if consolidated else "historical-pinned-reference",
         "overlay_sha256": _hash(canonical([
             {"path": path, "sha256": _hash(data)}
             for path, data in sorted(overlays.items())
