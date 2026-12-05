@@ -157,7 +157,7 @@ def build(root: Path, output: Path, commit: str) -> dict:
         raise
 
 
-def inspect(path: Path, expected_sha: str, commit: str) -> dict:
+def read_verified(path: Path, expected_sha: str, commit: str) -> tuple[dict, dict[str, bytes]]:
     if not SHA256.fullmatch(expected_sha) or not COMMIT.fullmatch(commit):
         raise ValueError("invalid-release-identity")
     if path.is_symlink() or not path.is_file():
@@ -194,11 +194,16 @@ def inspect(path: Path, expected_sha: str, commit: str) -> dict:
             raise ValueError("archive-content-limit")
         if manifest_bytes != canonical(_manifest(commit, contents)):
             raise ValueError("manifest-content-or-commit-mismatch")
-    return {"schema": SCHEMA, "source_commit": commit, "artifact_sha256": expected_sha,
+    report = {"schema": SCHEMA, "source_commit": commit, "artifact_sha256": expected_sha,
             "manifest_sha256": digest(manifest_bytes), "files": len(contents),
             "content_bytes": sum(map(len, contents.values())),
             "scope": "first-party-wordpress-code-only",
             "deployment_authorized": False, "deployment_performed": False}
+    return report, contents
+
+
+def inspect(path: Path, expected_sha: str, commit: str) -> dict:
+    return read_verified(path, expected_sha, commit)[0]
 
 
 def main(argv=None):

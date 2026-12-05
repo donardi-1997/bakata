@@ -124,3 +124,28 @@ Los ocho archivos tienen fuente versionada, pero no todos están integrados
 en main. Falta una composición revisada que mantenga los guardrails del
 entorno sin activar Mercado Pago fuera de QA ni importar infra BQI histórica,
 y un adapter de montaje/rollback. Conservar #156 intacto y la copia privada.
+
+## CD-02B.4A — staging de código y overlay separados
+
+La integración de #163 sobre d910f07 conserva exactamente el workflow
+paralelo BCI y su manifiesto de pasos/digest. La generación/verificación
+del artefacto real del checkout se ejecuta dentro de test_bpr_qa_artifact.py,
+en la suite BPR ya existente. No se agrega un workflow.
+
+`scripts/bpr_qa_stage.py` es una primitiva de staging, sin CLI ni ejecutor
+Docker/SSM. Valida el ZIP y consume los mismos bytes ya verificados, sin
+segunda apertura del archivo para extraer. Construye dos árboles privados:
+code (artefacto base) y qa-overlay (ocho archivos de #156 exactos y fijados
+por SHA/blob, desde un repositorio que contenga dicho commit). No mezcla
+overlay con el artefacto que se podría promover a producción. Si
+PreferenceRecovery.php u otro archivo colisiona con bytes distintos en el
+release, rechaza la composición. Verifica el inventario y hashes después
+de escribir; ejecuta rollback inyectado y promoción del pointer efímero
+reutilizando BPR, con verificación de los archivos de ambos árboles.
+El receipt identifica ambos digests; la publicación del directorio se
+hace por rename en el scratch privado y no cambia mounts activos.
+Cinco tests de fixture cubren composición, conflicto, integridad y permisos.
+No hay adapter live, no acredita rollback de contenedores ni backup
+operativo, no prueba hooks/pagos ni activa el dashboard. La prueba
+de integración con el commit #156 real y una pareja Compose desechable
+sigue pendiente. #156 no se fusiona ni modifica.
