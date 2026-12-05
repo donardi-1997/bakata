@@ -115,3 +115,7 @@ accessibility. BTH-16 first adoption extracts the existing checkout
 accessibility assertion body into a shared function; legacy entrypoint
 retained, both clone suites exercise it in fresh contexts. Remaining
 stateful suites need equivalence and isolation; no legacy workflow changed.
+
+
+## Bounded same-SHA benchmark — draft #146
+Two comparison jobs on separate hosted runners, sequential-first and parallel-first, each executes both pilot modes on the identical checked-out SHA and requires all nine phases to succeed. Each job has its own artifact name and explicit execution order. This is a two-pair order-balanced experiment, not proven cold-cache equivalence or full Foundation coverage. The temporary PR-number override is for this draft only and must be removed before integration; normal mode remains parallel, and manual compare-reverse remains available. No legacy suite removal or cutover.

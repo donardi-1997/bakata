@@ -18,3 +18,10 @@ class CompareTest(unittest.TestCase):
         with self.assertRaises(ValueError): compare(a,b)
     def test_no_saving_is_reported(self):
         self.assertLess(compare(fixture("sequential",100),fixture("parallel",110))["saved_seconds"],0)
+
+    def test_comparison_records_order_and_sha(self):
+        a,b=fixture("sequential",199),fixture("parallel",118)
+        result=compare(a,b,"parallel-first")
+        self.assertEqual(result["order"],"parallel-first")
+        self.assertEqual(result["sha"],a["sha"])
+        with self.assertRaises(ValueError): compare(a,b,"unknown")
