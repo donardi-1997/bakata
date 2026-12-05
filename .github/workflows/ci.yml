@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, chatgpt/bif-01-integration-audit]
   workflow_dispatch:
 permissions:
   contents: read
