@@ -51,7 +51,11 @@ $secret = 'synthetic-webhook-secret-for-bpr-fixtures';
 $nowMilliseconds = 1_796_470_800_000;
 $dataId = 'ORD01ABCDEF123';
 $requestId = 'fixture-request-001';
-$valid = signedHeader($secret, $nowMilliseconds, $dataId, $requestId);
+$valid = 'ts=1796470800000,v1=d353b9115418f9e9ec9311bd8353aa1e9b96b9880b3ca895d11fe934a3f004a3';
+mpCheck(
+    signedHeader($secret, $nowMilliseconds, $dataId, $requestId) === $valid,
+    'The independent HMAC-SHA256 fixture must match the canonical manifest.',
+);
 
 mpCheck(
     MercadoPagoWebhookSignature::verify(
