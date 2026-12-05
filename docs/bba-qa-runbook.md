@@ -70,6 +70,19 @@ deployment, a commercial action, or enabling the daily schedule.
 6. Record real token usage and request IDs. Keep `cost_usd=null` until an
    account/model billing export supports an evidenced monetary total.
 
+## Optional QA dashboard import
+
+After a synthetic run completes all twelve roles, the report may be imported
+through the reviewed `scripts/bba-qa-deploy.sh` wrapper at
+`/opt/bakata-qa/bba/scripts/bba-qa-deploy.sh` on the authorized QA host. Build
+an archive containing only `bakata-agent-dashboard/`, pass the archive SHA-256
+and the full synthetic result JSON to the wrapper's `deploy` command, and retain
+the generated backup ID. The wrapper enforces the QA identity, Basic Auth,
+database health, exclusive lock, preflight, private backup, report validation,
+read-only WooCommerce check and automatic rollback. Do not use direct
+`wp option update`, SQL, or an unguarded plugin copy. If postflight fails, use
+the recorded BBA backup ID with the wrapper's `rollback` command.
+
 ## Rollback and cleanup
 
 - Roll back by creating and reviewing a Lambda-only change set pinned to the
