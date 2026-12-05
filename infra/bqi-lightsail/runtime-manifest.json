@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "source_sha256": {
+    "compose": "e37b23e9d103ec425135e3ecf319deba158a43af7dae034f2d51462b13826742",
+    "qa_guard": "0b8cd424b4a678497990a11f0d00fd83b89c91f63517f3cf3e7652e1e0afa09f",
+    "cart_batch_helper": "3016f4d4eaec0bdfa32c2280dde479d0f0c1793c9336e6f107e410a9d95bb792",
+    "compose_wrapper": "096e0459285a8d10f740c62a968b47115cae1d451ba5308bb26470e4ae77c53d",
+    "validator": "1ceb8018f0074cc76d5028d4f58a49ee7fbf7f4a1789cd8b40bfad5b6bf5143e"
+  },
+  "rollback_sha256": {
+    "compose": "e37b23e9d103ec425135e3ecf319deba158a43af7dae034f2d51462b13826742",
+    "qa_guard": "0b8cd424b4a678497990a11f0d00fd83b89c91f63517f3cf3e7652e1e0afa09f",
+    "cart_batch_helper": "3016f4d4eaec0bdfa32c2280dde479d0f0c1793c9336e6f107e410a9d95bb792"
+  },
+  "images": {
+    "wordpress": "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
+    "db": "ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7"
+  }
+}

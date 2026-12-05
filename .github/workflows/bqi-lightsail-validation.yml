@@ -44,6 +44,8 @@ jobs:
           bash -n scripts/bqi-lightsail-bootstrap.sh
           bash -n scripts/bqi-lightsail-metadata-egress-guard.sh
           bash -n scripts/bqi-lightsail-wp-cron.sh
+          bash -n scripts/bqi-lightsail-compose.sh
+          python3 scripts/bqi-lightsail-compose-test.py
           python3 scripts/bqi-lightsail-metadata-egress-guard-test.py
           python3 scripts/bqi-lightsail-cron-test.py
           python3 scripts/bqi-lightsail-artifact-test.py
