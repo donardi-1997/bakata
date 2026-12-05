@@ -118,5 +118,45 @@ def build_agent_inputs(ledger, run_id, *, now):
         from bba_runtime.bif_adapter import build_run_input
     except ModuleNotFoundError as exc:
         raise ValueError("BBA adapter not installed") from exc
-    return tuple(build_run_input(result, page, run_id=page_id)
-                 for page_id, result, page in pages)
+    outputs = []
+    for page_id, result, page in pages:
+        output = build_run_input(result, page, run_id=page_id)
+        _verify_agent_input(output, page_id, result, page)
+        outputs.append(output)
+    return tuple(outputs)
+
+
+def _verify_agent_input(output, page_id, result, page):
+    """Verify BBA's output against the exact immutable BIF handoff.
+
+    This is a contract consistency check, not authentication of the adapter
+    executable. The installed BBA package is trusted code.
+    """
+    expected_policy = dict(available_direct_spend_minor=0, available_loss_minor=0,
+                           max_supplier_loss_minor=1, max_products=1,
+                           max_per_supplier=1, max_per_category=1, min_score_bps=1)
+    if (type(output) is not dict or set(output) != {
+            "schema","run_id","bif_filter","candidates","policy_ref","portfolio_policy"}
+            or output["schema"] != "bakata-bba-run-v1"
+            or output["run_id"] != page_id
+            or _digest(output["bif_filter"]) != _digest(result.summary())
+            or output["policy_ref"] != "bif-"+result.policy_digest[:32]
+            or _digest(output["portfolio_policy"]) != _digest(expected_policy)):
+        raise ValueError("Unexpected BBA fixture envelope")
+    rows = output["candidates"]
+    if type(rows) is not list or len(rows) != len(result.shortlist):
+        raise ValueError("Unexpected BBA shortlist")
+    by_id = {c.candidate_id:c for c in page}
+    for ident, actual in zip(result.shortlist, rows):
+        c = by_id[ident]
+        category = ("category-"+hashlib.sha256("\\n".join(sorted(c.categories)).encode("utf-8")).hexdigest()[:32]
+                    if c.categories else "unknown-category")
+        expected = dict(candidate_id=ident,portfolio_ref=_product_ref(ident),title=c.title[:200],
+                        source_digest=c.source_digest,page_sha256=c.page_sha256,
+                        quality_flags=list(c.quality_flags),stock_reported=c.stock_reported,
+                        score_bps=None,score_ref=None,supplier_ref="unknown-supplier",
+                        category_ref=category,campaign=None,
+                        evidence_domains={name:dict(status="missing",refs=[],facts={})
+                                          for name in ("market","supplier","fulfillment","customer_policy")})
+        if type(actual) is not dict or _digest(actual) != _digest(expected):
+            raise ValueError("Unexpected BBA candidate evidence")
