@@ -1,0 +1,78 @@
+# BBA QA deployment and operation runbook
+
+## Preflight gates
+
+1. Use AWS CLI profile `bakata`, region `us-east-1`; verify STS account
+   `765761474007`, SSO role and effective service actions. Never print tokens,
+   credentials or WordPress configuration.
+2. Confirm QA host `ip-172-26-4-126`, candidate SHA and current `git status`.
+   Preserve pre-existing worktree changes. Confirm Basic Auth, QA DB volume,
+   current container health and correct backup/restore path.
+3. Re-run BBA unit tests and build a deterministic runtime zip. The uploaded
+   S3 key includes its SHA-256, bucket versioning is enabled, and the template
+   is validated before stack changes. Do not reuse an existing Research or
+   Engineering resource.
+4. For QA application changes, acquire the BBA QA deployment lock, record the
+   candidate SHA/dirty-entry count without changing it, and invoke only
+   `scripts/bba-qa-deploy.sh`. It verifies the QA host, pinned WordPress image,
+   named DB/data volumes, healthy DB, QA URL and unauthenticated Basic Auth
+   challenge. Before mutation it stores a private mode-0600 snapshot of the two
+   BBA options and plugin-active state plus the exact plugin artifact; it does
+   not copy the whole database, which could contain customer data. It installs
+   only `bakata-agent-dashboard`, imports only a contract-validated synthetic
+   report, checks PHP, plugin activation, report/review state and a read-only
+   WooCommerce CRUD sample, then rechecks Basic Auth. On failure it restores
+   only BBA plugin/options; it never restores a stale database or changes the
+   dirty candidate checkout.
+
+## Runtime input and test
+
+1. Export one bounded BIF page to the exact S3 key `inputs/qa/current.json`.
+   Require `mode=synthetic` until a source authorization and BIF evidence review
+   permit observed inputs; keep provider calls at zero and coverage false.
+2. Start the Step Functions state machine with
+   `{"input_ref":"inputs/qa/current.json"}`. A conditional DynamoDB lease blocks
+   concurrent runs globally and duplicate run IDs. Do not resend a request
+   whose result is uncertain. The account has a total Lambda concurrency limit
+   of 10; do not change that shared quota.
+3. Confirm 12 agent outcomes, 12 model assignments, per-agent/tool counts,
+   token totals, DynamoDB checkpoints, S3 result hash and CloudWatch status.
+   Inspect only synthetic outputs. No direct Woo write is permitted.
+4. A scheduled run uses a unique UTC schedule ID, exact input object key, one
+   attempt, one DynamoDB singleton lease and one 12-agent pipeline. Keep the
+   daily schedule disabled until its source file and freshness controls are
+   reviewed. For a scheduler smoke, create a one-time BBA-only schedule,
+   observe one execution, then delete that temporary schedule.
+
+## QA dashboard and rollback
+
+The dashboard is a separate BBA plugin. It is capability-protected
+(`manage_options`), validates a bounded report envelope and evidence hashes,
+and records a reviewer decision as an audit event. Approval does not publish a
+product, change price, start advertising, send email, create/charge an order,
+call a supplier or dispatch. All commercial adapters remain absent/disabled.
+
+Before plugin activation, keep the exact BBA plugin artifact and BBA-specific
+option/activation snapshot privately under `/var/backups/bba-qa/<backup-id>`.
+Use `sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh deploy <archive> <sha256> <report.json>`
+for deployment, `status` for a read-only check, and
+`rollback <backup-id>` for scoped rollback. A whole-database restore is not
+part of this procedure because it could overwrite unrelated QA payment work.
+
+## Cost, errors and cleanup
+
+Each run records Bedrock token totals and request IDs. Review AWS Billing/Cost
+Explorer separately; the runtime does not invent a per-token rate. An atomic
+DynamoDB lease serializes runs because reserving Lambda concurrency would
+violate the account's minimum 10 unreserved slots. Requests are bounded at 36
+per run (three turns per role); each role can make at most two read-only
+evidence calls plus one terminal report call, for at most 36 tool calls total.
+Output is capped at 512 tokens/request, SDK retries at one attempt and Step
+Functions retries are disabled.
+
+For a temporary test, delete only the named `bakata-bba-qa-*` schedule/state
+machine/Lambda/logs/table objects created for that test after preserving the
+requested evidence. The persistent storage bucket retains versioned code,
+input/output evidence by lifecycle. To delete the permanent table, first
+disable DynamoDB deletion protection in a reviewed stack update; never remove
+unrelated `bakata-research-*` stacks, QA, Dev or production resources.
