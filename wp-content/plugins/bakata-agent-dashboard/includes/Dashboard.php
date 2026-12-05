@@ -7,7 +7,11 @@ final class Dashboard
 {
     public const REPORT_OPTION = 'bakata_bba_latest_report_v1';
     public const REVIEW_OPTION = 'bakata_bba_latest_review_v1';
+    public const HISTORY_OPTION = 'bakata_bba_report_history_v1';
     private const MAX_BYTES = 131072;
+    private const MAX_HISTORY_ENTRIES = 5000;
+    private const MAX_FULL_REPORTS = 30;
+    private const MAX_HISTORY_BYTES = 4194304;
     private const AGENT_ORDER = [
         'product_hunter',
         'market',
@@ -504,19 +508,319 @@ final class Dashboard
 
     public static function storeReport(array $report): bool
     {
-        if (!function_exists('update_option')) {
+        if (!function_exists('update_option') || !function_exists('get_option')) {
             return false;
         }
-        $review = [
+        if (!self::validStoredReport($report)) {
+            return false;
+        }
+        if (!self::acquireHistoryLock()) {
+            return false;
+        }
+
+        try {
+            $history = self::readHistory();
+            if ($history === null) {
+                return false;
+            }
+            $runId = $report['run_id'];
+            $existing = $history[$runId] ?? null;
+            if (is_array($existing)
+                && ($existing['archive']['input_digest'] ?? $existing['report']['input_digest'] ?? null)
+                    !== $report['input_digest']) {
+                return false;
+            }
+            $review = is_array($existing) ? $existing['review'] : self::pendingReview($report);
+            $history[$runId] = [
+                'report' => $report,
+                'archive' => null,
+                'review' => $review,
+                'decisions' => is_array($existing) ? $existing['decisions'] : [],
+                'imported_at' => is_array($existing) ? $existing['imported_at'] : gmdate('c'),
+            ];
+            $history = self::boundHistory($history, $runId);
+            if ($history === null) {
+                return false;
+            }
+
+            // Save the audit/history record before updating the compatibility
+            // "latest" options. A failed capacity check never discards a review.
+            update_option(self::HISTORY_OPTION, $history, false);
+            if (get_option(self::HISTORY_OPTION) !== $history) {
+                return false;
+            }
+            update_option(self::REPORT_OPTION, $report, false);
+            update_option(self::REVIEW_OPTION, $review, false);
+            return get_option(self::REPORT_OPTION) === $report
+                && get_option(self::REVIEW_OPTION) === $review;
+        } finally {
+            self::releaseHistoryLock();
+        }
+    }
+
+    /**
+     * Return reports with their independent human-review decisions.
+     *
+     * The legacy latest-report options are imported into the history view on
+     * read so existing QA state remains visible after upgrading the plugin.
+     *
+     * @return array<string,array<string,mixed>>
+     */
+    public static function reportHistory(): array
+    {
+        if (!self::acquireHistoryLock()) {
+            return [];
+        }
+        try {
+            $history = self::readHistory();
+            if ($history === null) {
+                return [];
+            }
+            if (get_option(self::HISTORY_OPTION, null) !== $history) {
+                update_option(self::HISTORY_OPTION, $history, false);
+            }
+            return get_option(self::HISTORY_OPTION) === $history ? $history : [];
+        } finally {
+            self::releaseHistoryLock();
+        }
+    }
+
+    private static function historyLockName(): string
+    {
+        global $wpdb;
+        $prefix = isset($wpdb->prefix) ? (string) $wpdb->prefix : 'wordpress';
+        return 'bakata-bba-' . substr(hash('sha256', $prefix), 0, 32);
+    }
+
+    /**
+     * Serialize report imports, legacy migration and human-review writes.
+     * MySQL/MariaDB releases this connection-scoped advisory lock on failure.
+     */
+    private static function acquireHistoryLock(): bool
+    {
+        global $wpdb;
+        if (!isset($wpdb)) {
+            return true;
+        }
+        if (!is_object($wpdb) || !method_exists($wpdb, 'prepare') || !method_exists($wpdb, 'get_var')) {
+            return false;
+        }
+        $lockName = self::historyLockName();
+        $statement = $wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lockName, 3);
+        return (string) $wpdb->get_var($statement) === '1';
+    }
+
+    private static function releaseHistoryLock(): void
+    {
+        global $wpdb;
+        if (!isset($wpdb) || !is_object($wpdb)
+            || !method_exists($wpdb, 'prepare') || !method_exists($wpdb, 'get_var')) {
+            return;
+        }
+        $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', self::historyLockName()));
+    }
+
+    /** @return array<string,mixed>|null */
+    private static function readHistory(): ?array
+    {
+        $history = get_option(self::HISTORY_OPTION, []);
+        if (!is_array($history) || count($history) > self::MAX_HISTORY_ENTRIES) {
+            return null;
+        }
+        foreach ($history as $runId => $entry) {
+            if (!is_string($runId) || !self::validHistoryEntry($runId, $entry)) {
+                return null;
+            }
+        }
+
+        $legacyReport = get_option(self::REPORT_OPTION, null);
+        if (is_array($legacyReport) && self::validStoredReport($legacyReport)) {
+            $runId = $legacyReport['run_id'];
+            if (!isset($history[$runId])) {
+                $legacyReview = get_option(self::REVIEW_OPTION, null);
+                $history[$runId] = [
+                    'report' => $legacyReport,
+                    'archive' => null,
+                    'review' => self::validReview($legacyReport, $legacyReview)
+                        ? $legacyReview
+                        : self::pendingReview($legacyReport),
+                    'decisions' => is_array($legacyReview)
+                        && in_array($legacyReview['state'] ?? null, ['reviewed', 'rejected'], true)
+                        && self::validReview($legacyReport, $legacyReview)
+                        ? [$legacyReview]
+                        : [],
+                    'imported_at' => gmdate('c'),
+                ];
+            }
+        }
+        return $history;
+    }
+
+    private static function validStoredReport(array $report): bool
+    {
+        try {
+            $raw = json_encode($report, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (\JsonException) {
+            return false;
+        }
+        return is_string($raw) && self::validateReport($raw) !== null;
+    }
+
+    private static function pendingReview(array $report): array
+    {
+        return [
             'run_id' => $report['run_id'],
             'input_digest' => $report['input_digest'],
             'state' => 'pending',
             'reviewer_user_id' => null,
             'reviewed_at' => null,
         ];
-        update_option(self::REPORT_OPTION, $report, false);
-        update_option(self::REVIEW_OPTION, $review, false);
-        return get_option(self::REPORT_OPTION) === $report;
+    }
+
+    private static function validReview(array $report, mixed $review): bool
+    {
+        if (!is_array($review)
+            || ($review['run_id'] ?? null) !== $report['run_id']
+            || ($review['input_digest'] ?? null) !== $report['input_digest']
+            || !in_array($review['state'] ?? null, ['pending', 'reviewed', 'rejected'], true)
+            || !array_key_exists('reviewer_user_id', $review)
+            || !array_key_exists('reviewed_at', $review)
+            || array_diff(array_keys($review), [
+                'run_id', 'input_digest', 'state', 'reviewer_user_id', 'reviewed_at', 'effect',
+            ]) !== []) {
+            return false;
+        }
+        if ($review['state'] === 'pending') {
+            return $review['reviewer_user_id'] === null
+                && $review['reviewed_at'] === null
+                && !isset($review['effect']);
+        }
+        return is_int($review['reviewer_user_id'])
+            && $review['reviewer_user_id'] > 0
+            && is_string($review['reviewed_at'])
+            && strlen($review['reviewed_at']) <= 40
+            && ($review['effect'] ?? null) === 'record-only-no-commercial-action';
+    }
+
+    private static function validHistoryEntry(string $runId, mixed $entry): bool
+    {
+        if (!preg_match('/\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z/D', $runId)
+            || !is_array($entry)
+            || array_diff(['report', 'archive', 'review', 'decisions', 'imported_at'], array_keys($entry)) !== []
+            || array_diff(array_keys($entry), ['report', 'archive', 'review', 'decisions', 'imported_at']) !== []
+            || !is_array($entry['review'])
+            || !is_array($entry['decisions'])
+            || !array_is_list($entry['decisions'])
+            || count($entry['decisions']) > 100
+            || !is_string($entry['imported_at'])
+            || strlen($entry['imported_at']) > 40) {
+            return false;
+        }
+        foreach ($entry['decisions'] as $decision) {
+            if (!self::validReview(
+                ['run_id' => $runId, 'input_digest' => $entry['archive']['input_digest']
+                    ?? $entry['report']['input_digest'] ?? null],
+                $decision
+            ) || ($decision['state'] ?? null) === 'pending') {
+                return false;
+            }
+        }
+        if ($entry['review']['state'] === 'pending' && $entry['decisions'] !== []) {
+            return false;
+        }
+        if ($entry['review']['state'] !== 'pending'
+            && ($entry['decisions'] === []
+                || end($entry['decisions']) !== $entry['review'])) {
+            return false;
+        }
+
+        if (is_array($entry['report'])) {
+            $report = $entry['report'];
+            return $entry['archive'] === null
+                && ($report['run_id'] ?? null) === $runId
+                && self::validStoredReport($report)
+                && self::validReview($report, $entry['review']);
+        }
+
+        $archive = $entry['archive'];
+        return $entry['report'] === null
+            && is_array($archive)
+            && array_diff([
+                'run_id', 'input_digest', 'mode', 'status', 'completed_agent_count',
+                's3_result_ref', 's3_result_version_id',
+            ], array_keys($archive)) === []
+            && array_diff(array_keys($archive), [
+                'run_id', 'input_digest', 'mode', 'status', 'completed_agent_count',
+                's3_result_ref', 's3_result_version_id',
+            ]) === []
+            && ($archive['run_id'] ?? null) === $runId
+            && is_string($archive['input_digest'] ?? null)
+            && preg_match('/\A[0-9a-f]{64}\z/D', $archive['input_digest'])
+            && ($archive['mode'] ?? null) === 'synthetic'
+            && in_array($archive['status'] ?? null, ['completed', 'partial', 'blocked'], true)
+            && self::boundedInteger($archive['completed_agent_count'] ?? null, 0, 12)
+            && (($archive['s3_result_ref'] ?? null) === null
+                || (is_string($archive['s3_result_ref'])
+                    && preg_match('/\Aruns\/qa\/[A-Za-z0-9._:-]{1,128}\/result\.json\z/D', $archive['s3_result_ref'])))
+            && (($archive['s3_result_version_id'] ?? null) === null
+                || (is_string($archive['s3_result_version_id'])
+                    && strlen($archive['s3_result_version_id']) <= 1024
+                    && !preg_match('/[\x00-\x1f\x7f]/', $archive['s3_result_version_id'])))
+            && self::validReview($archive, $entry['review'])
+            && $entry['review']['state'] !== 'pending';
+    }
+
+    /**
+     * Bound WordPress option growth without deleting pending reviews or human
+     * decisions. Old reviewed reports are compacted to an audit summary; the
+     * versioned S3 result remains the full report when available.
+     *
+     * @return array<string,array<string,mixed>>|null
+     */
+    private static function boundHistory(array $history, string $protectedRunId): ?array
+    {
+        if (count($history) > self::MAX_HISTORY_ENTRIES) {
+            return null;
+        }
+        while (true) {
+            $encoded = json_encode($history, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+            $fullReports = 0;
+            foreach ($history as $entry) {
+                if (is_array($entry['report'] ?? null)) {
+                    $fullReports++;
+                }
+            }
+            if (strlen($encoded) <= self::MAX_HISTORY_BYTES
+                && $fullReports <= self::MAX_FULL_REPORTS) {
+                return $history;
+            }
+
+            $compacted = false;
+            foreach ($history as $runId => &$entry) {
+                if ($runId === $protectedRunId
+                    || !is_array($entry['report'] ?? null)
+                    || ($entry['review']['state'] ?? null) === 'pending') {
+                    continue;
+                }
+                $report = $entry['report'];
+                $entry['archive'] = [
+                    'run_id' => $report['run_id'],
+                    'input_digest' => $report['input_digest'],
+                    'mode' => $report['mode'],
+                    'status' => $report['status'],
+                    'completed_agent_count' => $report['completed_agent_count'],
+                    's3_result_ref' => $report['s3_result_ref'] ?? null,
+                    's3_result_version_id' => $report['s3_result_version_id'] ?? null,
+                ];
+                $entry['report'] = null;
+                $compacted = true;
+                break;
+            }
+            unset($entry);
+            if (!$compacted) {
+                return null;
+            }
+        }
     }
 
     public function addMenu(): void
@@ -558,28 +862,51 @@ final class Dashboard
             wp_die(esc_html__('No autorizado.', 'bakata-agent-dashboard'), '', ['response' => 403]);
         }
         check_admin_referer('bakata_bba_review', 'bakata_bba_nonce');
-        $report = get_option(self::REPORT_OPTION, []);
         $runId = sanitize_text_field(wp_unslash($_POST['run_id'] ?? ''));
         $digest = sanitize_text_field(wp_unslash($_POST['input_digest'] ?? ''));
         $action = sanitize_key(wp_unslash($_POST['review_action'] ?? ''));
-        if (
-            !is_array($report)
-            || $runId !== ($report['run_id'] ?? null)
-            || $digest !== ($report['input_digest'] ?? null)
-            || !in_array($action, ['reviewed', 'rejected'], true)
-            || !function_exists('update_option')
-        ) {
-            $this->redirect('stale_review');
+        if (!self::acquireHistoryLock()) {
+            $this->redirect('review_busy');
         }
-        update_option(self::REVIEW_OPTION, [
-            'run_id' => $runId,
-            'input_digest' => $digest,
-            'state' => $action,
-            'reviewer_user_id' => get_current_user_id(),
-            'reviewed_at' => gmdate('c'),
-            'effect' => 'record-only-no-commercial-action',
-        ], false);
-        $this->redirect('review_saved');
+        $notice = 'review_saved';
+        try {
+            $history = self::readHistory();
+            $entry = is_array($history) ? ($history[$runId] ?? null) : null;
+            $report = is_array($entry) ? ($entry['report'] ?? null) : null;
+            if (
+                !is_array($report)
+                || $runId !== ($report['run_id'] ?? null)
+                || $digest !== ($report['input_digest'] ?? null)
+                || ($entry['review']['state'] ?? null) !== 'pending'
+                || !in_array($action, ['reviewed', 'rejected'], true)
+                || !function_exists('update_option')
+            ) {
+                $notice = 'stale_review';
+            } else {
+                $review = [
+                    'run_id' => $runId,
+                    'input_digest' => $digest,
+                    'state' => $action,
+                    'reviewer_user_id' => get_current_user_id(),
+                    'reviewed_at' => gmdate('c'),
+                    'effect' => 'record-only-no-commercial-action',
+                ];
+                $history[$runId]['review'] = $review;
+                $history[$runId]['decisions'][] = $review;
+                update_option(self::HISTORY_OPTION, $history, false);
+                if (get_option(self::HISTORY_OPTION) !== $history) {
+                    $notice = 'review_save_failed';
+                } else {
+                    $latestReport = get_option(self::REPORT_OPTION, null);
+                    if (is_array($latestReport) && ($latestReport['run_id'] ?? null) === $runId) {
+                        update_option(self::REVIEW_OPTION, $review, false);
+                    }
+                }
+            }
+        } finally {
+            self::releaseHistoryLock();
+        }
+        $this->redirect($notice);
     }
 
     public function render(): void
@@ -587,8 +914,17 @@ final class Dashboard
         if (!current_user_can('manage_options')) {
             wp_die(esc_html__('No autorizado.', 'bakata-agent-dashboard'), '', ['response' => 403]);
         }
+        $history = self::reportHistory();
         $report = get_option(self::REPORT_OPTION, null);
-        $review = get_option(self::REVIEW_OPTION, null);
+        if (!is_array($report) || !isset($history[$report['run_id'] ?? ''])) {
+            $report = null;
+            foreach (array_reverse($history) as $entry) {
+                if (is_array($entry['report'] ?? null)) {
+                    $report = $entry['report'];
+                    break;
+                }
+            }
+        }
         $woo = $this->readOnlyWooStatus();
         echo '<div class="wrap"><h1>' . esc_html__('Bakatá Agents — QA', 'bakata-agent-dashboard') . '</h1>';
         echo '<p>' . esc_html__('Panel de solo lectura. No publica productos, no cambia precios, no crea campañas ni modifica pedidos.', 'bakata-agent-dashboard') . '</p>';
@@ -609,8 +945,13 @@ final class Dashboard
         echo '<p class="description">' . esc_html__('Máximo 128 KiB. Se aceptan únicamente informes sintéticos BBA v1 con 12 roles, IDs de modelo autorizados y sin acciones comerciales.', 'bakata-agent-dashboard') . '</p>';
         submit_button(__('Validar e importar proyección', 'bakata-agent-dashboard'));
         echo '</form>';
-        if (!is_array($report)) {
+        if ($history === []) {
             echo '<p>' . esc_html__('Aún no hay un informe importado.', 'bakata-agent-dashboard') . '</p></div>';
+            return;
+        }
+        $this->renderHistory($history);
+        if (!is_array($report)) {
+            echo '<p>' . esc_html__('Los informes recientes están archivados; las decisiones humanas y referencias de evidencia se conservan en el historial.', 'bakata-agent-dashboard') . '</p></div>';
             return;
         }
         echo '<h2>' . esc_html__('Última corrida sintética', 'bakata-agent-dashboard') . '</h2>';
@@ -643,7 +984,6 @@ final class Dashboard
         }
         echo '</dl>';
         echo '<p><strong>' . esc_html__('Aprobación humana requerida; ninguna aprobación en este panel ejecuta acciones comerciales.', 'bakata-agent-dashboard') . '</strong></p>';
-        $this->renderReview($report, $review);
         echo '<h3>' . esc_html__('Cálculo determinista IC-01 (supuestos explícitos)', 'bakata-agent-dashboard') . '</h3>';
         echo '<p>' . esc_html__('Modo sintético; estos escenarios no son costos, demanda, stock actual ni autorización de gasto.', 'bakata-agent-dashboard') . '</p>';
         echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Candidato', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado económico', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Supuesto', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('CAC máximo conservador (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Utilidad neta base / estrés (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Pérdida de estrés (COP)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
@@ -697,15 +1037,44 @@ final class Dashboard
         ];
     }
 
-    private function renderReview(array $report, mixed $review): void
+    private function renderHistory(array $history): void
     {
-        $current = is_array($review)
-            && ($review['run_id'] ?? null) === $report['run_id']
-            && ($review['input_digest'] ?? null) === $report['input_digest']
-            ? ($review['state'] ?? 'pending')
-            : 'pending';
-        echo '<h3>' . esc_html__('Revisión humana del informe', 'bakata-agent-dashboard') . '</h3>';
-        echo '<p>' . esc_html__('Estado: ' . $current . '. Marcar revisado solo registra lectura/aprobación de revisión; no autoriza publicación, precios, anuncios, mensajes ni fulfillment.', 'bakata-agent-dashboard') . '</p>';
+        echo '<h2>' . esc_html__('Historial de informes y decisiones humanas', 'bakata-agent-dashboard') . '</h2>';
+        echo '<p>' . esc_html__('Los informes pendientes no bloquean nuevas ejecuciones. Revisado o rechazado solo registra una decisión humana; nunca equivale a autorización comercial.', 'bakata-agent-dashboard') . '</p>';
+        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Run ID', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado de ejecución', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Agentes completados', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Revisión humana', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Importado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Acción', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        foreach (array_reverse($history, true) as $runId => $entry) {
+            $report = $entry['report'];
+            $archive = $entry['archive'];
+            $review = $entry['review'];
+            $status = is_array($report) ? $report['status'] : $archive['status'];
+            $completed = is_array($report)
+                ? (string) $report['completed_agent_count']
+                : (string) $archive['completed_agent_count'];
+            echo '<tr><td>' . esc_html($runId) . '</td><td>' . esc_html($status) . '</td><td>' . esc_html($completed . ' / 12') . '</td><td>' . esc_html($review['state']) . '</td><td>' . esc_html($entry['imported_at']) . '</td><td>';
+            if ($review['state'] === 'pending' && is_array($report)) {
+                $this->renderReviewForm($report);
+            } elseif (is_array($archive) && is_string($archive['s3_result_ref'] ?? null)) {
+                echo esc_html($archive['s3_result_ref']);
+                $this->renderDecisionHistory($entry['decisions']);
+            } else {
+                $this->renderDecisionHistory($entry['decisions']);
+            }
+            echo '</td></tr>';
+            if (is_array($report)) {
+                echo '<tr><td colspan="6"><details><summary>' . esc_html__('Ver resúmenes y recomendaciones de los 12 agentes', 'bakata-agent-dashboard') . '</summary><ul>';
+                foreach ($report['reports'] as $row) {
+                    echo '<li><strong>' . esc_html($row['agent_id']) . ' (' . esc_html($row['status']) . '):</strong> ' . esc_html($row['summary']) . ' — ' . esc_html($row['recommendation']) . '</li>';
+                }
+                echo '</ul></details></td></tr>';
+            } elseif (is_array($archive)) {
+                echo '<tr><td colspan="6">' . esc_html__('Informe archivado; digest: ' . $archive['input_digest']) . '</td></tr>';
+            }
+        }
+        echo '</tbody></table>';
+    }
+
+    private function renderReviewForm(array $report): void
+    {
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="bakata_bba_review">';
         echo '<input type="hidden" name="run_id" value="' . esc_attr($report['run_id']) . '">';
@@ -714,6 +1083,22 @@ final class Dashboard
         echo '<button class="button button-primary" name="review_action" value="reviewed">' . esc_html__('Marcar informe revisado', 'bakata-agent-dashboard') . '</button> ';
         echo '<button class="button" name="review_action" value="rejected">' . esc_html__('Rechazar recomendación', 'bakata-agent-dashboard') . '</button>';
         echo '</form>';
+    }
+
+    /** @param array<int,array<string,mixed>> $decisions */
+    private function renderDecisionHistory(array $decisions): void
+    {
+        foreach ($decisions as $decision) {
+            echo '<div>' . esc_html(sprintf(
+                __('%1$s · usuario %2$d · %3$s (sin autorización comercial)', 'bakata-agent-dashboard'),
+                $decision['state'],
+                $decision['reviewer_user_id'],
+                $decision['reviewed_at']
+            )) . '</div>';
+        }
+        if ($decisions === []) {
+            echo esc_html__('Sin decisión humana registrada', 'bakata-agent-dashboard');
+        }
     }
 
     private function definition(string $label, string $value): void
@@ -729,7 +1114,9 @@ final class Dashboard
             'invalid_upload' => __('No se pudo leer el archivo; verifique el límite de tamaño.', 'bakata-agent-dashboard'),
             'invalid_report' => __('El informe no cumple el contrato BBA seguro.', 'bakata-agent-dashboard'),
             'stale_review' => __('La revisión corresponde a un informe anterior o los datos no coinciden.', 'bakata-agent-dashboard'),
+            'review_save_failed' => __('No se pudo conservar la decisión de revisión; no se guardaron cambios comerciales.', 'bakata-agent-dashboard'),
             'review_saved' => __('La decisión de revisión quedó registrada; no se ejecutó ninguna acción comercial.', 'bakata-agent-dashboard'),
+            'review_busy' => __('El historial está ocupado; vuelva a intentar la decisión sin repetir un cambio comercial.', 'bakata-agent-dashboard'),
         ];
         if (isset($messages[$code])) {
             echo '<div class="notice notice-info"><p>' . esc_html($messages[$code]) . '</p></div>';

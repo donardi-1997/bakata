@@ -19,6 +19,23 @@ class RuntimeTemplateTests(unittest.TestCase):
         # the IAM role or Step Functions definition during code-only releases.
         self.assertEqual(template.count("!GetAtt BbaRuntimeFunction.Arn"), 1)
 
+    def test_daily_qa_schedule_is_scoped_report_only_and_bounded(self):
+        template = RUNTIME_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn("ReservedConcurrentExecutions: 1", template)
+        self.assertIn("aws:SourceAccount: !Ref AWS::AccountId", template)
+        self.assertIn(
+            "aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'",
+            template,
+        )
+        self.assertIn("State: ENABLED", template)
+        self.assertIn("MaximumRetryAttempts: 0", template)
+        self.assertIn("BbaScheduleTargetErrorAlarm:", template)
+        self.assertIn("BbaScheduleDroppedInvocationAlarm:", template)
+        self.assertIn(
+            "Daily QA-only recommendations; human review is independent and commercial writes remain disabled.",
+            template,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

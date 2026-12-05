@@ -66,7 +66,10 @@ class DynamoRunMemory:
                     "run_id": run_id,
                     "status": "running",
                     "created_at": now.isoformat(),
-                    "expires_at": int((now + timedelta(days=1)).timestamp()),
+                    # Keep the idempotency claim for the same retention window
+                    # as run evidence; a retry with a reused run_id must not
+                    # buy a second set of model calls after one day.
+                    "expires_at": int((now + timedelta(days=RETENTION_DAYS)).timestamp()),
                 },
                 ConditionExpression="attribute_not_exists(pk) AND attribute_not_exists(sk)",
             )

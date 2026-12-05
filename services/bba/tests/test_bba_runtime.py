@@ -865,6 +865,8 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(checkpoint["expires_at"], int(fixed.timestamp()) + 30 * 86400)
         self.assertNotIn("actions_taken", checkpoint["payload"])
         self.assertNotIn("prompt", checkpoint["payload"])
+        run_lock = next(item for item in table.items if item["sk"] == "LOCK#bba-fixture-run-001")
+        self.assertEqual(run_lock["expires_at"], int(fixed.timestamp()) + 30 * 86400)
         self.assertTrue(table.update_calls)
         self.assertEqual(table.items[0]["expires_at"], int(fixed.timestamp()) - 1)
 
@@ -877,6 +879,9 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(memory.claim_failure_reason, "another-bba-run-is-active")
         memory._release_global("bba-first-run-001", fixed, "complete")
         self.assertTrue(memory.claim("bba-second-run-001"))
+        memory._release_global("bba-second-run-001", fixed, "complete")
+        self.assertFalse(memory.claim("bba-first-run-001"))
+        self.assertEqual(memory.claim_failure_reason, "duplicate-run-id")
 
     def test_recent_memory_converts_dynamodb_decimals_to_json_safe_counts(self):
         table = self.FakeTable()

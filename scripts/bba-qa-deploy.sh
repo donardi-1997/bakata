@@ -12,6 +12,7 @@ readonly WP_VOLUME='bakata-lightsail-qa_wp_data'
 readonly PLUGIN_SLUG='bakata-agent-dashboard'
 readonly REPORT_OPTION='bakata_bba_latest_report_v1'
 readonly REVIEW_OPTION='bakata_bba_latest_review_v1'
+readonly HISTORY_OPTION='bakata_bba_report_history_v1'
 readonly RELEASE_ROOT='/opt/bakata-qa/bba/releases'
 readonly BACKUP_ROOT='/var/backups/bba-qa'
 readonly LOCK_FILE='/run/lock/bba-qa-deploy.lock'
@@ -203,7 +204,11 @@ $state = [
     'plugin_active' => in_array($plugin, get_option('active_plugins', []), true),
     'options' => [],
 ];
-foreach (['bakata_bba_latest_report_v1', 'bakata_bba_latest_review_v1'] as $name) {
+foreach ([
+    'bakata_bba_latest_report_v1',
+    'bakata_bba_latest_review_v1',
+    'bakata_bba_report_history_v1',
+] as $name) {
     $value = get_option($name, $missing);
     $state['options'][$name] = [
         'exists' => $value !== $missing,
@@ -228,7 +233,11 @@ if (($state['schema'] ?? null) !== 'bakata-bba-qa-state-v1'
     fwrite(STDERR, "invalid-bba-backup-state\n");
     exit(65);
 }
-foreach (['bakata_bba_latest_report_v1', 'bakata_bba_latest_review_v1'] as $name) {
+foreach ([
+    'bakata_bba_latest_report_v1',
+    'bakata_bba_latest_review_v1',
+    'bakata_bba_report_history_v1',
+] as $name) {
     $saved = $state['options'][$name] ?? null;
     if (!is_array($saved) || !is_bool($saved['exists'] ?? null)) {
         fwrite(STDERR, "incomplete-bba-backup-state\n");
@@ -320,11 +329,19 @@ if (!is_plugin_active($plugin) || !class_exists(\Bakata\AgentDashboard\Dashboard
 }
 $report = get_option('bakata_bba_latest_report_v1', null);
 $review = get_option('bakata_bba_latest_review_v1', null);
+$history = \Bakata\AgentDashboard\Dashboard::reportHistory();
 if ($expectedRun !== '') {
     if (!is_array($report) || $report['run_id'] !== $expectedRun
         || $report['input_digest'] !== $expectedDigest
         || !is_array($review) || ($review['state'] ?? null) !== 'pending') {
         fwrite(STDERR, "bba-report-or-review-postflight-failed\n");
+        exit(70);
+    }
+    $historyEntry = $history[$expectedRun] ?? null;
+    if (!is_array($historyEntry)
+        || !is_array($historyEntry['report'] ?? null)
+        || ($historyEntry['review']['state'] ?? null) !== 'pending') {
+        fwrite(STDERR, "bba-report-history-postflight-failed\n");
         exit(70);
     }
     if (\Bakata\AgentDashboard\Dashboard::validateReport(
@@ -364,6 +381,7 @@ ob_start();
 (new \Bakata\AgentDashboard\Dashboard())->render();
 $html = (string) ob_get_clean();
 if (!str_contains($html, 'Bakatá Agents')
+    || !str_contains($html, 'Historial de informes y decisiones humanas')
     || ($expectedRun !== '' && !str_contains($html, $expectedRun))
     || !str_contains($html, 'WooCommerce QA')) {
     fwrite(STDERR, "bba-dashboard-render-check-failed\n");
@@ -375,6 +393,11 @@ echo json_encode([
     'dashboard_rendered_for_capable_user' => true,
     'report_run_id' => is_array($report) ? ($report['run_id'] ?? null) : null,
     'review_state' => is_array($review) ? ($review['state'] ?? null) : null,
+    'history_count' => count($history),
+    'pending_report_count' => count(array_filter(
+        $history,
+        static fn (array $entry): bool => ($entry['review']['state'] ?? null) === 'pending'
+    )),
     'woo_crud_read_only_sample_count' => $wooCount,
 ], JSON_THROW_ON_ERROR);
 PHP
@@ -401,12 +424,13 @@ state_export() {
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as source:
     state=json.load(source)
-if __import__("os").path.getsize(sys.argv[1]) > 262144:
+if __import__("os").path.getsize(sys.argv[1]) > 6291456:
     raise SystemExit("BBA option backup exceeds its size limit")
 assert state["schema"] == "bakata-bba-qa-state-v1"
 assert set(state["options"]) == {
     "bakata_bba_latest_report_v1",
     "bakata_bba_latest_review_v1",
+    "bakata_bba_report_history_v1",
 }
 PY
   chmod 0600 "$1"

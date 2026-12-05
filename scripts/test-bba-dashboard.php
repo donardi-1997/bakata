@@ -17,6 +17,18 @@ function get_option(string $name, mixed $default = false): mixed
     global $options;
     return $options[$name] ?? $default;
 }
+function __(string $text, mixed $domain = null): string { return $text; }
+function esc_html__(string $text, mixed $domain = null): string { return htmlspecialchars($text, ENT_QUOTES); }
+function esc_html(string $text): string { return htmlspecialchars($text, ENT_QUOTES); }
+function esc_attr(string $text): string { return htmlspecialchars($text, ENT_QUOTES); }
+function esc_url(string $text): string { return htmlspecialchars($text, ENT_QUOTES); }
+function admin_url(string $path = ''): string { return 'https://qa.example/' . $path; }
+function current_user_can(string $capability): bool { return true; }
+function wc_get_products(array $args): array { return [101, 102]; }
+function wp_nonce_field(string $action, string $name): void { echo '<input name="' . $name . '">'; }
+function submit_button(string $text): void { echo '<button>' . esc_html($text) . '</button>'; }
+function sanitize_key(string $value): string { return preg_replace('/[^a-z0-9_-]/', '', strtolower($value)); }
+function wp_unslash(mixed $value): mixed { return $value; }
 
 function ensure(bool $condition, string $message): void
 {
@@ -184,6 +196,86 @@ ensure($parsed === $report, 'Valid twelve-agent report should pass contract vali
 ensure(Dashboard::storeReport($parsed), 'Validated report should be stored with autoload disabled.');
 ensure(get_option(Dashboard::REPORT_OPTION) === $report, 'Stored report projection mismatch.');
 ensure(get_option(Dashboard::REVIEW_OPTION)['state'] === 'pending', 'Import must require a new human review.');
+ensure(
+    isset(get_option(Dashboard::HISTORY_OPTION)[$report['run_id']]),
+    'First import must be added to the independent report history.'
+);
+
+// A later import must not erase or approve the earlier human decision. This
+// models an authenticated reviewer decision without manufacturing approval.
+$firstHistory = get_option(Dashboard::HISTORY_OPTION);
+$firstHistory[$report['run_id']]['review'] = [
+    'run_id' => $report['run_id'],
+    'input_digest' => $report['input_digest'],
+    'state' => 'reviewed',
+    'reviewer_user_id' => 7,
+    'reviewed_at' => '2026-12-05T10:00:00+00:00',
+    'effect' => 'record-only-no-commercial-action',
+];
+$firstHistory[$report['run_id']]['decisions'] = [
+    $firstHistory[$report['run_id']]['review'],
+];
+$options[Dashboard::HISTORY_OPTION] = $firstHistory;
+$options[Dashboard::REVIEW_OPTION] = $firstHistory[$report['run_id']]['review'];
+$secondReport = $report;
+$secondReport['run_id'] = 'bba-dashboard-fixture-002';
+$secondReport['input_digest'] = str_repeat('d', 64);
+$secondReport['decision_summary']['input_digest'] = $secondReport['input_digest'];
+foreach ($secondReport['reports'] as &$row) {
+    $row['run_id'] = $secondReport['run_id'];
+}
+unset($row);
+$secondReport['s3_result_ref'] = 'runs/qa/bba-dashboard-fixture-002/result.json';
+$secondReport = Dashboard::validateReport(json_encode($secondReport, JSON_THROW_ON_ERROR));
+ensure(is_array($secondReport), 'Second independent report should pass the same contract.');
+ensure(Dashboard::storeReport($secondReport), 'Pending review must not block the next report import.');
+$history = get_option(Dashboard::HISTORY_OPTION);
+ensure(
+    $history['bba-dashboard-fixture-001']['review']['state'] === 'reviewed'
+        && $history['bba-dashboard-fixture-001']['review']['reviewer_user_id'] === 7
+        && count($history['bba-dashboard-fixture-001']['decisions']) === 1,
+    'A later run must preserve the previous reviewer decision and identity.'
+);
+ensure(
+    $history['bba-dashboard-fixture-002']['review']['state'] === 'pending'
+        && get_option(Dashboard::REVIEW_OPTION)['state'] === 'pending',
+    'Every new report must remain pending until a human reviews that report.'
+);
+$thirdReport = $report;
+$thirdReport['run_id'] = 'bba-dashboard-fixture-003';
+$thirdReport['input_digest'] = str_repeat('e', 64);
+$thirdReport['decision_summary']['input_digest'] = $thirdReport['input_digest'];
+foreach ($thirdReport['reports'] as &$row) {
+    $row['run_id'] = $thirdReport['run_id'];
+}
+unset($row);
+$thirdReport['s3_result_ref'] = 'runs/qa/bba-dashboard-fixture-003/result.json';
+$thirdReport = Dashboard::validateReport(json_encode($thirdReport, JSON_THROW_ON_ERROR));
+ensure(is_array($thirdReport), 'Third independent report should pass the same contract.');
+ensure(Dashboard::storeReport($thirdReport), 'Multiple pending reports must not block further imports.');
+$panel = new Dashboard();
+ob_start();
+$panel->render();
+$html = (string) ob_get_clean();
+ensure(
+    str_contains($html, 'Historial de informes y decisiones humanas')
+        && str_contains($html, 'bba-dashboard-fixture-001')
+        && str_contains($html, 'bba-dashboard-fixture-002')
+        && str_contains($html, 'bba-dashboard-fixture-003')
+        && str_contains($html, 'reviewed')
+        && str_contains($html, 'usuario 7')
+        && str_contains($html, 'pending')
+        && str_contains($html, 'Los informes pendientes no bloquean nuevas ejecuciones.'),
+    'The panel must display prior decisions and every still-pending report.'
+);
+unset($options[Dashboard::HISTORY_OPTION]);
+$migratedHistory = Dashboard::reportHistory();
+ensure(
+    count($migratedHistory) === 1
+        && $migratedHistory['bba-dashboard-fixture-003']['review']['state'] === 'pending'
+        && get_option(Dashboard::HISTORY_OPTION) === $migratedHistory,
+    'Legacy latest-report state must migrate without approving its pending review.'
+);
 
 $boundedTools = $report;
 foreach ($boundedTools['telemetry'] as &$event) {

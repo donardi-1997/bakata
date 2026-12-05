@@ -153,6 +153,7 @@ Resources:
         S3ObjectVersion: !Ref LambdaArtifactVersion
       MemorySize: 2048
       Timeout: 900
+      ReservedConcurrentExecutions: 1
       EphemeralStorage:
         Size: 512
       Environment:
@@ -258,6 +259,11 @@ Resources:
             Principal:
               Service: scheduler.amazonaws.com
             Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'
       Policies:
         - PolicyName: StartBbaStateMachineOnly
           PolicyDocument:
@@ -278,8 +284,8 @@ Resources:
     Type: AWS::Scheduler::Schedule
     Properties:
       Name: bakata-bba-qa-daily
-      Description: Disabled until an authorized current BIF snapshot is available.
-      State: DISABLED
+      Description: Daily QA-only recommendations; human review is independent and commercial writes remain disabled.
+      State: ENABLED
       ScheduleExpression: rate(1 day)
       FlexibleTimeWindow:
         Mode: 'OFF'
@@ -290,6 +296,59 @@ Resources:
         RetryPolicy:
           MaximumEventAgeInSeconds: 3600
           MaximumRetryAttempts: 0
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+  BbaScheduleTargetErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-schedule-target-errors
+      AlarmDescription: EventBridge Scheduler could not start the BBA QA state machine; no automatic retry is configured.
+      Namespace: AWS/Scheduler
+      MetricName: TargetErrorCount
+      Dimensions:
+        - Name: ScheduleGroup
+          Value: default
+        - Name: ScheduleName
+          Value: !Ref BbaDailySchedule
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaScheduleDroppedInvocationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-schedule-dropped-invocations
+      AlarmDescription: EventBridge Scheduler dropped a BBA QA invocation; inspect target and role before a new run.
+      Namespace: AWS/Scheduler
+      MetricName: InvocationDroppedCount
+      Dimensions:
+        - Name: ScheduleGroup
+          Value: default
+        - Name: ScheduleName
+          Value: !Ref BbaDailySchedule
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
   BbaRuntimeErrorAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:

@@ -2,7 +2,9 @@
 
 This runbook applies only to the BBA-owned resources in AWS account
 `765761474007`, region `us-east-1`. It does not authorize a production or Dev
-deployment, a commercial action, or enabling the daily schedule.
+deployment or a commercial action. The QA daily schedule may run report-only
+agent work independently of human review; publishing, price changes, ads and
+other sensitive operations remain gated by explicit human authorization.
 
 ## Preflight
 
@@ -17,7 +19,10 @@ deployment, a commercial action, or enabling the daily schedule.
 2. Verify the active AWS identity is account `765761474007` and the region is
    `us-east-1`. Confirm stack `bakata-bba-qa-runtime` is stable, the data bucket
    is private/versioned/encrypted, DynamoDB PITR and deletion protection are
-   enabled, and `bakata-bba-qa-daily` remains `DISABLED`.
+   enabled, the Lambda has reserved concurrency 1, and the scheduler role trust
+   is restricted to the exact QA schedule and account. The schedule must target
+   only the QA state machine with zero retries; inspect its state against the
+   authorized QA rollout record.
 3. Do not proceed if the input is not an authorized synthetic fixture or a
    separately approved BIF snapshot. The current acceptance fixture has
    `provider_queries=0`, `coverage_verified=false`, and
@@ -53,7 +58,8 @@ deployment, a commercial action, or enabling the daily schedule.
    machine. Set `scheduled=true`, reference that input key, and use
    `<aws.scheduler.scheduled-time>` for `scheduled_time`. Set
    `MaximumRetryAttempts=0` and `ActionAfterCompletion=DELETE`. Choose a future
-   UTC instant; never enable the daily schedule.
+   UTC instant. Do not change the daily schedule as part of this isolated
+   acceptance run.
 3. Confirm the execution used the new schedule-derived run ID and completes all
    twelve roles. Require the report's `source_snapshot` key, S3 `VersionId` and
    SHA-256 to exactly match the selected fixture; stop if they differ. Preserve
@@ -62,8 +68,8 @@ deployment, a commercial action, or enabling the daily schedule.
    PITR/deletion protection, and the report's
    `human_approval_required=true`, `execution_enabled=false`,
    `commercial_authorized=false`, and `actions_taken=[]`.
-4. Confirm the one-time schedule was deleted and the daily schedule remains
-   disabled. Check sanitized CloudWatch metadata only; do not export prompts,
+4. Confirm the one-time schedule was deleted. Check sanitized CloudWatch
+   metadata and the runtime/scheduler alarms only; do not export prompts,
    raw model output, credentials, or customer data.
 5. If the run is partial or an invocation is ambiguous, do not replay the same
    run ID or retry a billed model request. Review the checkpoint and sanitized
@@ -91,6 +97,21 @@ database health, exclusive lock, preflight, private backup, report validation,
 read-only WooCommerce check and automatic rollback. Do not use direct
 `wp option update`, SQL, or an unguarded plugin copy. If postflight fails, use
 the recorded BBA backup ID with the wrapper's `rollback` command.
+
+The Bakatá Agents panel keeps each run's review state independently. A new
+scheduled report starts `pending` but does not block another scheduled run;
+the panel shows every pending run and its agent summaries. Marking a report
+reviewed or rejected records only that human decision and never approves a
+product, price, advertisement or operational action. It retains up to 30 full
+report bodies and compacts older resolved entries into bounded audit records
+(up to 5,000) without evicting pending decisions. Full run evidence remains in
+versioned S3 when `s3_result_ref` is present. If the bounded panel history is
+full, import fails closed instead of overwriting an earlier review.
+
+The current `inputs/qa/current.json` is explicitly tagged synthetic and
+`commercial-authorized=false`. Daily QA executions using it validate the
+runtime, persistence and dashboard contract only; they do not constitute
+commercial research or a basis for publishing, pricing or ad spend.
 
 ## Rollback and cleanup
 
