@@ -8,6 +8,9 @@ $currency = 'COP';
 $fixtureTestToken = 'APP_USR-3898725550-test-fixture-token-0123456789';
 putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
 putenv('BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1');
+putenv('BQI_QA_MP_WEBHOOK_APPROVED=1');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=fixture-secret-for-offline-tests-only-0123456789');
 $options = [
     'siteurl' => 'https://qa.bakata.store',
     '_test_user_v1' => '1',
@@ -238,6 +241,13 @@ check(
     bqi_qa_mp_sandbox_enabled() === true && $sandboxApproved,
     'Sandbox approval gate did not match the test mode.'
 );
+check(bqi_qa_mp_webhook_enabled(), 'Separate signed-webhook approval did not enable.');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=short');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate accepted a short secret.');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=fixture-secret-for-offline-tests-only-0123456789');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=wrong-policy');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate accepted the wrong policy identifier.');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1');
 
 // The provider egress allowlist is exact, test-token-bound, TLS verified and
 // redirect-free. The SDK relies on WordPress's sslverify=true default.
@@ -314,6 +324,7 @@ check(
     $http($sentinel, $safeArgs, 'https://api.mercadopago.com/users/me') instanceof WP_Error,
     'Provider egress was allowed without explicit runtime approval.'
 );
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook remained enabled after checkout approval was revoked.');
 putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
 putenv('BQI_QA_MP_SANDBOX_POLICY_ID=wrong-policy');
 check(
@@ -352,6 +363,7 @@ check(!bqi_qa_mp_sandbox_enabled(), 'Production and sandbox credential collision
 $options = $savedOptions;
 putenv('BQI_QA_MP_SANDBOX_APPROVED=0');
 check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the runtime approval flag.');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate passed without the runtime approval flag.');
 putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
 putenv('BQI_QA_MP_SANDBOX_POLICY_ID=wrong-policy');
 check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed with the wrong policy identifier.');
@@ -520,6 +532,7 @@ $routes = [
     '/wc/store/v1/cart/update-item/extra',
     '/wc/store/v1/cart/update-item/',
     '/wc/store/v1/cart/UPDATE-ITEM',
+    '/bakata/v1/mercadopago/payment',
 ];
 $count = 0;
 foreach (['staging', 'production', 'development', 'local'] as $env) {
@@ -543,9 +556,15 @@ foreach (['staging', 'production', 'development', 'local'] as $env) {
                     '/wc/store/v1/cart/update-item',
                     '/wc/store/v1/cart/remove-item',
                 ], true);
+            $webhookAllowed = $env === 'staging'
+                && $method === 'POST'
+                && $sandboxApproved
+                && $route === '/bakata/v1/mercadopago/payment'
+                && bqi_qa_mp_webhook_enabled();
             $expected = in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)
                 || $writeAllowed
-                || $cartAllowed;
+                || $cartAllowed
+                || $webhookAllowed;
             $result = $rest($sentinel, null, $request);
             check(
                 $expected

@@ -12,6 +12,8 @@ PIN = "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989"
 VERSION = "8.11.0"
 ROOT = "woocommerce-mercadopago"
 MAIN = ROOT + "/woocommerce-mercadopago.php"
+WEBHOOK_HANDLER = ROOT + "/src/Notification/WebhookNotification.php"
+ABSTRACT_NOTIFICATION = ROOT + "/src/Notification/AbstractNotification.php"
 MAX_ARCHIVE = 20 * 1024 * 1024
 MAX_EXPANDED = 40 * 1024 * 1024
 MAX_ENTRIES = 3000
@@ -54,6 +56,10 @@ def verify(path, *, expected=PIN):
                 require(all(seen.get("/".join(parts[:i]), True) for i in range(1,len(parts))), "file used as directory")
             require(MAIN.casefold() in seen and not seen[MAIN.casefold()], "plugin main file missing")
             require(archive.getinfo(MAIN).file_size <= 64 * 1024, "plugin main file exceeds limit")
+            require(WEBHOOK_HANDLER.casefold() in seen and not seen[WEBHOOK_HANDLER.casefold()],
+                    "native WebhookNotification source missing")
+            require(ABSTRACT_NOTIFICATION.casefold() in seen and not seen[ABSTRACT_NOTIFICATION.casefold()],
+                    "native AbstractNotification source missing")
             require(archive.testzip() is None, "ZIP CRC mismatch")
             header = archive.read(MAIN)[:8192].decode("utf-8", errors="replace")
             versions = re.findall(r"^\s*\*?\s*Version:\s*([^\s]+)\s*$",header,re.M)
@@ -61,9 +67,27 @@ def verify(path, *, expected=PIN):
             wc_versions = re.findall(r"^\s*\*?\s*WC tested up to:\s*([^\s]+)\s*$",header,re.M)
             require(versions == [VERSION] and authors == ["Mercado Pago"], "unexpected plugin identity")
             require(wc_versions == ["11.0.1"], "unexpected tested WooCommerce version")
+            webhook_source = archive.read(WEBHOOK_HANDLER)
+            abstract_source = archive.read(ABSTRACT_NOTIFICATION)
+            require(
+                re.search(rb"class\s+WebhookNotification\s+extends\s+AbstractNotification", webhook_source) is not None
+                and re.search(
+                    rb"public\s+function\s+handleSuccessfulRequestInternal\s*\(\s*\$data\s*,\s*\$order\s*\)\s*:\s*void",
+                    webhook_source,
+                ) is not None,
+                "native WebhookNotification reconciliation API changed",
+            )
+            require(
+                re.search(
+                    rb"public\s+function\s+setResponse\s*\(\s*int\s+\$status\s*,\s*string\s+\$message\s*\)\s*:\s*void",
+                    abstract_source,
+                ) is not None,
+                "native notification response interception API changed",
+            )
     return {"schema":"bqi-mp-artifact-v1","version":VERSION,"sha256":digest,
             "entries":len(rows),"expanded_bytes":expanded,"wc_tested_up_to":wc_versions[0],
-            "qa_wc_version":"11.3.1","result":"INTEGRITY_ONLY","installation_authorized":False}
+            "qa_wc_version":"11.3.1","native_reconciliation_contract":"VERIFIED",
+            "result":"INTEGRITY_ONLY","installation_authorized":False}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

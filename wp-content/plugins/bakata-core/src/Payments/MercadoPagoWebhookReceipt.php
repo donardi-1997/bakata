@@ -20,7 +20,7 @@ use RuntimeException;
 final class MercadoPagoWebhookReceipt
 {
     public function __construct(
-        private readonly ReceiptLedger $ledger,
+        private readonly ?ReceiptLedger $ledger,
         private readonly string $scope,
     ) {
         if (!preg_match('/\A[a-zA-Z0-9._:-]{1,128}\z/D', $scope)) {
@@ -58,6 +58,9 @@ final class MercadoPagoWebhookReceipt
             'bakata-mp-delivery-v1', $this->scope, $normalizedId, $requestId,
         ]);
         $receivedAt = new DateTimeImmutable('@' . intdiv($nowMilliseconds, 1000));
+        if ($this->ledger === null) {
+            self::reject();
+        }
         $result = $this->ledger->claim($key, $fingerprint, $receivedAt);
 
         return [
@@ -84,6 +87,36 @@ final class MercadoPagoWebhookReceipt
         #[\SensitiveParameter] string $secret,
         int $nowMilliseconds,
     ): array {
+        $verified = $this->verifyPaymentQuery(
+            $method,
+            $rawQuery,
+            $signatureHeader,
+            $requestId,
+            $secret,
+            $nowMilliseconds,
+        );
+        return $this->receive(
+            $signatureHeader,
+            $verified['request_id'],
+            $verified['payment_id'],
+            $secret,
+            $nowMilliseconds,
+        );
+    }
+
+    /**
+     * Authenticated, side-effect-free parse for a durable asynchronous inbox.
+     *
+     * @return array{payment_id: string, request_id: string, correlation_id: string}
+     */
+    public function verifyPaymentQuery(
+        string $method,
+        string $rawQuery,
+        string $signatureHeader,
+        ?string $requestId,
+        #[\SensitiveParameter] string $secret,
+        int $nowMilliseconds,
+    ): array {
         if ($method !== 'POST' || strlen($rawQuery) > 512) {
             self::reject();
         }
@@ -91,21 +124,45 @@ final class MercadoPagoWebhookReceipt
         foreach (explode('&', $rawQuery) as $part) {
             $pair = explode('=', $part, 2);
             if (count($pair) !== 2
-                || !in_array($pair[0], ['data.id', 'type'], true)
+                || !in_array($pair[0], ['data.id', 'type', 'source_news'], true)
                 || array_key_exists($pair[0], $fields)) {
                 self::reject();
             }
             $fields[$pair[0]] = $pair[1];
         }
-        // Numeric legacy payments only; no percent encoding, aliases, orders,
-        // merchant-order IPN or unsigned resource selection in this fixture.
-        if (count($fields) !== 2 || ($fields['type'] ?? '') !== 'payment'
+        // `source_news=webhooks` is the official WooCommerce selector. It is
+        // unsigned metadata, so the endpoint still pins `type=payment`, verifies
+        // the signed data.id and fetches the canonical payment before any write.
+        // IPN and all other aliases/resource selectors are rejected.
+        if (!in_array(count($fields), [2, 3], true)) {
+            self::reject();
+        }
+        if (count($fields) === 3 && ($fields['source_news'] ?? '') !== 'webhooks') {
+            self::reject();
+        }
+        if (($fields['type'] ?? '') !== 'payment'
             || !preg_match('/\A[1-9][0-9]{0,31}\z/D', $fields['data.id'] ?? '')) {
             self::reject();
         }
-        return $this->receive(
-            $signatureHeader, $requestId, $fields['data.id'], $secret, $nowMilliseconds
+        if ($requestId === null || $requestId === '') {
+            self::reject();
+        }
+
+        MercadoPagoWebhookSignature::verify(
+            $signatureHeader,
+            $requestId,
+            $fields['data.id'],
+            $secret,
+            $nowMilliseconds,
         );
+        $normalizedId = strtolower($fields['data.id']);
+        return [
+            'payment_id' => $normalizedId,
+            'request_id' => $requestId,
+            'correlation_id' => $this->digest([
+                'bakata-mp-correlation-v1', $this->scope, $normalizedId, $requestId,
+            ]),
+        ];
     }
 
     private function digest(array $values): string

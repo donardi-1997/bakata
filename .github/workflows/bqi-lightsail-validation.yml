@@ -20,7 +20,15 @@ on:
       - 'wp-content/plugins/bakata-core/src/Payments/PaymentPreview.php'
       - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php'
       - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceiver.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookRuntime.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorkQueue.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorker.php'
       - 'wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php'
+      - 'wp-content/plugins/bakata-core/bakata-core.php'
+      - 'infra/bqi/nginx-qa-https.conf'
+      - 'scripts/test-mp-webhook-runtime.php'
+      - 'scripts/test-mp-webhook-queue-ci.php'
       - 'scripts/test-mp-preference-recovery.php'
       - 'scripts/test-payment-preview.php'
       - 'scripts/test-bpr-mercadopago-signature.php'
@@ -65,8 +73,15 @@ jobs:
           php -l wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php
           php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php
           php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceiver.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookRuntime.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorkQueue.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorker.php
+          php -l scripts/test-mp-webhook-runtime.php
+          php -l scripts/test-mp-webhook-queue-ci.php
           php scripts/test-mp-preference-recovery.php
           php scripts/test-bpr-mercadopago-signature.php
+          php scripts/test-mp-webhook-runtime.php
           php scripts/test-payment-preview.php
           php scripts/bqi-lightsail-cart-guard-test.php
           bash -n scripts/bqi-lightsail-bootstrap.sh

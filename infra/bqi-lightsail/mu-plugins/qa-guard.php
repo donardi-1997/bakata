@@ -42,6 +42,20 @@ function bqi_qa_mp_sandbox_enabled() {
             || !hash_equals($production_token, $test_token));
 }
 
+/**
+ * Public callback approval is separate from checkout approval. It is never
+ * enabled by the checkout token alone and requires an out-of-repository secret.
+ */
+function bqi_qa_mp_webhook_enabled() {
+    $secret = getenv('BQI_QA_MP_WEBHOOK_SECRET');
+    return bqi_qa_mp_sandbox_enabled() === true
+        && getenv('BQI_QA_MP_WEBHOOK_APPROVED') === '1'
+        && getenv('BQI_QA_MP_WEBHOOK_POLICY_ID') === 'bqi-mp-webhook-v1'
+        && is_string($secret)
+        && strlen($secret) >= 32
+        && strlen($secret) <= 4096;
+}
+
 function bqi_qa_synthetic_cart_is_valid($cart) {
     $policy = bqi_qa_mp_policy();
     if (!is_object($cart)
@@ -533,6 +547,13 @@ add_filter('rest_pre_dispatch', static function ($result, $server, $request) {
             '/wc/store/v1/cart/update-item',
             '/wc/store/v1/cart/remove-item',
         ], true)) {
+        return $result;
+    }
+
+    if ($method === 'POST'
+        && $route === '/bakata/v1/mercadopago/payment'
+        && function_exists('bqi_qa_mp_webhook_enabled')
+        && bqi_qa_mp_webhook_enabled()) {
         return $result;
     }
 

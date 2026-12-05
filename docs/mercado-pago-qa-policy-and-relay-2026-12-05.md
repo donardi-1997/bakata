@@ -1,5 +1,10 @@
 # Política QA Mercado Pago y aceptación comercial — 2026-12-05
 
+> Addendum del candidate de inbox/worker firmado: ver
+> [`mercado-pago-qa-webhook-inbox-2026-12-05.md`](mercado-pago-qa-webhook-inbox-2026-12-05.md).
+> Ese código permanece sin desplegar; los hallazgos siguientes reflejan la
+> inspección histórica y no significan aceptación E2E del candidate.
+
 **Dictamen: NO-GO / aceptación E2E bloqueada.** Este seguimiento aislado partió
 del head `894e91ad3e3190a7f395e38770a1edd75e3af152` de PR #166, fusionado en
 `f74608fb621e8c32e558737b72931b4bd387b79a` el 2026-12-05. La rama integra
