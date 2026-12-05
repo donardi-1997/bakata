@@ -10,8 +10,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bao-static-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: bao-agent-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   offline-config:
     runs-on: ubuntu-24.04
