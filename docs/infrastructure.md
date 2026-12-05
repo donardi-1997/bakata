@@ -1,4 +1,6 @@
-# Infraestructura de desarrollo
+# Infraestructura de desarrollo — referencia histórica
+
+> **Transición a QA + producción (2026-12-05).** El inventario Lightsail y la resolución IPv4 observada desde QA (SSM 83a6117c-0dea-4960-8236-cf9182fe2fbd, Success) vinculan bakata.store, www.bakata.store y dev.bakata.store a la IP 98.86.5.107 de bakata-dev-2gb; qa.bakata.store a 34.197.184.42 de bakata-qa-2gb. El nodo histórico Dev es destino del tráfico público: tratarlo como producción, no como laboratorio. No aplicar los procedimientos Dev de este documento ni invocar Bakata-DeployDev. Se retira el job automático deploy_dev de Foundation checks; los roles/documentos históricos no se eliminan en este cambio. Ver docs/qa-production-promotion.md para la nueva política. Los procedimientos de abajo se conservan como historial, no como autorización.
 
 Lightsail `bakata-dev-2gb` (us-east-1a, Ubuntu 24.04, 2 GB RAM), IP estática 98.86.5.107. Spaceship resuelve dev.bakata.store; no modificar el dominio de producción. Nginx TLS termina HTTPS; WordPress solo escucha en 127.0.0.1:8080; MariaDB no publica puertos. Docker y Nginx arrancan automáticamente, SWAP 2 GiB con swappiness 10. SSM híbrido permite administración saliente HTTPS.
 
