@@ -103,6 +103,15 @@ def screen(history, *, now, policy=None, limit=100, offset=0):
     if type(policy) is not FilterPolicy:
         raise ValueError("Versioned filter policy required")
     rows = candidates(history, now=now, limit=limit, offset=offset)
+    return screen_rows(rows, now=now, policy=policy, limit=limit, offset=offset)
+
+
+def screen_rows(rows, *, now, policy, limit, offset):
+    """Pure page triage for a coordinator holding a consistent snapshot."""
+    if type(policy) is not FilterPolicy:
+        raise ValueError("Versioned filter policy required")
+    if type(rows) is not tuple or len(rows) > limit or not 1 <= limit <= 100:
+        raise ValueError("Bounded candidate page required")
     digest = hashlib.sha256(encode([asdict(row) for row in rows]).encode()).hexdigest()
     if len({row.candidate_id for row in rows}) != len(rows):
         raise ValueError("Duplicate candidate identity")

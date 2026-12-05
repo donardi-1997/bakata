@@ -83,52 +83,91 @@ def candidates(history, *, now, limit=100, offset=0):
     db.execute("BEGIN")
     try:
         history._schema()
-        latest = db.execute("SELECT census FROM rounds ORDER BY last_at DESC LIMIT 1").fetchone()
-        rows = db.execute("""
-            SELECT p.id,p.payload,p.first_at,p.last_at,p.last_census,p.presence,
-                   r.digest,e.payload,e.captured_at,e.kind
-            FROM products p
-            LEFT JOIN rounds r ON r.census=p.last_census
-            LEFT JOIN events e ON e.census=p.last_census AND e.id=p.id
-            ORDER BY length(p.id),p.id LIMIT ? OFFSET ?
-        """, (limit, offset)).fetchall()
-        result = []
-        for ident, payload, first, last, census, presence, digest, event_raw, event_at, kind in rows:
-            if (not re.fullmatch(r"[1-9][0-9]{0,29}", ident) or
-                    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or
-                    event_raw is None or event_at != last or
-                    kind not in ("new", "changed", "unchanged", "reappeared") or
-                    presence not in ("observed", "not-observed") or not 0 <= first <= last):
-                raise ValueError("Inconsistent history provenance")
-            row, event = json.loads(payload), json.loads(event_raw)
-            sha = event.get("evidence_sha256")
-            if (row.get("external_id") != ident or event.get("after") != row or
-                    not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)):
-                raise ValueError("Inconsistent observation evidence")
-            flags = ["currency-unverified", "acquisition-cost-unknown"]
-            if last > now:
-                flags.append("future-observation")
-            elif now - last > MAX_AGE_SECONDS:
-                flags.append("stale-observation")
-            if latest is None or census != latest[0]:
-                flags.append("not-in-latest-round")
-            if presence == "not-observed":
-                flags.append("not-observed")
-            if row["type"] != "simple":
-                flags.append("variant-unresolved")
-            if row["simple_stock"] is None:
-                flags.append("stock-unknown")
-            elif row["simple_stock"] == 0:
-                flags.append("stock-reported-zero")
-            if row["base_price"] is None:
-                flags.append("base-price-unknown")
-            if not row["categories"]:
-                flags.append("category-missing")
-            result.append(Candidate(
-                "synthetic:dropify:7:" + ident, ident, row["title"], row["sku"],
-                row["type"], tuple(row["categories"]), row["warehouse"],
-                row["base_price"], row["suggested_price"], row["simple_stock"],
-                last, first, census, digest, sha, tuple(flags)))
-        return tuple(result)
+        return _read_page(db, now, limit, offset)
+    finally:
+        db.rollback()
+
+
+
+def _read_page(db, now, limit, offset):
+    """Caller owns the read transaction and schema validation."""
+    latest = db.execute("SELECT census FROM rounds ORDER BY last_at DESC LIMIT 1").fetchone()
+    rows = db.execute("""
+        SELECT p.id,p.payload,p.first_at,p.last_at,p.last_census,p.presence,
+               r.digest,e.payload,e.captured_at,e.kind
+        FROM products p
+        LEFT JOIN rounds r ON r.census=p.last_census
+        LEFT JOIN events e ON e.census=p.last_census AND e.id=p.id
+        ORDER BY length(p.id),p.id LIMIT ? OFFSET ?
+    """, (limit, offset)).fetchall()
+    result = []
+    for ident, payload, first, last, census, presence, digest, event_raw, event_at, kind in rows:
+        if (not re.fullmatch(r"[1-9][0-9]{0,29}", ident) or
+                not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or
+                event_raw is None or event_at != last or
+                kind not in ("new", "changed", "unchanged", "reappeared") or
+                presence not in ("observed", "not-observed") or not 0 <= first <= last):
+            raise ValueError("Inconsistent history provenance")
+        row, event = json.loads(payload), json.loads(event_raw)
+        sha = event.get("evidence_sha256")
+        if (row.get("external_id") != ident or event.get("after") != row or
+                not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+            raise ValueError("Inconsistent observation evidence")
+        flags = ["currency-unverified", "acquisition-cost-unknown"]
+        if last > now:
+            flags.append("future-observation")
+        elif now - last > MAX_AGE_SECONDS:
+            flags.append("stale-observation")
+        if latest is None or census != latest[0]:
+            flags.append("not-in-latest-round")
+        if presence == "not-observed":
+            flags.append("not-observed")
+        if row["type"] != "simple":
+            flags.append("variant-unresolved")
+        if row["simple_stock"] is None:
+            flags.append("stock-unknown")
+        elif row["simple_stock"] == 0:
+            flags.append("stock-reported-zero")
+        if row["base_price"] is None:
+            flags.append("base-price-unknown")
+        if not row["categories"]:
+            flags.append("category-missing")
+        result.append(Candidate(
+            "synthetic:dropify:7:" + ident, ident, row["title"], row["sku"],
+            row["type"], tuple(row["categories"]), row["warehouse"],
+            row["base_price"], row["suggested_price"], row["simple_stock"],
+            last, first, census, digest, sha, tuple(flags)))
+    return tuple(result)
+
+
+def snapshot_pages(history, *, now, page_size=100, max_pages=10):
+    """Bounded multi-page read under one SQLite snapshot.
+
+    A look-ahead row indicates truncation. No global provider coverage claim.
+    """
+    _require_history(history)
+    timestamp(now)
+    if (type(page_size) is not int or not 1 <= page_size <= 100
+            or type(max_pages) is not int or not 1 <= max_pages <= 10):
+        raise ValueError("Invalid snapshot bounds")
+    db = history.db
+    if db.in_transaction:
+        raise ValueError("Independent history read required")
+    db.execute("BEGIN")
+    try:
+        history._schema()
+        head = db.execute("SELECT census,digest,last_at FROM rounds "
+                          "ORDER BY last_at DESC LIMIT 1").fetchone()
+        pages = []
+        truncated = False
+        for i in range(max_pages):
+            rows = _read_page(db, now, page_size, i * page_size)
+            if rows:
+                pages.append(rows)
+            if len(rows) < page_size:
+                break
+        else:
+            truncated = bool(_read_page(db, now, 1, max_pages * page_size))
+        return head, tuple(pages), truncated
     finally:
         db.rollback()
