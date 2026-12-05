@@ -15,8 +15,9 @@ ICO, MKT ni BAA. No puede usarse como evidencia autenticada o autorización.
 - BBA: agent_pages entrega pares exactos FilterResult/página del plan congelado,
   omite páginas sin shortlist y mantiene el presupuesto global. build_agent_inputs
   llama al adaptador existente bba_runtime.bif_adapter.build_run_input si está
-  instalado; no invoca Bedrock. PR #158 separado: su aceptación conjunta y
-  packaging siguen pendientes; no se cambia su contrato. Snapshot mayor de
+  instalado; no invoca Bedrock. PR #158 ya fue integrado como código; la
+  aceptación documentada en ese PR permanece limitada al alcance observado y
+  no cambia este contrato. Snapshot mayor de
   24 horas bloquea el handoff BBA. IDs de corrida por página deterministas.
 - ICO: bloqueado sin experimento aprobado. MKT: bloqueado sin campaña aprobada.
   BAA: bloqueado sin resultados observados y conciliados. No se crean registros

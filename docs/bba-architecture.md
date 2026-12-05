@@ -80,8 +80,10 @@ The run packet contains a deterministic base/stress margin and maximum CAC when
 explicit campaign assumptions exist. Missing cost, market or supplier facts
 remain unknown. QA WooCommerce is read-only; any future Woo adapter must use
 WooCommerce CRUD/HPOS, retrieve only a minimized product projection and never
-modify products/orders. Payment callback/reconciliation changes remain in BPR;
-do not alter PR #156 or its Mercado Pago flows.
+modify products/orders. Payment callback/reconciliation changes remain outside
+BBA scope. PR #156 was closed without merge; selected BQI material was
+recovered in #166 and merged as code. That recovery does not authorize BBA to
+operate or change payment flows.
 
 No named, verifiably authorized live product/competitor/supplier source is
 currently connected to BIF. The runtime and QA dashboard can be proven with

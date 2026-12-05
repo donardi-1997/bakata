@@ -1,5 +1,16 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
+> **Estado de integración (2026-12-05):** el PR #156 fue cerrado sin merge;
+> su documento y material seleccionado se recuperaron con procedencia en #166,
+> fusionado como código en `main` (`f74608f`). Este registro conserva evidencia
+> histórica de QA; el merge no repite ni autoriza operaciones en QA. Persisten
+> los bloqueos de callback/relay, idempotencia/concurrencia, credencial y
+> recuperación descritos abajo. La aceptación global sigue **NO-GO**.
+> El follow-up #171 se integró después como código: añade un receipt offline y
+> un gate de sandbox a la recuperación existente, no un endpoint ni una
+> autorización de pagos o despliegue.
+> Estado de ramas/Actions: [`inventario vigente`](integration-status-2026-12-05.md).
+
 > **Estado autoritativo — 2026-12-05 02:33 UTC:** prevalecen la matriz vigente
 > y los Addenda 6–12; los Addenda 1–5 son snapshots históricos. #17 fue
 > reembolsado totalmente y #18 recibió un pago aprobado recuperado
@@ -1005,7 +1016,9 @@ fusiona ni despliega.
   prueba post-deploy de concurrencia/reintento, pagos de rechazo/pendiente/
   cancelación, callback/relay autenticados y validación independiente del
   password DB anterior **BLOCKED/PENDING**. CI pendiente de repetir para el
-  commit documental; PR #156 permanece draft y no se declara aceptación E2E.
+  commit documental; en ese corte PR #156 seguía draft. Después se cerró sin
+  merge y su material seleccionado se recuperó en #166; no se declara
+  aceptación E2E.
 
 ## Addendum 12: estados de pago y reintento nativo de carrito — 2026-12-05 02:33 UTC
 
@@ -1108,11 +1121,12 @@ fusiona ni despliega.
 | Password DB anterior invalidado independientemente | **BLOCKED** | No existe artefacto pre-rotación verificable; no se recuperó ni imprimió el secreto anterior. |
 | Bootstrap limpio y restauración de datos | **BLOCKED** | Preflight y rollback de Compose no equivalen a ensayo de primera instalación/restauración. |
 | Logs sanitizados | **BLOCKED** | Debug/telemetría siguen apagados; la política de redacción no se ha probado. |
-| E2E completo | **BLOCKED / NO-GO** | Faltan callback/relay autenticados, bootstrap/restauración y el cierre independiente de seguridad de credenciales. No fusionar. |
+| E2E completo | **BLOCKED / NO-GO** | Faltan callback/relay autenticados, bootstrap/restauración y el cierre independiente de seguridad de credenciales. No liberar ni ejecutar pagos reales. |
 
 **Dictamen:** se verificaron los estados API de rechazo, contingencia pendiente
 y cancelación sin pago; la recuperación automática aprobada #18 y el reembolso
 parcial se mantienen como evidencia histórica. La eliminación secuencial y su
 reintento son seguros, pero la prueba de concurrencia no generó solicitudes
 observables y sigue bloqueada. El checkout de #24 no está aprobado. Se conserva
-Basic Auth y el PR #156 permanece draft; no declarar E2E completo ni fusionar.
+Basic Auth permanece activo. PR #156 se cerró sin merge y el material
+seleccionado se integró por separado en #166; no declarar E2E completo.
