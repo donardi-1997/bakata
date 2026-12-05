@@ -112,6 +112,7 @@ class BedrockAgentRunner:
         usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
         tool_calls = 0
         evidence_tool_calls = 0
+        rejected_tool_batches = 0
         request_ids = []
         request_count = 0
         response_count = 0
@@ -177,49 +178,105 @@ class BedrockAgentRunner:
                     if request.get("name") == "submit_agent_report"
                 ]
                 if report_requests:
-                    if len(requests) != 1 or turn == 0:
-                        raise ValueError("agent-report-tool-batch-invalid")
-                    if (
-                        not isinstance(report_requests[0].get("toolUseId"), str)
-                        or not report_requests[0]["toolUseId"]
+                    if any(
+                        not isinstance(request.get("toolUseId"), str)
+                        or not request["toolUseId"]
+                        for request in requests
                     ):
                         raise ValueError("agent-tool-call-invalid")
-                    tool_calls += 1
-                    if tool_calls > MAX_TOTAL_TOOL_CALLS:
-                        raise ValueError("agent-tool-call-limit")
-                    report = validate_agent_output(
-                        report_requests[0].get("input"),
-                        run_id=context["run_id"],
-                        agent_id=agent_id,
-                        known_refs=known_refs,
-                    )
-                    report["evidence_refs"] = [
-                        alias_map.get(ref, ref) for ref in report["evidence_refs"]
+                    if len(requests) == 1 and turn > 0:
+                        tool_calls += 1
+                        if tool_calls > MAX_TOTAL_TOOL_CALLS:
+                            raise ValueError("agent-tool-call-limit")
+                        report = validate_agent_output(
+                            report_requests[0].get("input"),
+                            run_id=context["run_id"],
+                            agent_id=agent_id,
+                            known_refs=known_refs,
+                        )
+                        report["evidence_refs"] = [
+                            alias_map.get(ref, ref) for ref in report["evidence_refs"]
+                        ]
+                        report["runtime_status"] = "completed"
+                        break
+
+                    if rejected_tool_batches >= 1 or turn + 1 >= MAX_MODEL_TURNS:
+                        raise ValueError("agent-report-tool-batch-invalid")
+                    evidence_requests = [
+                        request for request in requests
+                        if request.get("name") != "submit_agent_report"
                     ]
-                    report["runtime_status"] = "completed"
-                    break
+                    if evidence_tool_calls + len(evidence_requests) > MAX_TOOL_CALLS:
+                        raise ValueError("agent-tool-call-limit")
+                    evidence_valid = all(
+                        request.get("name") in agent.allowed_tools
+                        and isinstance(request.get("input"), dict)
+                        for request in evidence_requests
+                    )
+                    results = []
+                    if evidence_valid:
+                        for request in evidence_requests:
+                            result = toolbox.execute(
+                                request["name"], request["input"],
+                                allowed_tools=agent.allowed_tools,
+                            )
+                            results.append(self._tool_result(request, result))
+                        evidence_tool_calls += len(evidence_requests)
+                        tool_calls += len(evidence_requests)
+                    else:
+                        results.extend(
+                            self._tool_result(request, {
+                                "error": "tool-request-rejected",
+                                "instruction": "Use only the exact allowlisted read-only tools.",
+                            }, status="error")
+                            for request in evidence_requests
+                        )
+                    results.extend(
+                        self._tool_result(request, {
+                            "error": "report-tool-must-be-requested-alone",
+                            "instruction": "Submit the final report in a separate tool call.",
+                        }, status="error")
+                        for request in report_requests
+                    )
+                    rejected_tool_batches += 1
+                    messages.append(message)
+                    messages.append({"role": "user", "content": results})
+                    continue
                 if turn + 1 >= MAX_MODEL_TURNS:
                     raise ValueError("agent-report-tool-required")
                 if evidence_tool_calls + len(requests) > MAX_TOOL_CALLS:
                     raise ValueError("agent-tool-call-limit")
+                if any(
+                    not isinstance(request.get("toolUseId"), str)
+                    or not request["toolUseId"]
+                    for request in requests
+                ):
+                    raise ValueError("agent-tool-call-invalid")
                 # Validate the whole batch before executing any requested tool.
-                for request in requests:
-                    if (request.get("name") not in agent.allowed_tools
-                            or not isinstance(request.get("toolUseId"), str)
-                            or not request["toolUseId"]
-                            or not isinstance(request.get("input"), dict)):
+                if any(
+                    request.get("name") not in agent.allowed_tools
+                    or not isinstance(request.get("input"), dict)
+                    for request in requests
+                ):
+                    if rejected_tool_batches >= 1:
                         raise ValueError("agent-requested-disallowed-tool")
+                    results = [
+                        self._tool_result(request, {
+                            "error": "tool-request-rejected",
+                            "instruction": "Use only the exact allowlisted read-only tools.",
+                        }, status="error")
+                        for request in requests
+                    ]
+                    rejected_tool_batches += 1
+                    messages.append(message)
+                    messages.append({"role": "user", "content": results})
+                    continue
                 results = []
                 for request in requests:
                     result = toolbox.execute(
                         request["name"], request["input"], allowed_tools=agent.allowed_tools
                     )
-                    results.append({
-                        "toolResult": {
-                        "toolUseId": request["toolUseId"],
-                        "content": [{"text": tool_result_json(result)}],
-                    }
-                    })
+                    results.append(self._tool_result(request, result))
                 tool_calls += len(requests)
                 evidence_tool_calls += len(requests)
                 messages.append(message)
@@ -267,3 +324,13 @@ class BedrockAgentRunner:
             "cost_note": "Tarifa no fijada en el runtime; conciliar con la factura de Bedrock.",
         }
         return report, telemetry
+
+    @staticmethod
+    def _tool_result(request: dict, result: dict, *, status: str | None = None) -> dict:
+        block = {
+            "toolUseId": request["toolUseId"],
+            "content": [{"text": tool_result_json(result)}],
+        }
+        if status is not None:
+            block["status"] = status
+        return {"toolResult": block}

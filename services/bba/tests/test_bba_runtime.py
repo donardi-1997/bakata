@@ -250,6 +250,8 @@ class AgentCatalogTests(unittest.TestCase):
         self.assertIn("IDs EV- exactos", prompt)
         self.assertIn("Copia el ID corto", prompt)
         self.assertIn("submit_agent_report", prompt)
+        self.assertIn('"list_shortlisted_candidates","get_candidate_evidence"', prompt)
+        self.assertIn("No inventes nombres ni uses alias", prompt)
 
     def test_report_tool_schema_is_strict_only_for_open_weight_models(self):
         strict = agent_report_tool_config(strict=True)["tools"][0]["toolSpec"]
@@ -644,8 +646,89 @@ class BedrockToolLoopTests(unittest.TestCase):
         self.assertEqual(usage["tool_call_count"], 2)
         self.assertEqual(usage["request_ids"], ["cx-turn-1", "cx-turn-2", "cx-turn-3"])
 
+    def test_one_disallowed_tool_batch_is_rejected_then_agent_recovers(self):
+        final = final_message("bba-fixture-run-001", "inventory")
+        client = FakeClient([
+            response("inventory", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "inventory-stock",
+                    "name": "read_stock",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }], request_id="inventory-stock-request"),
+            response("inventory", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "inventory-invalid",
+                    "name": "read_inventory_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }], request_id="inventory-invalid-request"),
+            response("inventory", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "inventory-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }], request_id="inventory-report-request"),
+        ])
+
+        report, usage = BedrockAgentRunner(client).run(
+            "inventory", self.context, self.toolbox
+        )
+
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(usage["request_count"], 3)
+        self.assertEqual(usage["tool_call_count"], 2)
+        rejected = client.calls[2]["messages"][-1]["content"][0]["toolResult"]
+        self.assertEqual(rejected["status"], "error")
+        rejected_json = json.loads(rejected["content"][0]["text"])
+        self.assertEqual(rejected_json["error"], "tool-request-rejected")
+        self.assertNotIn("read_inventory_evidence", rejected["content"][0]["text"])
+
+    def test_mixed_report_batch_is_rejected_without_blocking_terminal_report(self):
+        final = final_message("bba-fixture-run-001", "director")
+        client = FakeClient([
+            response("director", stop_reason="tool_use", content=[
+                {
+                    "toolUse": {
+                        "toolUseId": "director-reports",
+                        "name": "get_agent_reports",
+                        "input": {},
+                    }
+                },
+                {
+                    "toolUse": {
+                        "toolUseId": "director-early-report",
+                        "name": "submit_agent_report",
+                        "input": final,
+                    }
+                },
+            ], request_id="director-mixed-request"),
+            response("director", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "director-final-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }], request_id="director-final-request"),
+        ])
+
+        report, usage = BedrockAgentRunner(client).run(
+            "director", self.context, self.toolbox
+        )
+
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(usage["request_count"], 2)
+        self.assertEqual(usage["tool_call_count"], 2)
+        tool_results = client.calls[1]["messages"][-1]["content"]
+        by_id = {item["toolResult"]["toolUseId"]: item["toolResult"] for item in tool_results}
+        self.assertNotIn("status", by_id["director-reports"])
+        self.assertEqual(by_id["director-early-report"]["status"], "error")
+        report_error = json.loads(by_id["director-early-report"]["content"][0]["text"])
+        self.assertEqual(report_error["error"], "report-tool-must-be-requested-alone")
+
     def test_model_cannot_call_a_tool_outside_its_allowlist(self):
-        client = FakeClient([response(
+        invalid_request = response(
             "inventory",
             stop_reason="tool_use",
             content=[{"toolUse": {
@@ -653,7 +736,8 @@ class BedrockToolLoopTests(unittest.TestCase):
                 "name": "calculate_max_cac",
                 "input": {"candidate_id": "synthetic:dropify:7:1"},
             }}],
-        )])
+        )
+        client = FakeClient([invalid_request, invalid_request])
         with self.assertRaises(AgentRunError) as error:
             BedrockAgentRunner(client).run("inventory", self.context, self.toolbox)
         self.assertEqual(error.exception.reason_code, "agent-requested-disallowed-tool")
