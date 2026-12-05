@@ -150,14 +150,25 @@ lease y recibo idempotente. Solamente un pago `approved` consistente queda
 La integración futura debe usar CRUD WooCommerce compatible con HPOS y el
 reconciliador oficial de la pasarela, nunca SQL directo sobre tablas de pedidos.
 
-`MercadoPagoWebhookSignature` implementa únicamente la verificación local del
-manifiesto documentado `x-signature` (HMAC-SHA256), incluyendo `data.id`
-normalizado, `x-request-id`, tolerancia de timestamp y comparación en tiempo
-constante. El test usa secretos e IDs sintéticos y cubre alteraciones, replay,
-campos duplicados e inválidos. No es un endpoint ni confirma que el callback
-provenga del relay configurado; el adaptador todavía debe vincular la firma con
-la petición recibida, consultar el pago canónico, reclamar recibos de forma
-atómica y probar concurrencia/redelivery.
+`MercadoPagoWebhookSignature` verifica el manifiesto local `x-signature`
+(HMAC-SHA256), incluyendo `data.id` normalizado, `x-request-id`, tolerancia de
+timestamp y comparación en tiempo constante. `MercadoPagoWebhookReceipt` añade
+una primitiva sin endpoint: verifica los mismos campos, exige ambos IDs y
+reclama atómicamente un recibo namespaced por scope confiable y `x-request-id`
+en `WpReceiptLedger`; devuelve solo estado y hash de correlación. Fixtures
+sintéticos cubren alteraciones, expiración, reuso/rebinding de request ID,
+separación de scope y escritura durable en la base desechable CI, sin guardar
+secreto ni IDs crudos.
+
+Esto **no verifica semántica de reintento del proveedor** ni prueba que
+`x-request-id` sea una identidad estable de evento entre redeliveries. Un recibo
+`duplicate` solo dice que ese request ID ya fue reclamado: no que el pago se
+consultó o procesó. La primitiva no tiene endpoint, worker, outbox/lease,
+consulta canónica ni mutación WooCommerce; una caída entre reclamar y procesar
+tampoco queda recuperada por sí sola. No atribuirle entrega callback E2E ni usar
+su estado para suprimir trabajo comercial. Antes de integrarla, vincular headers
+y query del mismo request, confirmar contrato de retry/IDs y origen del relay,
+y diseñar/reprobar procesamiento recuperable, consulta canónica y concurrencia.
 
 El protocolo separado `SignedEvent`/`WebhookInbox`/`WpReceiptLedger` es una
 referencia interna para eventos de fulfillment, no un relay comercial ni una

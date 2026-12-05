@@ -2,8 +2,13 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php';
+require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php';
+require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php';
 
+use Bakata\Core\Payments\MercadoPagoWebhookReceipt;
 use Bakata\Core\Payments\MercadoPagoWebhookSignature;
+use Bakata\Core\Webhooks\ReceiptLedger;
+use Bakata\Core\Webhooks\ReceiptResult;
 
 function mpCheck(bool $condition, string $message): void
 {
@@ -42,6 +47,40 @@ function rejects(callable $call, string $message): void
             $error->getMessage() === 'Mercado Pago webhook signature rejected.',
             'Signature failures must use one sanitized error.',
         );
+        return;
+    }
+    throw new RuntimeException($message);
+}
+
+final class MpMemoryReceiptLedger implements ReceiptLedger
+{
+    /** @var array<string, string> */
+    public array $rows = [];
+
+    public function claim(string $key, string $fingerprint, DateTimeImmutable $now): ReceiptResult
+    {
+        if (isset($this->rows[$key])) {
+            if (!hash_equals($this->rows[$key], $fingerprint)) {
+                throw new RuntimeException('Receipt identity conflict.');
+            }
+            return ReceiptResult::Duplicate;
+        }
+        $this->rows[$key] = $fingerprint;
+        return ReceiptResult::Recorded;
+    }
+
+    public function matches(string $key, string $fingerprint): bool
+    {
+        return isset($this->rows[$key]) && hash_equals($this->rows[$key], $fingerprint);
+    }
+}
+
+function receiptRejects(callable $call, string $expected, string $message): void
+{
+    try {
+        $call();
+    } catch (RuntimeException $error) {
+        mpCheck($error->getMessage() === $expected, $message);
         return;
     }
     throw new RuntimeException($message);
@@ -169,4 +208,107 @@ rejects(
     'An unbounded replay tolerance must be rejected.',
 );
 
-echo "BPR Mercado Pago webhook signature tests passed: HMAC manifest, canonical IDs, freshness, tamper rejection and sanitized failures.\n";
+$mpLedger = new MpMemoryReceiptLedger();
+$mpScope = 'qa.store-fixture.seller-fixture';
+$mpReceipt = new MercadoPagoWebhookReceipt($mpLedger, $mpScope);
+$deliveryId = 'fixture-payment-2401';
+$deliveryRequestId = 'fixture-delivery-2401';
+$deliverySignature = signedHeader($secret, $nowMilliseconds, $deliveryId, $deliveryRequestId);
+$recordedReceipt = $mpReceipt->receive(
+    $deliverySignature,
+    $deliveryRequestId,
+    $deliveryId,
+    $secret,
+    $nowMilliseconds,
+);
+mpCheck($recordedReceipt['status'] === 'recorded', 'A verified first delivery should claim one receipt.');
+mpCheck(
+    preg_match('/\A[a-f0-9]{64}\z/D', $recordedReceipt['correlation_id']) === 1,
+    'Delivery traceability must be a bounded one-way correlation hash.',
+);
+$replayedReceipt = $mpReceipt->receive(
+    $deliverySignature,
+    $deliveryRequestId,
+    $deliveryId,
+    $secret,
+    $nowMilliseconds,
+);
+mpCheck($replayedReceipt['status'] === 'duplicate', 'An identical signed delivery must be idempotent.');
+$laterSignatureForSameRequest = signedHeader(
+    $secret,
+    $nowMilliseconds - 1000,
+    $deliveryId,
+    $deliveryRequestId,
+);
+mpCheck(
+    $mpReceipt->receive(
+        $laterSignatureForSameRequest,
+        $deliveryRequestId,
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    )['status'] === 'duplicate',
+    'A second valid envelope with the same request ID must retain its receipt identity.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        signedHeader($secret, $nowMilliseconds, 'fixture-payment-changed', $deliveryRequestId),
+        $deliveryRequestId,
+        'fixture-payment-changed',
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Receipt identity conflict.',
+    'One delivery request ID cannot be rebound to a different payment ID.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        signedHeader($secret, $nowMilliseconds - 300_001, $deliveryId, 'fixture-stale-delivery'),
+        'fixture-stale-delivery',
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Mercado Pago webhook signature rejected.',
+    'An expired signed delivery must fail before claiming a receipt.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        $deliverySignature,
+        null,
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Mercado Pago webhook delivery receipt rejected.',
+    'A delivery without a signed request ID must fail closed.',
+);
+$otherScopeReceipt = (new MercadoPagoWebhookReceipt(
+    $mpLedger,
+    'qa.other-store-fixture.seller-fixture',
+))->receive($deliverySignature, $deliveryRequestId, $deliveryId, $secret, $nowMilliseconds);
+mpCheck($otherScopeReceipt['status'] === 'recorded', 'Delivery receipt keys must be isolated by trusted scope.');
+mpCheck(
+    $otherScopeReceipt['correlation_id'] !== $recordedReceipt['correlation_id'],
+    'Trace identifiers must not collide across trusted scopes.',
+);
+mpCheck(count($mpLedger->rows) === 2, 'Replays, expired events and identity conflicts must not add receipts.');
+$newRequestId = 'fixture-delivery-2402';
+$newRequestSignature = signedHeader($secret, $nowMilliseconds, $deliveryId, $newRequestId);
+mpCheck(
+    $mpReceipt->receive($newRequestSignature, $newRequestId, $deliveryId, $secret, $nowMilliseconds)['status'] === 'recorded',
+    'A different signed request ID remains a distinct receipt; provider retry semantics are not inferred.',
+);
+$rowKeys = array_keys($mpLedger->rows);
+foreach ($rowKeys as $rowKey) {
+    mpCheck(preg_match('/\A[a-f0-9]{64}\z/D', $rowKey) === 1, 'Receipt keys must be irreversible hashes.');
+}
+foreach ($mpLedger->rows as $fingerprint) {
+    mpCheck(preg_match('/\A[a-f0-9]{64}\z/D', $fingerprint) === 1, 'Receipt fingerprints must be irreversible hashes.');
+}
+$receiptOutput = json_encode($recordedReceipt, JSON_THROW_ON_ERROR);
+foreach ([$deliveryId, $deliveryRequestId, $secret, $mpScope] as $privateValue) {
+    mpCheck(!str_contains($receiptOutput, $privateValue), 'Receipt output must omit raw identifiers, scope and secret.');
+}
+
+echo "BPR Mercado Pago callback gate tests passed: HMAC, expiry, replay receipt, scope isolation, idempotency and sanitized traceability (no provider or WooCommerce writes).\n";
