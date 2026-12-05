@@ -84,6 +84,14 @@ class ParallelTest(unittest.TestCase):
         ) + self.ci[end:]
         with self.assertRaisesRegex(ValueError, "fixture command missing in browser_commerce"):
             validate(changed, self.nightly, self.manifest)
+        start = self.ci.index("      - name: Intelligence approved draft — ledger to inert WooCommerce fixture\n")
+        end = self.ci.index("      - name: Intelligence Dropify — isolated read-only WooCommerce reconciliation\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "scripts/fixture-bif-experiment.py --review-roundtrip",
+            "scripts/fixture-bif-experiment.py",
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "fixture command missing in store_runtime"):
+            validate(changed, self.nightly, self.manifest)
 
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(

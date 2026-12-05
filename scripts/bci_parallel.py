@@ -15,6 +15,11 @@ VALIDATION_JOBS = frozenset({
     "browser_admin", "browser_catalog", "browser_commerce",
 })
 CONSUMER_FIXTURE_STEPS = {
+    "store_runtime": {
+        "Intelligence approved draft — ledger to inert WooCommerce fixture": (
+            "scripts/fixture-bif-experiment.py --review-roundtrip"
+        ),
+    },
     "browser_catalog": {
         "Capture empty-catalog homepage baseline": "http://localhost:8080/ -o /tmp/bakata-home.html",
     },

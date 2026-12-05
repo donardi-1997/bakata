@@ -25,6 +25,11 @@ SHA final y la medición posterior siguen siendo gates de cierre.
   falló porque el producto destacado esperado se creaba solo en `browser_catalog`.
   Se añadió ese producto sintético al setup local del carrito; tampoco es una
   medición comparable.
+- En el PR run `47547067600`, SHA
+  `e1424bdd46eb3c840240388134d28979cb4b52a3`, falló el job `store_runtime`:
+  la prueba BIF actualizada requiere pasar preview/challenge al roundtrip WP.
+  Se cambió el consumidor al fixture `fixture-bif-experiment.py --review-roundtrip`;
+  ese intento tampoco se usa para comparar rendimiento.
 - Una ejecución fallida nunca cuenta como aceptación. Después de integrar el
   cambio se deben recoger job timestamps y resultado del Full CI exitoso y
   actualizar la tabla comparativa con el SHA/run exactos.
@@ -51,7 +56,7 @@ no es una distribución ni garantiza el baseline de todos los cambios.
 
 | Job | Cobertura |
 |---|---|
-| `offline_contracts` | Contratos PHP/Python/JS, lockfiles, seguridad, lint, Dropify offline y fixtures sintéticos compartidos dentro del mismo job. |
+| `offline_contracts` | Contratos PHP/Python/JS, lockfiles, seguridad, lint, suites BBA/BIF/BPR, Dropify offline y fixtures sintéticos compartidos dentro del mismo job. |
 | `backup_restore` | Backup/restore desechable obligatorio en runner/proyectos propios. |
 | `store_runtime` | Scheduler y snapshot relacionados, bootstrap WooCommerce, contratos y pruebas CRUD/runtime que comparten estado. |
 | `browser_admin` | Su propia tienda, usuario efímero y fixtures operativos/admin regenerados dentro del runner consumidor. |
@@ -61,7 +66,7 @@ no es una distribución ni garantiza el baseline de todos los cambios.
 Cada lane usa volúmenes/puertos/proyecto Compose de runner aislado; nunca se
 transfieren bases, usuarios ni fixtures por `/tmp` entre jobs. El manifiesto
 [`required-step-manifest.json`](required-step-manifest.json) conserva la
-lista de steps previos y las nuevas pruebas BBA/BIF de `main`;
+lista de steps previos y las nuevas pruebas BBA/BIF/BPR de `main`;
 `scripts/bci_parallel.py --check` rechaza omisiones, jobs condicionalmente
 omitidos, dependencias ausentes, gates no estrictos y la reintroducción de CD.
 Esto comprueba inventario y estructura, no equivale a una demostración

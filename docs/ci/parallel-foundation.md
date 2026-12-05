@@ -6,16 +6,18 @@ single required aggregate waits for actual job results rather than correlating
 separate workflows or trusting planner output.
 
 `docs/ci/required-step-manifest.json` inventories the pre-existing validation
-steps. `scripts/bci_parallel.py --check` verifies the six-job inventory, every
+steps plus BBA/BIF/BPR additions made on `main`.
+`scripts/bci_parallel.py --check` verifies the six-job inventory, every
 manifest entry, no conditional skipping, the exact `needs` set, `always()`,
 the strict gate command, non-blocking nightly-only Lighthouse, and that the
 retired legacy Dev CD job is not reintroduced. Unit tests mutate those
 contracts to prove omissions and weakened gates are rejected.
 
 Fixture dependencies remain in their consumers. The scheduler snapshot and
-WooCommerce runtime fixtures stay in `store_runtime`; browser admin generates
-the operational/catalog/review/profitability/alert/commercial-center files in
-its own runner before its consumer. Catalog captures its own empty homepage
+WooCommerce runtime fixtures stay in `store_runtime`, including the
+BIF-to-WooCommerce review roundtrip; browser admin generates the
+operational/catalog/review/profitability/alert/commercial-center files in its
+own runner before its consumer. Catalog captures its own empty homepage
 baseline before the empty→populated/footer assertions; commerce recreates the
 published shipping-policy page for product-detail checks and a featured cart
 product/coupon for cart checks. Checkout and account fixtures share only their
