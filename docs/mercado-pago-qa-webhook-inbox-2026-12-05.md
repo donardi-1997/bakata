@@ -3,6 +3,9 @@
 **Estado: NO-GO para E2E; candidate no desplegado.** Esta implementación amplía
 la aceptación documentada en
 [`mercado-pago-qa-policy-and-relay-2026-12-05.md`](mercado-pago-qa-policy-and-relay-2026-12-05.md).
+La configuración oficial, los datos que debe aportar el propietario y la matriz
+operativa están en
+[`mercado-pago-qa-operational-runbook-2026-12-05.md`](mercado-pago-qa-operational-runbook-2026-12-05.md).
 No cambia el runtime QA, no habilita pagos, no instala tablas y no registra una
 ruta mientras falte la aprobación webhook independiente. La autenticación Basic
 global se conserva; solo se propone una excepción Nginx exacta para esta ruta,
