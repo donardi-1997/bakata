@@ -1,7 +1,8 @@
 # Integration status and MVP blockers
 
-**Refreshed:** 2026-12-05, after natural current-head validation of #172, #177
-and #178. The authoritative `main` baseline remains the post-#173 commit
+**Refreshed:** 2026-12-05, after current GitHub inventory checks and the local
+#178 documentation merge. The authoritative `main` baseline remains the
+post-#173 commit
 `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`; the separate local
 `integration/mvp-rc3` candidate contains the checkpoints recorded below.
 Recheck GitHub before each integration decision. This inventory is not
@@ -29,8 +30,8 @@ authority to operate AWS, active QA, production, DNS or commercial systems.
 
 | PR | Result | Verification and scope |
 |---|---|---|
-| [#164](https://github.com/donardi-1997/bakata/pull/164) | **MERGED** `dd9e8c8b` | Required checks passed; merge is an ancestor of `main`. Post-merge Foundation run `47559411866` passed. BPR code/evidence only. |
-| [#168](https://github.com/donardi-1997/bakata/pull/168) | **MERGED** `45dfbab7` | Final head `5b8a8ec`; required `checks` and parallel lanes passed in `47560073540` (218 s); serial-control jobs were skipped on this PR run. Separate same-SHA control evidence `47556839494` passed on earlier implementation SHA `ab5765d` (not the final PR SHA). Post-merge Foundation `47561378858` passed. No deployment job. |
+| [#164](https://github.com/donardi-1997/bakata/pull/164) | **MERGED** `dd9e8c8b1a11b5df2ad3df454e480f4cc8250a1f` | Required checks passed; merge is an ancestor of `origin/main`. Post-merge Foundation run `47559411866` passed. BPR code/evidence only. |
+| [#168](https://github.com/donardi-1997/bakata/pull/168) | **MERGED** `45dfbab7d93f566f09dc72ff111665e220e97956` | Final head `5b8a8ec98365a1be9352d09a947d46ddafb1dc13`; required `checks` and parallel lanes passed in `47560073540` (218 s); serial-control jobs were skipped on this PR run. Separate same-SHA control evidence `47556839494` passed on earlier implementation SHA `ab5765d` (not the final PR SHA). Post-merge Foundation `47561378858` passed. No deployment job. |
 | [#167](https://github.com/donardi-1997/bakata/pull/167) | **MERGED** `aa0e3381` | Foundation and BAO validations passed; post-merge Foundation run `47562145468` passed. Static/opt-in governance only; no live activation. |
 | [#166](https://github.com/donardi-1997/bakata/pull/166) | **MERGED** `f74608fb` | Final head `3aeb186` passed required `checks`, BQI offline infrastructure, Lightsail, browser, recovery/catalog and disposable-runtime validations. Serial-control jobs were skipped because this was not a `bci control` run. Post-merge Foundation `47563689640` and BQI offline `47563689663` passed. Selected RC2/BQI material was merged with provenance; no live QA deployment. |
 | [#146](https://github.com/donardi-1997/bakata/pull/146) | **MERGED** `fb05d4de` | Head `e48951d`; BTH workflow and required Foundation `checks` passed (`47563794957`, `47563794923`). Post-merge Foundation `47564204821` passed in 230 s. BTH is hosted-runner synthetic validation, not AWS/store deployment. The old checkout accessibility assertions were extracted to a shared helper and remain invoked by the standalone test; no test was removed. |
@@ -70,12 +71,16 @@ The local `integration/mvp-rc3` branch is based on `origin/main` `88ab5db`.
 It contains local-only merge checkpoints for #176, #179, #172, #175, #180,
 #169, #174 and #177, followed by refreshed #172 (`09e0044`). Coordinator
 regression fix `92cec92` pairs each selected supplier-page digest with that
-same page's approval reference. #178 is the final
-documentation checkpoint. No source PR was marked ready, merged, closed,
-force-pushed or edited by this work.
+same page's approval reference. #178 is the final documentation checkpoint
+(`7400a7c997c50e46510e7960bc28fa60697c945a`, parents `92cec92` and
+`b11de62`). No source PR was marked ready, merged, closed, force-pushed or
+edited by this work.
 
-The combined candidate has **not** yet received Full CI. Preserve each draft
-until its author marks it ready and required review/operational gates close.
+The combined candidate has not yet received Full CI at this checkpoint. Keep
+the candidate separate from the source PRs; any future merge requires
+successful Full CI on the exact published candidate SHA and closure of required
+review/operational gates. No source draft is authorized to merge by this
+inventory.
 
 ## Closed without merge: preservation audit
 
@@ -209,6 +214,17 @@ host. The local run is incomplete, not green. `python scripts/bci.py
 affected --plan-only` classified this documentation-only diff as
 `offline_contracts`; `git diff --check` passed.
 
+On the combined candidate checkpoint `7400a7c`, `python scripts/bci.py fast`
+passed all 76 BCI unit tests, dependency/security inventories, the 71-step
+workflow/coverage check and design checks, then stopped at
+`node qa/header-css-test.mjs` because Node is unavailable on this Windows host.
+This candidate `fast` run is incomplete, not green. Its
+`python scripts/bci.py affected --plan-only` result conservatively selected
+Full CI (`shared_ci_security_or_infrastructure`): all six lanes
+(`offline_contracts`, `backup_restore`, `store_runtime`, `browser_admin`,
+`browser_catalog`, `browser_commerce`). Plan-only was advisory and did not
+dispatch CI; successful exact-SHA Full CI remains required.
+
 On this Windows worktree, BBA runtime tests passed 38/38 runnable cases with two
 Linux-only file-lock tests skipped; `test_market_dropi.py` passed 6/6, including
 the provenance-pairing regression. The full `test_bif*.py` discovery is blocked
@@ -219,7 +235,7 @@ run is not a transaction result. Linux CI remains required.
 The latest exact-head runs above are natural PR/agent validations; no serial
 `bci control` run was dispatched to collect timing data. Earlier #178 heads
 listed in the table are distinct SHA validations, not redundant coordinator
-dispatches. The combined `integration/mvp-rc3` candidate has not yet received
+dispatches. The checkpoint `7400a7c` has not yet received combined-candidate
 Full CI.
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
