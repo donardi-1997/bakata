@@ -9,6 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / ".github/workflows/ci.yml"
+SERIAL_CONTROL = ROOT / ".github/workflows/ci-serial-control.yml"
 NIGHTLY = ROOT / ".github/workflows/bci-nightly.yml"
 MANIFEST = ROOT / "docs/ci/required-step-manifest.json"
 VALIDATION_JOBS = frozenset({
@@ -93,6 +94,87 @@ def _needs(job):
     if not match:
         raise ValueError("gate needs must be a literal job list")
     return {item.strip() for item in match.group(1).split(",") if item.strip()}
+
+
+def _step_section(job):
+    match = re.search(r"^    steps:\n", job, re.M)
+    if not match:
+        raise ValueError("validation job is missing its steps")
+    return job[match.start():]
+
+
+def _job_prefix(job):
+    match = re.search(r"^    steps:\n", job, re.M)
+    if not match:
+        raise ValueError("validation job is missing its steps")
+    return job[:match.start()]
+
+
+def _without_needs(prefix):
+    return re.sub(r"(?m)^    needs: \[[^\]]*\]\n", "", prefix)
+
+
+def validate_serial_control(serial_text, ci_text):
+    """Keep manual serial measurements on the exact parallel lane steps and gate."""
+    header = serial_text.split("jobs:\n", 1)[0]
+    if not re.search(r"^  workflow_dispatch:\s*$", header, re.M):
+        raise ValueError("serial control must be manually dispatched only")
+    if re.search(r"^  (?:push|pull_request|schedule):", header, re.M):
+        raise ValueError("serial control must not run on pushes, PRs or schedules")
+    if "permissions:\n  contents: read\n" not in header:
+        raise ValueError("serial control must use read-only repository permissions")
+    if "cancel-in-progress: false" not in header:
+        raise ValueError("serial control must never cancel an active measurement")
+    if "${{ inputs.bci_control_id }}" not in header:
+        raise ValueError("serial control must label its manually dispatched measurement")
+
+    serial_jobs = job_blocks(serial_text)
+    source_jobs = job_blocks(ci_text)
+    expected_jobs = VALIDATION_JOBS | {"serial_control_gate"}
+    if set(serial_jobs) != expected_jobs:
+        raise ValueError("serial control must contain exactly the six Full CI lanes and its separate gate")
+
+    order = [
+        "offline_contracts", "backup_restore", "store_runtime",
+        "browser_admin", "browser_catalog", "browser_commerce",
+    ]
+    for index, name in enumerate(order):
+        serial_job = serial_jobs[name]
+        source_job = source_jobs[name]
+        if _step_section(serial_job) != _step_section(source_job):
+            raise ValueError(f"serial control steps drifted from parallel Full CI lane {name}")
+        serial_prefix = _job_prefix(serial_job)
+        source_prefix = _job_prefix(source_job)
+        pre_steps = serial_prefix
+        if re.search(r"^    if:", pre_steps, re.M):
+            raise ValueError(f"serial control lane {name} must not be conditionally skipped")
+        if _without_needs(serial_prefix) != source_prefix:
+            raise ValueError(f"serial control job configuration differs from parallel Full CI lane {name}")
+        if index == 0:
+            if re.search(r"^    needs:", pre_steps, re.M):
+                raise ValueError("first serial control lane must not depend on another job")
+        elif _needs(serial_job) != {order[index - 1]}:
+            raise ValueError(f"serial control lanes must execute in order; invalid dependency for {name}")
+
+    gate = serial_jobs["serial_control_gate"]
+    if "${{ always() }}" not in gate or _needs(gate) != VALIDATION_JOBS:
+        raise ValueError("serial control gate must always evaluate all six lane results")
+    gate_prefix = _job_prefix(gate).replace(
+        "    # Measurement-only gate; the required PR check remains checks.",
+        "    # Stable required-check name; fail closed on failed, skipped or cancelled jobs.",
+        1,
+    )
+    if gate_prefix != _job_prefix(source_jobs["checks"]):
+        raise ValueError("serial control aggregate configuration differs from the fail-closed Full CI gate")
+    if (
+        "BCI_NEEDS_JSON: ${{ toJSON(needs) }}" not in gate
+        or "python3 scripts/bci_gate.py" not in gate
+    ):
+        raise ValueError("serial control gate must use the exact-result fail-closed gate")
+    return {
+        "serial_lanes": order,
+        "serial_gate": "serial_control_gate (measurement only; not a required PR check)",
+    }
 
 
 def validate_workflow_digest(ci_text, manifest):
@@ -190,8 +272,10 @@ def main():
         }
         cancellation_count = validate_pr_cancellation(workflow_sources)
         ci_text = SOURCE.read_text(encoding="utf-8")
+        serial_text = SERIAL_CONTROL.read_text(encoding="utf-8")
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         report = validate(ci_text, NIGHTLY.read_text(encoding="utf-8"), manifest)
+        report.update(validate_serial_control(serial_text, ci_text))
         validate_workflow_digest(ci_text, manifest)
         report["pull_request_workflows_with_safe_cancellation"] = cancellation_count
     except (OSError, ValueError, TypeError, KeyError) as exc:

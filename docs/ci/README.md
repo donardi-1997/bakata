@@ -188,6 +188,19 @@ uso incluido. Sin timestamps/intentos suficientes el valor queda `null`, no
 se inventa un cero. No afirmar reducción con run fallido o con muestras
 incomparables.
 
+Para un control serial con la misma revisión, el workflow manual
+[`ci-serial-control.yml`](../../.github/workflows/ci-serial-control.yml) ejecuta
+los seis lanes en runners/jobs aislados, encadenados uno por uno. El contrato
+`scripts/bci_parallel.py --check` exige que cada bloque de steps, su runner y su
+timeout sean idénticos a `ci.yml`; solo cambia la dependencia entre lanes. El
+aggregate se llama `serial_control_gate`, usa el mismo gate fail-closed y nunca
+puede satisfacer el check requerido `checks`. Ejecutarlo primero y después
+`python scripts/bci.py full --ref <branch>` sobre el mismo ref permite comparar
+la política secuencial con la paralela en el mismo SHA. Registrar también cola,
+marcadores de caché y fallos: ejecuciones consecutivas pueden tener estados de
+caché distintos, así que elapsed/runner-seconds no prueban por sí solos una
+mejora causal ni ahorro facturado.
+
 ## BCI-11 — Alternativas de runner
 
 Ver [evaluación de runners](runner-options.md). Mantener GitHub-hosted por

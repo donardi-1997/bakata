@@ -2,14 +2,16 @@ import json
 import unittest
 
 from bci_parallel import (
-    MANIFEST, NIGHTLY, PR_CANCEL, PR_GROUP, SOURCE, VALIDATION_JOBS,
-    validate, validate_pr_cancellation, validate_workflow_digest,
+    MANIFEST, NIGHTLY, PR_CANCEL, PR_GROUP, SERIAL_CONTROL, SOURCE, VALIDATION_JOBS,
+    validate, validate_pr_cancellation, validate_serial_control,
+    validate_workflow_digest,
 )
 
 
 class ParallelTest(unittest.TestCase):
     def setUp(self):
         self.ci = SOURCE.read_text(encoding="utf-8")
+        self.serial_control = SERIAL_CONTROL.read_text(encoding="utf-8")
         self.nightly = NIGHTLY.read_text(encoding="utf-8")
         self.manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
 
@@ -19,6 +21,51 @@ class ParallelTest(unittest.TestCase):
         self.assertGreaterEqual(result["required_steps"], 50)
         self.assertEqual(result["gate"], "checks (always; exact successful needs set)")
         self.assertEqual(result["deployment"], "legacy Dev CD retired")
+
+    def test_serial_control_replays_exact_lanes_in_a_separate_serial_chain(self):
+        result = validate_serial_control(self.serial_control, self.ci)
+        self.assertEqual(
+            result["serial_lanes"],
+            [
+                "offline_contracts", "backup_restore", "store_runtime",
+                "browser_admin", "browser_catalog", "browser_commerce",
+            ],
+        )
+        self.assertIn("not a required PR check", result["serial_gate"])
+
+    def test_serial_control_rejects_step_or_dependency_drift(self):
+        changed = self.serial_control.replace(
+            "python3 scripts/bci_security.py",
+            "echo 'skip security'",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "steps drifted"):
+            validate_serial_control(changed, self.ci)
+
+        changed = self.serial_control.replace(
+            "needs: [offline_contracts]",
+            "needs: [store_runtime]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "invalid dependency for backup_restore"):
+            validate_serial_control(changed, self.ci)
+
+    def test_serial_control_is_manual_only_and_fail_closed(self):
+        changed = self.serial_control.replace(
+            "permissions:\n",
+            "  pull_request:\n    branches: [main]\npermissions:\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "must not run on pushes, PRs or schedules"):
+            validate_serial_control(changed, self.ci)
+
+        changed = self.serial_control.replace(
+            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]",
+            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "gate must always evaluate"):
+            validate_serial_control(changed, self.ci)
 
     def test_missing_coverage_is_rejected(self):
         changed = self.ci.replace(
