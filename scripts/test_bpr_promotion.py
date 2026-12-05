@@ -238,6 +238,20 @@ class PromotionPlanTests(unittest.TestCase):
             self.assertFalse(artifact.exists())
             self.assertFalse(stage.exists())
 
+    @unittest.skipUnless(os.name == "nt", "Windows-specific read-only unlink behavior")
+    def test_cleanup_removes_readonly_file_on_windows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary) / "bpr-promotion-fixture"
+            stage.mkdir()
+            artifact = stage / "wordpress"
+            artifact.write_bytes(ARTIFACT_BYTES)
+            artifact.chmod(0o400)
+
+            _cleanup_private_stage(stage)
+
+            self.assertFalse(artifact.exists())
+            self.assertFalse(stage.exists())
+
     def test_packet_hashes_are_verified_but_missing_target_blocks_execution(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
