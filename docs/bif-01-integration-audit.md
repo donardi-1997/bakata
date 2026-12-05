@@ -2,6 +2,8 @@
 
 Fecha: 2026-12-04. Estado: propuesta de integración estática; NO-GO para captura real, timers, despliegue y efectos comerciales. No sustituye los gates INT/IC/ICO/MKT/BAA ni la aceptación BQI. Alcance: conectar motores existentes, no reimplementarlos.
 
+Esta es la auditoría de diseño inicial, no un inventario actualizado de implementación. El estado as-built, la evidencia CI y las decisiones pendientes de autorización al 2026-12-05 se mantienen en [BIF MVP — readiness](bif-mvp-readiness.md). Las tablas y PR-status abajo son el registro histórico de esa revisión; no prueban operación real.
+
 ## Evidencia revisada
 
 Lectura de main mediante GitHub: AGENTS.md, docs/architecture.md, docs/roadmap.md, docs/market-intelligence.md, docs/intelligence-json-migration.md, docs/intelligence-catalog-review.md, docs/operational-publication.md, docs/commercial-center.md, docs/marketing-review-workflow.md, docs/baa-progress.md, docs/bcc-progress.md, scripts/market-weekly.ps1, compose.yaml y compose.profitability.yaml; código de dropify_bridge, market_dropi, market_run, linked_review, jobs, catalog_review_publish y profitability_publish bajo services/intelligence/intelligence/. PR #96, #105, #116, #119, #120, #121, #122, #127 confirmados fusionados; #151 y #156 siguen abiertos en draft. No se verificaron host, cuentas externas, ejecución actual, CI ni capacidad disponible. Los estados documentados históricos no son observaciones actuales.

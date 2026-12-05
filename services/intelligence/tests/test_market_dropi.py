@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from intelligence.dropify_bridge import BridgeArchive
-from intelligence.market_dropi import load, market_to_base_ratio
+from intelligence.market_dropi import catalog_candidates, load, market_to_base_ratio
 
 
 class MarketDropiTests(unittest.TestCase):
@@ -22,11 +22,14 @@ class MarketDropiTests(unittest.TestCase):
                 row = {"external_id": "2213796", "sku": "025216", "title": "Repisa flotante", "type": "simple",
                        "base_price": price, "suggested_price": "17000", "simple_stock": 41,
                        "categories": ["Hogar"], "warehouse": "Fixture"}
+                other = {"external_id": "17", "sku": "A-17", "title": "Lámpara de escritorio", "type": "simple",
+                         "base_price": "12000", "suggested_price": None, "simple_stock": 0,
+                         "categories": ["Iluminación"], "warehouse": "Fixture"}
                 raw = json.dumps({"schema": "bakata-dropify-bridge-v1",
                                   "captured_at": (self.now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                   "store_id": "7", "page": 1, "page_size": 10, "offset": 0, "possible_next": False,
                                   "approval_ref": "fixture", "query_sha256": hashlib.sha256(b"").hexdigest(),
-                                  "rows": [row]}).encode()
+                                  "rows": [row, other]}).encode()
                 archive.ingest(raw, "fixture", self.now)
         self.candidates = [{"id": "BK-CAND-005", "dropi_id": "2213796"}, {"id": "BK-CAND-001", "dropi_id": None},
                            {"id": "BK-CAND-024", "dropi_id": "347022"}]
@@ -46,6 +49,30 @@ class MarketDropiTests(unittest.TestCase):
         self.assertEqual(out["BK-CAND-005"]["status"], "stale")
         self.assertIsNone(market_to_base_ratio(2100075, out["BK-CAND-005"]))
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_bridge_candidates_are_direct_read_only_and_paginated(self):
+        before = self.path.read_bytes()
+        first = catalog_candidates(self.path, "7", limit=1, offset=0)
+        second = catalog_candidates(self.path, "7", limit=1, offset=1)
+        self.assertEqual(first[0]["id"], "dropi-7-17")
+        self.assertEqual(first[0]["name"], "Lámpara de escritorio")
+        self.assertEqual(first[0]["supplier_stock_reported"], 0)
+        self.assertEqual(first[0]["supplier_base_price_reported"], "12000")
+        self.assertEqual(first[0]["bakata_price_minor"], None)
+        self.assertEqual(second[0]["id"], "dropi-7-2213796")
+        self.assertEqual(second[0]["supplier_approval_ref"], "fixture")
+        self.assertRegex(second[0]["supplier_page_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_bridge_candidate_pagination_and_provenance_are_required(self):
+        with self.assertRaises(ValueError):
+            catalog_candidates(self.path, "7", limit=61)
+        with self.assertRaises(ValueError):
+            catalog_candidates(self.path, "7", limit=1, offset=-1)
+        other = Path(self.tmp.name) / "other.sqlite"
+        sqlite3.connect(other).execute("CREATE TABLE x(a)").connection.commit()
+        with self.assertRaises(ValueError):
+            catalog_candidates(other, "7")
 
     def test_foreign_database_and_invalid_store_rejected(self):
         other = Path(self.tmp.name) / "other.sqlite"

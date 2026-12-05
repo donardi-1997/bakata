@@ -22,7 +22,8 @@ from .market_adapters import enrich_from_json_ld, fetch_catalog, search
 
 JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
-from .market_dropi import load as load_dropi, market_to_base_ratio
+from .market_dropi import (catalog_candidates as load_bridge_candidates, load as load_dropi,
+                           market_to_base_ratio)
 from .market_ingest import evidence_ref, ingest_candidates, ingest_listings, registry, utc_now
 from .market_sources import SOURCES, usable
 from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_observation, queue_review,
@@ -185,7 +186,8 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True)
-    parser.add_argument("--candidates", required=True, type=Path)
+    parser.add_argument("--candidates", type=Path,
+                        help="Optional legacy candidate JSON; omit to read the bridge archive directly")
     parser.add_argument("--costs", type=Path)
     parser.add_argument("--limit", type=int, default=40)
     parser.add_argument("--sources", nargs="*", help="Subset of usable source names")
@@ -193,9 +195,17 @@ def main(argv=None) -> None:
     parser.add_argument("--commercial-db", help="Existing or new CommercialStore archive for provenance and reviews")
     parser.add_argument("--dropi-bridge", type=Path, help="Existing Dropify bridge archive (read-only)")
     parser.add_argument("--dropi-store", help="Dropi store id inside the bridge archive")
+    parser.add_argument("--bridge-offset", type=int, default=0,
+                        help="Candidate page offset when reading directly from --dropi-bridge")
     args = parser.parse_args(argv)
     if bool(args.dropi_bridge) != bool(args.dropi_store):
         parser.error("--dropi-bridge and --dropi-store go together")
+    if args.candidates is None and not args.dropi_bridge:
+        parser.error("Provide --candidates or an existing --dropi-bridge with --dropi-store")
+    if args.candidates is not None and args.bridge_offset != 0:
+        parser.error("--bridge-offset only applies when candidates come from the bridge archive")
+    if args.candidates is None and args.commercial_db:
+        parser.error("Direct bridge candidates cannot be attributed to the legacy authorized-CSV source")
     if not 1 <= args.limit <= 60:
         parser.error("Limit must be 1-60 candidates per run")
     sources = [s for s in usable() if not args.sources or s.source in args.sources]
@@ -203,10 +213,15 @@ def main(argv=None) -> None:
         parser.error("More candidates than a search source allows per run")
     fetcher = PoliteFetcher(min_interval=max(s.min_interval_s for s in sources),
                             max_requests=max(s.max_queries_per_run for s in sources) + 2)
+    candidates = (load_candidates(args.candidates, args.limit) if args.candidates is not None
+                  else load_bridge_candidates(args.dropi_bridge, args.dropi_store,
+                                              limit=args.limit, offset=args.bridge_offset))
+    if not candidates:
+        parser.error("No candidates in the selected page")
+    costs = load_costs(args.costs)
+    dropi = load_dropi(args.dropi_bridge, args.dropi_store, candidates) if args.dropi_bridge else None
     db = open_store(args.db)
     try:
-        candidates, costs = load_candidates(args.candidates, args.limit), load_costs(args.costs)
-        dropi = load_dropi(args.dropi_bridge, args.dropi_store, candidates) if args.dropi_bridge else None
         if args.commercial_db:
             with closing(sqlite3.connect(args.commercial_db, timeout=5)) as cdb:
                 report = run(db, candidates, sources, fetcher, costs, CommercialStore(cdb), dropi)

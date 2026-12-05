@@ -28,19 +28,44 @@ final class FunnelPanel
         $labels=['blocked'=>'Bloqueados','review'=>'Revisión','excluded'=>'Excluidos','watch'=>'En seguimiento','shortlisted'=>'Preseleccionados'];
         $bars=[]; foreach ($labels as $key=>$label) $bars[]=['label'=>$label,'value'=>$d['counts'][$key],'tone'=>'primary'];
         echo '<section class="bk-card">'.AdminCharts::bars('Estados de filtrado',$bars).'</section>';
-        echo '<h2>Candidatos preseleccionados</h2><p>Prioridad de investigación, no ranking comercial: filtros aprobados y orden operativo por stock reportado, recencia e ID. El score comercial no se emite con evidencia sintética.</p><div style="overflow-x:auto"><table class="widefat striped" id="bk-funnel-products"><thead><tr><th>Producto</th><th>Prioridad de investigación</th><th>Mercado</th><th>Escenario mediano (sintético)</th><th>Evidencia y motivos</th></tr></thead><tbody>';
+        echo '<h2>Candidatos en revisión de evidencia</h2><p>La prioridad de investigación no es un ranking comercial; toda evidencia sigue siendo sintética y no habilita pruebas.</p><div style="overflow-x:auto"><table class="widefat striped" id="bk-funnel-products"><thead><tr><th>Producto</th><th>Evidencia y prioridad</th><th>Mercado</th><th>Escenario mediano (sintético)</th><th>Motivos y bloqueos</th></tr></thead><tbody>';
         foreach ($d['rows'] as $r) {
-            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['product_ref']).'</td>';
-            echo '<td>#'.esc_html((string)$r['research_rank']).'<br>Stock reportado: '.esc_html((string)$r['stock_reported']).'<br>Observado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$r['observed_at'])).'</td>';
-            echo '<td>'.esc_html($r['market_status']).'<br>Retener para revisión</td><td>Precio: '.esc_html(self::money($r['price_minor'])).'<br>Precio mínimo: '.esc_html(self::money($r['min_price_minor'])).'<br>Contribución: '.esc_html(self::money($r['contribution_minor'])).'<br>CPA equilibrio: '.esc_html(self::money($r['cpa_minor'])).'<br>ROAS equilibrio: '.esc_html($r['roas']??'Desconocido').'</td><td><details><summary>Ver evidencia y motivos</summary><p>Motivos de selección:</p><ul>';
-            foreach ($r['selection_reasons'] as $reason) echo '<li><code>'.esc_html($reason).'</code></li>';
-            echo '</ul><p>Señales de calidad informadas:</p><ul>';
-            foreach ($r['quality_flags'] as $flag) echo '<li><code>'.esc_html($flag).'</code></li>';
-            if (!$r['quality_flags']) echo '<li>Sin señales adicionales registradas</li>';
-            echo '</ul><p>Referencias SHA-256:</p><ul><li>Censo: <code>'.esc_html($r['source_digest']).'</code></li><li>Página: <code>'.esc_html($r['page_sha256']).'</code></li>';
-            echo '<li>Investigación de mercado: <code>'.esc_html($r['market_fixture_digest']??'Sin dato').'</code></li><li>Costos: <code>'.esc_html($r['cost_digest']??'Sin dato').'</code></li></ul><p>Bloqueos:</p><ul>';
+            $screening=$r['screening']??null;
+            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['product_ref']).'</td><td>';
+            if (isset($r['research_rank'])) {
+                echo 'Prioridad de investigación #'.esc_html((string)$r['research_rank']).'<br>Stock reportado: '.esc_html((string)$r['stock_reported']).'<br>Observado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$r['observed_at'])).'<br>';
+            }
+            if ($screening!==null) {
+                echo 'Evidencia insuficiente · rúbrica '.esc_html($screening['rubric_version']).' · cobertura '.esc_html((string)$screening['coverage_pct']).'% · score no disponible · no elegible para prueba';
+            } else {
+                echo 'Retener para revisión; no hay scoring comercial.';
+            }
+            echo '</td><td>'.esc_html($r['market_status']).'</td>';
+            echo '<td>Precio: '.esc_html(self::money($r['price_minor'])).'<br>Precio mínimo: '.esc_html(self::money($r['min_price_minor'])).'<br>Contribución: '.esc_html(self::money($r['contribution_minor'])).'<br>CPA equilibrio: '.esc_html(self::money($r['cpa_minor'])).'<br>ROAS equilibrio: '.esc_html($r['roas']??'Desconocido').'</td><td>';
+            if (isset($r['selection_reasons'])||$screening!==null) {
+                echo '<details><summary>Ver evidencia y motivos</summary>';
+                if (isset($r['selection_reasons'])) {
+                    echo '<p>Motivos de selección:</p><ul>';
+                    foreach ($r['selection_reasons'] as $reason) echo '<li><code>'.esc_html($reason).'</code></li>';
+                    echo '</ul><p>Señales de calidad informadas:</p><ul>';
+                    foreach ($r['quality_flags'] as $flag) echo '<li><code>'.esc_html($flag).'</code></li>';
+                    if (!$r['quality_flags']) echo '<li>Sin señales adicionales registradas</li>';
+                    echo '</ul><p>Referencias SHA-256:</p><ul><li>Censo: <code>'.esc_html($r['source_digest']).'</code></li><li>Página: <code>'.esc_html($r['page_sha256']).'</code></li>';
+                    echo '<li>Investigación de mercado: <code>'.esc_html($r['market_fixture_digest']??'Sin dato').'</code></li><li>Costos: <code>'.esc_html($r['cost_digest']??'Sin dato').'</code></li></ul>';
+                }
+                if ($screening!==null) {
+                    echo '<p>Estado de revisión: '.esc_html($screening['status']).'; sin puntuación ni elegibilidad.</p><ul>';
+                    foreach ($screening['blockers'] as $blocker) echo '<li><code>'.esc_html($blocker).'</code></li>';
+                    echo '</ul>';
+                }
+                echo '<p>Bloqueos:</p><ul>';
+            } else {
+                echo '<ul>';
+            }
             foreach ($r['blockers'] as $b) echo '<li>'.esc_html($b).'</li>';
-            echo '</ul></td></tr>';
+            echo '</ul>';
+            if (isset($r['selection_reasons'])||$screening!==null) echo '</details>';
+            echo '</td></tr>';
         }
         if (!$d['rows']) echo '<tr><td colspan="5">Sin candidatos seleccionados.</td></tr>';
         echo '</tbody></table></div><p>Referencia de ejecución: <code>'.esc_html($d['run_id']).'</code></p></div>';
