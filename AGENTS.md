@@ -22,8 +22,12 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
 
-OpenCode, Codex y BBA deben ejecutar `fast` durante iteraciones; pueden usar
+OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
+checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar
 `affected` para orientar la revisión, pero nunca reportar una aprobación ni
-integrar/desplegar sin `full` exitoso para el SHA exacto. No reintentar suites
-fallidas indiscriminadamente; conservar logs/evidencia y diagnosticar primero.
-`nightly` es diagnóstico extendido, no reemplaza el gate de Full CI.
+integrar/desplegar sin `full` exitoso para el SHA exacto. El runtime Lambda de
+BBA no tiene checkout ni shell: sus releases requieren que el operador aporte
+la evidencia Full CI del SHA revisado, además de su suite y paquete propios.
+No reintentar suites fallidas indiscriminadamente; conservar logs/evidencia y
+diagnosticar primero. `nightly` es diagnóstico extendido, no reemplaza el gate
+de Full CI.

@@ -37,6 +37,8 @@ Full run remains the authoritative Docker integration test.
 `checks` is the stable required context. It accepts only the exact six jobs
 with result `success`; absent, additional, failed, cancelled and skipped
 results are rejected. Existing protected branch rules are not modified. The
+GitHub branch-protection API was read-only verified on 2026-12-05: strict
+checks are enabled and the required context is `checks`. The
 historical `deploy_dev` job was retired on `main` because its legacy node serves
 public store traffic; this validation workflow does not recreate CD or request
 OIDC permissions.

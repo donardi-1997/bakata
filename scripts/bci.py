@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,240}")
+SHA = re.compile(r"[0-9a-fA-F]{40}")
 WORKFLOWS = frozenset({"ci.yml", "bci-nightly.yml"})
 DISPATCH_ATTEMPTS = 12
 
@@ -66,7 +67,60 @@ def working_tree_paths():
     return sorted(paths)
 
 
-def find_dispatch_run(rows, request_id):
+def require_clean_worktree():
+    try:
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=ROOT, text=True, encoding="utf-8", timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("could not verify whether the checkout is clean") from exc
+    if status.strip():
+        raise RuntimeError("refusing GitHub dispatch from a dirty checkout; commit changes first")
+
+
+def remote_ref_sha(ref):
+    endpoint = f"repos/donardi-1997/bakata/commits/{quote(ref, safe='')}"
+    result = subprocess.run(
+        ["gh", "api", endpoint, "--jq", ".sha"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE,
+        text=True, encoding="utf-8", timeout=60,
+    )
+    sha = result.stdout.strip()
+    if not SHA.fullmatch(sha):
+        raise RuntimeError("GitHub returned an invalid commit SHA for the requested ref")
+    return sha.lower()
+
+
+def local_branch_and_head():
+    try:
+        branch = subprocess.check_output(
+            ["git", "branch", "--show-current"],
+            cwd=ROOT, text=True, encoding="utf-8", timeout=30,
+        ).strip()
+        head = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=ROOT, text=True, encoding="utf-8", timeout=30,
+        ).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("could not identify the current checkout commit") from exc
+    if not SHA.fullmatch(head):
+        raise RuntimeError("local HEAD is not a valid commit SHA")
+    return branch, head.lower()
+
+
+def verify_full_ci_ref(workflow, ref, expected_sha):
+    if workflow != "ci.yml":
+        return
+    require_clean_worktree()
+    if remote_ref_sha(ref) != expected_sha:
+        raise RuntimeError("remote ref advanced during Full CI; rerun against its current SHA")
+    local_branch, local_head = local_branch_and_head()
+    if local_branch == ref and local_head != expected_sha:
+        raise RuntimeError("local HEAD changed during Full CI; rerun against the current SHA")
+
+
+def find_dispatch_run(rows, request_id, expected_sha=None):
     if not isinstance(rows, list):
         raise ValueError("GitHub workflow runs response is invalid")
     title = "BCI dispatch " + request_id
@@ -77,7 +131,11 @@ def find_dispatch_run(rows, request_id):
     ]
     if len(matches) > 1:
         raise RuntimeError("dispatch request ID matched multiple workflow runs")
-    return matches[0] if matches else None
+    if not matches:
+        return None
+    if expected_sha is not None and matches[0].get("head_sha") != expected_sha:
+        raise RuntimeError("dispatched workflow run SHA does not match the requested commit")
+    return matches[0]
 
 
 def dispatch_and_watch(workflow, ref):
@@ -85,6 +143,13 @@ def dispatch_and_watch(workflow, ref):
         raise ValueError("unsupported BCI workflow")
     if not isinstance(ref, str) or not BRANCH.fullmatch(ref) or ref.startswith("-"):
         raise ValueError("invalid branch/ref")
+    require_clean_worktree()
+    expected_sha = remote_ref_sha(ref)
+    local_branch, local_head = local_branch_and_head()
+    if workflow == "ci.yml" and local_branch == ref and local_head != expected_sha:
+        raise RuntimeError(
+            "local HEAD does not match the remote ref; push the exact commit before Full CI"
+        )
     request_id = secrets.token_hex(12)
     run(["gh", "workflow", "run", workflow, "--ref", ref,
          "--field", "bci_request_id=" + request_id])
@@ -101,15 +166,20 @@ def dispatch_and_watch(workflow, ref):
             text=True, encoding="utf-8", timeout=60,
         )
         payload = json.loads(result.stdout)
-        selected = find_dispatch_run(payload.get("workflow_runs"), request_id)
+        selected = find_dispatch_run(payload.get("workflow_runs"), request_id, expected_sha)
         if selected:
             break
         if attempt + 1 < DISPATCH_ATTEMPTS:
             time.sleep(5)
     if selected is None:
         raise RuntimeError("workflow dispatch was accepted but its unique run ID was not found")
-    print(f"Watching {selected.get('html_url', 'GitHub Actions run')}", flush=True)
+    print(
+        f"Watching {selected.get('html_url', 'GitHub Actions run')} "
+        f"(SHA {expected_sha})",
+        flush=True,
+    )
     run(["gh", "run", "watch", str(selected["id"]), "--exit-status"])
+    verify_full_ci_ref(workflow, ref, expected_sha)
 
 
 def main():

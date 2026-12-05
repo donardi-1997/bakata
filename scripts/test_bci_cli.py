@@ -22,6 +22,12 @@ class BciCliTest(unittest.TestCase):
                 {"id": 2, "display_title": "BCI dispatch abc123"},
             ], "abc123")
 
+    def test_rejects_a_dispatch_run_for_another_commit(self):
+        with self.assertRaisesRegex(RuntimeError, "SHA does not match"):
+            find_dispatch_run([
+                {"id": 101, "display_title": "BCI dispatch abc123", "head_sha": "b" * 40}
+            ], "abc123", "a" * 40)
+
     def test_invalid_response_is_rejected(self):
         with self.assertRaises(ValueError):
             find_dispatch_run({}, "abc123")
@@ -32,21 +38,86 @@ class BciCliTest(unittest.TestCase):
                 run(["node", "qa/header-css-test.mjs"])
 
     def test_dispatch_watches_the_unique_run_not_the_latest_branch_run(self):
+        expected_sha = "a" * 40
         with patch("bci.secrets.token_hex", return_value="abc123"), \
              patch("bci.run") as run_mock, \
-             patch("bci.subprocess.run", return_value=SimpleNamespace(
-                 stdout='{"workflow_runs":[{"id":700,"display_title":"Foundation checks"},'
+             patch("bci.subprocess.check_output", side_effect=[
+                 "", "feature/bci\n", expected_sha + "\n",
+                 "", "feature/bci\n", expected_sha + "\n",
+             ]), \
+             patch("bci.subprocess.run", side_effect=[
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+                 SimpleNamespace(stdout='{"workflow_runs":[{"id":700,"display_title":"Foundation checks"},'
                  '{"id":701,"display_title":"BCI dispatch abc123",'
-                 '"html_url":"https://example.invalid/run/701"}]}'
-             )) as api_mock:
-            dispatch_and_watch("ci.yml", "feature/bci")
+                 '"head_sha":"' + expected_sha + '",'
+                 '"html_url":"https://example.invalid/run/701"}]}'),
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+             ]) as api_mock:
+             dispatch_and_watch("ci.yml", "feature/bci")
         self.assertEqual(run_mock.call_args_list[0].args[0], [
             "gh", "workflow", "run", "ci.yml", "--ref", "feature/bci",
             "--field", "bci_request_id=abc123",
         ])
         self.assertEqual(run_mock.call_args_list[1].args[0],
                          ["gh", "run", "watch", "701", "--exit-status"])
-        self.assertIn("branch=feature%2Fbci", api_mock.call_args.args[0][2])
+        self.assertIn("/commits/feature%2Fbci", api_mock.call_args_list[0].args[0][2])
+        self.assertIn("branch=feature%2Fbci", api_mock.call_args_list[1].args[0][2])
+
+    def test_dispatch_refuses_a_dirty_checkout(self):
+        with patch("bci.subprocess.check_output", return_value=" M README.md\n"), \
+             patch("bci.run") as run_mock:
+            with self.assertRaisesRegex(RuntimeError, "dirty checkout"):
+                dispatch_and_watch("ci.yml", "feature/bci")
+        run_mock.assert_not_called()
+
+    def test_full_dispatch_refuses_an_unpushed_current_branch(self):
+        expected_sha = "a" * 40
+        with patch("bci.subprocess.check_output", side_effect=[
+            "", "feature/bci\n", "b" * 40 + "\n",
+        ]), \
+             patch("bci.subprocess.run", return_value=SimpleNamespace(
+                 stdout=expected_sha + "\n",
+             )), \
+             patch("bci.run") as run_mock:
+            with self.assertRaisesRegex(RuntimeError, "push the exact commit"):
+                dispatch_and_watch("ci.yml", "feature/bci")
+        run_mock.assert_not_called()
+
+    def test_dispatch_refuses_a_run_whose_sha_changed_after_ref_resolution(self):
+        expected_sha = "a" * 40
+        with patch("bci.secrets.token_hex", return_value="abc123"), \
+             patch("bci.run") as run_mock, \
+             patch("bci.subprocess.check_output", side_effect=[
+                 "", "feature/bci\n", expected_sha + "\n",
+             ]), \
+             patch("bci.subprocess.run", side_effect=[
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+                 SimpleNamespace(stdout='{"workflow_runs":[{"id":701,'
+                 '"display_title":"BCI dispatch abc123","head_sha":"' + "b" * 40 + '"}]}'),
+             ]):
+            with self.assertRaisesRegex(RuntimeError, "SHA does not match"):
+                dispatch_and_watch("ci.yml", "feature/bci")
+        self.assertEqual(len(run_mock.call_args_list), 1)
+
+    def test_full_dispatch_fails_if_the_remote_ref_advances_while_running(self):
+        expected_sha = "a" * 40
+        with patch("bci.secrets.token_hex", return_value="abc123"), \
+             patch("bci.run") as run_mock, \
+             patch("bci.subprocess.check_output", side_effect=[
+                 "", "feature/bci\n", expected_sha + "\n",
+                 "", "feature/bci\n", expected_sha + "\n",
+             ]), \
+             patch("bci.subprocess.run", side_effect=[
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+                 SimpleNamespace(stdout='{"workflow_runs":[{"id":701,'
+                 '"display_title":"BCI dispatch abc123","head_sha":"' + expected_sha + '"}]}'),
+                 SimpleNamespace(stdout="b" * 40 + "\n"),
+             ]):
+            with self.assertRaisesRegex(RuntimeError, "advanced during Full CI"):
+                dispatch_and_watch("ci.yml", "feature/bci")
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertEqual(run_mock.call_args_list[-1].args[0],
+                         ["gh", "run", "watch", "701", "--exit-status"])
 
     def test_dispatch_rejects_unsupported_workflow_and_option_like_ref(self):
         with self.assertRaisesRegex(ValueError, "unsupported"):

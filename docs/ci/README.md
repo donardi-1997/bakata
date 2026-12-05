@@ -157,8 +157,11 @@ la configuración efectiva de AWS/IAM ni provenance.
 | `python scripts/bci.py nightly` | Despacha suite extendida y Lighthouse diagnóstico en `main`. |
 
 El CLI liga cada despacho a un `bci_request_id` visible en el run-name para
-esperar la ejecución correcta, no simplemente “la última de la rama”. Requiere
-GitHub CLI autenticado para `full`/`nightly`.
+esperar la ejecución correcta, no simplemente "la última de la rama". Antes
+del despacho rechaza un checkout sucio, captura el SHA remoto del ref y, si el
+ref es la rama actual, exige que coincida con el `HEAD` local. Comprueba además
+que el run seleccionado ejecutó ese SHA y que el ref no avanzó durante Full CI.
+Requiere GitHub CLI autenticado para `full`/`nightly`.
 
 ## BCI-10 — Medición reproducible
 
