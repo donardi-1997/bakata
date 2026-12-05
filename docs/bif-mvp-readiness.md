@@ -38,12 +38,12 @@ actualización de esos registros está propuesta en PR #169, también sin integr
 | Mercado | `bif_market` recibe `FixtureSearch`/`FixtureListing` en memoria; reutiliza `market_matching` y cuantiles. Exige evidencia acotada y no hace red. | BIF-05A es sintético. No está conectado a `market_run` ni a fuentes reales. Precio/cantidad de anuncios no prueba demanda. |
 | Fuentes comerciales existentes | `market_run` reutiliza adaptadores VTEX, Shopify y WooCommerce; guarda recibos y emparejamientos. `market_dropi` lee en modo read-only un `BridgeArchive` y limita datos a 24 h. | `market_run` aún carga candidatos JSON y costos CSV; no es el productor BIF persistente. El registro `market_sources` refleja observaciones técnicas al 2026-12-01, no permiso legal/operativo ni autorización BIF actual. Fuentes `blocked` no se eluden. |
 | Economía unitaria | BIF-06A enlaza seis campos de `FixtureCosts` al digest de mercado y reutiliza `scoring.UnitEconomics`. Costos faltantes conservan `unknown`; márgenes no positivos se bloquean. | Solo fixtures COP. `other_cost_minor` agrega rubros; no hay hechos comerciales desglosados de COD, intentos fallidos, devoluciones parciales o impuestos. El `base_price` del proveedor no es COGS. |
-| Scoring | Existe `scoring.evaluate` (`int06-v1`): rentabilidad 25%, demanda 20%, fiabilidad del proveedor 15%, logística 15%, publicidad 10%, diferenciación 10% y devoluciones 5%. Requiere 100% de cobertura para un total; faltantes no se convierten en score. | BIF-06A devuelve `score=None`. La rúbrica incluye revisiones manuales y una regla de margen provisional; no es probabilidad de éxito ni una calibración BIF. No hay penalización de confianza calibrada aprobada. |
+| Scoring | Existe `scoring.evaluate` (`int06-v1`): rentabilidad 25%, demanda 20%, fiabilidad del proveedor 15%, logística 15%, publicidad 10%, diferenciación 10% y devoluciones 5%. Requiere 100% de cobertura para un total; faltantes no se convierten en score. | BIF-06A sigue sin un score comercial. El nuevo contrato `bakata-bif-screening-v1` proyecta componentes y motivos con score nulo, cobertura 0 y `insufficient-evidence`; no fabrica observaciones ni aplica una penalización de confianza no calibrada. |
 | Precio y campaña | Reutilizables: `competitive_pricing` para cotizaciones comparables revisadas; `campaign_economics` para escenarios explícitos de venta retenida, entrega fallida y devolución, CPA por pedido colocado, gasto fijo y pérdida máxima. | Los mixes base/estrés son supuestos, no tasas observadas. El modelo de campaña usa costos agregados; requiere separar y conciliar cada cargo una sola vez. No controla publicidad real ni caja/settlement. |
 | Selección y presupuesto | `bif_portfolio` reutiliza `experiment_portfolio` y ledger presupuestario hipotético; exige score, referencias y políticas explícitos. Score ausente bloquea. | BIF no produce por sí mismo un score listo para selección. Presupuesto y caps son hipotéticos; no autorizan piloto ni reservan capital real. |
 | Experimento y aprendizaje | BIF-10/11/12 mantienen propuesta, revisión append-only, presupuesto, resultados y aprendizaje fixture; hay ledger y reconciliación con límites. | Actores y cohortes no son observados ni autenticados; no existe aceptación humana BIF-11 observada ni cohorte ICO/BAA/MKT enlazada. |
-| BBA | `bif_integration.build_agent_inputs` valida el adaptador instalado, identidad, orden, policy de gasto cero, score nulo y dominios de evidencia faltantes. Es un contrato de entrada; no invoca Bedrock. | No existe aún un contrato de salida que concilie una recomendación BBA con la decisión económica BIF. No se debe tratar texto de agente como aprobación ni score. |
-| Panel | En `main`, `FunnelPanel` muestra una proyección sintética read-only. PR #169 agrega ranking de investigación, fechas, motivos y digests; permanece draft. | Ni el panel actual ni PR #169 hacen que la evidencia sea auténtica o comercial. Aceptación de navegador BIF y despliegue/overlay siguen separados y bloqueados. |
+| BBA | `bif_integration.build_agent_inputs` valida identidad, orden, policy de gasto cero, score nulo, dominios faltantes y el gate `bakata-bba-run-v2` por candidato. BBA preserva el gate en contexto/resumen `v2` y herramientas; no invoca Bedrock. | No se reconcilia texto libre de salida BBA contra una decisión económica, y los agentes no pueden autorizar operaciones. La versión `v1` sigue aceptada para compatibilidad de fixtures. |
+| Panel | La proyección privada `bakata-bif-view-v2` muestra `int06-v1`, `insufficient-evidence`, 0% de cobertura y no elegibilidad; el consumidor PHP conserva lectura `v1`. PR #169 agrega ranking de investigación, fechas, motivos y digests; permanece draft. | Ni el panel ni PR #169 hacen que la evidencia sea auténtica o comercial. Aceptación de navegador BIF y despliegue/overlay siguen separados y bloqueados. |
 
 No se propone duplicar `scoring`, `market_matching`, `UnitEconomics`,
 `competitive_pricing`, `campaign_economics`, `experiment_portfolio` ni los
@@ -150,16 +150,28 @@ build catalog-only, WP-CLI y autorización de tienda verificables, y excluye
 implementación.
 
 Esto no cambia el embudo BIF a modo observado: el adaptador de `market_run` es
-solo la ruta de investigación existente; no asigna score `int06-v1`, no mide
-demanda ni integra recomendaciones BBA. Sin señal de demanda, equivalencia y
-costos completos (incluidos COD, rechazos, devoluciones, impuestos y publicidad)
-la salida permanece `insufficient evidence`; no se elabora una selección de tres
-productos a partir de fixtures o datos parciales.
+solo la ruta de investigación existente; no asigna score `int06-v1` ni mide
+demanda. El contrato BIF→BBA ahora transporta el gate de evidencia, pero no una
+selección de producto ni la conciliación de texto de agente. Sin señal de demanda,
+equivalencia y costos completos (incluidos COD, rechazos, devoluciones, impuestos
+y publicidad) la salida permanece `insufficient evidence`; no se elabora una
+selección de tres productos a partir de fixtures o datos parciales.
 
-Verificación local de este cambio: 130 pruebas de market/marketing pasaron en
-contenedor Linux; lint de `MarketSnapshot.php` y `MarketPanel.php` pasó; ambos
-chequeos Compose pasaron. `bci affected --plan-only` pide Full CI por rutas
-compartidas. El `fast` del host no concluye porque falta `node.exe`; el test Node
-equivalente sí pasó en contenedor. Full CI #47571114181 pasó en sus seis lanes y
-el gate `checks` para `832199250013cb6e38cab78c87c176b85704ac47`; el PR continúa
-draft y no se ha integrado.
+En este incremento, el handoff BIF→BBA lleva un gate por candidato versionado:
+`int06-v1`, componentes sin revisar, motivos de faltantes, cobertura cero, score
+nulo y `eligible_for_test=false`. BBA valida y expone el mismo gate a sus agentes
+y en el resumen determinista; el panel PHP muestra `insufficient-evidence` y
+mantiene compatibilidad con proyecciones previas `v1`. Esto mejora la trazabilidad
+y bloquea puntajes inconsistentes, pero no es un score, selección, conciliación
+de texto generado por agentes ni recomendación comercial observada. Los fixtures
+de mercado/costos siguen sintéticos.
+
+Verificación del cambio de BridgeArchive en SHA
+`08e4c1593383d6948033daec46d1a801b77e3a1e`: 130 pruebas de market/marketing
+pasaron en contenedor Linux; lint de `MarketSnapshot.php` y `MarketPanel.php`
+pasó; ambos chequeos Compose pasaron. `bci affected --plan-only` pidió Full CI
+por rutas compartidas. `python scripts/bci.py fast` en el host se detuvo al faltar
+`node.exe`; el test Node equivalente pasó en contenedor. Full CI #47571774924
+pasó en seis lanes y gate `checks` para ese SHA; #174 sigue draft, sin integrar.
+Esa evidencia no valida el gate `int06-v1` descrito arriba; su Full CI para el
+head nuevo queda registrada en PR #174.

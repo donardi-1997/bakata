@@ -27,9 +27,11 @@ final class FunnelPanel
         $labels=['blocked'=>'Bloqueados','review'=>'Revisión','excluded'=>'Excluidos','watch'=>'En seguimiento','shortlisted'=>'Preseleccionados'];
         $bars=[]; foreach ($labels as $key=>$label) $bars[]=['label'=>$label,'value'=>$d['counts'][$key],'tone'=>'primary'];
         echo '<section class="bk-card">'.AdminCharts::bars('Estados de filtrado',$bars).'</section>';
-        echo '<h2>Candidatos preseleccionados</h2><div style="overflow-x:auto"><table class="widefat striped" id="bk-funnel-products"><thead><tr><th>Producto</th><th>Mercado</th><th>Escenario mediano (sintético)</th><th>Motivos</th></tr></thead><tbody>';
+        echo '<h2>Candidatos en revisión de evidencia</h2><div style="overflow-x:auto"><table class="widefat striped" id="bk-funnel-products"><thead><tr><th>Producto</th><th>Mercado y scoring</th><th>Escenario mediano (sintético)</th><th>Motivos</th></tr></thead><tbody>';
         foreach ($d['rows'] as $r) {
-            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['product_ref']).'</td><td>'.esc_html($r['market_status']).'<br>Retener para revisión</td><td>Precio: '.esc_html(self::money($r['price_minor'])).'<br>Precio mínimo: '.esc_html(self::money($r['min_price_minor'])).'<br>Contribución: '.esc_html(self::money($r['contribution_minor'])).'<br>CPA equilibrio: '.esc_html(self::money($r['cpa_minor'])).'<br>ROAS equilibrio: '.esc_html($r['roas']??'Desconocido').'</td><td><ul>';
+            $screening=$r['screening']??null;
+            $decision=$screening===null?'Retener para revisión':'Evidencia insuficiente · '.esc_html($screening['rubric_version']).' · cobertura '.esc_html((string)$screening['coverage_pct']).'% · no elegible para prueba';
+            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['product_ref']).'</td><td>'.esc_html($r['market_status']).'<br>'.$decision.'</td><td>Precio: '.esc_html(self::money($r['price_minor'])).'<br>Precio mínimo: '.esc_html(self::money($r['min_price_minor'])).'<br>Contribución: '.esc_html(self::money($r['contribution_minor'])).'<br>CPA equilibrio: '.esc_html(self::money($r['cpa_minor'])).'<br>ROAS equilibrio: '.esc_html($r['roas']??'Desconocido').'</td><td><ul>';
             foreach ($r['blockers'] as $b) echo '<li>'.esc_html($b).'</li>';
             echo '</ul></td></tr>';
         }

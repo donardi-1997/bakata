@@ -31,7 +31,11 @@ from bba_runtime.agent_catalog import (  # noqa: E402
 )
 from bba_runtime.bedrock_runtime import AgentRunError, BedrockAgentRunner  # noqa: E402
 from bba_runtime.bif_adapter import build_run_input  # noqa: E402
-from bba_runtime.contracts import normalize_input, validate_agent_output  # noqa: E402
+from bba_runtime.contracts import (  # noqa: E402
+    deterministic_decision_summary,
+    normalize_input,
+    validate_agent_output,
+)
 from bba_runtime.input_loader import resolve_input, resolve_input_with_provenance  # noqa: E402
 from bba_runtime import lambda_handler  # noqa: E402
 from bba_runtime.memory import DynamoRunMemory, TENANT_PK  # noqa: E402
@@ -349,16 +353,52 @@ class BifAdapterIntegrationTests(unittest.TestCase):
                 filtered, candidates, run_id="bba-bif-adapter-fixture-001"
             )
             context = normalize_input(run)
+            screening = context["candidates"][0]["screening"]
             self.assertEqual(context["bif_filter"]["mode"], "synthetic")
             self.assertFalse(context["bif_filter"]["commercial_authorized"])
             self.assertEqual(len(context["candidates"]), 1)
             self.assertEqual(context["candidates"][0]["stock_reported"], 12)
+            self.assertEqual(run["schema"], "bakata-bba-run-v2")
+            self.assertEqual(screening["status"], "insufficient-evidence")
+            self.assertIsNone(screening["score_bps"])
+            self.assertFalse(screening["eligible_for_test"])
+            self.assertEqual(
+                deterministic_decision_summary(context)["candidates"][0]["screening"],
+                screening,
+            )
+            self.assertEqual(context["schema"], "bakata-bba-context-v2")
+            self.assertEqual(
+                deterministic_decision_summary(context)["schema"],
+                "bakata-bba-deterministic-decision-v2",
+            )
+            candidates_tool = ReadOnlyToolbox(context).execute(
+                "list_shortlisted_candidates", {},
+                allowed_tools=("list_shortlisted_candidates",),
+            )
+            self.assertEqual(
+                candidates_tool["candidates"][0]["screening"]["status"],
+                "insufficient-evidence",
+            )
             self.assertIsNone(context["economics"][candidates[0].candidate_id]["max_cac_minor"])
             self.assertIn(
                 "missing-explicit-campaign-inputs",
                 context["economics"][candidates[0].candidate_id]["reasons"],
             )
             self.assertFalse(context["execution_enabled"])
+            invalid = {
+                **run,
+                "candidates": [{
+                    **run["candidates"][0],
+                    "screening": {
+                        **screening,
+                        "status": "review-ready",
+                        "score_bps": 9000,
+                        "eligible_for_test": True,
+                    },
+                }],
+            }
+            with self.assertRaisesRegex(ValueError, "fail closed"):
+                normalize_input(invalid)
             history.close()
             receipts.close()
 
