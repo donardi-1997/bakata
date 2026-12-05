@@ -1,0 +1,72 @@
+{
+  "schema": "bakata-bba-qa-runtime-release-evidence-v1",
+  "captured_at": "2026-12-05T08:51:11.757095+00:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "change": {
+    "pull_request": 158,
+    "commit": "ad1b41187959749b278dac5232b0cca79f476535",
+    "ci_run_id": "47499734022",
+    "ci_conclusion": "success",
+    "stack": "bakata-bba-qa-runtime",
+    "change_set_name": "bba-runtime-ad1b411-qa-20261205",
+    "change_set_arn": "arn:aws:cloudformation:us-east-1:765761474007:changeSet/bba-runtime-ad1b411-qa-20261205/597e6f23-559e-4e99-9771-00993306c950",
+    "stack_status": "UPDATE_COMPLETE",
+    "stack_updated_at": "2026-12-05T08:43:07.072000+00:00",
+    "resource_change_count": 1,
+    "resource_changes": [
+      {
+        "logical_resource_id": "BbaRuntimeFunction",
+        "action": "Modify",
+        "resource_type": "AWS::Lambda::Function",
+        "replacement": false,
+        "scope": [
+          "Properties"
+        ]
+      }
+    ],
+    "iam_or_state_machine_changes": false
+  },
+  "artifact": {
+    "schema": "bakata-bba-lambda-artifact-v1",
+    "key": "releases/a3ca1b48da29a31d9c9d69abc5e61fc811888255eeb1e40fc1770a4e5013dcc6/bba-runtime.zip",
+    "version_id": "e8SsjHYV6RYfm.fqofIfKvGucgDPJZjH",
+    "sha256": "a3ca1b48da29a31d9c9d69abc5e61fc811888255eeb1e40fc1770a4e5013dcc6",
+    "size_bytes": 321350,
+    "server_side_encryption": "AES256",
+    "conditional_create_no_overwrite": true,
+    "downloaded_exact_version_and_sha_verified": true
+  },
+  "runtime": {
+    "function_name": "bakata-bba-qa-runtime",
+    "state": "Active",
+    "last_update_status": "Successful",
+    "runtime": "python3.12",
+    "timeout_seconds": 900,
+    "memory_mb": 2048,
+    "code_sha256_base64": "o8obSNopox2cnWmrxeYfyBGIglXuseQPwXcKTlAT3MY=",
+    "environment_runtime_sha256": "a3ca1b48da29a31d9c9d69abc5e61fc811888255eeb1e40fc1770a4e5013dcc6"
+  },
+  "rollback_artifacts": [
+    {
+      "key": "releases/a6f91385fc83d96360be6d22934ecbf5421240a75034b1b54cdc880cc5a24e1c/bba-runtime.zip",
+      "version_id": "3gi3PC6R_ASLx6w6lOWCdA9BKF1yFzqc",
+      "sha256": "a6f91385fc83d96360be6d22934ecbf5421240a75034b1b54cdc880cc5a24e1c",
+      "verified_available": true
+    },
+    {
+      "key": "releases/f9b80016b9dc92ce96f82213ae90871c17e620d6c7102106547a33d3b999fafe/bba-runtime.zip",
+      "version_id": "dE2U5LI68n9Ob3GYlI0fApM7xqFWLtZN",
+      "sha256": "f9b80016b9dc92ce96f82213ae90871c17e620d6c7102106547a33d3b999fafe",
+      "verified_available": true
+    }
+  ],
+  "safeguards": {
+    "daily_schedule": "DISABLED",
+    "memory_pitr": "ENABLED",
+    "memory_deletion_protection": true,
+    "production_dev_dns_or_pr156_touched": false,
+    "permission_expansion": false,
+    "billing_cost_usd": null
+  }
+}

@@ -9,3 +9,25 @@
 - No publicar productos ni enviar pedidos a proveedores sin autorización explícita y pruebas en sandbox.
 - Antes de integrar cambios: PHP lint, validación JSON, Compose y prueba de arranque cuando corresponda.
 - Mantener documentación y decisiones de arquitectura actualizadas.
+
+## CI BCI — comandos obligatorios
+
+Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
+
+| Comando | Uso |
+|---|---|
+| `python scripts/bci.py fast` | Iteración local: contratos BCI, seguridad, lockfiles, diseño y configuración Compose. No requiere levantar servicios. |
+| `python scripts/bci.py affected` | Clasifica cambios y sus suites conocidas; es asesoría, no aprobación ni sustituto de Full CI. Si hay rutas compartidas, ambiguas o sin clasificar, despacha Full CI. |
+| `python scripts/bci.py affected --plan-only` | Imprime el plan conservador sin despachar. |
+| `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
+| `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
+
+OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
+checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar
+`affected` para orientar la revisión, pero nunca reportar una aprobación ni
+integrar/desplegar sin `full` exitoso para el SHA exacto. El runtime Lambda de
+BBA no tiene checkout ni shell: sus releases requieren que el operador aporte
+la evidencia Full CI del SHA revisado, además de su suite y paquete propios.
+No reintentar suites fallidas indiscriminadamente; conservar logs/evidencia y
+diagnosticar primero. `nightly` es diagnóstico extendido, no reemplaza el gate
+de Full CI.

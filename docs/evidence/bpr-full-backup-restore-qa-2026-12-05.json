@@ -1,0 +1,71 @@
+{
+  "application": {
+    "artifact": "application.tar.gz",
+    "commit": "2650ed1a3577c574e0225125b78bc645824fd5cd",
+    "sha256": "6f571669444c91cd46a42593675f3a397bb7896455f4880d7bc129f266b1a437"
+  },
+  "backup": {
+    "checksum_verification": "PASS",
+    "database_dump_integrity": "PASS (gzip validation; source and restored MariaDB checks)",
+    "database_sha256": "9bc8a16ed9bc71cd55420bec27b10afb48dbda83876a1751b2111ae74aedcb4c",
+    "release_commit_file_sha256": "9a67f1aba9824fce9e2f4b4c4d92b1a5336849ac24705fc8a13de07fe18cf043",
+    "runtime_config_sha256": "df99ce6688ebb03a7fa886d604f7ef8928de10f1560f835869d03dc0e2745780",
+    "sha256_manifest_sha256": "99ecc3c6b0a9166adcffb237d3a83b339dbc606210f6a8e638bc73a16b8877c1",
+    "source_image_manifest_sha256": "be4207632d5f4bcbf9a2e80b30ddf5f410a807ea5ad95d72bfc539b921740746",
+    "synthetic_wp_order_id": "10",
+    "wordpress_files_sha256": "38c42dcd6feae3259faa3bb0deabf7470a478a4bdf675c45ef7b5dd99a7203bb"
+  },
+  "captured_at": "2026-12-05T16:24:43Z",
+  "environment": "isolated disposable QA Compose projects; synthetic fixture only",
+  "recovery_metrics": {
+    "interpretation": "Latest synthetic DB/file mutations were present after restore; zero observed fixture loss in this drill. These are observations, not a live-service RTO/RPO or a service-level objective.",
+    "observed_isolated_restore_rto_ms": 39709,
+    "observed_isolated_snapshot_duration_ms": 18270,
+    "observed_synthetic_data_loss_ms": 0,
+    "synthetic_last_write_to_snapshot_start_ms": 22,
+    "theoretical_rpo_target_ms": null,
+    "theoretical_rto_target_ms": null
+  },
+  "resources": {
+    "cleanup": "PASS",
+    "restore_project": "bakata-drill-restore-20261205162254-859235",
+    "source_project": "bakata-drill-src-20261205162254-859235"
+  },
+  "qa_host_safety": {
+    "candidate": {
+      "head_before_after": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+      "dirty_entry_count_before_after": 9,
+      "status_sha256_before_after": "abfd6d311706913d8beb77bda0e0689fc17ec43aa5f0489e6e178e012b11633f",
+      "unchanged": true
+    },
+    "active_qa_containers": [
+      {
+        "container": "bakata-lightsail-qa-wordpress-1",
+        "id_before_after": "e6210d1b7403",
+        "state_before_after": "running"
+      },
+      {
+        "container": "bakata-lightsail-qa-db-1",
+        "id_before_after": "548a21d6bfa2",
+        "state_before_after": "running"
+      }
+    ],
+    "temporary_compose_containers_remaining": 0,
+    "temporary_compose_volumes_remaining": 0,
+    "temporary_restore_workspaces_remaining": 0
+  },
+  "restore": {
+    "candidate_or_active_application_modified": false,
+    "destination_project": "bakata-drill-restore-20261205162254-859235",
+    "functional_http_status": "HTTP/1.1 200 OK",
+    "temporary_projects_and_volumes_removed": true,
+    "theme_active": "PASS",
+    "uploads_marker": "PASS",
+    "woocommerce_and_bakata_plugins_active": "PASS",
+    "woocommerce_pending_order_and_options": "PASS",
+    "woocommerce_version": "11.3.1",
+    "wordpress_version": "7.1.5"
+  },
+  "schema": "bakata-bpr-full-restore-drill-v1",
+  "scope_limit": "No active QA candidate, WordPress instance, real order/customer database, production, Dev, DNS, host TLS/Basic Auth or commerce workflow was modified."
+}

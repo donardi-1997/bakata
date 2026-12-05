@@ -1,0 +1,60 @@
+name: BPR manual promotion packet
+
+on:
+  workflow_dispatch:
+    inputs:
+      packet_path:
+        description: Relative path to a reviewed packet committed on main
+        required: true
+        type: string
+      request_execution:
+        description: Record an execution request (will remain blocked until approved target/adapter exist)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bpr-manual-promotion
+  cancel-in-progress: false
+
+jobs:
+  promotion-plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate immutable packet and write blocked-or-ready plan
+        env:
+          BPR_PACKET_PATH: ${{ inputs.packet_path }}
+          BPR_REQUEST_EXECUTION: ${{ inputs.request_execution }}
+        run: |
+          args=()
+          if [[ "$BPR_REQUEST_EXECUTION" == "true" ]]; then
+            args+=(--request-execution)
+          fi
+          python3 scripts/bpr_promotion.py \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --packet-path "$BPR_PACKET_PATH" \
+            --output "$RUNNER_TEMP/bpr-promotion-plan.json" \
+            "${args[@]}"
+      - name: Show sanitized decision
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/bpr-promotion-plan.json" ]]; then
+            cat "$RUNNER_TEMP/bpr-promotion-plan.json"
+          else
+            echo '{"decision":"blocked","blockers":["promotion-plan-not-created"]}'
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bpr-promotion-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/bpr-promotion-plan.json
+          if-no-files-found: ignore
+          retention-days: 7
