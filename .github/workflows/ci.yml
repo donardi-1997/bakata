@@ -89,6 +89,16 @@ jobs:
           python3 -m unittest discover -s services/intelligence/tests -p test_bif_integration.py -v
       - name: Validate PHP syntax
         run: docker run --rm -v "$PWD/wp-content:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a sh -c 'find /src -name "*.php" -exec php -l {} +'
+      - name: BPR immutable QA-to-production release gate
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_bpr*.py' -v
+          python3 -m py_compile scripts/bpr_release_gate.py scripts/bpr_promotion.py scripts/bpr_qa_rehearsal.py
+          python3 scripts/bpr_promotion.py --help
+          python3 scripts/bpr_qa_rehearsal.py --help
+      - name: BPR environment-aware payment reconciliation policy
+        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-reconciliation-policy.php
+      - name: BPR Mercado Pago webhook signature contract
+        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-mercadopago-signature.php
       - name: Supplier foundation — isolated contract and preview tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php
       - name: Analytics foundation — offline event and privacy gate tests
