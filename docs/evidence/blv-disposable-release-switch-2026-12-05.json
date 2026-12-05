@@ -1,0 +1,67 @@
+{
+  "schema": "bakata-blv-disposable-release-switch-evidence-v1",
+  "date_utc": "2026-12-05",
+  "ssm": {
+    "command_id": "d33e9b7d-30ea-49cc-812d-5598fe46ed76",
+    "status": "Success",
+    "response_code": 0
+  },
+  "environment": "existing QA Lightsail, disposable Docker resources only",
+  "previous": {
+    "commit": "42eafb281feef24c19c1f68563239429bde01282",
+    "artifact_sha256": "dd5163185578a1b3062bbbfddeb03f49d65762e5c1ee9da49200377b155f57c3",
+    "overlay_sha256": "bdb209cc8e099307889181e7467ca2cdb58d5d532177df36f0607e1b4feb7367",
+    "runtime_sha256": "aea7f6403afb7c00bbb8635552013013b226a4b767337cb6222866737423e235"
+  },
+  "candidate": {
+    "commit": "57310a34ad6a159584b066abe3c8c732da0cdd2f",
+    "artifact_sha256": "48b02297b94d41247518eaa6a34f1c993c8806124aa841ff9440cfedf42c0400",
+    "overlay_sha256": "c89b74164845ad66b150d5ae24f80a374ac5e3f88d4397d974e47a928ce664a6",
+    "runtime_sha256": "3ee767c558430c4423e1f0490948307e5f96c36373de3a4b97397a6248ea54ec"
+  },
+  "ci": {
+    "previous_main_run": 47565484676,
+    "previous_main_conclusion": "success",
+    "candidate_pr_run": 47565672291,
+    "candidate_pr_conclusion": "success",
+    "candidate_main_run": 47566194435,
+    "candidate_main_conclusion": "success",
+    "note": "Candidate main run completed successfully after rehearsal began; exact prior PR checks had passed before it."
+  },
+  "runtime": {
+    "scope": "bakata-cd-ae65999ae4ab2c25",
+    "adapter": "scripts/bpr_qa_docker_switch.py from candidate commit, subclass adds pending Woo order check",
+    "woocommerce_version": "11.3.1",
+    "fixture_only_mu_loader": true,
+    "internal_network": true,
+    "published_ports": false,
+    "payment_approval": 0,
+    "images_cached_no_pull": true,
+    "wordpress_recreated": true,
+    "injected_failure_rollback_verified": true,
+    "successful_switch_verified": true,
+    "persistent_state_verified": true,
+    "synthetic_order_verified": true,
+    "elapsed_switch_seconds": 42.16,
+    "cleanup": "PASS"
+  },
+  "active_qa": {
+    "candidate_head": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+    "dirty_entry_count": 9,
+    "metadata_unchanged": true,
+    "container_identity_unchanged": true,
+    "basic_auth_status": 401,
+    "application_deployed": false
+  },
+  "limitations": [
+    "One-off SSM provisioning harness; versioned staging and switch adapter, synthetic fixture bootstrap and class loading added in caller.",
+    "WooCommerce code copied read-only from installed QA plugin; version header checked, no independent upstream integrity attestation.",
+    "Candidate status fingerprint is metadata, not full active tree hash.",
+    "Code rollback across two committed releases on disposable volumes, not active service backup/restore or rollback.",
+    "No credentials, provider calls, real payments, production or public DNS changes.",
+    "No deployment authorization; no approval of third-party database image for production.",
+    "No proof for later release SHAs."
+  ],
+  "deployment_authorized": false,
+  "active_service_rollback_proven": false
+}

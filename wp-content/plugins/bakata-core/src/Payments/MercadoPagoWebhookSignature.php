@@ -46,11 +46,16 @@ final class MercadoPagoWebhookSignature
         $normalizedRequestId = self::optionalIdentifier($requestId, false);
         [$timestamp, $providedSignature] = self::parseHeader($signatureHeader);
 
-        // Mercado Pago documents ts in milliseconds and permits comparing it
-        // with receipt time to impose an application-defined delay tolerance.
+        // Provider documentation describes milliseconds, but its official
+        // x-signature example uses a ten-digit Unix-seconds timestamp.
+        // Interpret exactly 10 or 13 digits for the replay window only;
+        // the original timestamp string remains unchanged in the HMAC.
         $signedAt = filter_var($timestamp, FILTER_VALIDATE_INT);
-        if (!is_int($signedAt)
-            || abs($nowMilliseconds - $signedAt) > $toleranceMilliseconds) {
+        if (!is_int($signedAt) || PHP_INT_SIZE < 8) {
+            self::reject();
+        }
+        $signedMilliseconds = strlen($timestamp) === 10 ? $signedAt * 1000 : $signedAt;
+        if (abs($nowMilliseconds - $signedMilliseconds) > $toleranceMilliseconds) {
             self::reject();
         }
 
@@ -107,7 +112,7 @@ final class MercadoPagoWebhookSignature
         }
 
         if (!isset($values['ts'], $values['v1'])
-            || !preg_match('/\A[0-9]{13}\z/D', $values['ts'])
+            || !preg_match('/\A[1-9][0-9]{9}(?:[0-9]{3})?\z/D', $values['ts'])
             || !preg_match('/\A[a-f0-9]{64}\z/D', $values['v1'])) {
             self::reject();
         }

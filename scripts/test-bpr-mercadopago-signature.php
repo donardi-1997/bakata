@@ -208,6 +208,48 @@ rejects(
     'An unbounded replay tolerance must be rejected.',
 );
 
+// Official provider examples use ten-digit Unix seconds; preserve the
+// exact signed timestamp text while normalizing only the replay comparison.
+$seconds = intdiv($nowMilliseconds, 1000);
+$secondsSignature = signedHeader($secret, $seconds, $dataId, $requestId);
+mpCheck(MercadoPagoWebhookSignature::verify(
+    $secondsSignature, $requestId, $dataId, $secret, $nowMilliseconds + 999
+), 'Ten-digit Unix seconds must pass with a valid signature.');
+mpCheck(MercadoPagoWebhookSignature::verify(
+    signedHeader($secret, $seconds - 300, $dataId, $requestId),
+    $requestId, $dataId, $secret, $nowMilliseconds
+), 'Exact inclusive replay boundary must remain valid for seconds.');
+rejects(static fn() => MercadoPagoWebhookSignature::verify(
+    $secondsSignature, $requestId, $dataId, $secret, $nowMilliseconds + 300001
+), 'Expired seconds timestamp accepted.');
+rejects(static fn() => MercadoPagoWebhookSignature::verify(
+    signedHeader($secret, $seconds + 301, $dataId, $requestId),
+    $requestId, $dataId, $secret, $nowMilliseconds
+), 'Future seconds timestamp accepted.');
+rejects(static fn() => MercadoPagoWebhookSignature::verify(
+    str_replace('ts=' . $seconds, 'ts=' . $nowMilliseconds, $secondsSignature),
+    $requestId, $dataId, $secret, $nowMilliseconds
+), 'Changing timestamp units without resigning must fail.');
+foreach (['0179647080', '17964708000', '179647080000', '17964708000000'] as $invalidTs) {
+    rejects(static fn() => MercadoPagoWebhookSignature::verify(
+        'ts=' . $invalidTs . ',v1=' . str_repeat('a', 64),
+        $requestId, $dataId, $secret, $nowMilliseconds
+    ), 'Ambiguous timestamp width or leading zero accepted.');
+}
+$secondsLedger = new MpMemoryReceiptLedger();
+$secondsReceipt = new MercadoPagoWebhookReceipt($secondsLedger, 'qa.seconds.fixture');
+$numericPayment = '123456789012';
+mpCheck($secondsReceipt->receivePaymentQuery(
+    'POST', 'data.id=' . $numericPayment . '&type=payment',
+    signedHeader($secret, $seconds, $numericPayment, $requestId),
+    $requestId, $secret, $nowMilliseconds
+)['status'] === 'recorded', 'Seconds signature must pass the strict payment boundary.');
+mpCheck($secondsReceipt->receivePaymentQuery(
+    'POST', 'data.id=' . $numericPayment . '&type=payment',
+    signedHeader($secret, $nowMilliseconds, $numericPayment, $requestId),
+    $requestId, $secret, $nowMilliseconds
+)['status'] === 'duplicate', 'Timestamp units must not change delivery identity.');
+
 $mpLedger = new MpMemoryReceiptLedger();
 $mpScope = 'qa.store-fixture.seller-fixture';
 $mpReceipt = new MercadoPagoWebhookReceipt($mpLedger, $mpScope);
