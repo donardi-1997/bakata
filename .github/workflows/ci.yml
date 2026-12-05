@@ -131,6 +131,13 @@ jobs:
           python3 scripts/test_bao_daily_report.py
           python3 scripts/test_bao_hub_mock.py
           for schema in docs/governance/contracts/*.schema.json; do python3 -m json.tool "$schema" > /dev/null; done
+      - name: AWS security preflight and permission-set proposal — offline
+        run: |
+          python3 scripts/test-aws-security-preflight.py
+          python3 scripts/test-bss-permission-set-proposal.py
+          python3 -m py_compile scripts/aws-security-preflight.py scripts/test-aws-security-preflight.py scripts/test-bss-permission-set-proposal.py
+          python3 -m json.tool infra/iam/bss-permission-sets.proposed.json > /dev/null
+          python3 -m json.tool infra/iam/bss-permission-sets-deny-all.template.json > /dev/null
       - name: Validate theme JSON and shell
         run: |
           python3 -m json.tool wp-content/themes/bakata/theme.json > /dev/null

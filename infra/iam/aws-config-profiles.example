@@ -1,0 +1,39 @@
+# Merge only the profile stanzas into ~/.aws/config after the matching
+# Identity Center permission sets are provisioned and assigned.
+# Reuses the existing [sso-session bakata] configuration. These aliases do not
+# create assignments or change the existing [profile bakata].
+
+[profile bakata-admin]
+sso_session = bakata
+sso_account_id = 765761474007
+sso_role_name = BakataAdmin
+region = us-east-1
+output = json
+
+[profile bakata-dev]
+sso_session = bakata
+sso_account_id = 765761474007
+sso_role_name = BakataDeveloper
+region = us-east-1
+output = json
+
+[profile bakata-qa]
+sso_session = bakata
+sso_account_id = 765761474007
+sso_role_name = BakataQA
+region = us-east-1
+output = json
+
+[profile bakata-readonly]
+sso_session = bakata
+sso_account_id = 765761474007
+sso_role_name = BakataReadOnly
+region = us-east-1
+output = json
+
+[profile bakata-finops]
+sso_session = bakata
+sso_account_id = 765761474007
+sso_role_name = BakataFinOps
+region = us-east-1
+output = json
