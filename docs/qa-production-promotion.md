@@ -1,63 +1,107 @@
-# Bakatá — dos ambientes, una rama principal
+# Bakatá — QA y producción, una rama principal
 
-Decisión del propietario, 2026-12-05: no usar Dev. QA y producción únicamente.
-Ramas feature temporales, PR, CI, main. No ramas permanentes por ambiente.
-La promoción se identifica por commit completo y digest del artefacto, no por
-nombre de rama mutable.
+**Política operativa vigente (auditoría de solo lectura, 2026-12-05):** solo
+existen dos destinos operativos previstos: QA y producción. No hay ambiente Dev
+ni rama permanente por ambiente. El nombre histórico `bakata-dev-2gb` no es una
+clasificación: por la decisión del propietario y la asociación documentada con
+los dominios públicos, debe tratarse como producción. La promoción se vincula a
+un commit completo y a los SHA-256 de sus artefactos, nunca a una rama o tag
+mutable.
 
-## Inventario confirmado (solo lectura)
+## Inventario AWS observado
 
-- QA: bakata-qa-2gb, 34.197.184.42, qa.bakata.store, SSM mi-0a10430256ad6f22d.
-- Destino del tráfico público: bakata-dev-2gb (nombre histórico),
-  98.86.5.107, bakata.store / www.bakata.store / dev.bakata.store.
-  SSM mi-03c850e1e5e8f0cc5. Tratar como producción.
-- Ambas instancias running, SSM Online. DNS IPv4 observado desde QA
-  mediante SSM 83a6117c-0dea-4960-8236-cf9182fe2fbd.
-  Esto no verifica el virtual host, build, base de datos ni rutas de pago.
-- El último merge de BIF #157 ejecutó deploy_dev exitosamente
-  (Foundation 47539440010). No hacer más fusiones que preserven ese job.
-- No cambiar DNS, nombres de instancias, datos, cuentas de proveedor ni
-  configuración del sitio público para establecer esta política.
+Consultas AWS CLI de solo lectura en `us-east-1`, 2026-12-05. No se consultaron
+datos de WordPress, objetos/keys de backups, credenciales ni contenido de
+secretos; no se hicieron cambios AWS ni DNS.
 
-## Fase 1 — retirar CD histórico
+| Frontera | Observación | Qué no demuestra |
+|---|---|---|
+| Producción | Lightsail `bakata-dev-2gb`, `running`, bundle `small_3_0`, IP `98.86.5.107`; los dominios públicos documentados son `bakata.store`, `www.bakata.store` y `dev.bakata.store`. | El estado de la instancia no prueba qué commit/código, configuración, base de datos o pagos sirve. No se inspeccionó el host. |
+| QA | Lightsail `bakata-qa-2gb`, `running`, bundle `small_3_0`, IP observada `34.197.184.42`, dominio documentado `qa.bakata.store`. La última evidencia BLV versionada reporta candidate `6f4768d`, 9 entradas locales, WordPress/MariaDB running y HTTP 401 Basic Auth. | El reporte está en [`blv-launch-pilot.md`](blv-launch-pilot.md); no se revalidó aquí ni autoriza instalar/recrear. OC-2 conserva el candidate y las pruebas activas. No se verificó runtime comercial. |
+| Snapshots Lightsail | `bakata-qa-recovery-20261203-1445z` disponible (60 GiB) y `bakata-dev-pre-upgrade-20261125` disponible (40 GiB). | No prueban consistencia, restaurabilidad, retención suficiente, ni correspondencia con el sitio público. No se leyeron ni restauraron. |
+| Backup S3 | `bakata-dev-backups-765761474007-us-east-1`: versionado habilitado, SSE-S3/AES256, bloqueo público completo; ciclo `dev/`: 30 días actuales, 7 días no actuales y abort multipart a 1 día. La métrica diaria StandardStorage observó 738,488,655 bytes el 2026-12-04. | No se listaron objetos ni se verificó un backup individual/restauración. El nombre/prefijo `dev/` no identifica por sí mismo el ambiente que se respalda. |
+| BQI | `describe-stacks` confirmó que `bakata-bqi-qa` no existe. Las propuestas BQI EC2 y `infra/bqi-lightsail` no equivalen a un stack nuevo desplegado; #170 solo prueba stage aislado de code+overlay. | No se inspeccionó ni activó ninguna propuesta. No usarla como destino BPR ni aprovisionarla para cerrar esta preparación. |
+| Costos | Cost Explorer `UnblendedCost`, 2026-11-01 a 2026-12-01: Lightsail USD 5.1414; S3 USD 0.0059; Secrets Manager USD 1.2001; SSM USD 0.3280; Route 53 USD 1.0365; otros servicios incluidos en el reporte. | Son cargos agregados de cuenta, no atribución por recurso/proyecto ni presupuesto completo. No consultar objetos ni lanzar recursos para refinar el costo. |
 
-Eliminar deploy_dev de ci.yml, manteniendo checks intacto. No dejar pasos OIDC
-ni SendCommand en Foundation. No cambiar variables, documentos SSM, roles IAM
-o wrappers históricos en esta fase. Una vez mergeado, verificar el workflow
-push a main: checks success, ausencia de deploy_dev. Revisar los PR abiertos,
-especialmente BBA #158 y BPR #159; nunca reintroducir el job antiguo al
-actualizar sus bases. Verificar las rutas de invocación del rol histórico
-antes de revocarlo en una fase explícita. Este cambio no detiene un comando
-ya iniciado ni es una revocación IAM.
+El rol OIDC histórico `BakataGitHubDeployDevRole` y el documento SSM
+`Bakata-DeployDev` siguen existiendo y el documento figura `Active` versión 1.
+La confianza requiere el subject de este repositorio en `refs/heads/main` y la
+audiencia `sts.amazonaws.com`; no exige un GitHub Environment ni fija el
+workflow llamador. Su policy limita `SendCommand` al documento y managed
+instance históricos, pero `GetCommandInvocation` usa `Resource: *` dentro de
+`us-east-1`. El workflow `ci.yml` actual no tiene job de deploy ni permiso
+OIDC, por lo que no es un camino automático desde CI; el rol/documento siguen
+siendo autoridad potencial y requieren decisión explícita del propietario/
+seguridad. No fueron revocados ni invocados en esta auditoría.
 
-## Fase 2 — QA
+## Estado de entrega y promoción
 
-Reutilizar BQI Lightsail, no los workflows históricos EC2 BQI.
-QA ya tiene un candidato con cambios locales: inventariar su delta, preservar
-backup y configuración y preparar un artefacto inmutable desde el commit exacto
-de main que pasó CI. No git reset sobre el candidato ni copiar secretos.
-Preparar wrapper QA-only con lock compartido, validación de host/dominio,
-digest, respaldo, smoke y rollback de código. Mantener Basic Auth, noindex,
-base y credenciales sandbox, ausencia de writes comerciales. Validar
-restauración/rollback y la interfaz juntos. Después configurar un rol OIDC
-con permiso mínimo sobre un documento SSM QA-only y el nodo exacto, un
-GitHub Environment qa y un deploy automático de main tras CI, opt-in solo
-cuando la prueba de extremo a extremo esté aprobada. Sin usar el rol Dev.
-No activar deploy_qa en esta fase.
+- **CI:** `ci.yml` mantiene validaciones y no contiene `deploy_dev`, otro job de
+  despliegue ni `id-token: write`. El test BCI rechaza reintroducir el CD Dev
+  histórico. No editar workflows compartidos desde este trabajo.
+- **QA:** `scripts/bpr_qa_artifact.py` genera un ZIP determinista de código
+  first-party ligado al commit y con manifiesto/hash por archivo. El paquete de
+  rehearsal BPR incluye política, firma, recibo, recovery de preferencia con
+  gate de aprobación y dependencias exactas. La extensión para #171 está en
+  esta rama y no se ha ejecutado contra QA. La
+  rehearsal usa el mismo digest, scratch privado, lock, smoke PHP/read-only y
+  rollback de un pointer aislado. No instala el artefacto en WordPress, no
+  cambia Candidate ni prueba restauración del servicio activo.
+- **Restauración:** existe una restauración integral sintética en dos proyectos
+  Compose desechables, con DB, files, configuración sintética e imagen/runtime
+  verificados; la evidencia está en
+  `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`. No usa el backup
+  remoto/real ni restaura el QA activo o producción.
+- **Producción:** `.github/workflows/bpr-promotion.yml` valida un packet
+  comprometido y guarda un plan sanitizado. `request_execution` no habilita
+  ejecución: no hay destino, adapter, OIDC, secretos ni environment production.
+  El gate offline tampoco autentica por sí solo CI, approval o provenance.
+- **Artefacto de promoción:** falta una ruta autenticada que publique/recupere
+  una sola vez el artefacto aprobado en QA y lo presente sin reconstrucción a
+  producción. El workflow actual requiere que un packet ya esté comprometido;
+  el empaquetado automatizado no sustituye la transferencia/provenance confiable.
+- **Incorporación reciente:** #166 (merge `f74608f`) añadió el proposal BQI
+  Lightsail, guards y recuperación; #170 (merge `42eafb2`) añadió
+  `stage_consolidated`, que extrae el overlay QA del mismo commit, comprueba
+  cinco hashes fuente y tres pines de rollback y deja código/overlay separados
+  en scratch. Sus tests CI prueban staging aislado; no instalan cambios, migran
+  mounts ni verifican rollback de servicios activos. #171 (merge `57310a3`)
+  añadió consentimiento explícito QA y pruebas de regresión para pagos
+  recuperados; el smoke del paquete BPR de esta rama añade su clase y test, sin
+  ejecutarlos en el host. Nada de esto es un deploy QA.
 
-## Fase 3 — producción
+**Resultado global: NO-GO para despliegue real y para apertura comercial.** No
+se despliega producción, no se modifica DNS, no se reinicia/recrea QA y no se
+habilita una ruta de pagos. Véase la [matriz BPR y evidencia](bpr-production-readiness.md)
+y el [runbook de promoción](qa-production-release-runbook.md).
 
-Reusar el contrato BPR (#159). El release debe ser el mismo artefacto
-identificado por digest que se validó en QA, con evidencia, backup, preflight,
-smoke no mutante, revisión de migraciones y rollback seguro. Environment
-production protegido, autorización humana explícita y ventana; ejecución
-manual, nunca automática por push a main. Rol/documento SSM separados.
-No promover DB, secretos ni datos QA a producción. No restaurar una copia
-antigua sobre operaciones financieras posteriores. La promoción real está
-bloqueada hasta contar con un adaptador de destino aprobado.
+## Próximos gates autorizados
 
-Estado: fase 1 propuesta en este PR; fase 2 y 3 pendientes. No se habilita
-captura real de proveedores, pagos, ads, cron ni Bedrock adicional.
+1. OC-1 revisa e integra cualquier cambio una vez que los gates estén verdes.
+   La rama principal no se promueve por sí sola.
+2. Resolver con propietarios la identidad runtime/owner de ambos destinos y
+   revisar explícitamente la autoridad residual del rol OIDC/SSM histórico.
+3. Completar la ruta autenticada de artifact/provenance y un adapter QA-only
+   revisado, manteniendo el mismo SHA-256 desde CI hasta smoke y promoción.
+   #166 y #170 ya están en main; revisar los guards, pins y overlay
+   `infra/bqi-lightsail` antes de cualquier transición QA. #169 BIF permanece
+   abierto e independiente al momento de esta actualización.
+4. Obtener evidencia real autorizada de preflight, backup remoto y restore
+   aislado, permisos, recursos, servicios/versiones, smoke post-deploy y
+   rollback de aplicación. Mantener datos sintéticos para rehearsals.
+5. Para producción: Environment protegido, rol y documento SSM exclusivos,
+   ventana/aprobaciones humana, backup verificado y gates independientes
+   comerciales/seguridad. No autorizar por la sola existencia de un plan.
+
+## Historial de decisión
+
+- La propuesta inicial tenía fase de retirada de `deploy_dev`; esa retirada ya
+  está en `main`. No eliminó el rol/documento IAM/SSM ni los scripts históricos.
+- La alternativa BQI EC2 permanece como propuesta no provisionada. No es un
+  sustituto automático del QA Lightsail que ya existe.
+- Los procedimientos CD-02 siguientes conservan la secuencia de auditoría y
+  rehearsal previa; léanse como historial con los límites anteriores, no como
+  permiso de ejecución.
 
 ## CD-02A — artefacto de código propio
 
