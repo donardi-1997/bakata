@@ -92,6 +92,14 @@ async function run(width) {
 
     const back=page.getByRole('link',{name:'Volver al carrito',exact:true});
     assert.equal(new URL(await back.getAttribute('href'),base).href,cartUrl.href);
+    const legalNavigation=page.locator('.bk-checkout-navigation');
+    for (const [label,slug] of [['Política de privacidad','ci-checkout-privacy-published'],['Términos y condiciones','ci-checkout-terms-published']]) {
+      const legal=legalNavigation.getByRole('link',{name:label,exact:true});
+      assert.equal(await legal.count(),1,`${label} link is present for a published page`);
+      const url=new URL(await legal.getAttribute('href'),base);
+      assert.equal(url.origin,base.origin);
+      assert(url.pathname.includes(slug),`${label} points to the configured public page`);
+    }
     phase='address';
     const form=page.locator('main.bk-checkout');
     const email=form.locator('#email');

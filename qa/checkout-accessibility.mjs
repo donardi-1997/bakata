@@ -38,6 +38,15 @@ try {
     field.setAttribute('aria-errormessage', 'missing-error');
   });
   await page.waitForFunction(() => document.querySelector('#email')?.getAttribute('aria-describedby') === 'checkout-help');
+
+  await email.evaluate(field => {
+    field.setAttribute('aria-errormessage', 'email-error');
+    field.setAttribute('aria-describedby', 'guest-notice email-error');
+  });
+  await page.waitForFunction(() => document.querySelector('#email')?.getAttribute('aria-describedby') === 'guest-notice email-error');
+  await email.evaluate(field => field.removeAttribute('aria-errormessage'));
+  await page.waitForFunction(() => document.querySelector('#email')?.getAttribute('aria-describedby') === 'guest-notice');
+  assert.equal(await email.getAttribute('aria-errormessage'), null, 'Clear removed error relation');
   console.log('Checkout accessibility relationships: OK');
 } finally {
   await browser.close();
