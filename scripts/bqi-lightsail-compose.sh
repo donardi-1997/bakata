@@ -156,17 +156,37 @@ validate_env_and_paths() {
 }
 
 validate_host_routes_and_networks() {
-    ip -4 route | python3 -c '
+    python3 - "$QA_PRIVATE" <<'PY'
 import ipaddress,sys
+import json
+import subprocess
+
 qa=ipaddress.ip_network("172.29.240.0/24")
+name=sys.argv[1]
+network=json.loads(subprocess.check_output(
+    ["docker","network","inspect",name],text=True
+))[0]
+if network.get("Driver") != "bridge" or network.get("Internal") is not True:
+    raise SystemExit("private QA network is not the expected internal bridge")
+configs=network.get("IPAM",{}).get("Config",[])
+if len(configs) != 1 or configs[0].get("Subnet") != str(qa):
+    raise SystemExit("private QA network subnet differs from the expected subnet")
+bridge=network.get("Options",{}).get("com.docker.network.bridge.name") or (
+    "br-"+network["Id"][:12]
+)
 routes=[]
-for line in sys.stdin:
+for line in subprocess.check_output(["ip","-4","route"],text=True).splitlines():
     fields=line.split()
     if not fields or fields[0] == "default":
         continue
-    routes.append(ipaddress.ip_network(fields[0],strict=False))
-assert not any(qa.overlaps(route) for route in routes)
-'
+    route=ipaddress.ip_network(fields[0],strict=False)
+    if qa.overlaps(route):
+        if route != qa or "dev" not in fields or fields[fields.index("dev")+1] != bridge:
+            raise SystemExit("unexpected host route overlaps the QA private subnet")
+        routes.append(route)
+if len(routes) > 1:
+    raise SystemExit("duplicate host routes overlap the QA private subnet")
+PY
     [[ $(docker network ls --filter "name=^${QA_EGRESS}$" -q | wc -l) == 1 ]] \
         || fail 'authorized external egress network must exist exactly once'
     [[ $(docker network inspect "$QA_EGRESS" --format '{{.Driver}} {{.Internal}}') == 'bridge false' ]] \
