@@ -1,0 +1,396 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'BBA autonomous QA runtime: Bedrock, Lambda, Step Functions, Scheduler, DynamoDB and CloudWatch.'
+Parameters:
+  DataBucketName:
+    Type: String
+    AllowedPattern: '^bakata-bba-[a-z0-9-]{1,64}$'
+  LambdaArtifactKey:
+    Type: String
+    AllowedPattern: '^releases/[0-9a-f]{64}/bba-runtime\.zip$'
+  LambdaArtifactVersion:
+    Type: String
+    MinLength: 1
+    MaxLength: 1024
+  RuntimeCodeSha256:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{64}$'
+  MemoryDeletionProtection:
+    Type: String
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Default: 'false'
+    Description: Enable only after stack create and runtime acceptance are complete.
+Conditions:
+  EnableMemoryDeletionProtection: !Equals [!Ref MemoryDeletionProtection, 'true']
+Resources:
+  BbaMemoryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TableName: bakata-bba-qa-memory
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      DeletionProtectionEnabled: !If [EnableMemoryDeletionProtection, true, false]
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: DataClass
+          Value: BBA-Run-Memory
+  BbaLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: /aws/lambda/bakata-bba-qa-runtime
+      RetentionInDays: 30
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: /aws/states/bakata-bba-qa
+      RetentionInDays: 30
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bakata-bba-qa-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BbaRuntimeLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: InvokeOnlyApprovedModels
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-120b-1:0
+                  - arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-oss-20b-1:0
+                  - arn:aws:bedrock:us-east-1:765761474007:inference-profile/us.amazon.nova-2-lite-v1:0
+                  - arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-lite-v1:0
+                  - arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-2-lite-v1:0
+                  - arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-2-lite-v1:0
+              - Sid: PersistBoundedRunMemory
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource: !GetAtt BbaMemoryTable.Arn
+              - Sid: ReadOnlyQaBifInputs
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/inputs/qa/*'
+              - Sid: WriteRunReportsOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/runs/qa/*'
+              - Sid: WriteRuntimeLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt BbaLambdaLogGroup.Arn
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+  BbaRuntimeFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - BbaLambdaLogGroup
+    Properties:
+      FunctionName: bakata-bba-qa-runtime
+      Description: !Sub 'BBA twelve-agent QA runtime; code SHA256 ${RuntimeCodeSha256}'
+      Runtime: python3.12
+      Handler: bba_runtime.lambda_handler.handler
+      Role: !GetAtt BbaLambdaRole.Arn
+      Code:
+        S3Bucket: !Ref DataBucketName
+        S3Key: !Ref LambdaArtifactKey
+        S3ObjectVersion: !Ref LambdaArtifactVersion
+      MemorySize: 2048
+      Timeout: 900
+      EphemeralStorage:
+        Size: 512
+      Environment:
+        Variables:
+          BAKATA_BBA_ENV: qa
+          BAKATA_BBA_MEMORY_TABLE: !Ref BbaMemoryTable
+          BAKATA_BBA_DATA_BUCKET: !Ref DataBucketName
+          BAKATA_BBA_MODEL_ASSIGNMENTS: '{}'
+          BAKATA_BBA_RUNTIME_CODE_SHA256: !Ref RuntimeCodeSha256
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+        - Key: DataClass
+          Value: BBA-Run-Evidence
+  BbaStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bakata-bba-qa-stepfunctions
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeBbaRuntimeOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bakata-bba-qa-runtime'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogDelivery
+                  - logs:GetLogDelivery
+                  - logs:UpdateLogDelivery
+                  - logs:DeleteLogDelivery
+                  - logs:ListLogDeliveries
+                  - logs:PutResourcePolicy
+                  - logs:DescribeResourcePolicies
+                  - logs:DescribeLogGroups
+                Resource: '*'
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+  BbaStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: bakata-bba-qa
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt BbaStateMachineRole.Arn
+      DefinitionString: !Sub
+        - |
+          {
+            "StartAt": "RunTwelveAgents",
+            "States": {
+              "RunTwelveAgents": {
+                "Type": "Task",
+                "Resource": "arn:${AWS::Partition}:states:::lambda:invoke",
+                "Parameters": {
+                  "FunctionName": "${RuntimeArn}",
+                  "Payload.$": "$"
+                },
+                "OutputPath": "$.Payload",
+                "TimeoutSeconds": 960,
+                "End": true
+              }
+            }
+          }
+        - RuntimeArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bakata-bba-qa-runtime'
+      LoggingConfiguration:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt BbaStateMachineLogGroup.Arn
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+  BbaSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bakata-bba-qa-scheduler
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'
+      Policies:
+        - PolicyName: StartBbaStateMachineOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - states:StartExecution
+                Resource: !Ref BbaStateMachine
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+        - Key: ManagedBy
+          Value: CloudFormation
+  BbaDailySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: bakata-bba-qa-daily
+      Description: Daily QA-only recommendations; human review is independent and commercial writes remain disabled.
+      State: ENABLED
+      ScheduleExpression: rate(1 day)
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      Target:
+        Arn: !Ref BbaStateMachine
+        RoleArn: !GetAtt BbaSchedulerRole.Arn
+        Input: '{"input_ref":"inputs/qa/current.json","scheduled":true,"scheduled_time":"<aws.scheduler.scheduled-time>"}'
+        RetryPolicy:
+          MaximumEventAgeInSeconds: 3600
+          MaximumRetryAttempts: 0
+  BbaScheduleTargetErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-schedule-target-errors
+      AlarmDescription: EventBridge Scheduler could not start the BBA QA state machine; no automatic retry is configured.
+      Namespace: AWS/Scheduler
+      MetricName: TargetErrorCount
+      Dimensions:
+        - Name: ScheduleGroup
+          Value: default
+        - Name: ScheduleName
+          Value: !Ref BbaDailySchedule
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaScheduleDroppedInvocationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-schedule-dropped-invocations
+      AlarmDescription: EventBridge Scheduler dropped a BBA QA invocation; inspect target and role before a new run.
+      Namespace: AWS/Scheduler
+      MetricName: InvocationDroppedCount
+      Dimensions:
+        - Name: ScheduleGroup
+          Value: default
+        - Name: ScheduleName
+          Value: !Ref BbaDailySchedule
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaRuntimeErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-runtime-errors
+      AlarmDescription: BBA QA runtime Lambda errors; no automatic commercial action.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BbaRuntimeFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+  BbaBlockedAgentAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: bakata-bba-qa-blocked-agents
+      AlarmDescription: At least one BBA QA specialist was blocked; human review required.
+      Namespace: Bakata/BBA
+      MetricName: BlockedAgents
+      Dimensions:
+        - Name: Environment
+          Value: qa
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Tags:
+        - Key: Project
+          Value: BakataBBA
+        - Key: Environment
+          Value: qa
+Outputs:
+  RuntimeFunctionArn:
+    Value: !GetAtt BbaRuntimeFunction.Arn
+  StateMachineArn:
+    Value: !Ref BbaStateMachine
+  MemoryTableName:
+    Value: !Ref BbaMemoryTable
+  DailyScheduleArn:
+    Value: !GetAtt BbaDailySchedule.Arn
+  RuntimeCodeSha256:
+    Value: !Ref RuntimeCodeSha256

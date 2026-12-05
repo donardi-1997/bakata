@@ -1,0 +1,55 @@
+from pathlib import Path
+import unittest
+
+
+REPOSITORY = Path(__file__).resolve().parents[3]
+RUNTIME_TEMPLATE = REPOSITORY / "infra" / "bba" / "runtime.yaml"
+MEMORY_MODULE = REPOSITORY / "services" / "bba" / "bba_runtime" / "memory.py"
+RUNTIME_ARN = (
+    "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:"
+    "function:bakata-bba-qa-runtime"
+)
+
+
+class RuntimeTemplateTests(unittest.TestCase):
+    def test_downstream_resources_use_stable_runtime_arn(self):
+        template = RUNTIME_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn(f"Resource: !Sub '{RUNTIME_ARN}'", template)
+        self.assertIn(f"- RuntimeArn: !Sub '{RUNTIME_ARN}'", template)
+        # Keep GetAtt only for the public stack output, not as a dependency of
+        # the IAM role or Step Functions definition during code-only releases.
+        self.assertEqual(template.count("!GetAtt BbaRuntimeFunction.Arn"), 1)
+
+    def test_daily_qa_schedule_is_scoped_report_only_and_bounded(self):
+        template = RUNTIME_TEMPLATE.read_text(encoding="utf-8")
+        memory = MEMORY_MODULE.read_text(encoding="utf-8")
+        # Account concurrency is at the minimum unreserved quota (10), so a
+        # reserved Lambda slot is invalid. DynamoDB's conditional lease is the
+        # authoritative single-run gate before any Bedrock request.
+        self.assertNotIn("ReservedConcurrentExecutions:", template)
+        self.assertIn('"sk": "LOCK#GLOBAL"', memory)
+        self.assertIn(
+            "ConditionExpression=\"attribute_not_exists(pk) OR expires_at < :now\"",
+            memory,
+        )
+        self.assertIn("aws:SourceAccount: !Ref AWS::AccountId", template)
+        self.assertIn(
+            "aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'",
+            template,
+        )
+        self.assertIn("State: ENABLED", template)
+        self.assertIn("MaximumRetryAttempts: 0", template)
+        self.assertIn("BbaScheduleTargetErrorAlarm:", template)
+        self.assertIn("BbaScheduleDroppedInvocationAlarm:", template)
+        schedule = template.split("  BbaDailySchedule:\n", 1)[1].split(
+            "\n  BbaScheduleTargetErrorAlarm:", 1
+        )[0]
+        self.assertNotIn("\n      Tags:", schedule)
+        self.assertIn(
+            "Daily QA-only recommendations; human review is independent and commercial writes remain disabled.",
+            template,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

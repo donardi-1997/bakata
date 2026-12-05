@@ -1,0 +1,520 @@
+{
+  "schema": "bakata-bba-live-acceptance-evidence-v1",
+  "captured_at": "2026-12-05T00:19:18.198000-05:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "runtime": {
+    "stack": "bakata-bba-qa-runtime",
+    "stack_status": "UPDATE_COMPLETE",
+    "lambda_code_sha256": "749012add177970b25dfd594f3f2ef68c772c616c5dd71b940b965d7cf3381ec",
+    "execution_arn": "arn:aws:states:us-east-1:765761474007:execution:bakata-bba-qa:bba-synthetic-full-v3-20261205T053000Z",
+    "execution_status": "SUCCEEDED",
+    "run_id": "bba-synthetic-full-v3-20261205T053000Z",
+    "start_date": "2026-12-05T00:18:36.921000-05:00",
+    "stop_date": "2026-12-05T00:19:18.198000-05:00"
+  },
+  "input": {
+    "mode": "synthetic",
+    "fixture_only": true,
+    "bucket": "bakata-bba-qa-data-765761474007-us-east-1",
+    "key": "inputs/qa/current.json",
+    "version_id": "S8Ve3v6QOkSKUfwvpLG2gxySDsvu09Zc",
+    "sha256": "57131113bf0a122bde3eaaba812a2b2aa7002df6f6105970573e4ca93d88ff03",
+    "provider_queries": 0,
+    "candidate_count": 1
+  },
+  "acceptance": {
+    "run_status": "completed",
+    "completed_agent_count": 12,
+    "agent_order": [
+      "product_hunter",
+      "market",
+      "supplier",
+      "financial_controller",
+      "pricing",
+      "growth",
+      "creative",
+      "ads",
+      "inventory",
+      "operations",
+      "customer_experience",
+      "director"
+    ],
+    "blocked_agents": [],
+    "all_reports_runtime_completed": true,
+    "all_agents_require_human_approval": true,
+    "all_actions_taken_empty": true,
+    "commercial_authorized": false,
+    "execution_enabled": false,
+    "top_level_actions_taken": [],
+    "coverage_verified": false,
+    "max_cac_minor": 1550000,
+    "currency": "COP",
+    "woo_mutation": false,
+    "spend_authorized": false
+  },
+  "usage": {
+    "agent_count": 12,
+    "request_count": 29,
+    "tool_call_count": 17,
+    "input_tokens": 70888,
+    "output_tokens": 5480,
+    "total_tokens": 76368,
+    "max_request_count": 36,
+    "max_output_tokens_per_request": 512,
+    "model_ids": [
+      "openai.gpt-oss-120b-1:0",
+      "openai.gpt-oss-20b-1:0",
+      "us.amazon.nova-2-lite-v1:0"
+    ],
+    "cost_usd": null,
+    "cost_note": "No se estima dinero sin tarifa de cuenta/modelo verificada; conciliar con Cost Explorer."
+  },
+  "usage_by_model": {
+    "openai.gpt-oss-120b-1:0": {
+      "agent_count": 8,
+      "request_count": 19,
+      "tool_call_count": 11,
+      "input_tokens": 44332,
+      "output_tokens": 3972,
+      "total_tokens": 48304,
+      "request_ids": [
+        "e4ed82af-6548-4f4c-86f3-ad165e73ad19",
+        "bb640d8e-4565-4912-b607-6842643fd3ef",
+        "80266fc7-606b-432d-ba30-aadff23c6c53",
+        "cf8e0336-e4c5-44cb-975a-ccb490fee7de",
+        "662c88a4-aa91-4a44-be5f-5370e201ca48",
+        "3ad56066-369e-489a-b4b5-0eb53ffa6bbc",
+        "8c41073c-0de4-4a1c-a743-a4bc06026a28",
+        "e9fde458-8bbb-4f98-97c2-531e67d9e3cf",
+        "6d461284-40b5-44dd-b464-46e095d08fb9",
+        "2414ccca-4a64-4e30-8fba-21eadb3b5483",
+        "84684ea6-0506-4757-a64b-6eaa5d4a9bbc",
+        "70585c21-d5fb-4104-9fb5-0c4bd63d67e0",
+        "9a0b17dd-fc6c-40ee-932c-ee011bf09b01",
+        "19812232-da60-440d-93f2-3883b568d2ef",
+        "ccfe5f49-6653-47ae-a97f-1d0bf8d2450a",
+        "b0b53137-ec51-4547-b8cb-2c54a289cb7d",
+        "96852f9b-b3df-490a-abb9-464ed8dd12bf",
+        "6f0b495a-1553-4267-b0ea-3184fe71b000",
+        "2acc6fa3-252a-4ec0-9ed5-534318f52e3d"
+      ]
+    },
+    "us.amazon.nova-2-lite-v1:0": {
+      "agent_count": 2,
+      "request_count": 6,
+      "tool_call_count": 4,
+      "input_tokens": 17716,
+      "output_tokens": 333,
+      "total_tokens": 18049,
+      "request_ids": [
+        "07a14a49-0296-4b73-a8c1-9b625511ae76",
+        "a9592850-5841-48d6-9724-02ce365d77de",
+        "b71ac3c6-8401-42f8-8f2e-09085b061359",
+        "fd1383f1-0d18-429d-a572-813e8fdf95db",
+        "45134f24-906b-4d4a-816d-37950b85c2fc",
+        "217436f2-f4a4-44f9-9808-2976988cea03"
+      ]
+    },
+    "openai.gpt-oss-20b-1:0": {
+      "agent_count": 2,
+      "request_count": 4,
+      "tool_call_count": 2,
+      "input_tokens": 8840,
+      "output_tokens": 1175,
+      "total_tokens": 10015,
+      "request_ids": [
+        "5e7f7a1c-9c50-43b8-bc89-593c94a11eed",
+        "81fb7f2a-e59f-4edf-9691-cb72751c25f2",
+        "d88519b3-d82b-40f4-873a-45a67bd7df09",
+        "90f3f4f7-ae78-458c-b7db-b9425036c62e"
+      ]
+    }
+  },
+  "telemetry": [
+    {
+      "agent_id": "product_hunter",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4421,
+      "output_tokens": 572,
+      "total_tokens": 4993,
+      "request_ids": [
+        "e4ed82af-6548-4f4c-86f3-ad165e73ad19",
+        "bb640d8e-4565-4912-b607-6842643fd3ef"
+      ]
+    },
+    {
+      "agent_id": "market",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4441,
+      "output_tokens": 570,
+      "total_tokens": 5011,
+      "request_ids": [
+        "80266fc7-606b-432d-ba30-aadff23c6c53",
+        "cf8e0336-e4c5-44cb-975a-ccb490fee7de"
+      ]
+    },
+    {
+      "agent_id": "supplier",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4329,
+      "output_tokens": 457,
+      "total_tokens": 4786,
+      "request_ids": [
+        "662c88a4-aa91-4a44-be5f-5370e201ca48",
+        "3ad56066-369e-489a-b4b5-0eb53ffa6bbc"
+      ]
+    },
+    {
+      "agent_id": "financial_controller",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 7781,
+      "output_tokens": 542,
+      "total_tokens": 8323,
+      "request_ids": [
+        "8c41073c-0de4-4a1c-a743-a4bc06026a28",
+        "e9fde458-8bbb-4f98-97c2-531e67d9e3cf",
+        "6d461284-40b5-44dd-b464-46e095d08fb9"
+      ]
+    },
+    {
+      "agent_id": "pricing",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 6931,
+      "output_tokens": 389,
+      "total_tokens": 7320,
+      "request_ids": [
+        "2414ccca-4a64-4e30-8fba-21eadb3b5483",
+        "84684ea6-0506-4757-a64b-6eaa5d4a9bbc",
+        "70585c21-d5fb-4104-9fb5-0c4bd63d67e0"
+      ]
+    },
+    {
+      "agent_id": "growth",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4542,
+      "output_tokens": 651,
+      "total_tokens": 5193,
+      "request_ids": [
+        "9a0b17dd-fc6c-40ee-932c-ee011bf09b01",
+        "19812232-da60-440d-93f2-3883b568d2ef"
+      ]
+    },
+    {
+      "agent_id": "creative",
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 8870,
+      "output_tokens": 169,
+      "total_tokens": 9039,
+      "request_ids": [
+        "07a14a49-0296-4b73-a8c1-9b625511ae76",
+        "a9592850-5841-48d6-9724-02ce365d77de",
+        "b71ac3c6-8401-42f8-8f2e-09085b061359"
+      ]
+    },
+    {
+      "agent_id": "ads",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 6641,
+      "output_tokens": 304,
+      "total_tokens": 6945,
+      "request_ids": [
+        "ccfe5f49-6653-47ae-a97f-1d0bf8d2450a",
+        "b0b53137-ec51-4547-b8cb-2c54a289cb7d",
+        "96852f9b-b3df-490a-abb9-464ed8dd12bf"
+      ]
+    },
+    {
+      "agent_id": "inventory",
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4509,
+      "output_tokens": 624,
+      "total_tokens": 5133,
+      "request_ids": [
+        "5e7f7a1c-9c50-43b8-bc89-593c94a11eed",
+        "81fb7f2a-e59f-4edf-9691-cb72751c25f2"
+      ]
+    },
+    {
+      "agent_id": "operations",
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 4331,
+      "output_tokens": 551,
+      "total_tokens": 4882,
+      "request_ids": [
+        "d88519b3-d82b-40f4-873a-45a67bd7df09",
+        "90f3f4f7-ae78-458c-b7db-b9425036c62e"
+      ]
+    },
+    {
+      "agent_id": "customer_experience",
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 8846,
+      "output_tokens": 164,
+      "total_tokens": 9010,
+      "request_ids": [
+        "fd1383f1-0d18-429d-a572-813e8fdf95db",
+        "45134f24-906b-4d4a-816d-37950b85c2fc",
+        "217436f2-f4a4-44f9-9808-2976988cea03"
+      ]
+    },
+    {
+      "agent_id": "director",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "error_code": null,
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 5246,
+      "output_tokens": 487,
+      "total_tokens": 5733,
+      "request_ids": [
+        "6f0b495a-1553-4267-b0ea-3184fe71b000",
+        "2acc6fa3-252a-4ec0-9ed5-534318f52e3d"
+      ]
+    }
+  ],
+  "reports": [
+    {
+      "agent_id": "product_hunter",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "Producto sintético de prueba con score 8000bps y stock 12, pero faltan datos de política de cliente, cumplimiento, proveedor y costo de adquisición.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "customer_policy missing",
+        "fulfillment missing",
+        "supplier missing",
+        "acquisition-cost unknown"
+      ]
+    },
+    {
+      "agent_id": "market",
+      "status": "blocked",
+      "runtime_status": "completed",
+      "summary": "Evidencia de mercado es sintética, sin observación real; faltan datos de política cliente y cumplimiento; autorización comercial no concedida.",
+      "evidence_refs": [
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "unknowns": [
+        "costo de adquisición desconocido",
+        "detalle de cumplimiento faltante",
+        "autorización comercial ausente",
+        "evidencia de mercado no real"
+      ]
+    },
+    {
+      "agent_id": "supplier",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "El producto muestra score alto (8000bps) pero falta costo de adquisición y no está autorizado comercialmente ni de gasto.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "acquisition-cost-unknown",
+        "commercial_authorized:false",
+        "spend_authorized:false",
+        "market data synthetic"
+      ]
+    },
+    {
+      "agent_id": "financial_controller",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "El escenario base y de estrés muestran gasto de ads superior al CAC máximo y sin autorización de gasto.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": []
+    },
+    {
+      "agent_id": "pricing",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "El producto tiene un score de 8000 bps, supera el umbral mínimo (7500 bps) y los escenarios están listos para revisión. Falta autorización de gasto y hay incertidumbre en costo de adquisición.",
+      "evidence_refs": [
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "costo de adquisición exacto",
+        "política de autorización de gasto comercial",
+        "impacto real del mercado real"
+      ]
+    },
+    {
+      "agent_id": "growth",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "El candidato cumple puntaje y límites, pero falta evidencia de costo de adquisición y políticas del cliente.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "costo de adquisición desconocido",
+        "evidencia de política del cliente ausente",
+        "evidencia de cumplimiento faltante",
+        "datos de mercado sintéticos"
+      ]
+    },
+    {
+      "agent_id": "creative",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "Producto sintético con evidencia de mercado marcada como ficticia.",
+      "evidence_refs": [
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "política del cliente",
+        "cumplimiento",
+        "información del proveedor"
+      ]
+    },
+    {
+      "agent_id": "ads",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "El CAC máximo conservador es 1,550,000 COP, pero la política exige autorización de gasto y la puntuación supera el umbral mínimo.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": []
+    },
+    {
+      "agent_id": "inventory",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "Producto synthetic con stock 12 unidades, calidad desconocida, referencia de mercado sintética.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "proveniencia del stock",
+        "exactitud de la cantidad",
+        "costo de adquisición",
+        "demanda real"
+      ]
+    },
+    {
+      "agent_id": "operations",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "Entrega y cumplimiento sin evidencia; requiere revisión humana.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": []
+    },
+    {
+      "agent_id": "customer_experience",
+      "status": "recommendation",
+      "runtime_status": "completed",
+      "summary": "Política de cliente no disponible para análisis.",
+      "evidence_refs": [],
+      "unknowns": [
+        "Política de cliente ausente en evidencia"
+      ]
+    },
+    {
+      "agent_id": "director",
+      "status": "blocked",
+      "runtime_status": "completed",
+      "summary": "Falta autorización comercial y de gasto; costo de adquisición desconocido; evidencia de mercado sintética; política del cliente ausente.",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      ],
+      "unknowns": [
+        "costo de adquisición desconocido",
+        "autorización comercial ausente",
+        "evidencia de mercado sintética",
+        "política del cliente faltante"
+      ]
+    }
+  ],
+  "persistence": {
+    "dynamodb_agent_checkpoint_count": 12,
+    "dynamodb_run_lock_status": "completed",
+    "dynamodb_global_lease_status": "completed",
+    "s3_result_key": "runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json",
+    "s3_result_version_id": "vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf",
+    "s3_result_sha256": "9a182a8eed74501344e446ac88df33785779a223f2055315243d434f270666aa",
+    "s3_result_bytes": 16279,
+    "source_snapshot_sha256_verified": true
+  },
+  "scheduling": {
+    "daily_schedule_state": "DISABLED",
+    "daily_schedule_remains_disabled": true
+  },
+  "cost_reconciliation": {
+    "status": "provisional",
+    "cost_usd": null,
+    "cost_explorer_provisional_lines": [],
+    "note": "Cost Explorer values are provisional and may lag; reconcile again after billing export settles."
+  },
+  "data_classification": "Synthetic BIF fixture; no product, competitor, supplier or customer source verified."
+}
