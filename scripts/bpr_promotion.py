@@ -7,6 +7,7 @@ execution switch is shipped or configured in this repository.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -37,6 +38,21 @@ PROMOTION_STEPS = (
     "rollback-exact-prior-artifact-on-failure",
     "release-single-release-lock",
 )
+PREFLIGHT_CHECKS = frozenset((
+    "identity",
+    "configuration",
+    "permissions",
+    "resources",
+    "services",
+    "compatibility",
+))
+APPLICATION_SMOKE_CHECKS = frozenset((
+    "wordpress",
+    "woocommerce",
+    "mariadb",
+    "bakata_core",
+    "security",
+))
 
 
 class PromotionError(RuntimeError):
@@ -233,9 +249,60 @@ def build_plan(
     }
 
 
-def _require_matching(result, expected: dict, fields: tuple[str, ...], reason: str):
-    if not isinstance(result, dict) or any(result.get(field) != expected.get(field) for field in fields):
+def _require_pass_checks(
+    result,
+    *,
+    fields: frozenset[str],
+    expected: dict,
+    checks: frozenset[str],
+    reason: str,
+):
+    if not isinstance(result, dict) or set(result) != fields | {"checks"}:
         raise PromotionError(reason)
+    if any(result.get(field) != value for field, value in expected.items()):
+        raise PromotionError(reason)
+    observed = result.get("checks")
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != checks
+        or any(observed[name] != "pass" for name in checks)
+    ):
+        raise PromotionError(reason)
+
+
+def _validate_private_staging_root(packet_root: Path, stage_parent: Path) -> Path:
+    if stage_parent.is_symlink() or not stage_parent.is_dir():
+        raise PromotionError("invalid-private-staging-directory")
+    try:
+        resolved = stage_parent.resolve(strict=True)
+        packet = packet_root.resolve(strict=True)
+        info = resolved.stat()
+    except OSError:
+        raise PromotionError("invalid-private-staging-directory") from None
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or packet == resolved
+        or packet in resolved.parents
+    ):
+        raise PromotionError("invalid-private-staging-directory")
+    if os.name != "posix":
+        raise PromotionError("private-staging-platform-unsupported")
+    if (
+        info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or info.st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+    ):
+        raise PromotionError("private-staging-permissions-invalid")
+    for ancestor in resolved.parents:
+        if ancestor == Path(ancestor.anchor):
+            break
+        try:
+            ancestor_mode = ancestor.stat().st_mode
+        except OSError:
+            raise PromotionError("invalid-private-staging-directory") from None
+        if ancestor_mode & 0o022 and not ancestor_mode & stat.S_ISVTX:
+            raise PromotionError("private-staging-ancestor-permissions-invalid")
+    return resolved
 
 
 def execute_transaction(
@@ -263,9 +330,9 @@ def execute_transaction(
     target_ref = manifest["preflight"]["target_ref_sha256"]
     if getattr(adapter, "target_ref_sha256", None) != target_ref:
         raise PromotionError("adapter-target-mismatch")
-    stage_parent = Path(private_staging_root)
-    if stage_parent.is_symlink() or not stage_parent.is_dir():
-        raise PromotionError("invalid-private-staging-directory")
+    stage_parent = _validate_private_staging_root(
+        Path(packet_root), Path(private_staging_root)
+    )
 
     try:
         lock = adapter.acquire_lock(manifest["release_ref"])
@@ -275,15 +342,17 @@ def execute_transaction(
         raise PromotionError("release-lock-unavailable")
 
     deployed = False
+    release_lock = True
     backup_result = None
     stage = None
     try:
-        preflight = adapter.preflight(manifest)
-        _require_matching(
+        preflight = adapter.preflight(copy.deepcopy(manifest))
+        _require_pass_checks(
             preflight,
-            {"status": "pass", "target_ref_sha256": target_ref},
-            ("status", "target_ref_sha256"),
-            "target-preflight-failed",
+            fields=frozenset(("status", "target_ref_sha256")),
+            expected={"status": "pass", "target_ref_sha256": target_ref},
+            checks=PREFLIGHT_CHECKS,
+            reason="target-preflight-failed",
         )
         stage = tempfile.TemporaryDirectory(
             prefix="bpr-promotion-", dir=stage_parent
@@ -291,58 +360,88 @@ def execute_transaction(
         staged_files = _stage_deploy_artifacts(
             manifest, packet_root, Path(stage.name)
         )
-        backup_result = adapter.create_backup(manifest)
+        backup_result = adapter.create_backup(copy.deepcopy(manifest))
         if (
             not isinstance(backup_result, dict)
-            or set(backup_result) != {"snapshot_ref", "sha256", "target_ref_sha256"}
+            or set(backup_result) != {
+                "snapshot_ref", "sha256", "target_ref_sha256", "restore_status"
+            }
             or not isinstance(backup_result.get("snapshot_ref"), str)
             or not OPAQUE_REF.fullmatch(backup_result["snapshot_ref"])
             or not isinstance(backup_result.get("sha256"), str)
             or not SHA256.fullmatch(backup_result["sha256"])
             or backup_result.get("target_ref_sha256") != target_ref
+            or backup_result.get("restore_status") != "pass"
         ):
             raise PromotionError("backup-verification-failed")
         deployed = True
         deploy_files = [item for item in staged_files if item["role"] == "deploy"]
-        adapter.deploy(deploy_files, manifest["artifacts"])
-        smoke = adapter.read_only_smoke(manifest)
-        _require_matching(
+        adapter.deploy(
+            [dict(item) for item in deploy_files],
+            copy.deepcopy(manifest["artifacts"]),
+        )
+        smoke = adapter.read_only_smoke(copy.deepcopy(manifest))
+        _require_pass_checks(
             smoke,
-            {
+            fields=frozenset((
+                "result", "mutating", "target_ref_sha256", "artifact_set_sha256"
+            )),
+            expected={
                 "result": "pass",
                 "mutating": False,
                 "target_ref_sha256": target_ref,
                 "artifact_set_sha256": manifest["smoke"]["artifact_set_sha256"],
             },
-            ("result", "mutating", "target_ref_sha256", "artifact_set_sha256"),
-            "read-only-smoke-failed",
+            checks=APPLICATION_SMOKE_CHECKS,
+            reason="read-only-smoke-failed",
         )
         return {
             "decision": "completed",
             "deployment_performed": True,
             "release_ref": manifest["release_ref"],
         }
-    except Exception:
+    # An interrupt can arrive after the target has been partially changed.
+    except BaseException:
         if deployed:
             try:
                 rollback_files = [
                     item for item in staged_files if item["role"] == "rollback"
                 ]
-                adapter.rollback(
-                    backup_result, manifest["rollback"], rollback_files
+                rollback = adapter.rollback(
+                    copy.deepcopy(backup_result),
+                    copy.deepcopy(manifest["rollback"]),
+                    [dict(item) for item in rollback_files],
                 )
-            except Exception:
-                raise PromotionError("promotion-failed-rollback-failed") from None
+                _require_pass_checks(
+                    rollback,
+                    fields=frozenset((
+                        "result", "target_ref_sha256", "artifact_sha256"
+                    )),
+                    expected={
+                        "result": "pass",
+                        "target_ref_sha256": target_ref,
+                        "artifact_sha256": manifest["rollback"]["artifact_sha256"],
+                    },
+                    checks=APPLICATION_SMOKE_CHECKS,
+                    reason="rollback-verification-failed",
+                )
+            except BaseException:
+                # Only a durable adapter lease can survive process teardown.
+                release_lock = False
+                raise PromotionError(
+                    "promotion-failed-rollback-failed-lock-retained"
+                ) from None
             raise PromotionError("promotion-failed-rolled-back") from None
         raise PromotionError("promotion-failed-before-deploy") from None
     finally:
         if stage is not None:
             stage.cleanup()
-        try:
-            adapter.release_lock(lock)
-        except Exception:
-            # Lock cleanup failures are surfaced without leaking adapter details.
-            raise PromotionError("release-lock-release-failed") from None
+        if release_lock:
+            try:
+                adapter.release_lock(lock)
+            except Exception:
+                # Lock cleanup failures are surfaced without leaking adapter details.
+                raise PromotionError("release-lock-release-failed") from None
 
 
 def _unique_pairs(pairs):

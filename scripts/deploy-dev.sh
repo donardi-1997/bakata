@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Instalar como /usr/local/sbin/bakata-deploy-dev, root:root 0755.
+# RETIRED on 2026-12-05: `bakata-dev-2gb` is treated as production, not Dev.
+# Keep the historical implementation below for audit only; do not install it.
+echo 'Legacy Dev deploy is retired; refusing to run.' >&2
+exit 78
+
+# Historical implementation follows and is unreachable.
+# It must not be used to deploy the public Lightsail instance.
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Requiere root'; exit 1; }
 target=$1

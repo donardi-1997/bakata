@@ -72,7 +72,9 @@ class BprQaRehearsalTests(unittest.TestCase):
             self.assertTrue(
                 {
                     "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+                    "wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php",
                     "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php",
+                    "scripts/test-mp-preference-recovery.php",
                 }.issubset(package)
             )
 
