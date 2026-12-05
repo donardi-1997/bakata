@@ -25,7 +25,12 @@ def _scope(ledger):
     for event in snapshot["events"]:
         _ref(event["actor_ref"])
         data = event["data"]
-        if event["kind"] == "registered":
+        if event["kind"] == "budget-configured":
+            _ref(data["policy_ref"])
+            if (data.get("evidence_required") is not False
+                    or data.get("sales_required") is not False):
+                raise ValueError("Fixture budget policy only")
+        elif event["kind"] == "registered":
             b = data["baseline"]
             for key in ("experiment_ref", "product_ref", "attribution_ref"):
                 if not re.fullmatch(r"fixture-bif-[0-9a-f]{64}", b[key]):
