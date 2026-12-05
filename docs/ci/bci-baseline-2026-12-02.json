@@ -1,0 +1,271 @@
+{
+  "repository": "donardi-1997/bakata",
+  "base_sha": "0a7b7e8bdaf95ad6a48e570a790a908cf36f6030",
+  "source": "GitHub REST actions/runs, 2026-12-02 UTC; selected run fields; elapsed includes queue and other overhead",
+  "samples": {
+    "rc2-pr-1e46ca5": [
+      {
+        "id": 46919737157,
+        "name": "Research durable receipts validation",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:52:03Z"
+      },
+      {
+        "id": 46919737148,
+        "name": "Research credentials and egress validation",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:52:05Z"
+      },
+      {
+        "id": 46919737103,
+        "name": "Research synthetic retention scale",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:52:21Z"
+      },
+      {
+        "id": 46919736891,
+        "name": "Research AWS foundation validation",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:51:58Z"
+      },
+      {
+        "id": 46919736886,
+        "name": "Dropify catalog validation",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:59:26Z"
+      },
+      {
+        "id": 46919736785,
+        "name": "Research local Docker lab",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:51:54Z"
+      },
+      {
+        "id": 46919736559,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:59:05Z"
+      },
+      {
+        "id": 46919736541,
+        "name": "Research pilot readiness — offline guard",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:51:49Z"
+      },
+      {
+        "id": 46919736462,
+        "name": "Research local dashboard browser QA",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:56:37Z"
+      },
+      {
+        "id": 46919736459,
+        "name": "Research synthetic history scale",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:51:59Z"
+      },
+      {
+        "id": 46919736445,
+        "name": "Research fixture credential delivery",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": "1e46ca5",
+        "created_at": "2026-12-02T15:51:38Z",
+        "updated_at": "2026-12-02T15:51:51Z"
+      }
+    ],
+    "main-last-15": [
+      {
+        "id": 46869930218,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        "head_sha": "0a7b7e8",
+        "created_at": "2026-12-02T11:18:41Z",
+        "updated_at": "2026-12-02T11:27:08Z"
+      },
+      {
+        "id": 46773972496,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        "head_sha": "96afba9",
+        "created_at": "2026-12-01T23:53:28Z",
+        "updated_at": "2026-12-01T23:59:47Z"
+      },
+      {
+        "id": 46768884892,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        "head_sha": "3986a53",
+        "created_at": "2026-12-01T23:20:56Z",
+        "updated_at": "2026-12-01T23:26:24Z"
+      },
+      {
+        "id": 46689140648,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "success",
+        "event": "push",
+        "head_sha": "ac8ac0e",
+        "created_at": "2026-12-01T16:16:22Z",
+        "updated_at": "2026-12-01T16:25:00Z"
+      },
+      {
+        "id": 46686050799,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "bae2f3a",
+        "created_at": "2026-12-01T16:00:59Z",
+        "updated_at": "2026-12-01T16:06:48Z"
+      },
+      {
+        "id": 46680944553,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "574b387",
+        "created_at": "2026-12-01T15:35:42Z",
+        "updated_at": "2026-12-01T15:43:13Z"
+      },
+      {
+        "id": 46661956946,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "9542a79",
+        "created_at": "2026-12-01T13:57:35Z",
+        "updated_at": "2026-12-01T14:04:06Z"
+      },
+      {
+        "id": 46656982416,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "40c6146",
+        "created_at": "2026-12-01T13:30:06Z",
+        "updated_at": "2026-12-01T13:35:51Z"
+      },
+      {
+        "id": 46654661984,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "b3fd1ab",
+        "created_at": "2026-12-01T13:16:51Z",
+        "updated_at": "2026-12-01T13:22:17Z"
+      },
+      {
+        "id": 46650807421,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "622c069",
+        "created_at": "2026-12-01T12:54:19Z",
+        "updated_at": "2026-12-01T13:01:06Z"
+      },
+      {
+        "id": 46646977567,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "742bb2d",
+        "created_at": "2026-12-01T12:31:27Z",
+        "updated_at": "2026-12-01T12:36:17Z"
+      },
+      {
+        "id": 46643097673,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "1c76448",
+        "created_at": "2026-12-01T12:07:52Z",
+        "updated_at": "2026-12-01T12:13:37Z"
+      },
+      {
+        "id": 46632652089,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "02814c4",
+        "created_at": "2026-12-01T11:03:06Z",
+        "updated_at": "2026-12-01T11:08:41Z"
+      },
+      {
+        "id": 46627032049,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "21eff45",
+        "created_at": "2026-12-01T10:29:08Z",
+        "updated_at": "2026-12-01T10:35:11Z"
+      },
+      {
+        "id": 46625525985,
+        "name": "Foundation checks",
+        "status": "completed",
+        "conclusion": "failure",
+        "event": "push",
+        "head_sha": "d0d2c0f",
+        "created_at": "2026-12-01T10:20:10Z",
+        "updated_at": "2026-12-01T10:26:34Z"
+      }
+    ]
+  }
+}

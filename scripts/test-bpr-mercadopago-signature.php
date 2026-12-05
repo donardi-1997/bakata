@@ -1,0 +1,314 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php';
+require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php';
+require_once __DIR__ . '/../wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php';
+
+use Bakata\Core\Payments\MercadoPagoWebhookReceipt;
+use Bakata\Core\Payments\MercadoPagoWebhookSignature;
+use Bakata\Core\Webhooks\ReceiptLedger;
+use Bakata\Core\Webhooks\ReceiptResult;
+
+function mpCheck(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+function signedHeader(
+    string $secret,
+    int $timestamp,
+    ?string $dataId,
+    ?string $requestId,
+    bool $reverse = false,
+): string {
+    $parts = [];
+    if ($dataId !== null && $dataId !== '') {
+        $parts[] = 'id:' . strtolower($dataId);
+    }
+    if ($requestId !== null && $requestId !== '') {
+        $parts[] = 'request-id:' . $requestId;
+    }
+    $parts[] = 'ts:' . $timestamp;
+    $signature = hash_hmac('sha256', implode(';', $parts) . ';', $secret);
+    return $reverse
+        ? 'v1=' . $signature . ', ts=' . $timestamp
+        : 'ts=' . $timestamp . ',v1=' . $signature;
+}
+
+function rejects(callable $call, string $message): void
+{
+    try {
+        $call();
+    } catch (RuntimeException $error) {
+        mpCheck(
+            $error->getMessage() === 'Mercado Pago webhook signature rejected.',
+            'Signature failures must use one sanitized error.',
+        );
+        return;
+    }
+    throw new RuntimeException($message);
+}
+
+final class MpMemoryReceiptLedger implements ReceiptLedger
+{
+    /** @var array<string, string> */
+    public array $rows = [];
+
+    public function claim(string $key, string $fingerprint, DateTimeImmutable $now): ReceiptResult
+    {
+        if (isset($this->rows[$key])) {
+            if (!hash_equals($this->rows[$key], $fingerprint)) {
+                throw new RuntimeException('Receipt identity conflict.');
+            }
+            return ReceiptResult::Duplicate;
+        }
+        $this->rows[$key] = $fingerprint;
+        return ReceiptResult::Recorded;
+    }
+
+    public function matches(string $key, string $fingerprint): bool
+    {
+        return isset($this->rows[$key]) && hash_equals($this->rows[$key], $fingerprint);
+    }
+}
+
+function receiptRejects(callable $call, string $expected, string $message): void
+{
+    try {
+        $call();
+    } catch (RuntimeException $error) {
+        mpCheck($error->getMessage() === $expected, $message);
+        return;
+    }
+    throw new RuntimeException($message);
+}
+
+$secret = 'synthetic-webhook-secret-for-bpr-fixtures';
+$nowMilliseconds = 1_796_470_800_000;
+$dataId = 'ORD01ABCDEF123';
+$requestId = 'fixture-request-001';
+$valid = 'ts=1796470800000,v1=d353b9115418f9e9ec9311bd8353aa1e9b96b9880b3ca895d11fe934a3f004a3';
+mpCheck(
+    signedHeader($secret, $nowMilliseconds, $dataId, $requestId) === $valid,
+    'The independent HMAC-SHA256 fixture must match the canonical manifest.',
+);
+
+mpCheck(
+    MercadoPagoWebhookSignature::verify(
+        ' extra=ignored, ' . str_replace(',', ', ', $valid),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'A valid provider signature with optional unknown header metadata should pass.',
+);
+mpCheck(
+    MercadoPagoWebhookSignature::verify(
+        signedHeader($secret, $nowMilliseconds, $dataId, $requestId, true),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Signature field order and whitespace must not change the canonical manifest.',
+);
+mpCheck(
+    MercadoPagoWebhookSignature::verify(
+        signedHeader($secret, $nowMilliseconds, null, null),
+        null,
+        null,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Optional manifest fields must be omitted when the provider does not send them.',
+);
+
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid, $requestId, $dataId, 'different-synthetic-secret', $nowMilliseconds,
+    ),
+    'Wrong secret must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid, $requestId, 'ORD01CHANGED', $secret, $nowMilliseconds,
+    ),
+    'A changed query data.id must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid, 'different-request-id', $dataId, $secret, $nowMilliseconds,
+    ),
+    'A changed request ID must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        signedHeader($secret, $nowMilliseconds - 300_001, $dataId, $requestId),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'A stale signed event must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        signedHeader($secret, $nowMilliseconds + 300_001, $dataId, $requestId),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'A future signed event outside the tolerance must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        'ts=' . $nowMilliseconds . ',ts=' . $nowMilliseconds . ',v1=' . str_repeat('a', 64),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Duplicate signature fields must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        'ts=' . $nowMilliseconds . ',v1=' . strtoupper(str_repeat('a', 64)),
+        $requestId,
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Malformed signatures must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid,
+        "request-id\ninjected",
+        $dataId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Header injection must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid, $requestId, $dataId, '', $nowMilliseconds,
+    ),
+    'An absent secret must be rejected.',
+);
+rejects(
+    static fn() => MercadoPagoWebhookSignature::verify(
+        $valid, $requestId, $dataId, $secret, $nowMilliseconds, 600_001,
+    ),
+    'An unbounded replay tolerance must be rejected.',
+);
+
+$mpLedger = new MpMemoryReceiptLedger();
+$mpScope = 'qa.store-fixture.seller-fixture';
+$mpReceipt = new MercadoPagoWebhookReceipt($mpLedger, $mpScope);
+$deliveryId = 'fixture-payment-2401';
+$deliveryRequestId = 'fixture-delivery-2401';
+$deliverySignature = signedHeader($secret, $nowMilliseconds, $deliveryId, $deliveryRequestId);
+$recordedReceipt = $mpReceipt->receive(
+    $deliverySignature,
+    $deliveryRequestId,
+    $deliveryId,
+    $secret,
+    $nowMilliseconds,
+);
+mpCheck($recordedReceipt['status'] === 'recorded', 'A verified first delivery should claim one receipt.');
+mpCheck(
+    preg_match('/\A[a-f0-9]{64}\z/D', $recordedReceipt['correlation_id']) === 1,
+    'Delivery traceability must be a bounded one-way correlation hash.',
+);
+$replayedReceipt = $mpReceipt->receive(
+    $deliverySignature,
+    $deliveryRequestId,
+    $deliveryId,
+    $secret,
+    $nowMilliseconds,
+);
+mpCheck($replayedReceipt['status'] === 'duplicate', 'An identical signed delivery must be idempotent.');
+$laterSignatureForSameRequest = signedHeader(
+    $secret,
+    $nowMilliseconds - 1000,
+    $deliveryId,
+    $deliveryRequestId,
+);
+mpCheck(
+    $mpReceipt->receive(
+        $laterSignatureForSameRequest,
+        $deliveryRequestId,
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    )['status'] === 'duplicate',
+    'A second valid envelope with the same request ID must retain its receipt identity.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        signedHeader($secret, $nowMilliseconds, 'fixture-payment-changed', $deliveryRequestId),
+        $deliveryRequestId,
+        'fixture-payment-changed',
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Receipt identity conflict.',
+    'One delivery request ID cannot be rebound to a different payment ID.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        signedHeader($secret, $nowMilliseconds - 300_001, $deliveryId, 'fixture-stale-delivery'),
+        'fixture-stale-delivery',
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Mercado Pago webhook signature rejected.',
+    'An expired signed delivery must fail before claiming a receipt.',
+);
+receiptRejects(
+    static fn() => $mpReceipt->receive(
+        $deliverySignature,
+        null,
+        $deliveryId,
+        $secret,
+        $nowMilliseconds,
+    ),
+    'Mercado Pago webhook delivery receipt rejected.',
+    'A delivery without a signed request ID must fail closed.',
+);
+$otherScopeReceipt = (new MercadoPagoWebhookReceipt(
+    $mpLedger,
+    'qa.other-store-fixture.seller-fixture',
+))->receive($deliverySignature, $deliveryRequestId, $deliveryId, $secret, $nowMilliseconds);
+mpCheck($otherScopeReceipt['status'] === 'recorded', 'Delivery receipt keys must be isolated by trusted scope.');
+mpCheck(
+    $otherScopeReceipt['correlation_id'] !== $recordedReceipt['correlation_id'],
+    'Trace identifiers must not collide across trusted scopes.',
+);
+mpCheck(count($mpLedger->rows) === 2, 'Replays, expired events and identity conflicts must not add receipts.');
+$newRequestId = 'fixture-delivery-2402';
+$newRequestSignature = signedHeader($secret, $nowMilliseconds, $deliveryId, $newRequestId);
+mpCheck(
+    $mpReceipt->receive($newRequestSignature, $newRequestId, $deliveryId, $secret, $nowMilliseconds)['status'] === 'recorded',
+    'A different signed request ID remains a distinct receipt; provider retry semantics are not inferred.',
+);
+$rowKeys = array_keys($mpLedger->rows);
+foreach ($rowKeys as $rowKey) {
+    mpCheck(preg_match('/\A[a-f0-9]{64}\z/D', $rowKey) === 1, 'Receipt keys must be irreversible hashes.');
+}
+foreach ($mpLedger->rows as $fingerprint) {
+    mpCheck(preg_match('/\A[a-f0-9]{64}\z/D', $fingerprint) === 1, 'Receipt fingerprints must be irreversible hashes.');
+}
+$receiptOutput = json_encode($recordedReceipt, JSON_THROW_ON_ERROR);
+foreach ([$deliveryId, $deliveryRequestId, $secret, $mpScope] as $privateValue) {
+    mpCheck(!str_contains($receiptOutput, $privateValue), 'Receipt output must omit raw identifiers, scope and secret.');
+}
+
+echo "BPR Mercado Pago callback gate tests passed: HMAC, expiry, replay receipt, scope isolation, idempotency and sanitized traceability (no provider or WooCommerce writes).\n";

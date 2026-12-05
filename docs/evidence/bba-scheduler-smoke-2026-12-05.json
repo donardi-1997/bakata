@@ -1,0 +1,173 @@
+{
+  "schema": "bakata-bba-scheduler-smoke-evidence-v1",
+  "captured_at": "2026-12-05T06:02:14.252404+00:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "schedule": {
+    "name": "bakata-bba-qa-smoke-20261205T055700Z",
+    "expression": "at(2026-12-05T05:57:00)",
+    "state_after_run": "deleted",
+    "auto_deleted": true,
+    "daily_schedule_state": "DISABLED",
+    "retry_attempts": 0,
+    "target": "bakata-bba-qa"
+  },
+  "input": {
+    "key": "inputs/qa/schedule-smoke-20261205T055700Z.json",
+    "version_id": "cV1VE3LXrL88tGtGxSueLWp1R8zoxZNe",
+    "sha256": "57131113bf0a122bde3eaaba812a2b2aa7002df6f6105970573e4ca93d88ff03",
+    "mode": "synthetic",
+    "provider_queries": 0,
+    "coverage_verified": false,
+    "commercial_authorized": false
+  },
+  "execution": {
+    "arn": "arn:aws:states:us-east-1:765761474007:execution:bakata-bba-qa:106b13a7-ac28-44af-8ce0-4897503ca538",
+    "status": "SUCCEEDED",
+    "run_id": "schedule-20261205T055700Z",
+    "run_status": "partial",
+    "start_date": "2026-12-05T00:57:17.071000-05:00",
+    "stop_date": "2026-12-05T00:58:03.088000-05:00",
+    "completed_agent_count": 9,
+    "blocked_agents": [
+      "market",
+      "ads",
+      "operations"
+    ],
+    "execution_enabled": false,
+    "actions_taken": []
+  },
+  "usage": {
+    "agent_count": 9,
+    "request_count": 26,
+    "tool_call_count": 14,
+    "input_tokens": 67308,
+    "output_tokens": 5397,
+    "total_tokens": 72705,
+    "max_request_count": 36,
+    "max_output_tokens_per_request": 512,
+    "model_ids": [
+      "openai.gpt-oss-120b-1:0",
+      "openai.gpt-oss-20b-1:0",
+      "us.amazon.nova-2-lite-v1:0"
+    ],
+    "cost_usd": null,
+    "cost_note": "No se estima dinero sin tarifa de cuenta/modelo verificada; conciliar con Cost Explorer."
+  },
+  "usage_by_model": {
+    "openai.gpt-oss-120b-1:0": {
+      "agent_count": 8,
+      "request_count": 17,
+      "tool_call_count": 9,
+      "input_tokens": 41617,
+      "output_tokens": 4052,
+      "total_tokens": 45669,
+      "request_ids": [
+        "4bc01e34-a0f4-4248-b013-11652cb97cc0",
+        "49c5c171-aa8c-4b20-a4b8-a96c87932fa8",
+        "446dbed4-6cd0-463c-b985-783338fefa49",
+        "b9973a13-8095-4561-92c6-7b5e8721ae5c",
+        "efbddc15-4efb-434d-8d39-a084d5f988a6",
+        "0dba3a47-20ae-490c-8ad2-2ad1ca4bc7c6",
+        "6715b0be-7bea-4e63-ac0e-593fa0ea4be7",
+        "cd4af72b-a3b3-4bdc-95b1-391e38974015",
+        "e8058483-7dff-458d-a891-95c987c0cb15",
+        "aee6b80a-84d6-4461-aae9-647f7dcd2367",
+        "07a2bb5f-24c8-40be-932a-13d6db1bce9b",
+        "8f7cb49c-5224-4ee6-88a1-40b0f5fdca59",
+        "1b0220cd-0df9-4fb5-80fb-795c4bc454d0",
+        "f96fecff-bdcd-49d2-b0f5-dc3d940dfcbf",
+        "dc25f076-2204-421f-9899-20edb3f14029",
+        "76bf0f24-8ded-4a43-8734-277c129d8100",
+        "a475ec8b-8eb6-4939-9a26-c9edf7af400e"
+      ],
+      "blocked_agents": [
+        "market",
+        "ads"
+      ]
+    },
+    "us.amazon.nova-2-lite-v1:0": {
+      "agent_count": 2,
+      "request_count": 6,
+      "tool_call_count": 4,
+      "input_tokens": 18772,
+      "output_tokens": 321,
+      "total_tokens": 19093,
+      "request_ids": [
+        "2db55d2d-e33d-468b-8cb5-1a32a349249e",
+        "31ec9777-0eb1-43c2-9ca2-6ff79ea5d07a",
+        "26ad67fb-2b68-4a79-8323-572b548a6c62",
+        "d12da321-aa69-4f6b-949e-607491a662c7",
+        "c745abda-923f-44d5-b5a9-6aa1936727eb",
+        "3ab7bba5-4a61-44cb-9975-65a7d317dadf"
+      ],
+      "blocked_agents": []
+    },
+    "openai.gpt-oss-20b-1:0": {
+      "agent_count": 2,
+      "request_count": 3,
+      "tool_call_count": 1,
+      "input_tokens": 6919,
+      "output_tokens": 1024,
+      "total_tokens": 7943,
+      "request_ids": [
+        "5150959d-9e05-49ba-ad87-04de9f06e837",
+        "d6c13e5e-f1cf-4258-b4ae-b6f4b4315547",
+        "6c64be3d-35c3-4881-8604-ef957c33b567"
+      ],
+      "blocked_agents": [
+        "operations"
+      ]
+    }
+  },
+  "unambiguous_model_output_failures": [
+    {
+      "agent_id": "market",
+      "error_code": "agent-output-is-not-json",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "usage_uncertain": false,
+      "request_ids": [
+        "446dbed4-6cd0-463c-b985-783338fefa49",
+        "b9973a13-8095-4561-92c6-7b5e8721ae5c"
+      ]
+    },
+    {
+      "agent_id": "ads",
+      "error_code": "agent-output-is-not-json",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "usage_uncertain": false,
+      "request_ids": [
+        "f96fecff-bdcd-49d2-b0f5-dc3d940dfcbf",
+        "dc25f076-2204-421f-9899-20edb3f14029"
+      ]
+    },
+    {
+      "agent_id": "operations",
+      "error_code": "agent-output-is-not-json",
+      "request_count": 1,
+      "tool_call_count": 0,
+      "usage_uncertain": false,
+      "request_ids": [
+        "6c64be3d-35c3-4881-8604-ef957c33b567"
+      ]
+    }
+  ],
+  "persistence": {
+    "dynamodb_agent_checkpoint_count": 9,
+    "run_lock_status": "partial",
+    "global_lease_status": "partial",
+    "result_key": "runs/qa/schedule-20261205T055700Z/result.json",
+    "result_version_id": "6N3stlO4xpZg1MoTqqwmok9MEtyJQtqy",
+    "result_sha256": "69078f8b182fff977f5c0266d77dba188ccbbe4bd1f2ff0faf6b142bd3fa3404",
+    "result_bytes": 14734
+  },
+  "cost_reconciliation": {
+    "status": "pending",
+    "cost_usd": null,
+    "cost_explorer_provisional_lines": [],
+    "note": "Cost Explorer may lag current usage; no monetary rate or zero-cost assertion is inferred."
+  },
+  "decision": "Scheduling dispatch/auto-delete passed. Runtime completed partially (9/12): market and ads returned non-JSON after 2 requests; operations returned non-JSON at the 512-token cap after 1 request. All usage was certain, no inference was replayed; the independent 12/12 v3 run remains the full-runtime acceptance."
+}
