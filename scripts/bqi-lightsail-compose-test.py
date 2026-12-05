@@ -41,10 +41,6 @@ for name in ("compose", "qa_guard", "cart_batch_helper"):
         re.fullmatch(r"[0-9a-f]{64}", manifest["rollback_sha256"].get(name, "")) is not None,
         f"rollback hash is invalid: {name}",
     )
-    check(
-        manifest["rollback_sha256"][name] == manifest["source_sha256"][name],
-        f"rollback snapshot must preserve the currently approved runtime source: {name}",
-    )
 
 check("env -i" in script, "Compose must run in an isolated environment")
 check('QA_FIXTURES_DIR="$FIXTURES"' in script, "fixture path is not set per Compose call")

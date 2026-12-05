@@ -48,6 +48,7 @@ services:
     environment:
       <<: *wp-env
       BQI_QA_MP_SANDBOX_APPROVED: ${BQI_QA_MP_SANDBOX_APPROVED:-0}
+      BQI_QA_MP_SANDBOX_POLICY_ID: bqi-mp-sandbox-v1
     volumes:
       - wp_data:/var/www/html
       - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro

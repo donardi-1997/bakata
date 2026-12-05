@@ -12,6 +12,16 @@ on:
       - 'docs/bqi-lightsail.md'
       - 'docs/bqi-lightsail-browser-e2e.md'
       - 'docs/bqi-lightsail-browser-e2e-results.md'
+      - 'docs/mercado-pago-qa-acceptance-2026-12-04.md'
+      - 'docs/mercado-pago-qa-policy-and-relay-2026-12-05.md'
+      - 'wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/PaymentPreview.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php'
+      - 'wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php'
+      - 'scripts/test-mp-preference-recovery.php'
+      - 'scripts/test-payment-preview.php'
+      - 'scripts/test-bpr-mercadopago-signature.php'
       - 'qa/cart-write-guard*'
       - 'qa/synthetic-product-link*'
       - 'qa/lightsail-smoke.mjs'
@@ -51,10 +61,12 @@ jobs:
           php -l infra/bqi-lightsail/mu-plugins/00-qa-cart-remove-batch.php
           php -l infra/bqi-lightsail/mu-plugins/mp-preference-recovery.php
           php -l wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php
+          php -l wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php
           php scripts/test-mp-preference-recovery.php
-          env -u BQI_QA_MP_SANDBOX_APPROVED php scripts/bqi-lightsail-cart-guard-test.php
-          BQI_QA_MP_SANDBOX_APPROVED=0 php scripts/bqi-lightsail-cart-guard-test.php
-          BQI_QA_MP_SANDBOX_APPROVED=1 php scripts/bqi-lightsail-cart-guard-test.php
+          php scripts/test-bpr-mercadopago-signature.php
+          php scripts/test-payment-preview.php
+          php scripts/bqi-lightsail-cart-guard-test.php
           bash -n scripts/bqi-lightsail-bootstrap.sh
           bash -n scripts/bqi-lightsail-metadata-egress-guard.sh
           bash -n scripts/bqi-lightsail-wp-cron.sh

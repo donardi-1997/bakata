@@ -175,3 +175,13 @@ The #151 guard and #152 artifact variants remain fully accessible in archived re
 
 ## Verification gate
 Run current full Foundation, combined BQI offline/browser/Windows tests, recovery/catalog disposable suites, exact variant parity review and review of current BCI required-step coverage. Only after independent review and authorization can a real QA promotion be proposed. Do not merge on the basis of archived green checks.
+
+## Mercado Pago sandbox policy follow-up
+
+The isolated follow-up branch `qa/mp-policy-hardening-2026-12-05` is based on
+PR #166 head `894e91ad3e3190a7f395e38770a1edd75e3af152`; it hardens the #156
+QA Guard recovery rather than re-copying #156. It narrows sandbox egress,
+requires the versioned policy/mode/test-token selection, adds offline contracts
+and records the callback/relay block. This follow-up is not a runtime deployment
+or payment authorization. OC-1 must reconcile the policy and tests with #166's
+unresolved guard/workflow variants and own any eventual merge.

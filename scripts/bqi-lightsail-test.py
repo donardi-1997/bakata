@@ -15,6 +15,7 @@ assert guard.validate(cfg, root, fixtures)["runtime"] == "NO-GO"
 mutations = [
     lambda x: x.update(name="bakata"),
     lambda x: x["services"]["wordpress"].update(ports=[{"published":"8080"}]),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_SANDBOX_POLICY_ID="unversioned"),
     lambda x: x["networks"]["qa_private"].update(internal=False),
     lambda x: x["networks"]["qa_egress"].update(name="bakata-unapproved-egress"),
     lambda x: x["networks"]["qa_egress"].update(internal=True),
