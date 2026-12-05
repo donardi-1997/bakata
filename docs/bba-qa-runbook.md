@@ -30,6 +30,12 @@ other sensitive operations remain gated by explicit human authorization.
     is not proof of Scheduler delivery. `AWS::Scheduler::Schedule` does not
     accept a `Tags` property in the deployed CloudFormation resource schema; the
     infrastructure test guards against adding one.
+    When synchronizing the disabled policy, inspect the change set first and
+    require exactly one in-place `Modify` of `BbaDailySchedule`
+    (`Replacement=False`). After execution require stack `UPDATE_COMPLETE`,
+    `get-schedule` state `DISABLED`, and no running state-machine executions.
+    The 2026-12-05 sync followed this boundary; its recorded evidence is
+    `docs/evidence/bba-schedule-gates-disabled-2026-12-05.json`.
 3. Do not proceed if the input is not an authorized synthetic fixture or a
    separately approved BIF snapshot. The current acceptance fixture has
    `provider_queries=0`, `coverage_verified=false`, and
