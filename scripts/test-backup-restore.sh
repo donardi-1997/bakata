@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
-# End-to-end consistency and restore test using only disposable synthetic data.
+# End-to-end full restore rehearsal using only disposable synthetic data.
 set -euo pipefail
+umask 077
 [[ ${BAKATA_BACKUP_RESTORE_DRILL:-} == 1 ]] || {
   echo 'Set BAKATA_BACKUP_RESTORE_DRILL=1 to authorize disposable Docker volumes.' >&2
   exit 1
 }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -W 2>/dev/null || pwd)
+cd "$repo"
+commit=$(git rev-parse --verify HEAD)
+if [[ -n $(git status --porcelain=v1 --untracked-files=all) ]]; then
+  echo 'Refusing restore drill from a dirty source tree; use an immutable commit.' >&2
+  exit 1
+fi
+
 separator=':'
 [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && separator=';'
-export COMPOSE_FILE="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
+source_compose="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
+export COMPOSE_FILE="$source_compose"
 export COMPOSE_PROJECT_NAME=
 export WP_VERSION=7.1.5 WC_VERSION=11.3.1
 export DB_NAME=bakata DB_USER=bakata
@@ -25,19 +34,52 @@ suffix="$(date -u +%Y%m%d%H%M%S)-$$"
 source_project="bakata-drill-src-$suffix"
 target_project="bakata-drill-restore-$suffix"
 work=$(mktemp -d "${TMPDIR:-/tmp}/bakata-restore-drill.XXXXXXXX")
+[[ "$work" == "${TMPDIR:-/tmp}"/bakata-restore-drill.* ]] || {
+  echo 'Unexpected temporary restore path.' >&2
+  exit 1
+}
 chmod 700 "$work"
+target_root="$work/restore-release"
+cleanup_projects() {
+  local failed=0 project
+  if ! COMPOSE_FILE="$source_compose" COMPOSE_PROJECT_NAME="$target_project" \
+      docker compose down --volumes --remove-orphans >/dev/null; then
+    failed=1
+  fi
+  if ! COMPOSE_FILE="$source_compose" COMPOSE_PROJECT_NAME="$source_project" \
+      docker compose down --volumes --remove-orphans >/dev/null; then
+    failed=1
+  fi
+  for project in "$target_project" "$source_project"; do
+    if [[ -n $(docker ps -aq --filter "label=com.docker.compose.project=$project") \
+       || -n $(docker volume ls -q --filter "label=com.docker.compose.project=$project") ]]; then
+      echo "Disposable Compose resources remain for $project." >&2
+      failed=1
+    fi
+  done
+  return "$failed"
+}
 cleanup() {
   local rc=$?
   trap - EXIT
-  COMPOSE_PROJECT_NAME="$target_project" docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
-  COMPOSE_PROJECT_NAME="$source_project" docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  cleanup_projects || rc=1
   rm -rf -- "$work"
   exit "$rc"
 }
 trap cleanup EXIT
 
+now_ms() {
+  python3 -c 'import time; print(time.time_ns() // 1_000_000)'
+}
+database_check() {
+  docker compose exec -T db sh -ec '
+    export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
+    exec mariadb-check --user=root --check --all-databases
+  '
+}
+
 export COMPOSE_PROJECT_NAME="$source_project"
-echo "Starting disposable source project: $source_project"
+echo "Starting isolated source project: $source_project (commit $commit)"
 bash scripts/bootstrap.sh
 marker="restore-drill-$suffix"
 export BAKATA_RESTORE_MARKER="$marker"
@@ -58,20 +100,76 @@ order_id=$(docker compose run --rm -T -e "BAKATA_RESTORE_MARKER=$marker" cli wp 
 docker compose run --rm -T --no-deps --user 33:33 -e "BAKATA_RESTORE_MARKER=$marker" \
   --entrypoint sh wordpress -ec \
   'mkdir -p /var/www/html/wp-content/uploads && printf "%s" "$BAKATA_RESTORE_MARKER" > /var/www/html/wp-content/uploads/restore-drill.marker'
+database_check
+last_synthetic_write_ms=$(now_ms)
 
-snapshot_started=$SECONDS
+snapshot_started_ms=$(now_ms)
 bash scripts/consistent-compose-snapshot.sh "$work"
-snapshot_seconds=$((SECONDS - snapshot_started))
+snapshot_finished_ms=$(now_ms)
+snapshot_ms=$((snapshot_finished_ms - snapshot_started_ms))
+synthetic_write_to_snapshot_ms=$((snapshot_started_ms - last_synthetic_write_ms))
 if tar -tzf "$work/wordpress.tar.gz" | grep -Eq '^\./\.maintenance$|^\./wp-content/(themes/bakata|plugins/bakata-core)(/|$)'; then
   echo 'Snapshot unexpectedly contains maintenance marker or read-only code mounts' >&2
   exit 1
 fi
 docker compose run --rm -T --no-deps --entrypoint sh wordpress \
   -ec 'test ! -e /var/www/html/.maintenance'
+database_check
 
+# Package the exact app commit and only the synthetic runtime configuration.
+git archive --format=tar "$commit" | gzip -n > "$work/application.tar.gz"
+tar -tzf "$work/application.tar.gz" >/dev/null
+printf '%s\n' "$commit" > "$work/git-commit"
+docker compose ps -q | xargs -r docker inspect \
+  --format '{{.Name}} {{.Config.Image}} {{.Image}}' | sed 's#^/##' | sort > "$work/image-ids"
+cat > "$work/.env" <<EOF
+WP_VERSION=$WP_VERSION
+WC_VERSION=$WC_VERSION
+DB_NAME=$DB_NAME
+DB_USER=$DB_USER
+DB_PASSWORD=$DB_PASSWORD
+DB_ROOT_PASSWORD=$DB_ROOT_PASSWORD
+WP_ADMIN_USER=$WP_ADMIN_USER
+WP_ADMIN_EMAIL=$WP_ADMIN_EMAIL
+WP_ADMIN_PASSWORD=$WP_ADMIN_PASSWORD
+WP_TITLE=$WP_TITLE
+WP_PORT=$WP_PORT
+WP_URL=$WP_URL
+EOF
+chmod 600 "$work/.env"
+tar -czf "$work/host-config.tar.gz" \
+  -C "$repo" compose.yaml scripts/compose.backup-drill.yaml \
+  -C "$work" .env
+(
+  cd "$work"
+  sha256sum application.tar.gz database.sql.gz wordpress.tar.gz host-config.tar.gz \
+    git-commit image-ids > SHA256SUMS
+  sha256sum -c SHA256SUMS
+)
+
+target_root="$work/restore-release"
+mkdir -p "$target_root"
+tar -xzf "$work/application.tar.gz" -C "$target_root"
+tar -xzf "$work/host-config.tar.gz" -C "$target_root"
+[[ $(<"$work/git-commit") == "$commit" ]] || {
+  echo 'Restored release commit identity mismatch.' >&2
+  exit 1
+}
+[[ -f "$target_root/.env" && -f "$target_root/scripts/compose.backup-drill.yaml" ]] || {
+  echo 'Restored runtime configuration is incomplete.' >&2
+  exit 1
+}
+cmp -s "$work/.env" "$target_root/.env" || {
+  echo 'Restored synthetic runtime configuration does not match its backup.' >&2
+  exit 1
+}
+target_compose="$target_root/compose.yaml${separator}$target_root/scripts/compose.backup-drill.yaml"
+
+export COMPOSE_FILE="$target_compose"
 export COMPOSE_PROJECT_NAME="$target_project"
-echo "Starting isolated restore target: $target_project"
-restore_started=$SECONDS
+docker compose config --quiet
+echo "Starting disposable restore target: $target_project"
+restore_started_ms=$(now_ms)
 docker compose up -d --wait --wait-timeout 180 db
 docker compose run --rm -T --no-deps --user 0:0 --entrypoint tar wordpress \
   -C /var/www/html -xzf - . < "$work/wordpress.tar.gz"
@@ -79,8 +177,12 @@ gzip -dc "$work/database.sql.gz" | docker compose exec -T db sh -ec '
   export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
   exec mariadb --user=root
 '
+database_check
 docker compose up -d --wait --wait-timeout 180 wordpress
 docker compose run --rm -T cli wp core is-installed
+docker compose run --rm -T cli wp plugin is-active woocommerce
+docker compose run --rm -T cli wp plugin is-active bakata-core
+docker compose run --rm -T cli wp theme is-active bakata
 docker compose run --rm -T -e "BAKATA_RESTORE_MARKER=$marker" cli wp eval '
   $marker = get_option("bakata_restore_drill_marker");
   $id = (int) get_option("bakata_restore_drill_order_id");
@@ -91,7 +193,10 @@ docker compose run --rm -T -e "BAKATA_RESTORE_MARKER=$marker" cli wp eval '
       || $order->get_meta("_bakata_restore_drill_marker") !== $marker) {
     throw new RuntimeException("Restored DB/order marker mismatch");
   }
-  echo "Restored synthetic pending order ", $id, " with DB marker.\n";
+  if (get_option("woocommerce_currency") !== "COP") {
+    throw new RuntimeException("Restored WooCommerce configuration mismatch");
+  }
+  echo "Restored synthetic pending order ", $id, " with DB/WooCommerce markers.\n";
 '
 file_marker=$(docker compose run --rm -T --no-deps --entrypoint cat wordpress \
   /var/www/html/wp-content/uploads/restore-drill.marker)
@@ -99,8 +204,130 @@ file_marker=$(docker compose run --rm -T --no-deps --entrypoint cat wordpress \
   echo 'Restored uploads marker mismatch' >&2
   exit 1
 }
-restore_seconds=$((SECONDS - restore_started))
-docker compose run --rm -T cli wp core version
-docker compose run --rm -T cli wp plugin get woocommerce --field=version
+http_smoke=$(docker compose run --rm -T --no-deps --entrypoint php cli -r '
+  $context = stream_context_create(["http" => [
+    "ignore_errors" => true,
+    "header" => "Host: localhost:8080\r\n",
+  ]]);
+  $body = @file_get_contents("http://wordpress/", false, $context);
+  $status = $http_response_header[0] ?? "";
+  if (!is_string($body) || !str_contains($body, "Bakata disposable restore drill")
+      || !preg_match("/^HTTP\\/\\d(?:\\.\\d)? 200\\b/", $status)) {
+    fwrite(STDERR, "Restored HTTP smoke failed: " . $status . "\n");
+    exit(1);
+  }
+  echo $status;
+')
+restore_finished_ms=$(now_ms)
+restore_ms=$((restore_finished_ms - restore_started_ms))
+rpo_observed_ms=0
+[[ $synthetic_write_to_snapshot_ms -ge 0 ]] || {
+  echo 'Synthetic write timestamp is later than the snapshot start.' >&2
+  exit 1
+}
+wp_version=$(docker compose run --rm -T cli wp core version)
+wc_version=$(docker compose run --rm -T cli wp plugin get woocommerce --field=version)
 echo "Restored uploads marker: $file_marker"
-echo "Disposable drill timings: snapshot=${snapshot_seconds}s restore=${restore_seconds}s"
+echo "Restored release commit: $commit"
+echo "Restored WordPress/WooCommerce: $wp_version / $wc_version"
+echo "Restored functional HTTP smoke: $http_smoke"
+echo "Observed isolated backup/restore: snapshot=${snapshot_ms}ms RTO=${restore_ms}ms RPO_data_loss=0ms (synthetic writes included)"
+
+cleanup_projects
+if [[ -n ${BAKATA_BACKUP_DRILL_EVIDENCE_PATH:-} ]]; then
+  case "$BAKATA_BACKUP_DRILL_EVIDENCE_PATH" in
+    "$repo"/docs/evidence/*.json) ;;
+    *) echo 'Evidence path must be under docs/evidence/*.json in this worktree.' >&2; exit 1 ;;
+  esac
+  export BAKATA_DRILL_COMMIT="$commit"
+  export BAKATA_DRILL_CAPTURED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  export BAKATA_DRILL_SOURCE_PROJECT="$source_project"
+  export BAKATA_DRILL_TARGET_PROJECT="$target_project"
+  export BAKATA_DRILL_ORDER_ID="$order_id"
+  export BAKATA_DRILL_WP_VERSION="$wp_version"
+  export BAKATA_DRILL_WC_VERSION="$wc_version"
+  export BAKATA_DRILL_HTTP_STATUS="$http_smoke"
+  export BAKATA_DRILL_SNAPSHOT_MS="$snapshot_ms"
+  export BAKATA_DRILL_RTO_MS="$restore_ms"
+  export BAKATA_DRILL_RPO_OBSERVED_MS="$rpo_observed_ms"
+  export BAKATA_DRILL_WRITE_TO_SNAPSHOT_MS="$synthetic_write_to_snapshot_ms"
+  export BAKATA_DRILL_PROJECT_CLEANUP_OK=true
+  python3 - "$work" "$BAKATA_BACKUP_DRILL_EVIDENCE_PATH" <<'PY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+destination = Path(sys.argv[2])
+checksums = {}
+for row in (work / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    checksum, name = row.split(maxsplit=1)
+    checksums[name.lstrip("*")] = checksum
+manifest_sha256 = hashlib.sha256((work / "SHA256SUMS").read_bytes()).hexdigest()
+record = {
+    "schema": "bakata-bpr-full-restore-drill-v1",
+    "captured_at": os.environ["BAKATA_DRILL_CAPTURED_AT"],
+    "environment": "isolated disposable QA Compose projects; synthetic fixture only",
+    "application": {
+        "commit": os.environ["BAKATA_DRILL_COMMIT"],
+        "artifact": "application.tar.gz",
+        "sha256": checksums["application.tar.gz"],
+    },
+    "backup": {
+        "database_sha256": checksums["database.sql.gz"],
+        "wordpress_files_sha256": checksums["wordpress.tar.gz"],
+        "runtime_config_sha256": checksums["host-config.tar.gz"],
+        "source_image_manifest_sha256": checksums["image-ids"],
+        "release_commit_file_sha256": checksums["git-commit"],
+        "sha256_manifest_sha256": manifest_sha256,
+        "checksum_verification": "PASS",
+        "database_dump_integrity": "PASS (gzip test and restored mariadb-check)",
+        "synthetic_wp_order_id": os.environ["BAKATA_DRILL_ORDER_ID"],
+    },
+    "restore": {
+        "destination_project": os.environ["BAKATA_DRILL_TARGET_PROJECT"],
+        "wordpress_version": os.environ["BAKATA_DRILL_WP_VERSION"],
+        "woocommerce_version": os.environ["BAKATA_DRILL_WC_VERSION"],
+        "woocommerce_pending_order_and_options": "PASS",
+        "uploads_marker": "PASS",
+        "woocommerce_and_bakata_plugins_active": "PASS",
+        "theme_active": "PASS",
+        "functional_http_status": os.environ["BAKATA_DRILL_HTTP_STATUS"],
+        "candidate_or_active_application_modified": False,
+        "temporary_projects_and_volumes_removed": (
+            os.environ["BAKATA_DRILL_PROJECT_CLEANUP_OK"] == "true"
+        ),
+    },
+    "recovery_metrics": {
+        "observed_isolated_restore_rto_ms": int(os.environ["BAKATA_DRILL_RTO_MS"]),
+        "observed_isolated_snapshot_duration_ms": int(os.environ["BAKATA_DRILL_SNAPSHOT_MS"]),
+        "observed_synthetic_data_loss_ms": int(os.environ["BAKATA_DRILL_RPO_OBSERVED_MS"]),
+        "synthetic_last_write_to_snapshot_start_ms": int(
+            os.environ["BAKATA_DRILL_WRITE_TO_SNAPSHOT_MS"]
+        ),
+        "interpretation": (
+            "Latest synthetic DB/file mutations were present after restore; zero observed "
+            "fixture loss in this drill. These are observations, not a live-service RTO/RPO "
+            "or a service-level objective."
+        ),
+        "theoretical_rto_target_ms": None,
+        "theoretical_rpo_target_ms": None,
+    },
+    "resources": {
+        "source_project": os.environ["BAKATA_DRILL_SOURCE_PROJECT"],
+        "restore_project": os.environ["BAKATA_DRILL_TARGET_PROJECT"],
+        "cleanup": "PASS",
+    },
+    "scope_limit": (
+        "No active QA candidate, WordPress instance, real order/customer database, "
+        "production, Dev, DNS, host TLS/Basic Auth or commerce workflow was modified."
+    ),
+}
+destination.parent.mkdir(parents=True, exist_ok=True)
+destination.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(f"QA restore evidence: {destination}")
+print(f"QA restore evidence SHA-256: {hashlib.sha256(destination.read_bytes()).hexdigest()}")
+PY
+fi
