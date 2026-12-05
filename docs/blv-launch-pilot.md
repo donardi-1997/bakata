@@ -10,7 +10,7 @@ Fecha: 2026-12-05. Base inventariada: `fb05d4de73714758aa3bd70a583df9b2747b74c0`
 
 ## BLV-02: pagos, solo Mercado Pago Checkout Pro
 - Evidencia histórica QA (docs/mercado-pago-qa-acceptance-2026-12-04.md): aprobado, rechazado, pendiente, cancelación, reembolso total/parcial, recuperación automática por preferencia y reintento de carrito secuencial. No reejecutar pagos por rutina.
-- Gate pendiente: callback oficial autenticado y correlacionado con consulta canónica de pago/pedido (seller, app, referencia, importe COP, ambiente), recepción repetida, firma inválida, replay y recuperación. No aceptar el retorno del navegador como pago ni un recibo duplicado como trabajo completado. Mantener Basic Auth para todo QA salvo una futura ruta exacta aprobada; no exponer un relay genérico, no abrir credenciales ni instalar un segundo gateway. Auditar plugin oficial exacto antes de elegir adapter. Verificar logs sanitizados, revocación de credenciales anteriores y cierre de restauración. Ninguna llamada al proveedor en este PR.
+ - Gate pendiente: callback oficial autenticado y correlacionado con consulta canónica de pago/pedido (seller, app, referencia, importe COP, ambiente), recepción repetida, firma inválida, replay y recuperación. No aceptar el retorno del navegador como pago ni un recibo duplicado como trabajo completado. Mantener Basic Auth para todo QA salvo una futura ruta exacta aprobada; no exponer un relay genérico, no abrir credenciales ni instalar un segundo gateway. Auditar plugin oficial exacto antes de elegir adapter. Verificar logs sanitizados, revocación de credenciales anteriores y cierre de restauración. Ninguna llamada al proveedor en este PR.
 
 ## Gates comerciales paralelos
 | Gate | Aceptación mínima | Responsable |
@@ -34,6 +34,21 @@ Read-only SSM source inspections 7cc59418-fcd1-448d-b564-ff8e2e98a713, e8729557-
 ## BLV-02B — provider timestamp compatibility
 
 Official [WooCommerce Webhooks documentation](https://www.mercadopago.com.co/developers/es/docs/woocomerce/additional-content/your-integrations/notifications/webhooks) illustrates `ts=1704908010` (10 digits), while the explanatory text describes milliseconds. The previous verifier accepted only 13 digits. Accept canonical positive 10-digit seconds and 13-digit milliseconds, normalizing solely for the bounded replay check, never for the HMAC manifest. Reject ambiguous widths, leading zero, stale/future timestamps and unit changes without resigning. Tests cover both timestamp forms through the strict payment query and receipt deduplication. Provider delivery shape and true timestamp format still require official simulator evidence; no endpoint activation or provider calls. [IPN documentation](https://www.mercadopago.com.co/developers/es/docs/woocommerce/additional-content/your-integrations/notifications/ipn?scope=prod) confirms `source_news=ipn` selects IPN exclusively; do not reinterpret IPN as authenticated Webhooks.
+
+## BLV-02C — signed inbox and native reconciliation candidate
+
+The follow-up adds a disabled-by-default REST ingress, durable InnoDB queue,
+bounded worker/retries, strict correlation to canonical sandbox payments and a
+bridge into the audited Mercado Pago 8.11.0 WooCommerce notification handler.
+QA Guard requires an independent webhook policy/secret; Nginx contains only an
+exact-location candidate and retains server-wide Basic Auth everywhere else.
+Neither config nor runtime QA was changed. The schema requires an explicit
+QA-only WP-CLI command. Offline receiver, worker, retry, guard and artifact API
+contracts are in CI; the actual HPOS/stock/refund transitions through this new
+adapter and official simulator remain **BLOCKED** pending OC-1/QA authorization,
+callback URL configuration and evidence. Do not infer that 200 means payment
+reconciled. See
+[`mercado-pago-qa-webhook-inbox-2026-12-05.md`](mercado-pago-qa-webhook-inbox-2026-12-05.md).
 
 ## BLV-01 — disposable cross-release switch PASS
 

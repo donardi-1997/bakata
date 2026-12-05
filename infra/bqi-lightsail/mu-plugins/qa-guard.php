@@ -4,25 +4,60 @@
  */
 defined('ABSPATH') || exit;
 
+function bqi_qa_mp_policy() {
+    return [
+        'id' => 'bqi-mp-sandbox-v1',
+        'environment' => 'staging',
+        'site_url' => 'https://qa.bakata.store',
+        'application_id' => '6096362535288103',
+        'gateway_id' => 'woo-mercado-pago-basic',
+        'currency' => 'COP',
+        'allowed_skus' => ['QA-SYN-001', 'QA-SYN-002', 'QA-SYN-003'],
+        'max_item_quantity' => 3,
+        'max_order_total' => 300000,
+    ];
+}
+
 function bqi_qa_mp_sandbox_enabled() {
+    $policy = bqi_qa_mp_policy();
     if (getenv('BQI_QA_MP_SANDBOX_APPROVED') !== '1'
-        || wp_get_environment_type() !== 'staging'
-        || get_option('siteurl') !== 'https://qa.bakata.store'
+        || getenv('BQI_QA_MP_SANDBOX_POLICY_ID') !== $policy['id']
+        || wp_get_environment_type() !== $policy['environment']
+        || get_option('siteurl') !== $policy['site_url']
         || !in_array(get_option('_test_user_v1', false), [1, '1', true], true)
-        || (string) get_option('_mp_client_id', '') !== '6096362535288103') {
+        || (string) get_option('_mp_client_id', '') !== $policy['application_id']
+        || get_option('checkbox_checkout_test_mode', '') !== 'yes') {
         return false;
     }
 
-    $test_mode = get_option('checkbox_checkout_test_mode', 'yes') === 'yes';
-    $token = get_option(
-        $test_mode ? '_mp_access_token_test' : '_mp_access_token_prod',
-        ''
-    );
+    // Test access tokens can use APP_USR- just like production tokens. Trust
+    // only the selected test option under explicit test mode, require a token
+    // shape, and reject an exact collision with the production option.
+    $test_token = get_option('_mp_access_token_test', '');
+    $production_token = get_option('_mp_access_token_prod', '');
+    return is_string($test_token)
+        && preg_match('/\A(?:APP_USR|TEST)-[A-Za-z0-9_-]{16,512}\z/D', $test_token) === 1
+        && (!is_string($production_token)
+            || $production_token === ''
+            || !hash_equals($production_token, $test_token));
+}
 
-    return is_string($token) && $token !== '';
+/**
+ * Public callback approval is separate from checkout approval. It is never
+ * enabled by the checkout token alone and requires an out-of-repository secret.
+ */
+function bqi_qa_mp_webhook_enabled() {
+    $secret = getenv('BQI_QA_MP_WEBHOOK_SECRET');
+    return bqi_qa_mp_sandbox_enabled() === true
+        && getenv('BQI_QA_MP_WEBHOOK_APPROVED') === '1'
+        && getenv('BQI_QA_MP_WEBHOOK_POLICY_ID') === 'bqi-mp-webhook-v1'
+        && is_string($secret)
+        && strlen($secret) >= 32
+        && strlen($secret) <= 4096;
 }
 
 function bqi_qa_synthetic_cart_is_valid($cart) {
+    $policy = bqi_qa_mp_policy();
     if (!is_object($cart)
         || !is_a($cart, 'WC_Cart')
         || !method_exists($cart, 'get_cart')) {
@@ -39,11 +74,11 @@ function bqi_qa_synthetic_cart_is_valid($cart) {
         $quantity = is_array($item) ? ($item['quantity'] ?? null) : null;
         if (!is_object($product)
             || !method_exists($product, 'get_sku')
-            || !in_array($product->get_sku(), [
-                'QA-SYN-001', 'QA-SYN-002', 'QA-SYN-003',
-            ], true)
+            || !in_array($product->get_sku(), $policy['allowed_skus'], true)
             || !is_numeric($quantity)
-            || (float) $quantity <= 0) {
+            || (float) $quantity < 1
+            || (float) $quantity > $policy['max_item_quantity']
+            || floor((float) $quantity) !== (float) $quantity) {
             return false;
         }
     }
@@ -52,18 +87,115 @@ function bqi_qa_synthetic_cart_is_valid($cart) {
 }
 
 function bqi_qa_sandbox_checkout_is_allowed($data) {
+    $policy = bqi_qa_mp_policy();
     if (!bqi_qa_mp_sandbox_enabled()
         || !is_array($data)
-        || ($data['payment_method'] ?? null) !== 'woo-mercado-pago-basic'
+        || ($data['payment_method'] ?? null) !== $policy['gateway_id']
         || !function_exists('get_woocommerce_currency')
-        || get_woocommerce_currency() !== 'COP'
+        || get_woocommerce_currency() !== $policy['currency']
         || !function_exists('WC')) {
         return false;
     }
 
     $woo = WC();
-    return is_object($woo)
-        && bqi_qa_synthetic_cart_is_valid($woo->cart ?? null);
+    $cart = is_object($woo) ? ($woo->cart ?? null) : null;
+    if (!bqi_qa_synthetic_cart_is_valid($cart)
+        || !method_exists($cart, 'get_total')) {
+        return false;
+    }
+
+    $total = $cart->get_total('edit');
+    return is_numeric($total)
+        && (float) $total > 0
+        && (float) $total <= $policy['max_order_total'];
+}
+
+function bqi_qa_mp_authorization_is_test_token($args) {
+    if (!is_array($args) || !isset($args['headers']) || !is_array($args['headers'])) {
+        return false;
+    }
+
+    $authorization = [];
+    foreach ($args['headers'] as $name => $value) {
+        if (is_int($name)) {
+            $header = (string) $value;
+            $separator = strpos($header, ':');
+            if ($separator === false) {
+                return false;
+            }
+            $name = trim(substr($header, 0, $separator));
+            $value = trim(substr($header, $separator + 1));
+        }
+        if (strtolower((string) $name) === 'authorization') {
+            $authorization[] = $value;
+        }
+    }
+
+    $token = get_option('_mp_access_token_test', '');
+    return count($authorization) === 1
+        && is_string($token)
+        && is_string($authorization[0])
+        && hash_equals('Bearer ' . $token, $authorization[0]);
+}
+
+/**
+ * Keep server-side provider access inside the reviewed Checkout Pro v8.11.0
+ * contract. Refunds, payment creation, arbitrary API paths, redirects and
+ * production credentials are denied.
+ */
+function bqi_qa_mp_api_request_is_allowed($args, $url) {
+    if (!bqi_qa_mp_sandbox_enabled()
+        || !is_array($args)
+        || !is_string($url)
+        || !bqi_qa_mp_authorization_is_test_token($args)) {
+        return false;
+    }
+
+    $parts = wp_parse_url($url);
+    if (!is_array($parts)
+        || ($parts['scheme'] ?? '') !== 'https'
+        || strtolower((string) ($parts['host'] ?? '')) !== 'api.mercadopago.com'
+        || !in_array($parts['port'] ?? 443, [443], true)
+        || isset($parts['user'])
+        || isset($parts['pass'])
+        || isset($parts['fragment'])
+        || ($args['redirection'] ?? null) !== 0
+        // WordPress HTTP defaults sslverify to true; the reviewed native SDK
+        // sets redirection=0 but leaves sslverify at that secure default.
+        || ($args['sslverify'] ?? true) !== true) {
+        return false;
+    }
+
+    $method = strtoupper((string) ($args['method'] ?? 'GET'));
+    $path = $parts['path'] ?? '';
+    $query = $parts['query'] ?? '';
+    if ($query !== '' && !is_string($query)) {
+        return false;
+    }
+
+    if ($method === 'GET'
+        && $query === ''
+        && in_array($path, ['/users/me'], true)) {
+        return true;
+    }
+    if ($method === 'POST'
+        && $query === ''
+        && $path === '/v1/asgard/preferences') {
+        return true;
+    }
+    if ($method === 'GET'
+        && $query === ''
+        && preg_match('#\A/merchant_orders/[0-9]{1,32}\z#D', $path) === 1) {
+        return true;
+    }
+    if ($method === 'GET'
+        && $query === ''
+        && preg_match('#\A/v1/payments/[0-9]{1,32}\z#D', $path) === 1) {
+        return true;
+    }
+    return $method === 'GET'
+        && $path === '/merchant_orders/search'
+        && preg_match('/\Apreference_id=[A-Za-z0-9_-]{1,128}\z/D', $query) === 1;
 }
 
 function bqi_qa_json_has_duplicate_object_keys($json) {
@@ -326,21 +458,11 @@ function bqi_qa_is_allowed_cart_remove_batch($request, $cart, $session) {
 }
 
 add_filter('pre_http_request', static function ($pre, $args, $url) {
-    $parts = wp_parse_url($url);
-
-    if (wp_get_environment_type() === 'staging'
-        && is_array($parts)
-        && ($parts['scheme'] ?? '') === 'https'
-        && strtolower($parts['host'] ?? '') === 'api.mercadopago.com'
-        && ($parts['port'] ?? 443) === 443
-        && !isset($parts['user'])
-        && !isset($parts['pass'])
-        && ($args['redirection'] ?? 0) === 0
-        && ($args['sslverify'] ?? true) === true) {
+    if (bqi_qa_mp_api_request_is_allowed($args, $url)) {
         return $pre;
     }
 
-    return new WP_Error('qa_offline', 'Outbound HTTP is disabled in QA');
+    return new WP_Error('qa_offline', 'Outbound HTTP is disabled or outside the approved Mercado Pago sandbox policy in QA');
 }, PHP_INT_MAX, 3);
 add_filter('pre_wp_mail', '__return_false', PHP_INT_MAX);
 
@@ -363,7 +485,13 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
         && $order->get_currency() === 'COP';
 
     $items = $valid ? $order->get_items() : [];
-    if (!is_array($items) || !$items || (float) $order->get_total() <= 0) {
+    $policy = bqi_qa_mp_policy();
+    $total = $valid ? $order->get_total('edit') : null;
+    if (!is_array($items)
+        || !$items
+        || !is_numeric($total)
+        || (float) $total <= 0
+        || (float) $total > $policy['max_order_total']) {
         $valid = false;
     }
 
@@ -371,11 +499,16 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
         $product = is_object($item) && method_exists($item, 'get_product')
             ? $item->get_product()
             : null;
+        $quantity = is_object($item) && method_exists($item, 'get_quantity')
+            ? $item->get_quantity()
+            : null;
         if (!$product
             || !method_exists($product, 'get_sku')
-            || !in_array($product->get_sku(), [
-                'QA-SYN-001', 'QA-SYN-002', 'QA-SYN-003',
-            ], true)) {
+            || !in_array($product->get_sku(), $policy['allowed_skus'], true)
+            || !is_numeric($quantity)
+            || (float) $quantity < 1
+            || (float) $quantity > $policy['max_item_quantity']
+            || floor((float) $quantity) !== (float) $quantity) {
             $valid = false;
         }
     }
@@ -414,6 +547,13 @@ add_filter('rest_pre_dispatch', static function ($result, $server, $request) {
             '/wc/store/v1/cart/update-item',
             '/wc/store/v1/cart/remove-item',
         ], true)) {
+        return $result;
+    }
+
+    if ($method === 'POST'
+        && $route === '/bakata/v1/mercadopago/payment'
+        && function_exists('bqi_qa_mp_webhook_enabled')
+        && bqi_qa_mp_webhook_enabled()) {
         return $result;
     }
 

@@ -24,8 +24,16 @@ def validate(cfg, root, fixture):
         "first-install sandbox approval must default to disabled",
     )
     require(
+        wp_environment.get("BQI_QA_MP_SANDBOX_POLICY_ID") == "bqi-mp-sandbox-v1",
+        "WordPress must use the versioned sandbox policy identifier",
+    )
+    require(
         "BQI_QA_MP_SANDBOX_APPROVED" not in cfg["services"]["cli"].get("environment", {}),
         "bootstrap CLI must not inherit sandbox approval",
+    )
+    require(
+        "BQI_QA_MP_SANDBOX_POLICY_ID" not in cfg["services"]["cli"].get("environment", {}),
+        "bootstrap CLI must not inherit the sandbox policy identifier",
     )
     wp_config = wp_environment.get("WORDPRESS_CONFIG_EXTRA", "")
     require(
