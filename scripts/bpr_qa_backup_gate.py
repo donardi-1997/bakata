@@ -5,6 +5,7 @@ Never stops/restarts services, enables payments, deploys or restores anything.
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import gzip
 import hashlib
@@ -174,6 +175,171 @@ def archive(destination, *args):
     require(p.returncode == 0, "archive-verification-failed")
 
 
+def _tree_stat_key(value):
+    return (value.st_dev, value.st_ino, value.st_mode, value.st_size,
+            value.st_mtime_ns, value.st_ctime_ns)
+
+
+def inventory_tree(root):
+    """Hash a candidate tree without following symlinks or directory races."""
+    require(root.resolve(strict=True) == root and root.is_dir()
+            and not root.is_symlink(), "candidate-path-invalid")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    require(nofollow and directory, "candidate-no-follow-unavailable")
+    rows = []
+    observations = []
+    file_count = 0
+    file_bytes = 0
+
+    def record_observation(relative, value):
+        observations.append((relative, {
+            "path_b64": base64.b64encode(relative).decode("ascii"),
+            "device": value.st_dev,
+            "inode": value.st_ino,
+            "mode": value.st_mode,
+            "bytes": value.st_size,
+            "mtime_ns": value.st_mtime_ns,
+            "ctime_ns": value.st_ctime_ns,
+        }))
+
+    def visit(directory_fd, relative, expected_stat):
+        nonlocal file_count, file_bytes
+        opened_directory = os.fstat(directory_fd)
+        require(stat.S_ISDIR(opened_directory.st_mode)
+                and _tree_stat_key(opened_directory) == _tree_stat_key(expected_stat),
+                "candidate-directory-drift")
+        with os.scandir(directory_fd) as iterator:
+            names = sorted(os.fsencode(entry.name) for entry in iterator)
+        for name in names:
+            child = relative + (b"/" if relative else b"") + name
+            if not relative and name == b".git":
+                # GNU tar uses --exclude=./.git for the root checkout metadata.
+                continue
+            before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            record_observation(child, before)
+            row = {
+                "path_b64": base64.b64encode(child).decode("ascii"),
+                "mode": stat.S_IMODE(before.st_mode),
+                "bytes": 0,
+            }
+            if stat.S_ISDIR(before.st_mode):
+                row["type"] = "directory"
+                child_fd = os.open(
+                    name, os.O_RDONLY | directory | nofollow | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+                try:
+                    opened = os.fstat(child_fd)
+                    require(_tree_stat_key(opened) == _tree_stat_key(before),
+                            "candidate-directory-drift")
+                    rows.append((child, row))
+                    visit(child_fd, child, opened)
+                    after = os.fstat(child_fd)
+                    named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    require(_tree_stat_key(after) == _tree_stat_key(before)
+                            and _tree_stat_key(named_after) == _tree_stat_key(before),
+                            "candidate-directory-drift")
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(before.st_mode):
+                row["type"] = "file"
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | nofollow | getattr(os, "O_CLOEXEC", 0)
+                    | getattr(os, "O_NONBLOCK", 0),
+                    dir_fd=directory_fd,
+                )
+                try:
+                    opened = os.fstat(fd)
+                    require(stat.S_ISREG(opened.st_mode)
+                            and _tree_stat_key(opened) == _tree_stat_key(before),
+                            "candidate-file-drift")
+                    digest = hashlib.sha256()
+                    size = 0
+                    while chunk := os.read(fd, 1024 * 1024):
+                        digest.update(chunk)
+                        size += len(chunk)
+                    after = os.fstat(fd)
+                    named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    require(size == before.st_size
+                            and _tree_stat_key(after) == _tree_stat_key(before)
+                            and _tree_stat_key(named_after) == _tree_stat_key(before),
+                            "candidate-file-drift")
+                    row["bytes"] = size
+                    row["sha256"] = digest.hexdigest()
+                    file_count += 1
+                    file_bytes += size
+                    rows.append((child, row))
+                finally:
+                    os.close(fd)
+            elif stat.S_ISLNK(before.st_mode):
+                row["type"] = "symlink"
+                target = os.readlink(name, dir_fd=directory_fd)
+                target_bytes = os.fsencode(target)
+                named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                target_after = os.fsencode(os.readlink(name, dir_fd=directory_fd))
+                require(_tree_stat_key(named_after) == _tree_stat_key(before)
+                        and target_after == target_bytes,
+                        "candidate-symlink-drift")
+                row["bytes"] = len(target_bytes)
+                row["sha256"] = hashlib.sha256(target_bytes).hexdigest()
+                rows.append((child, row))
+            else:
+                raise ValueError("candidate-special-file")
+        after_directory = os.fstat(directory_fd)
+        require(_tree_stat_key(after_directory) == _tree_stat_key(opened_directory),
+                "candidate-directory-drift")
+
+    root_fd = os.open(
+        os.fsencode(root),
+        os.O_RDONLY | directory | nofollow | getattr(os, "O_CLOEXEC", 0),
+    )
+    try:
+        root_stat = os.fstat(root_fd)
+        named_root = root.lstat()
+        require(_tree_stat_key(root_stat) == _tree_stat_key(named_root),
+                "candidate-directory-drift")
+        record_observation(b"", root_stat)
+        rows.append((b"", {
+            "path_b64": "",
+            "type": "directory",
+            "mode": stat.S_IMODE(root_stat.st_mode),
+            "bytes": 0,
+        }))
+        visit(root_fd, b"", root_stat)
+        require(_tree_stat_key(os.fstat(root_fd)) == _tree_stat_key(root_stat)
+                and _tree_stat_key(root.lstat()) == _tree_stat_key(root_stat),
+                "candidate-directory-drift")
+    finally:
+        os.close(root_fd)
+
+    entries = [row for _, row in sorted(rows, key=lambda item: item[0])]
+    stable_entries = [row for _, row in sorted(observations, key=lambda item: item[0])]
+    canonical = (json.dumps(entries, sort_keys=True, separators=(",", ":"),
+                            ensure_ascii=True) + "\n").encode("ascii")
+    stable_canonical = (json.dumps(stable_entries, sort_keys=True, separators=(",", ":"),
+                                   ensure_ascii=True) + "\n").encode("ascii")
+    return {
+        "schema": "bakata-candidate-tree-sha256-v1",
+        "tree_sha256": hashlib.sha256(canonical).hexdigest(),
+        "observation_sha256": hashlib.sha256(stable_canonical).hexdigest(),
+        "entry_count": len(entries),
+        "file_count": file_count,
+        "file_bytes": file_bytes,
+        "entries": entries,
+    }
+
+
+def archive_candidate(root, destination):
+    """Archive the candidate only if its content inventory is stable."""
+    before = inventory_tree(root)
+    archive(destination, "--exclude=./.git", "-C", str(root), ".")
+    after = inventory_tree(root)
+    require(before == after, "candidate-content-drift")
+    return before
+
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -199,15 +365,36 @@ def capture(before, wp_path):
             while stream.read(1024 * 1024):
                 pass
         archive(work / "wordpress-volume.tar.gz", "-C", str(wp_path), ".")
-        archive(work / "candidate-worktree.tar.gz", "--exclude=./.git", "-C", str(ROOT), ".")
         archive(work / "qa-store-config.tar.gz", "-C", str(ENV.parent), ENV.name)
+        candidate_inventory = archive_candidate(
+            ROOT, work / "candidate-worktree.tar.gz"
+        )
         after, after_path = snapshot()
+        candidate_final = inventory_tree(ROOT)
         require(not blockers(after) and before == after and wp_path == after_path,
                 "quiescence-or-identity-drift")
+        require(candidate_inventory == candidate_final, "candidate-content-drift")
+        inventory_path = work / "candidate-tree-inventory.json"
+        with inventory_path.open("x", encoding="ascii") as stream:
+            stream.write(json.dumps(candidate_inventory, sort_keys=True,
+                                    separators=(",", ":"), ensure_ascii=True) + "\n")
         files = {p.name: {"sha256": sha(p), "bytes": p.stat().st_size}
                  for p in sorted(work.iterdir())}
         receipt = {"schema": "bakata-blv-coordinated-qa-backup-v1",
                    "state": before, "files": files,
+                   "candidate_tree": {
+                       "schema": candidate_inventory["schema"],
+                       "before_sha256": candidate_inventory["tree_sha256"],
+                       "after_archive_sha256": candidate_inventory["tree_sha256"],
+                       "after_snapshot_sha256": candidate_final["tree_sha256"],
+                       "before_observation_sha256": candidate_inventory["observation_sha256"],
+                       "after_archive_observation_sha256": candidate_inventory["observation_sha256"],
+                       "after_snapshot_observation_sha256": candidate_final["observation_sha256"],
+                       "entry_count": candidate_inventory["entry_count"],
+                       "file_count": candidate_inventory["file_count"],
+                       "file_bytes": candidate_inventory["file_bytes"],
+                       "inventory_file": inventory_path.name,
+                   },
                    "local_only": True, "restoration_verified": False,
                    "deployment_authorized": False}
         (work / "manifest.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")

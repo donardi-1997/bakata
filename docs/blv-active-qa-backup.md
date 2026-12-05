@@ -16,4 +16,21 @@ sudo python3 /path/to/reviewed/scripts/bpr_qa_backup_gate.py --capture --authori
 ```
 Capture private local DB dump, whole named WP volume, candidate worktree including local files (except .git), and store.env, under root-only /var/backups/bakata-qa. Verify gzip/tar and checksums; require matching quiescence/identity observations before and after. It never restarts or stops a service, restores DB, uploads backup, deletes old backups or authorizes release. Keep existing candidate and metadata; verify restore in an isolated destination and secure off-host copy before relying on this backup. A capture result does not prove exact consistency against an uncoordinated external writer, nor restoration of host infrastructure or secrets beyond store.env. No active backup captured in this PR. Tests are offline gate checks; real capture path requires isolated rehearsal and window approval. Do not run historical deploy wrapper (approval=1). Resume prior service configuration only under operator control; no unapproved new payments.
 
+For the candidate archive specifically, the gate now builds a deterministic
+tree inventory immediately before and after `tar`, and once more after the
+quiescence snapshot. It opens directories/files relative to directory file
+descriptors with `O_NOFOLLOW`, does not traverse symlinks, rejects special
+files, and excludes only the root `.git` entry to match the tar exclusion.
+Each inventory entry records a base64-encoded relative path, type, mode and
+size; regular files and symlink targets have SHA-256 hashes. A canonical
+content-tree digest is paired with an observation digest over device/inode and
+mtime/ctime metadata, so a write-and-restore between samples is also detected
+when the filesystem reports its ctime change. The local backup contains
+`candidate-tree-inventory.json`, while its receipt records the
+before/archive/after content and observation digests plus counts. This catches
+content drift even when Git status is unchanged (for example, a changed ignored
+file), but cannot prove that a writer did not change and restore bytes between
+observations while concealing all metadata changes. The explicit operator
+barrier against concurrent host writers remains mandatory.
+
 #172 handles QA payment policy; #175 handles production promotion gates. This PR does not modify either branch's paths. Before actual transition choose merged exact SHA with green CI, approved runtime and a reviewed active adapter, and document rollback without restoring stale financial data. Production remains NO-GO.

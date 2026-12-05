@@ -1,6 +1,11 @@
+import base64
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
-from bpr_qa_backup_gate import blockers, main
+from bpr_qa_backup_gate import archive_candidate, blockers, inventory_tree, main
 
 
 class BackupGateTests(unittest.TestCase):
@@ -30,6 +35,119 @@ class BackupGateTests(unittest.TestCase):
         with patch("bpr_qa_backup_gate.guard_host") as host:
             self.assertEqual(main(["--capture"]), 2)
             host.assert_not_called()
+
+    def test_inventory_is_deterministic_and_excludes_root_git_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            (root / "nested").mkdir(parents=True)
+            (root / ".git").mkdir()
+            (root / ".git" / "private").write_text("not archived")
+            (root / "nested" / "theme.php").write_text("<?php\n")
+
+            first = inventory_tree(root)
+            second = inventory_tree(root)
+
+            self.assertEqual(first, second)
+            self.assertEqual(first["schema"], "bakata-candidate-tree-sha256-v1")
+            self.assertEqual(first["file_count"], 1)
+            paths = {
+                base64.b64decode(row["path_b64"]).decode("ascii")
+                for row in first["entries"]
+            }
+            self.assertIn("nested/theme.php", paths)
+            self.assertNotIn(".git", paths)
+            self.assertFalse(any(path.startswith(".git/") for path in paths))
+
+    def test_inventory_detects_ignored_content_change_with_same_git_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", str(root), *args],
+                    check=True, capture_output=True,
+                ).stdout
+
+            git("init", "-q")
+            git("config", "user.name", "fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            (root / ".gitignore").write_text("ignored.bin\n")
+            git("add", ".gitignore")
+            git("commit", "-qm", "fixture")
+            ignored = root / "ignored.bin"
+            ignored.write_bytes(b"first")
+            status_before = git("status", "--porcelain=v1", "-z")
+            inventory_before = inventory_tree(root)
+
+            ignored.write_bytes(b"other")
+            status_after = git("status", "--porcelain=v1", "-z")
+            inventory_after = inventory_tree(root)
+
+            self.assertEqual(status_before, status_after)
+            self.assertEqual(len(status_after), 0)
+            self.assertNotEqual(inventory_before["tree_sha256"],
+                                inventory_after["tree_sha256"])
+
+    def test_symlink_is_hashed_without_traversing_its_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            outside = Path(temp) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            (outside / "secret.txt").write_text("not part of candidate")
+            link = root / "external"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"symlinks unavailable: {error}")
+
+            report = inventory_tree(root)
+            paths = {
+                base64.b64decode(row["path_b64"]).decode("ascii"): row
+                for row in report["entries"]
+            }
+
+            self.assertEqual(paths["external"]["type"], "symlink")
+            self.assertNotIn("external/secret.txt", paths)
+
+    def test_archive_candidate_rejects_content_drift_during_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+            file = root / "theme.php"
+            file.write_bytes(b"before")
+
+            def mutate_after_archive(*_args):
+                file.write_bytes(b"after!")
+
+            with patch("bpr_qa_backup_gate.archive", side_effect=mutate_after_archive):
+                with self.assertRaisesRegex(ValueError, "candidate-content-drift"):
+                    archive_candidate(root, Path(temp) / "candidate.tar.gz")
+
+    def test_archive_candidate_rejects_changed_then_restored_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+            file = root / "theme.php"
+            file.write_bytes(b"before")
+            original = inventory_tree(root)
+
+            def mutate_and_restore(*_args):
+                metadata = file.stat()
+                file.write_bytes(b"after!")
+                os.utime(file, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+                file.write_bytes(b"before")
+                os.utime(file, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+
+            with patch("bpr_qa_backup_gate.archive", side_effect=mutate_and_restore):
+                with self.assertRaisesRegex(ValueError, "candidate-content-drift"):
+                    archive_candidate(root, Path(temp) / "candidate.tar.gz")
+
+            restored = inventory_tree(root)
+            self.assertEqual(original["tree_sha256"], restored["tree_sha256"])
+            self.assertNotEqual(original["observation_sha256"],
+                                restored["observation_sha256"])
 
 
 if __name__ == "__main__":
