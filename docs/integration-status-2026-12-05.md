@@ -1,7 +1,7 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 22:09 UTC, after natural Foundation/BQI offline runs
-completed for #178 head `db8af85` and current-head validation of #172.
+**Snapshot:** 2026-12-05 22:14 UTC, after natural Foundation/BQI offline runs
+completed for #178 head `972a3a3` and current-head validation of #172.
 `main` remains at the post-#173 baseline. Recheck GitHub before each
 integration decision; this record is not authority to operate AWS, active QA,
 production, DNS or commercial systems.
@@ -136,15 +136,15 @@ changes to active QA, production, DNS, payments, products or supplier operations
   (225 s); serial-control was skipped. This remains an offline gate change,
   not a real backup/restore. It depends on #176 and cannot be integrated alone.
 - [#178 — OC1 coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) is **OPEN / DRAFT**, head
-  `db8af85`, based on `88ab5db`. Natural Foundation `47574851216` passed in
-  223 s: required `checks` and all six parallel lanes passed; serial-control
-  jobs were skipped. BQI offline run `47574851228` passed in 79 s, including
-  Windows profile cleanup. The prior head `4341e9b` also passed Foundation and
-  BQI offline (`47573974410`, 213 s; `47573974463`, 64 s); earlier heads
-  `5d93fb9`, `e5b8ed1` and `39083d6` passed their natural runs as well. The PR
-  is documentation-only, does not deploy, and overlaps agent-owned
-  BQI/BIF/BPR/BBA documentation; resolve those overlaps before any future
-  integration.
+  `972a3a3`, based on `88ab5db`. Natural Foundation `47575378673` passed in
+  212 s: required `checks` and all six parallel lanes passed; serial-control
+  jobs were skipped. BQI offline run `47575378661` passed in 45 s, including
+  Windows profile cleanup (offline 41 s). The prior head `db8af85` also passed
+  Foundation and BQI offline (`47574851216`, 223 s; `47574851228`, 79 s);
+  earlier heads `4341e9b`, `5d93fb9`, `e5b8ed1` and `39083d6` passed their
+  natural runs as well. The PR is documentation-only, does not deploy, and
+  overlaps agent-owned BQI/BIF/BPR/BBA documentation; resolve those overlaps
+  before any future integration.
 - Payments/BQI #166/#171/#173, BBA #158, BPR #159/#164/#170 and initial BIF
   #157 are integrated as code. Follow-ups #169, #172 and #174–#180 remain
   drafts. **No open PR is merged or declared integration-ready by this
@@ -244,6 +244,8 @@ for timing; one sample per SHA is not a flakiness or percentile estimate.
 | [47573974463](https://github.com/donardi-1997/bakata/actions/runs/47573974463) | `4341e9b`, #178 BQI offline + Windows cleanup | success | 64 s |
 | [47574851216](https://github.com/donardi-1997/bakata/actions/runs/47574851216) | `db8af85`, #178 current Foundation | success; `checks` + six parallel lanes; serial skipped | 223 s |
 | [47574851228](https://github.com/donardi-1997/bakata/actions/runs/47574851228) | `db8af85`, #178 BQI offline + Windows cleanup | success | 79 s |
+| [47575378673](https://github.com/donardi-1997/bakata/actions/runs/47575378673) | `972a3a3`, #178 current Foundation | success; `checks` + six parallel lanes; serial skipped | 212 s |
+| [47575378661](https://github.com/donardi-1997/bakata/actions/runs/47575378661) | `972a3a3`, #178 BQI offline + Windows cleanup | success | 45 s |
 
 `python scripts/bci.py fast` on local `fb05d4d` ran 76 BCI tests, dependency and
 security inventories, the 69-step workflow/coverage check and design checks
@@ -257,6 +259,13 @@ workflow/coverage check and design checks, then stopped at
 host. The local run is incomplete, not green. `python scripts/bci.py
 affected --plan-only` classified this documentation-only diff as
 `offline_contracts`; `git diff --check` passed.
+
+On this inventory refresh, `bci fast` again passed the 76 BCI tests, dependency
+and security inventories, workflow coverage and design checks, then stopped
+because `node` is unavailable for `qa/header-css-test.mjs`; it is incomplete,
+not a local pass. `affected --plan-only` again classified documentation /
+`offline_contracts` (its local static checks likewise stop at the missing
+Node.js executable).
 PR #172 is now synchronized to `main`; its current head `ae55016` passed
 Foundation and all BQI/offline lanes, but remains draft with test-token
 provenance and E2E authorization outstanding. PR #174's current head
@@ -264,12 +273,13 @@ provenance and E2E authorization outstanding. PR #174's current head
 (`a44608a`) and newer documentation head (`2072fec`) passed Foundation. PR
 #179's exact head passed BCI dispatch but is stacked on draft #176. PR #180's
 exact head passed BCI Full CI, but the Windows read-only cleanup finding
-remains open and it is stacked on #175. All nine open PRs remain drafts; no
-author has declared these PRs ready for integration. Coordinator draft #178
-passed natural Foundation/offline checks on `db8af85`; no serial `bci control`
-run was dispatched. Earlier #178 heads `4341e9b`, `5d93fb9`, `e5b8ed1` and
-`39083d6` also passed their natural runs; these are distinct SHA validations,
-not redundant manual dispatches.
+remains open and it is stacked on #175; no newer head or author response to
+the Windows finding was present at this snapshot. All nine open PRs remain
+drafts; no author has declared these PRs ready for integration. Coordinator
+draft #178 passed natural Foundation/offline checks on `972a3a3`; no serial
+`bci control` run was dispatched. Earlier #178 heads `db8af85`, `4341e9b`,
+`5d93fb9`, `e5b8ed1` and `39083d6` also passed their natural runs; these are
+distinct SHA validations, not redundant manual dispatches.
 
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
