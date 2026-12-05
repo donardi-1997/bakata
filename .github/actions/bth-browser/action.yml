@@ -1,0 +1,23 @@
+name: BTH browser tools
+description: Install lock-verified npm dependencies and reuse Chromium in disposable QA runners only.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22.23.5
+        cache: npm
+        cache-dependency-path: qa/package-lock.json
+    - name: Install exact npm dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm --prefix qa ci --ignore-scripts --no-audit --no-fund
+        git diff --exit-code -- qa/package.json qa/package-lock.json
+    - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: ~/.cache/ms-playwright
+        key: bth-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('qa/package-lock.json') }}
+    - name: Install Chromium and host dependencies
+      shell: bash
+      run: qa/node_modules/.bin/playwright install --with-deps chromium
