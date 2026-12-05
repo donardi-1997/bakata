@@ -160,5 +160,6 @@ Verificación local de este cambio: 130 pruebas de market/marketing pasaron en
 contenedor Linux; lint de `MarketSnapshot.php` y `MarketPanel.php` pasó; ambos
 chequeos Compose pasaron. `bci affected --plan-only` pide Full CI por rutas
 compartidas. El `fast` del host no concluye porque falta `node.exe`; el test Node
-equivalente sí pasó en contenedor. Full CI para el SHA actualizado sigue siendo
-el gate de integración.
+equivalente sí pasó en contenedor. Full CI #47571114181 pasó en sus seis lanes y
+el gate `checks` para `832199250013cb6e38cab78c87c176b85704ac47`; el PR continúa
+draft y no se ha integrado.
