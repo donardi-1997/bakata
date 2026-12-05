@@ -65,9 +65,10 @@ Each run records Bedrock token totals and request IDs. Review AWS Billing/Cost
 Explorer separately; the runtime does not invent a per-token rate. An atomic
 DynamoDB lease serializes runs because reserving Lambda concurrency would
 violate the account's minimum 10 unreserved slots. Requests are bounded at 36
-per run (three turns per role, at most two read-only tool calls), output at 512
-tokens/request, SDK retries at one attempt and Step Functions retries are
-disabled.
+per run (three turns per role); each role can make at most two read-only
+evidence calls plus one terminal report call, for at most 36 tool calls total.
+Output is capped at 512 tokens/request, SDK retries at one attempt and Step
+Functions retries are disabled.
 
 For a temporary test, delete only the named `bakata-bba-qa-*` schedule/state
 machine/Lambda/logs/table objects created for that test after preserving the
