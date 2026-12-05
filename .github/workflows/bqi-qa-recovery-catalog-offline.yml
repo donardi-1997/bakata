@@ -17,6 +17,9 @@ on:
       - '.github/workflows/bqi-qa-recovery-catalog-offline.yml'
 permissions:
   contents: read
+concurrency:
+  group: bqi-qa-recovery-catalog-offline-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   offline:
     runs-on: ubuntu-24.04
