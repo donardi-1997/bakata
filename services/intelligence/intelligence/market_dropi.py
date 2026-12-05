@@ -57,12 +57,16 @@ def catalog_candidates(path: Path, store: str, *, limit: int = 40, offset: int =
                 SELECT store,id,MAX(at) AS at FROM observations
                 WHERE store=? GROUP BY store,id
             )
-            SELECT o.at,o.id,o.payload,MIN(pr.sha),MIN(pg.approval_ref)
+            SELECT o.at,o.id,o.payload,pr.sha,pg.approval_ref
             FROM latest l
             JOIN observations o ON o.store=l.store AND o.id=l.id AND o.at=l.at
-            LEFT JOIN page_rows pr ON pr.store=o.store AND pr.id=o.id AND pr.at=o.at
+            LEFT JOIN page_rows pr
+              ON pr.store=o.store AND pr.id=o.id AND pr.at=o.at
+             AND pr.sha=(
+                 SELECT MIN(pr2.sha) FROM page_rows pr2
+                 WHERE pr2.store=o.store AND pr2.id=o.id AND pr2.at=o.at
+             )
             LEFT JOIN pages pg ON pg.sha=pr.sha
-            GROUP BY o.at,o.id,o.payload
             ORDER BY length(o.id),o.id LIMIT ? OFFSET ?
         """, (store, limit, offset)).fetchall()
 

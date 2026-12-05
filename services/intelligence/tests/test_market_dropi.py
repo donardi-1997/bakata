@@ -3,6 +3,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -63,6 +64,55 @@ class MarketDropiTests(unittest.TestCase):
         self.assertEqual(second[0]["supplier_approval_ref"], "fixture")
         self.assertRegex(second[0]["supplier_page_sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_latest_candidate_keeps_page_digest_and_approval_from_same_page(self):
+        captured = self.now - timedelta(hours=2)
+        captured_at = captured.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with closing(sqlite3.connect(self.path)) as db:
+            archive = BridgeArchive(db)
+            original_sha = db.execute(
+                "SELECT sha FROM pages WHERE at=? AND page=1", (captured.isoformat(),)
+            ).fetchone()[0]
+            payload = json.loads(db.execute(
+                "SELECT payload FROM observations WHERE store='7' AND id='2213796' AND at=?",
+                (captured.isoformat(),),
+            ).fetchone()[0])
+
+            # Find a valid second-page fixture whose lexical approval/hash order
+            # would make independent MIN() aggregates pair values from different pages.
+            second_page = None
+            for index in range(100):
+                for approval_ref in (f"a{index:03d}", f"z{index:03d}"):
+                    raw = json.dumps({
+                        "schema": "bakata-dropify-bridge-v1",
+                        "captured_at": captured_at,
+                        "store_id": "7",
+                        "page": 2,
+                        "page_size": 10,
+                        "offset": 10,
+                        "possible_next": False,
+                        "approval_ref": approval_ref,
+                        "query_sha256": hashlib.sha256(b"").hexdigest(),
+                        "rows": [payload],
+                    }).encode()
+                    page_sha = hashlib.sha256(raw).hexdigest()
+                    if ((page_sha < original_sha and approval_ref > "fixture")
+                            or (page_sha > original_sha and approval_ref < "fixture")):
+                        second_page = raw, page_sha, approval_ref
+                        break
+                if second_page is not None:
+                    break
+            self.assertIsNotNone(second_page)
+            archive.ingest(second_page[0], "fixture", self.now)
+
+        candidate = next(
+            row for row in catalog_candidates(self.path, "7")
+            if row["dropi_id"] == "2213796"
+        )
+        expected_sha = min(original_sha, second_page[1])
+        expected_approval = "fixture" if expected_sha == original_sha else second_page[2]
+        self.assertEqual(candidate["supplier_page_sha256"], expected_sha)
+        self.assertEqual(candidate["supplier_approval_ref"], expected_approval)
 
     def test_bridge_candidate_pagination_and_provenance_are_required(self):
         with self.assertRaises(ValueError):
