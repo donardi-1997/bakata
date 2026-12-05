@@ -7,18 +7,15 @@ umask 077
   exit 1
 }
 
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -W 2>/dev/null || pwd)
-cd "$repo"
-commit=$(git rev-parse --verify HEAD)
-if [[ -n $(git status --porcelain=v1 --untracked-files=all) ]]; then
-  echo 'Refusing restore drill from a dirty source tree; use an immutable commit.' >&2
+source_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -W 2>/dev/null || pwd)
+commit=$(git -C "$source_repo" rev-parse --verify HEAD)
+if ! git -C "$source_repo" diff --quiet "$commit" --; then
+  echo 'Refusing restore drill with tracked source changes; use an immutable commit.' >&2
   exit 1
 fi
 
 separator=':'
 [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && separator=';'
-source_compose="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
-export COMPOSE_FILE="$source_compose"
 export COMPOSE_PROJECT_NAME=
 export WP_VERSION=7.1.5 WC_VERSION=11.3.1
 export DB_NAME=bakata DB_USER=bakata
@@ -34,11 +31,37 @@ suffix="$(date -u +%Y%m%d%H%M%S)-$$"
 source_project="bakata-drill-src-$suffix"
 target_project="bakata-drill-restore-$suffix"
 work=$(mktemp -d "${TMPDIR:-/tmp}/bakata-restore-drill.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 [[ "$work" == "${TMPDIR:-/tmp}"/bakata-restore-drill.* ]] || {
   echo 'Unexpected temporary restore path.' >&2
   exit 1
 }
 chmod 700 "$work"
+repo="$work/source-release"
+mkdir -p "$repo"
+git -C "$source_repo" archive --format=tar "$commit" | gzip -n > "$work/application.tar.gz"
+tar -tzf "$work/application.tar.gz" >/dev/null
+tar -xzf "$work/application.tar.gz" -C "$repo"
+git -C "$repo" init --quiet
+cat > "$work/.env" <<EOF
+WP_VERSION=$WP_VERSION
+WC_VERSION=$WC_VERSION
+DB_NAME=$DB_NAME
+DB_USER=$DB_USER
+DB_PASSWORD=$DB_PASSWORD
+DB_ROOT_PASSWORD=$DB_ROOT_PASSWORD
+WP_ADMIN_USER=$WP_ADMIN_USER
+WP_ADMIN_EMAIL=$WP_ADMIN_EMAIL
+WP_ADMIN_PASSWORD=$WP_ADMIN_PASSWORD
+WP_TITLE=$WP_TITLE
+WP_PORT=$WP_PORT
+WP_URL=$WP_URL
+EOF
+chmod 600 "$work/.env"
+cp "$work/.env" "$repo/.env"
+chmod 600 "$repo/.env"
+source_compose="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
+export COMPOSE_FILE="$source_compose"
 target_root="$work/restore-release"
 cleanup_projects() {
   local failed=0 project
@@ -116,27 +139,10 @@ docker compose run --rm -T --no-deps --entrypoint sh wordpress \
   -ec 'test ! -e /var/www/html/.maintenance'
 database_check
 
-# Package the exact app commit and only the synthetic runtime configuration.
-git archive --format=tar "$commit" | gzip -n > "$work/application.tar.gz"
-tar -tzf "$work/application.tar.gz" >/dev/null
+# Bind the checksummed synthetic config to the commit artifact.
 printf '%s\n' "$commit" > "$work/git-commit"
 docker compose ps -q | xargs -r docker inspect \
   --format '{{.Name}} {{.Config.Image}} {{.Image}}' | sed 's#^/##' | sort > "$work/image-ids"
-cat > "$work/.env" <<EOF
-WP_VERSION=$WP_VERSION
-WC_VERSION=$WC_VERSION
-DB_NAME=$DB_NAME
-DB_USER=$DB_USER
-DB_PASSWORD=$DB_PASSWORD
-DB_ROOT_PASSWORD=$DB_ROOT_PASSWORD
-WP_ADMIN_USER=$WP_ADMIN_USER
-WP_ADMIN_EMAIL=$WP_ADMIN_EMAIL
-WP_ADMIN_PASSWORD=$WP_ADMIN_PASSWORD
-WP_TITLE=$WP_TITLE
-WP_PORT=$WP_PORT
-WP_URL=$WP_URL
-EOF
-chmod 600 "$work/.env"
 tar -czf "$work/host-config.tar.gz" \
   -C "$repo" compose.yaml scripts/compose.backup-drill.yaml \
   -C "$work" .env
@@ -240,7 +246,7 @@ echo "Observed isolated backup/restore: snapshot=${snapshot_ms}ms RTO=${restore_
 cleanup_projects
 if [[ -n ${BAKATA_BACKUP_DRILL_EVIDENCE_PATH:-} ]]; then
   case "$BAKATA_BACKUP_DRILL_EVIDENCE_PATH" in
-    "$repo"/docs/evidence/*.json) ;;
+    "$source_repo"/docs/evidence/*.json) ;;
     *) echo 'Evidence path must be under docs/evidence/*.json in this worktree.' >&2; exit 1 ;;
   esac
   export BAKATA_DRILL_COMMIT="$commit"
