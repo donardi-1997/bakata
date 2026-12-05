@@ -206,6 +206,12 @@ unprotected Basic Auth, reachable metadata, changed DB/container/volume scope,
 and a host route overlapping the private QA subnet other than its exact
 Docker bridge route. Current deployment and a real rollback/redeploy passed;
 this does not replace first-install bootstrap, payment restoration, or
-independent backup/data-restore testing. See Addenda 10–11 in the acceptance
+independent backup/data-restore testing. See Addenda 10–12 in the acceptance
 matrix for root-only evidence paths and the remaining browser, notification,
-and payment-state blockers.
+and payment-state blockers. The 2026-12-05 02:33 UTC read-only preflight again
+confirmed the versioned Compose digest, one WordPress attachment to the
+pre-existing egress bridge at gateway priority 1, MariaDB isolation, DNS
+isolation from MariaDB, and active metadata filtering. The same acceptance
+addendum records the bounded native cart-removal duplicate/retry result and
+Checkout Pro rejection/contingency states; it does not authorize a callback
+exception, first-install bootstrap, or data restore.

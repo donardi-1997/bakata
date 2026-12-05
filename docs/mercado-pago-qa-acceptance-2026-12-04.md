@@ -1,23 +1,22 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado autoritativo — 2026-12-05 01:40 UTC:** prevalecen la matriz vigente
-> y los Addenda 6–11; los Addenda 1–5 son snapshots históricos. #17 fue
-> reembolsado totalmente por flujo nativo. #18 recibió pago sandbox aprobado y
-> fue recuperado automáticamente por preferencia aunque empezó sin payment ID;
-> la repetición del timer no duplicó inventario. El reembolso parcial nativo de
-> `1000 COP` fue confirmado por Mercado Pago sin reposición de stock. El egress
-> QA quedó declarado y probado tras recrear únicamente WordPress; MariaDB/CLI
-> siguen privados, metadata bloqueada y Basic Auth activo. La captura del
-> Checkout Blocks identificó `POST /wc/store/v1/cart/update-customer` dentro de
-> un batch como la escritura bloqueada. El QA Guard ya está versionado y se
-> desplegó con respaldo; una recreación de WP confirmó el permiso explícito, la
-> ausencia lo bloquea y los contratos de producción fallan cerrados. Tras
-> autenticar Basic Auth en Browser, Checkout Blocks actualizó datos de cliente
-> con resultado interno 200 y limpió el carrito por la UI nativa (outer 207);
-> no se pulsó Place Order ni se creó otro pedido. La cuenta Mercado Pago activa
-> no se pudo correlacionar de forma independiente con el buyer esperado, por lo
-> que no se ejecutaron pagos rechazados/pendientes/cancelados. Callback real,
-> relay y algunas pruebas de seguridad siguen bloqueados. **NO-GO** para E2E
+> **Estado autoritativo — 2026-12-05 02:33 UTC:** prevalecen la matriz vigente
+> y los Addenda 6–12; los Addenda 1–5 son snapshots históricos. #17 fue
+> reembolsado totalmente y #18 recibió un pago aprobado recuperado
+> automáticamente por preferencia aunque empezó sin payment ID; repetir el
+> timer no duplicó inventario. #18 también tiene un reembolso parcial de
+> `1000 COP`, confirmado por API sin reposición de stock. Las pruebas nuevas
+> verificaron #22 cancelado sin merchant order/pago, #23 rechazado
+> (`cc_rejected_max_attempts`) y #24 `in_process/pending_contingency`, sin fecha
+> de pago. El API confirma el vendedor `test_user`, la app y el ID esperado del
+> comprador; Checkout Pro mostró el entorno `Test`. WordPress permanece en la
+> red de egreso QA con prioridad 1; DB/CLI siguen privadas, el bloqueo de
+> metadata y Basic Auth están activos. La eliminación nativa de carrito recibió
+> HTTP 207; un reintento obsoleto fue rechazado con 403 y el carrito quedó vacío
+> tras recarga. La concurrencia real no quedó demostrada porque los clics
+> simultáneos no generaron tráfico capturable. Callback/relay, invalidación
+> independiente de la contraseña DB anterior y bootstrap/restauración siguen
+> bloqueados. **NO-GO** para E2E
 > completo.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
@@ -1007,3 +1006,113 @@ fusiona ni despliega.
   cancelación, callback/relay autenticados y validación independiente del
   password DB anterior **BLOCKED/PENDING**. CI pendiente de repetir para el
   commit documental; PR #156 permanece draft y no se declara aceptación E2E.
+
+## Addendum 12: estados de pago y reintento nativo de carrito — 2026-12-05 02:33 UTC
+
+### Preflight y respaldo
+
+- El worktree de PR #156 estaba limpio en `8a6962e`. El preflight remoto
+  `scripts/bqi-lightsail-compose.sh preflight` terminó `PASS` sin desplegar;
+  su SHA normalizado de Compose (`e37b23e9…b13826742`) coincide con el archivo
+  versionado en ese HEAD. La salida `approval=0` corresponde al preflight y no
+  alteró el consentimiento del contenedor en ejecución.
+- La inspección actual confirmó WordPress `running` en `qa_private` y en la red
+  externa existente `bakata-qa-egress`, `gw-priority=1`; esa red tiene un solo
+  miembro, WordPress. MariaDB está únicamente en `qa_private`, y no resuelve el
+  host del proveedor. El servicio guard de metadata está activo y una conexión
+  TCP desde WordPress a `169.254.169.254:80` quedó bloqueada.
+- Antes de la repetición de limpieza se generó el respaldo root-only
+  `/var/backups/bakata-qa/mp-checkout-states-20261205T022751Z/database.sql.gz`;
+  directorio `0700`, archivo `0600`, `gzip -t` correcto y SHA-256
+  `3caa0b6bb22b2338e649d4488abf4e32658fb212e14998a70fe86d6f0a4a96fb`.
+- Desde `wp_remote_get` dentro de WordPress, con `redirection=0` y
+  `sslverify=true`, `/users/me` respondió HTTP 200 con seller `3898725550` y
+  `test_user=true`; app configurada `6096362535288103`. `/users/3898725542`
+  respondió HTTP 200 y devolvió ese ID (`site_id=MCO`). La sesión de Checkout
+  mostró “Test”; no se guardaron credenciales, datos personales, número
+  completo de tarjeta, nonce ni cookies.
+- El timer continúa activo. La última ejecución observada fue
+  `02:30:27 UTC`, `Result=success`, `ExecMainStatus=0`; la siguiente quedó
+  programada para `02:35:27 UTC`. Esta ejecución de timer no se toma como prueba
+  de aprobación ni se atribuye a ella el cambio de estado de #24 descrito abajo.
+
+### Pago rechazado, pendiente y cancelación
+
+- **#22 — cancelación antes de pagar:** WooCommerce CRUD/HPOS confirmó
+  `cancelled`, `99900 COP`, sin payment ID, fecha pagada, reembolso ni reducción
+  de stock. La búsqueda autenticada de merchant orders por su preferencia
+  respondió HTTP 200 y cero resultados. No se envió ni repitió ningún pago.
+- **#23 — rechazo:** el flujo Checkout Pro mostró la tarjeta oficial Visa
+  débito de prueba terminada en `1904` y el rechazo del proveedor. La API
+  autenticada de pagos respondió HTTP 200: `rejected /
+  cc_rejected_max_attempts`, payment `192322701183`, referencia `WCQA-23`,
+  collector correcto, `99900 COP`, reembolso `0`. La merchant order
+  `46729089992` quedó `opened/payment_required` con ese único pago rechazado.
+  WooCommerce dejó #23 `cancelled`, sin payment ID/fecha pagada, sin
+  reembolsos y sin bajar stock. **Rechazo verificado: PASS.**
+- **#24 — contingencia pendiente:** en Checkout Pro la sesión mostró “Test” y
+  la tarjeta oficial Mastercard de prueba terminada en `3564`; se pulsó **Pagar
+  una sola vez**. La página informó que el pago estaba en proceso. API HTTP 200:
+  payment `193447854514`, `in_process/pending_contingency`, referencia
+  `WCQA-24`, collector correcto, `99900 COP`, `amount_refunded=0`, sin
+  `date_approved`. La merchant order `46729276640` quedó
+  `opened/payment_in_process`, con ese único pago.
+- En la lectura anterior a volver del proveedor, #24 seguía `pending`, sin
+  payment ID, fecha pagada ni stock reducido. Tras el retorno nativo, HPOS
+  conservó el ID `193447854514`; en la lectura posterior quedó `on-hold`, aún
+  sin fecha pagada y sin reembolsos. WooCommerce redujo el stock de
+  `QA-SYN-003` de 10 a 9 una vez al reservar el pedido en espera. La API sigue
+  `in_process`; no se declaró ni marcó el pedido como pagado. No se repitió
+  Pagar, no se invocó `syncOrderStatus()` manualmente y no se escribió estado
+  directamente.
+
+### Concurrencia, idempotencia y reintento de Checkout Blocks
+
+- Se añadió `[QA] Lámpara sintética` (`QA-SYN-003`) una sola vez por el
+  formulario nativo y se confirmó que ambas pestañas mostraban el mismo artículo.
+  En dos intentos acotados se hicieron clics simultáneos en **Remove**, pero no
+  se capturó ningún POST batch y ambas vistas conservaron el artículo. Por
+  tanto, esos clics no prueban concurrencia y no se declaran PASS.
+- Como control secuencial, un único clic nativo produjo
+  `POST /wp-json/wc/store/v1/batch` HTTP `207` y la pestaña mostró carrito
+  vacío. Un reintento nativo desde la vista obsoleta produjo HTTP `403` con el
+  mensaje de validación de sesión/artículo del QA Guard. Tras recargar
+  completamente, WooCommerce mostró `Your cart is empty`; el duplicado no dejó
+  el artículo en el carrito del servidor. Esto demuestra rechazo *fail-closed*
+  del reintento, no serialización concurrente. No se llamó directamente a Store
+  API ni se almacenaron bodies, nonces o cookies.
+- Una segunda limpieza secuencial, después del segundo intento concurrente sin
+  tráfico, también produjo un único HTTP `207` y carrito vacío. No se creó
+  pedido ni se cambió inventario en ninguna limpieza.
+- El pedido #24 es el único que mantiene `QA-SYN-003` reservado (stock 9,
+  `_order_stock_reduced=true`); #22 y #23 mantienen ese marcador falso. La
+  limpieza del carrito no creó pedidos ni cambió el stock. **Concurrencia y
+  serialización: BLOCKED; eliminación secuencial y seguridad del reintento:
+  PASS para este caso.**
+
+### Matriz vigente (2026-12-05 02:33 UTC)
+
+| Objetivo | Resultado | Evidencia/límite |
+|---|---|---|
+| Egress persistente y aislamiento | **PASS** | Preflight de Compose; un único attach de WP a egress con prioridad 1; DB privada, DNS aislado, TLS/API autenticados y metadata bloqueada. Deploy/rollback controlados anteriores: Addendum 10. |
+| Seller, app y buyer API | **PASS API** | `/users/me` test seller, app esperada y `/users/{buyer}` HTTP 200; Checkout mostró Test. No se inspeccionó un ID de cuenta en pantalla durante la transacción. |
+| Recuperación automática de pago aprobado sin payment ID | **PASS — #18 histórico** | Timer recuperó #18 por preferencia, `pending→processing`, latencia 19m24s; repetición no duplicó fecha ni stock. No se repitió la aprobación. |
+| Pago rechazado | **PASS — #23** | API `rejected/cc_rejected_max_attempts`, referencia e importe coincidentes; sin reembolso ni stock reducido. |
+| Cancelación antes de pagar | **PASS — #22** | Pedido cancelado, cero merchant orders y ningún payment ID. |
+| Pago pendiente | **PASS — #24, sin aprobación** | API `in_process/pending_contingency`; HPOS `on-hold`, sin fecha pagada, una reserva de inventario. |
+| Reembolso parcial | **PASS — #18 histórico y revalidado en API** | Pago sigue aprobado/`partially_refunded`, `1000 COP` reembolsados; no se repitió la devolución. |
+| Checkout Blocks: limpieza secuencial/reintento | **PASS — caso acotado** | UI nativa: eliminación outer 207; duplicate obsoleto 403; recarga confirma carrito vacío y no hay mutación doble. |
+| Checkout Blocks: concurrencia real | **BLOCKED** | Dos clics simultáneos en dos pestañas no generaron tráfico batch capturable; la serialización simultánea no se afirma. |
+| Timer systemd | **PASS — servicio operativo** | Ejecución 02:30:27 UTC exit 0; no atribuye la transición de #24 al timer. La recuperación aprobada demostrada corresponde a #18. |
+| Callback, firma y relay | **BLOCKED** | Basic Auth sigue activo; entrega/firma/autenticación del relay no demostradas. |
+| Password DB anterior invalidado independientemente | **BLOCKED** | No existe artefacto pre-rotación verificable; no se recuperó ni imprimió el secreto anterior. |
+| Bootstrap limpio y restauración de datos | **BLOCKED** | Preflight y rollback de Compose no equivalen a ensayo de primera instalación/restauración. |
+| Logs sanitizados | **BLOCKED** | Debug/telemetría siguen apagados; la política de redacción no se ha probado. |
+| E2E completo | **BLOCKED / NO-GO** | Faltan callback/relay autenticados, bootstrap/restauración y el cierre independiente de seguridad de credenciales. No fusionar. |
+
+**Dictamen:** se verificaron los estados API de rechazo, contingencia pendiente
+y cancelación sin pago; la recuperación automática aprobada #18 y el reembolso
+parcial se mantienen como evidencia histórica. La eliminación secuencial y su
+reintento son seguros, pero la prueba de concurrencia no generó solicitudes
+observables y sigue bloqueada. El checkout de #24 no está aprobado. Se conserva
+Basic Auth y el PR #156 permanece draft; no declarar E2E completo ni fusionar.
