@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "bd2e9f8d4438967f98ed692c5d74876fad74b678ae1fc00c63d9d613fb072ee9",
+  "ci_workflow_sha256": "1dbd61e13f62acab100775c92e203a8f855447f71e0a4566fb75cbff2fbfb84a",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -21,6 +21,7 @@
     "Order preview — isolated eligibility and grouping tests",
     "Fulfillment preview — isolated state machine and group tests",
     "Webhook reference protocol — isolated signature and receipt tests",
+    "BAO contracts and offline acceptance fixtures",
     "Validate theme JSON and shell",
     "Validate design system tokens and assets",
     "Validate header disclosure selectors",
@@ -73,5 +74,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures are included as a required step. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }
