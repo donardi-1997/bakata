@@ -24,15 +24,33 @@ def project(ledger, run_id, *, now):
     frozen, report = ledger.completed_plan(run_id)
     by_id = {r["candidate_id"]: r for r in report["results"]}
     candidates = {r.candidate_id: r for page in frozen.pages for r in page}
+    decisions = {d.candidate_id: d for result in frozen.filters for d in result.decisions}
     rows = []
-    for row in bundle["rows"]:
+    for rank, row in enumerate(bundle["rows"], start=1):
         ident = row["candidate_id"]
         result = by_id[ident]
+        candidate = candidates[ident]
+        decision = decisions.get(ident)
+        if (decision is None or decision.state != "shortlisted"
+                or decision.reasons != ("research-budget-selected",)
+                or decision.source_digest != candidate.source_digest
+                or decision.page_sha256 != candidate.page_sha256
+                or decision.stock_reported != candidate.stock_reported
+                or decision.evidence_flags != candidate.quality_flags):
+            raise ValueError("Shortlist provenance mismatch")
         median = result["scenarios"]["median"] if result["scenarios"] else None
-        title = candidates[ident].title
+        title = candidate.title
         if not isinstance(title, str) or not title.strip() or len(title) > 300 or any(ord(c)<32 for c in title):
             raise ValueError("Invalid title")
-        rows.append(dict(product_ref=row["product_ref"], title=title,
+        rows.append(dict(research_rank=rank, product_ref=row["product_ref"], title=title,
+                         stock_reported=candidate.stock_reported,
+                         observed_at=candidate.last_seen,
+                         selection_reasons=list(decision.reasons),
+                         quality_flags=list(decision.evidence_flags),
+                         source_digest=candidate.source_digest,
+                         page_sha256=candidate.page_sha256,
+                         market_fixture_digest=result["market_fixture_digest"],
+                         cost_digest=result["cost_digest"],
                          market_status=row["market_status"], action="hold",
                          blockers=sorted(set(row["blockers"])),
                          min_price_minor=result["min_viable_price_minor"],
