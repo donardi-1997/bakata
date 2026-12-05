@@ -55,9 +55,11 @@ deployment, a commercial action, or enabling the daily schedule.
    `MaximumRetryAttempts=0` and `ActionAfterCompletion=DELETE`. Choose a future
    UTC instant; never enable the daily schedule.
 3. Confirm the execution used the new schedule-derived run ID and completes all
-   twelve roles. Preserve the execution ARN, sanitized request IDs, per-model
-   token totals, status, and result S3 version in evidence. Verify twelve
-   DynamoDB agent checkpoints, PITR/deletion protection, and the report's
+   twelve roles. Require the report's `source_snapshot` key, S3 `VersionId` and
+   SHA-256 to exactly match the selected fixture; stop if they differ. Preserve
+   the execution ARN, sanitized request IDs, per-model token totals, status, and
+   result S3 version in evidence. Verify twelve DynamoDB agent checkpoints,
+   PITR/deletion protection, and the report's
    `human_approval_required=true`, `execution_enabled=false`,
    `commercial_authorized=false`, and `actions_taken=[]`.
 4. Confirm the one-time schedule was deleted and the daily schedule remains
