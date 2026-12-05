@@ -9,30 +9,47 @@ from bci_impact import SUITES, git_paths, plan_event, select
 
 class ImpactTest(unittest.TestCase):
     def test_docs(self):
-        self.assertEqual(select(["docs/checkout-colombia.md"])["suites"], ["foundation"])
+        plan = select(["docs/checkout-colombia.md"])
+        self.assertEqual(plan["mode"], "affected")
+        self.assertEqual(plan["modules"], ["documentation"])
+        self.assertEqual(plan["suites"], ["offline_contracts"])
 
     def test_theme(self):
-        self.assertEqual(select(["wp-content/themes/bakata/style.css"])["suites"], ["foundation"])
+        plan = select(["wp-content/themes/bakata/style.css"])
+        self.assertEqual(plan["modules"], ["theme"])
+        self.assertEqual(plan["suites"], ["offline_contracts", "browser_catalog", "browser_commerce"])
 
-    def test_browser(self):
-        plan = select(["qa/package-lock.json"])
-        self.assertEqual(plan["suites"], ["foundation", "research-dashboard-browser"])
-        self.assertTrue(plan["qa_dependencies"])
+    def test_browser_mapping(self):
+        plan = select(["qa/checkout.mjs"])
+        self.assertEqual(plan["modules"], ["browser"])
+        self.assertEqual(plan["suites"], ["offline_contracts", "browser_commerce"])
+        self.assertEqual(select(["qa/intelligence-admin.mjs"])["suites"],
+                         ["offline_contracts", "browser_admin"])
+        self.assertEqual(select(["qa/unknown.mjs"])["mode"], "full")
 
-    def test_shared_and_unknown(self):
-        for path in ("scripts/bootstrap.sh", "compose.yaml", ".github/workflows/ci.yml",
-                     "wp-content/plugins/bakata-core/a.php", "infra/qa/template.yml", "unknown"):
+    def test_dependency_changes_force_full(self):
+        for path in ("qa/package.json", "qa/package-lock.json"):
+            with self.subTest(path=path):
+                plan = select([path])
+                self.assertEqual(plan["mode"], "full")
+                self.assertEqual(plan["suites"], list(SUITES))
+                self.assertTrue(plan["qa_dependencies"])
+
+    def test_shared_ci_security_and_infrastructure_force_full(self):
+        for path in ("scripts/bootstrap.sh", "services/intelligence/x.py", "compose.yaml",
+                     ".github/workflows/ci.yml", "wp-content/plugins/bakata-core/a.php",
+                     "infra/qa/template.yml", "docs/ci/security.md", "unknown"):
             with self.subTest(path=path):
                 self.assertEqual(select([path])["suites"], list(SUITES))
 
-    def test_invalid_or_empty(self):
+    def test_invalid_or_empty_fail_full(self):
         for paths in ([], ["../docs/a.md"], ["/docs/a.md"], ["docs//a.md"], ["docs/a\n.md"]):
             with self.subTest(paths=paths):
                 self.assertEqual(select(paths)["suites"], list(SUITES))
 
-    def test_mixed_and_bci(self):
+    def test_mixed_changes_fall_back_to_full(self):
         self.assertEqual(select(["docs/a.md", "compose.yaml"])["suites"], list(SUITES))
-        self.assertTrue(select(["scripts/bci_impact.py"])["qa_dependencies"])
+        self.assertEqual(select(["scripts/bci_impact.py"])["mode"], "full")
 
     def test_event_fallback(self):
         self.assertEqual(plan_event("workflow_dispatch", {}, ".")["suites"], list(SUITES))

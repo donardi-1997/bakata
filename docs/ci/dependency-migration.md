@@ -1,35 +1,41 @@
-# BCI-03 dependency and cache migration
+# BCI-03/04 — Dependency integrity and cache strategy
 
-Implemented: reusable local action `.github/actions/bci-qa-dependencies`
-uses the committed npm lock, exact Node runtime and pinned setup-node action.
-Caches npm downloads keyed by lock (not node_modules, secrets, DB or browser
-profiles); npm ci verifies integrity and lifecycle scripts are disabled.
-The independent BCI workflow exercises this action and checks lock drift.
-No browser binaries are cached yet. Static tests validate npm HTTPS registry
-tarballs/SHA-512, existing coordinator Python hashes and Compose image
-digests. This is format/integrity input validation, not a provenance audit.
+## Integrated
 
-Existing main already pins WordPress 7.1.5 and WooCommerce 11.3.1 in Compose
-and bootstrap verifies their versions; Docker images are digest pinned there.
-The coordinator lock is already installed with --require-hashes --no-deps.
+The reusable action `.github/actions/bci-qa-dependencies` installs the
+committed QA npm lock with exact Node and Chromium versions. It validates
+lock identity, exact direct versions, approved HTTPS npm tarballs and SHA-512
+integrity before `npm ci --ignore-scripts`. It caches npm download artifacts,
+not `node_modules`, then restores Playwright Chromium by an exact
+OS/architecture/lockfile key. Browser cache saves are restricted to a
+protected `main` ref. `research-dashboard-browser.yml` uses the same action.
 
-Remaining migration (not silently replaced with guessed hashes):
-- dropify-catalog-validation.yml and research-image-publish.yml download
-  WooCommerce latest-stable.zip. Obtain exact 11.3.1 public ZIP, verify
-  trusted provenance, record SHA-256, and update both consumers together.
-- Dropify sandbox scripts use mutable WordPress/MariaDB tags: migrate to
-  verified architecture-compatible digests and run isolated fixture tests.
-- Test-only moto/boto3 ranges in research workflows: resolve complete
-  platform-compatible lock with hashes; do not reuse coordinator lock as
-  if it included Moto.
-- research-dashboard-browser.yml uses npm install --package-lock=false:
-  replace with the reusable locked action after RC2 lands, install
-  Chromium separately, rerun dashboard tests.
-- Foundation checks already use npm ci; adopt the same cached action after
-  RC2 lands, then measure cold and warm timings. Keep all suites intact.
-- research-image-publish.yml pulls mariadb:11.4; pin reviewed upstream
-  digest before publication. Never publish images as part of BCI-03.
+`services/intelligence/compose.ci-cache.yaml` supplies a CI-only BuildKit GHA
+cache for the pinned fixture/scheduler Docker build. It is an override, not
+part of the default Compose project. The project scope is explicitly versioned;
+cache metrics are emitted as hit/miss markers and actual cached-layer counts.
+Cache content contains only package/build layers, never secrets, test data,
+database volumes or user/browser profiles.
 
-The public Dropify 4.7.3 ZIP has an existing SHA-256 check; preserve it.
-No existing workflow or production dependency was changed. The cache pilot
-can add time on a cold run; savings in the main CI remain unmeasured.
+The primary WordPress and MariaDB Compose images and
+`services/intelligence/Dockerfile` bases are digest-pinned. The dependency
+contract tests prevent drift in the npm lock, hashed coordinator Python lock,
+Compose images and Dockerfile bases. We intentionally do not cache `pip`
+because mandatory host tests do not install that requirements set.
+
+## Remaining supply-chain observations
+
+The specialized, manual `research-image-publish.yml` and Dropify sandbox
+workflows still download public `woocommerce.latest-stable.zip`; the publisher
+also resolves `mariadb:11.4` before tagging its output by digest. Their runtime
+inputs are not used by the mandatory BCI Full CI image build. Migrating these
+publication/rehearsal paths requires a reviewed exact public WooCommerce
+archive digest and architecture-specific MariaDB manifest digest. Do not guess
+those values or publish images as part of a CI optimization.
+
+The Dropify rehearsal installs a version-ranged Moto/boto3 emulator in an
+isolated temporary venv. It is not a dependency of the protected Full CI
+workflow. If it is promoted into a required path, first generate/review a
+complete platform-compatible hashed lock, then update the consumer and
+`scripts/bci_dependencies.py` together. Static pin checks are not provenance
+or vulnerability scanning.

@@ -1,36 +1,30 @@
-# BCI-04 — Change impact, shadow phase
+# BCI-02 — Conservative affected-suite planning
 
-The new BCI workflow runs on PRs to main and manual dispatch. It reads
-PR base/head SHA from the event JSON, uses a three-dot Git diff with
-rename detection disabled (old and new names both included), validates
-paths and publishes an advisory plan to the GitHub step summary.
+`scripts/bci_impact.py` is an advisory planner. It classifies changed paths,
+includes recognized transitive browser/theme dependencies, disables rename
+detection so both old and new paths are considered, and falls back to every
+Full CI suite when the diff is empty, oversized, invalid, unavailable or
+ambiguous.
 
-| Change | Proposed suites |
+| Changes | Advisory selection |
 |---|---|
-| Markdown under docs, README.md | Foundation |
-| Bakatá theme | Foundation |
-| qa/ | Foundation + research browser |
-| BCI scripts/docs | Foundation; separate dependency pilot |
-| Shared code, scripts, workflows, infrastructure, unknown | All 11 |
-| Missing history/event, empty diff, malformed/oversize input, manual | All 11 |
+| Markdown outside `docs/ci` | `offline_contracts` |
+| Bakatá theme | `offline_contracts`, `browser_catalog`, `browser_commerce` |
+| Known browser test | `offline_contracts` and its catalog, commerce or admin suite |
+| BCI/workflow/security/infrastructure/plugin/script/service/Compose or QA dependency | All six Full CI suites |
+| Unknown browser path, mixed shared/narrow changes, missing history or malformed diff | All six Full CI suites |
 
-Foundation is always included. The QA dependency pilot is selected on
-lock changes, BCI changes or conservative fallback. No existing job is
-skipped because of this plan; the optional pilot does not affect release
-eligibility. The manual publication workflow is intentionally excluded
-from the suite list: no planner output can authorize deployment or
-publication. Existing path filters and required check checks are unchanged.
+The local command `python scripts/bci.py affected` reports this plan and runs
+Fast checks for recognized narrow changes. A broad/unknown plan dispatches
+Full CI. The planner is not a required check and never supplies an `if` or
+`needs` value to the protected workflow. Module selection therefore cannot
+create a false green or skip a required suite. Full CI is mandatory for every
+merge/deploy regardless of the advisory plan.
 
-Use this shadow output to compare actual versus proposed suite runs across
-representative PRs. Before BCI-05/06, build and review transitive dependencies,
-add a stable aggregated required check that rejects missing/failed applicable
-jobs, and keep a full validation route. Unknown files must remain full CI.
-Do not enable selective execution until negative tests and comparison prove
-it does not omit required safety checks.
+Negative tests cover dependency changes, shared/unknown paths, invalid paths,
+renames/deletions and unavailable history:
 
-Local tests:
 ```sh
-python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
-python3 scripts/bci_dependencies.py
-python3 scripts/bci_impact.py --event workflow_dispatch
+python3 -m unittest discover -s scripts -p 'test_bci_impact.py' -v
+python3 scripts/bci_impact.py --paths qa/checkout.mjs
 ```

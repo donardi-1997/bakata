@@ -1,95 +1,148 @@
 # BCI — Bakatá Continuous Integration
 
-## BCI-01 — Baseline (2026-12-02 UTC)
+Estado de implementación: rama de trabajo `chatgpt/bci-01-11`, consolidación
+propuesta sobre PR #160. No se ha fusionado ni desplegado. El Full CI verde del
+SHA final y la medición posterior siguen siendo gates de cierre.
 
-Read-only inspection at main `0a7b7e8bdaf95ad6a48e570a790a908cf36f6030`.
-12 existing workflows; 1,293 runs reported by the API at inspection, not billed minutes.
-The protected branch exposed required context `checks`; the detailed branch
-protection endpoint returned 403 and the visible rulesets list was empty.
-Do not change protections or deploy as part of these phases.
+## Evidencia y comparación
 
-The sanitized [baseline](bci-baseline-2026-12-02.json) contains two distinct
-non-random samples from GitHub REST Actions; run IDs can be inspected at
-https://github.com/donardi-1997/bakata/actions/runs/<ID>.
+- Baseline PR CI previo al cambio: run `47504673628`, SHA
+  `256f38ce01c850fad51e4906629c2b9e0d4d0d4c`, 475 s (7m55s) end-to-end;
+  job `checks` 471 s / 7.85 runner-minutes, estimate 8 rounded job-minutes.
+  Resultado exitoso; cachés/flakiness sin marcadores anteriores quedan como
+  no medidos. Datos sanitizados: [`bci-before-change.json`](bci-before-change.json).
+- PR #160 inicial: run `47528142555`, falló en 2m58s por fixtures `/tmp`
+  producidos en un runner/job distinto. No es una medición de rendimiento
+  comparable ni evidencia de mejora.
+- Una ejecución fallida nunca cuenta como aceptación. Después de integrar el
+  cambio se deben recoger job timestamps y resultado del Full CI exitoso y
+  actualizar la tabla comparativa con el SHA/run exactos.
 
-| Sample | Runs | Result | Elapsed sum |
-|---|---:|---|---:|
-| RC2 PR #138, 1e46ca5 | 11 | 11 success | 1,390 s |
-| Latest 15 main runs at inspection | 15 | 4 success, 11 failure | See metrics |
+El baseline histórico sanitizado y reproducible del 2-dic está en
+[`bci-baseline-2026-12-02.json`](bci-baseline-2026-12-02.json). Ese conjunto
+anterior mide `created_at`→`updated_at`, incluye cola/orquestación y no contiene
+timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 
-RC2 ran in parallel: latest completion after 468 s. Dropify (468 s),
-Foundation (447 s), dashboard browser (299 s) account for 1,214/1,390 s.
-PR #138 changes all 12 workflow files (including action upgrades), so its
-path-triggered suites are not representative of a typical narrow PR.
-Three inspected failed main runs (46686050799, 46680944553, 46661956946)
-had successful checks and failed deploy_dev; cause not established for all
-failures. Latest inspected main run 46869930218 passed both jobs.
-Dropify run 46914416452 failed in the catalog/SQLite/coordinator rehearsal;
-later run 46919736886 passed.
+| Muestra | Run/SHA | Resultado | Elapsed | Runner observado |
+|---|---|---|---:|---:|
+| Antes, exitoso | `47504673628` / `256f38c…` | success | 475 s | 471 s; 8 min/job estimados |
+| PR #160 inicial | `47528142555` / `4b5fcb6…` | failure | 178 s | inválido para comparar ahorro |
+| Después, consolidado | Pendiente de Full CI verde | — | — | — |
 
-Run locally, without network or credentials:
-```sh
-python3 -m unittest discover -s scripts -p test_bci_metrics.py -v
-python3 scripts/bci_metrics.py docs/ci/bci-baseline-2026-12-02.json --sample rc2-pr-1e46ca5
-python3 scripts/bci_metrics.py docs/ci/bci-baseline-2026-12-02.json --sample main-last-15
-```
+La muestra previa es un único run de otro PR y sus p50/p95 equivalen a n=1;
+no es una distribución ni garantiza el baseline de todos los cambios.
 
-Optional read-only refresh with authenticated GitHub CLI:
-```sh
-gh api 'repos/donardi-1997/bakata/actions/runs?branch=main&per_page=100' > /tmp/bci-runs.json
-python3 scripts/bci_metrics.py /tmp/bci-runs.json
-```
-For larger samples collect all pages before analysis; don't commit raw API
-payloads, tokens, actor data or logs. Script rejects duplicate run IDs;
-incomplete runs are counted but excluded from elapsed totals. REST
-created_at to updated_at includes queue/overhead and can include reruns.
-It is neither job execution time nor billed minutes. Use billing reports
-for monetary estimates and job timestamps for runner utilization.
+## BCI-01/05/06 — Full CI paralelo y gate
 
-## BCI-02 — Workflow audit
+`ci.yml` conserva el contexto requerido `checks` y separa seis lanes aislados:
 
-New independent `bci-workflow-audit.yml`: PRs touching workflows or BCI
-files, plus manual dispatch. Read-only token, no stored credentials,
-OIDC, AWS or deployment. Pinned checkout and actionlint v1.7.12 with Go
-module checksum verification. Validates all workflows, not just changed
-ones. Includes an invalid dependency negative control. No blanket
-ignore rules. ShellCheck and Pyflakes integration deliberately disabled
-for this initial structural gate; inline shell/Python quality is a later
-task. Static checks do not prove action provenance, IAM or runtime safety.
-
-Local equivalent (Go installed):
-```sh
-GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-"$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes=
-```
-If GOBIN is set, use that directory. A lint failure is evidence to fix,
-not permission to weaken the gate. No required-check setting is changed.
-
-## BCI-03/04 — Dependency pilot and impact shadow
-
-See [dependency migration](dependency-migration.md) and [impact shadow](impact-shadow.md). A separate PR workflow exercises the locked npm cache pilot and emits a conservative impact plan without controlling existing suites. No legacy workflow migration or measured savings is claimed.
-
-## BCI-05/06 — Parallel foundation shadow
-
-See [parallel foundation and strict gate](parallel-foundation.md). Three independent runner lanes preserve the legacy test bodies, with a fourth parity job and an always-evaluated aggregate. Existing CI and branch protection remain unchanged; cross-workflow aggregation and production cutover are pending.
-
-## BCI-07/08 — Offline release/security contracts
-
-See [release and security](release-security.md). Offline promotion evidence validation always returns NO-GO; a separate read-only workflow validates security contracts. Actual CD cutover, environment/IAM settings and BQI integration remain pending.
-
-## Deferred BCI roadmap
-
-| Stage | Scope |
+| Job | Cobertura |
 |---|---|
-| BCI-03 follow-up | Integrate locked cache action; verify WooCommerce ZIP, Python emulator lock and MariaDB digest |
-| BCI-04–06 follow-up | Compare representative shadow runs; aggregate specialized workflows and promote required gate |
-| BCI-07 follow-up | Authenticate evidence, implement actual CD and rollback after BQI |
-| BCI-08 follow-up | Verify effective OIDC trust, environment controls and action provenance |
-| BCI-09 | Cancel superseded PR checks, never active deployments |
-| BCI-10–12 | Job metrics, dependency updates, regression acceptance |
+| `offline_contracts` | Contratos PHP/Python/JS, lockfiles, seguridad, lint, Dropify offline y fixtures sintéticos compartidos dentro del mismo job. |
+| `backup_restore` | Backup/restore desechable obligatorio en runner/proyectos propios. |
+| `store_runtime` | Scheduler y snapshot relacionados, bootstrap WooCommerce, contratos y pruebas CRUD/runtime que comparten estado. |
+| `browser_admin` | Su propia tienda, usuario efímero y fixtures operativos/admin regenerados dentro del runner consumidor. |
+| `browser_catalog` | Su propia DB para catálogo vacío→poblado, privacidad/analytics, homepage/footer y cart. |
+| `browser_commerce` | Su propia DB para shop, producto, carrito, checkout y aislamiento de cuenta/pedidos. |
 
-Foundation and Dropify already cancel obsolete PR jobs. The nine other
-validation workflows lack that guard at the inspected base. Preserve
-existing safety coverage, including backup restore, browser privacy and
-research isolation. Keep PR #138 and BQI independent; integrate later.
-The proposed audit does not change any of the 12 existing workflows.
+Cada lane usa volúmenes/puertos/proyecto Compose de runner aislado; nunca se
+transfieren bases, usuarios ni fixtures por `/tmp` entre jobs. El manifiesto
+[`required-step-manifest.json`](required-step-manifest.json) conserva la
+lista de steps previos; `scripts/bci_parallel.py --check` rechaza omisiones,
+jobs condicionalmente omitidos, dependencias ausentes, gates no estrictos y
+cambios de seguridad de deploy/cancelación. Esto comprueba inventario y
+estructura, no equivale a una demostración semántica de cada assertion.
+
+`checks` siempre evalúa resultados exactos de todos los jobs obligatorios y
+falla por ausencia, `skipped`, `cancelled` o cualquier resultado distinto de
+`success`. `deploy_dev` sigue opt-in, protegido a `main`, dependiente de
+`checks`, con OIDC y concurrencia que no cancela despliegues. No se cambió la
+protección de rama ni se concedieron permisos nuevos.
+
+El restore drill continúa requerido en Full CI. Lighthouse permanece
+diagnóstico no bloqueante, separado en el workflow nocturno. El test de
+inteligencia Python completo también corre en `bci-nightly.yml`.
+
+## BCI-02 — Selección por impacto (asesoría conservadora)
+
+`scripts/bci_impact.py` clasifica documentación, tema y suites browser conocidas.
+Flujos, seguridad, infraestructura, plugins, scripts, dependencias, cambios
+mixtos, rutas desconocidas, diff vacío/invalidado y fallos de historial caen a
+`mode=full`. `scripts/bci.py affected` ejecuta Fast local para planes conocidos;
+un plan `full` despacha Full CI. Ninguna salida del planner puede saltar suites,
+aprobar merges ni autorizar despliegues. Full CI sigue obligatorio para todo PR.
+
+## BCI-03/04 — Integridad y cachés
+
+- npm: lockfile versionado, versiones exactas, tarballs HTTPS del registry
+  aprobado e integridad SHA-512; `npm ci --ignore-scripts`, sin cachear
+  `node_modules`.
+- Chromium: caché de Playwright exacta por OS/arquitectura/lockfile, solo se
+  publica desde `main` protegido; las PR usan su ámbito normal de GitHub Cache.
+- BuildKit: override solo CI, scope versionado por proyecto, imágenes base por
+  imagen; no se mezcla con Compose local ni con artefactos/secretos.
+- Python: el lock usado por el coordinator conserva SHA-256 y Dockerfile/
+  Compose principales conservan digests. No hay cache pip porque el camino
+  obligatorio no instala esos requirements en el host; una cache no debe
+  sustituir hashes ni producir otra fuente de dependencias.
+- La suite de dashboard research se migró de `npm install --package-lock=false`
+  al mismo action con lock y Playwright fijado.
+
+Las métricas informan hit/miss explícitos; un cache miss no se reporta como hit.
+Los caches guardan solo paquetes/binarios de terceros, nunca secretos, DB,
+perfiles de browser o `node_modules`.
+
+## BCI-07/08 — Restore, workflows y cancelación
+
+El inventario anterior mantenía tres workflows BCI shadow separados. Sus
+controles de lockfile, security, release NO-GO, actionlint y negative control
+se incorporaron a `offline_contracts`; los workflows duplicados y el parity
+shadow fueron retirados para evitar otra espera sin gate. No se retiraron las
+suites de producto ni el workflow especializado de Dropify.
+
+Los workflows de PR usan concurrencia por workflow/ref y cancelan únicamente
+PRs obsoletos. Main, ejecución manual/no-PR, restore requerido y despliegue
+activo no se cancelan. Actionlint y el inventario de seguridad verifican todos
+los workflows/acciones locales con pins SHA; la validación estática no prueba
+la configuración efectiva de AWS/IAM ni provenance.
+
+## BCI-09 — Comandos operativos
+
+`AGENTS.md` contiene los mismos comandos para OpenCode, Codex y BBA:
+
+| Comando | Acción |
+|---|---|
+| `python scripts/bci.py fast` | Comprobaciones locales rápidas; sin levantar la tienda. |
+| `python scripts/bci.py affected` | Plan modular asesor; Full CI ante ambigüedad/ámbito compartido. |
+| `python scripts/bci.py affected --plan-only` | Muestra el plan sin despachar CI. |
+| `python scripts/bci.py full` | Despacha y espera el workflow autoritativo del ref actual. |
+| `python scripts/bci.py nightly` | Despacha suite extendida y Lighthouse diagnóstico en `main`. |
+
+El CLI liga cada despacho a un `bci_request_id` visible en el run-name para
+esperar la ejecución correcta, no simplemente “la última de la rama”. Requiere
+GitHub CLI autenticado para `full`/`nightly`.
+
+## BCI-10 — Medición reproducible
+
+Recolección read-only de run IDs conocidos (incluye timestamps de job y de
+intentos y SHA ejecutado; no exporta actores, tokens ni logs):
+
+```sh
+python3 scripts/bci_collect_metrics.py 47504673628 --output /tmp/bci-before.json
+python3 scripts/bci_metrics.py /tmp/bci-before.json
+```
+
+En PowerShell usar `python` en lugar de `python3`. El resumen reporta duración
+total p50/p95, cola p50/p95, duración/job p50/p95, resultados, intentos,
+reintentos que fallaron antes de pasar, marcadores reales de caché y runner
+seconds/minutes estimados. `billable_runner_minutes_estimate` redondea cada job
+por separado; no reemplaza la factura, que depende de plan, SO, mínimos y
+uso incluido. Sin timestamps/intentos suficientes el valor queda `null`, no
+se inventa un cero. No afirmar reducción con run fallido o con muestras
+incomparables.
+
+## BCI-11 — Alternativas de runner
+
+Ver [evaluación de runners](runner-options.md). Mantener GitHub-hosted por
+ahora: las opciones AWS no se aprovisionan sin costos reales, perfil de cola y
+autorización; Lightsail de desarrollo queda expresamente fuera de CI.

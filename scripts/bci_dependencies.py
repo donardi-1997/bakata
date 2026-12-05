@@ -78,6 +78,17 @@ def check_compose(text):
     return len(images)
 
 
+def check_dockerfile(text):
+    bases = []
+    for line in text.splitlines():
+        match = re.match(r"^\s*FROM\s+([^\s]+)", line, re.IGNORECASE)
+        if match:
+            bases.append(match.group(1))
+    if not bases or any(not IMAGE.fullmatch(image) for image in bases):
+        raise ValueError("Dockerfile base images must remain digest pinned")
+    return len(bases)
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     try:
@@ -87,11 +98,12 @@ def main():
         )
         python = check_python((root / "infra/research-aws/coordinator-requirements.lock").read_text())
         images = check_compose((root / "compose.yaml").read_text())
+        dockerfile = check_dockerfile((root / "services/intelligence/Dockerfile").read_text())
     except (OSError, TypeError, KeyError, AttributeError, ValueError) as exc:
         print("BCI dependency contract failed: " + str(exc), file=sys.stderr)
         return 1
     print(json.dumps({"npm_tarballs": npm, "python_hashed_pins": python,
-                      "compose_digest_images": images,
+                      "compose_digest_images": images, "dockerfile_digest_bases": dockerfile,
                       "scope": "static lock format; not provenance or vulnerability scanning"}, sort_keys=True))
     return 0
 

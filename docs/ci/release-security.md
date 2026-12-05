@@ -1,82 +1,80 @@
-# BCI-07/08 — Release promotion and security (offline candidate)
+# BCI security and deployment boundary
 
-## Observed architecture and blockers
+## Observed deployment architecture and limits
 
-At main 0a7b7e8, ci.yml combines checks with deploy_dev. The existing
-SSM document Bakata-DeployDev calls /usr/local/sbin/bakata-deploy-dev.
-The script uses a lock, verifies main ancestry and fast-forward only,
-then checks dev.bakata.store (401 expected). Older SHAs are skipped,
-not rolled back. It does not prove production deployment or recovery.
-The repository's AWS readiness document separately identifies production;
-do not infer a live target from its name. BQI is not available in an open
-PR at inspection. No role, environment, secret or deployment is enabled.
+At the inspected base, `ci.yml` combined checks with `deploy_dev`; the existing
+SSM document `Bakata-DeployDev` invokes `/usr/local/sbin/bakata-deploy-dev`.
+That script uses a lock, checks main ancestry/fast-forward and verifies the
+development host (401 expected). It does not prove production deployment or
+rollback/recovery. Do not infer a live target from a resource name. No role,
+environment, secret or deployment was enabled by BCI.
 
-## Proposed separation
+If release promotion is redesigned later, retain this separation:
 
-| Stage | Authority and evidence |
+| Stage | Required boundary |
 |---|---|
-| CI | Read-only PR and push checks, stable aggregate at exact SHA |
-| QA | BQI deploy/start role only; synthetic data; acceptance report tied to same SHA and immutable artifacts |
-| Production plan | Verify trusted GitHub runs (repo, workflow identity, head SHA, conclusion, attempt), QA receipt and verified backup of currently deployed SHA |
-| Approval | Protected production environment, allowed main only, independent reviewer and no self-approval where supported |
-| Deploy | Separate manually dispatched CD, exact SHA, exclusive lock, job-scoped OIDC, current SHA recheck, preflight and health checks |
-| Recovery | Stop further releases; approved rollback with compatible DB/code and tested restore; reconcile uncertain effects before retries |
+| CI | Read-only PR/push validation, stable exact-SHA aggregate. |
+| QA | Synthetic data, isolated BQI deploy/start role, acceptance receipt tied to the same SHA and immutable artifacts. |
+| Production plan | Verify trusted run identity/repository/workflow/SHA/conclusion/attempt, QA receipt and backup of the currently deployed SHA. |
+| Approval | Protected production environment, protected main, independent review and no self-approval where supported. |
+| Deploy | Explicit dispatch, exact SHA, exclusive lock, job-scoped OIDC, under-lock SHA recheck, preflight and health checks. |
+| Recovery | Stop new releases, approved rollback only with compatible DB/code and tested restore; reconcile uncertain effects before retries. |
 
-The offline release contract verifies consistency of CI, QA, backup and
-approval evidence, including exact SHA, distinct IDs, environment, status,
-digests, freshness (24 h) and ordering. It returns NO-GO even on a valid
-record (CLI exit 3): JSON is not authenticated approval or proof of backup.
-A live verifier must retrieve evidence from trusted APIs/storage, verify
-immutable digests and run identity, ensure target is approved main, verify
-fresh backup/current production SHA again under lock, and fail on missing
-permissions, incomplete pagination, stale or ambiguous observations.
-Do not upload self-asserted evidence and treat it as authorization.
+The offline release contract checks structure, IDs, exact SHA, environment,
+status, digest, freshness (24 hours) and evidence order. It deliberately returns
+NO-GO even for a consistent record because input JSON is not authenticated proof
+of approval, CI, backup or deployment. A future live verifier must retrieve
+trusted evidence from APIs/storage, validate immutable digests and full
+pagination, and fail closed on missing permissions, stale/ambiguous results.
 
-## Security plan
+## Security requirements for any future AWS/CD change
 
-- Separate GitHub environments qa, production, research-publish; verify
-  repository-ID subject claim with actual token metadata in a controlled
-  test (never log token). Exact aud and sub, no wildcard. Candidate subjects
-  in infra/ci/bci-security-policy.json derive from existing trust examples.
-- Separate IAM roles by environment and operation; production cannot provision
-  QA; QA cannot send production commands, read production secrets or access
-  production DB/backups. Restrict SSM document and instance ARN, region and
-  deployment identity; short 900s requested STS session, no static keys.
-- Migrate ECR publisher from openCode branch and typed SYNTHETIC to reviewed
-  immutable commit, dedicated approved environment, job-level OIDC and exact
-  repository ARN allowlist. Existing publication role not changed.
-- Restrict environment deployment branches to protected main and require
-  reviewers if supported by repository visibility/plan. Verify effective
-  configuration before activation; fail closed if unavailable.
-- Keep PR tokens contents:read, no secrets for untrusted code, full action SHA
-  pins, no pull_request_target. Review provenance, reusable workflows and
-  transitive actions separately. Never use a privileged workflow_run to
-  execute untrusted PR artifacts/code.
-- Production and rollback share one concurrency/host lock; never cancel an
-  active deployment. Reconcile SSM timeout before retry. Backups and restore
-  drill must be validated on compatible data; existing fast-forward script
-  cannot implement rollback. No automatic destructive database rollback.
+- Keep candidate OIDC subjects exact (repo/environment), audience
+  `sts.amazonaws.com`, and verify the actual token claims without logging a
+  token. The current `infra/ci/bci-security-policy.json` is a candidate
+  contract, not applied trust.
+- Separate QA/production/research-publish roles and permissions; QA must not
+  reach production commands, data, secrets or backups. Scope SSM document,
+  instance and region; use short sessions and no static keys.
+- Move research image publication only after reviewing branch protection,
+  environment approval, role trust, repository ARN and exact inputs. Existing
+  publisher authority is not part of the BCI task.
+- Restrict deployment environments to protected main and reviewers where
+  supported; verify effective settings before activation.
+- Keep PR tokens read-only, no secrets for untrusted code, action pins by
+  complete SHA, and no `pull_request_target` execution of PR code/artifacts.
+  Review provenance and transitive/reusable actions separately.
+- Production/rollback must share a lock and never cancel an active deploy.
+  Reconcile SSM timeouts before retry; no automatic destructive DB rollback.
 
-## Implementation now
+## Implemented validation (not cloud proof)
 
-The independent bci-release-security.yml runs only offline tests and static
-literal inventory. The scanner rejects unpinned external action references,
-unexpected literal write grants, write-all, and literal pull_request_target.
-It is intentionally not a general YAML parser; inline maps, anchors,
-indirect permissions and arbitrary shell effects need actionlint and
-manual review. Existing ci.yml deploy_dev and research-image-publish.yml
-workflow-wide OIDC are documented exceptions, not approval. Existing
-workflows and IAM/SSM files are unchanged.
+The mandatory `offline_contracts` lane runs the static workflow privilege/pin
+inventory, the offline promotion-evidence negative controls and actionlint
+against every workflow. A negative-control workflow proves actionlint rejects
+a nonexistent dependency. The scanner is intentionally narrow: it does not
+prove effective AWS trust, IAM policy, action provenance, environment
+protection, or arbitrary shell behavior.
 
-## Cutover gates (all pending)
+The existing `deploy_dev` job remains opt-in and push-to-protected-main only.
+It depends on the same `checks` aggregate, uses job-scoped OIDC, keeps
+`contents: read`, and has `cancel-in-progress: false`. BCI makes no AWS API
+calls and does not enable environments, roles, secrets, publication or
+production/development deploys. The offline evidence contract still returns
+NO-GO for any record because local JSON is unauthenticated; it is not a CD
+authorization mechanism.
 
-1. Merge/review RC2 and BQI without accidental production deployment.
-2. Prove parallel CI and specialized suites aggregate on exact SHA.
-3. Prove QA isolation, authenticated receipts, release acceptance and restore.
-4. Verify actual production target and GitHub environment settings/IAM trust.
-5. Explicit authorization to disable legacy auto-CD before enabling new CD;
-   never run two deploy controllers concurrently.
-6. Install and test production-specific SSM document/script and rollback
-   under an isolated rehearsal; then authorize live cutover separately.
+## Cutover gates (not authorized or completed)
 
-No AWS API, DNS, SSM, ECR publication or deployment is performed by this PR.
+1. Review PR #160 and BQI without unintended deploy/publication.
+2. Prove Full CI and specialized suites aggregate on the exact SHA.
+3. Prove QA isolation, authenticated receipts, acceptance and restore.
+4. Verify the production target, environment rules, IAM trust and operator
+   authorization.
+5. Explicitly authorize disabling any legacy auto-CD before enabling a new
+   controller; never run two deployment controllers at once.
+6. Rehearse the production-specific document/script and recovery path in an
+   isolated environment, then seek separate live cutover authorization.
+
+No AWS API, DNS, SSM, ECR publication, runner provisioning or deployment is
+performed by BCI.

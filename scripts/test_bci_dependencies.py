@@ -2,7 +2,7 @@ import base64
 from copy import deepcopy
 import unittest
 
-from bci_dependencies import check_npm, check_python, check_compose
+from bci_dependencies import check_npm, check_python, check_compose, check_dockerfile
 
 
 class DependenciesTest(unittest.TestCase):
@@ -51,6 +51,13 @@ class DependenciesTest(unittest.TestCase):
             check_compose(line * 2 + "    image: mariadb:11.4")
         with self.assertRaises(ValueError):
             check_compose(line)
+
+    def test_dockerfile_base_digest(self):
+        pinned = "FROM python:3.12-slim@sha256:" + "a" * 64
+        self.assertEqual(check_dockerfile(pinned), 1)
+        for source in ("FROM python:3.12-slim", "FROM latest", ""):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                check_dockerfile(source)
 
 
 if __name__ == "__main__":

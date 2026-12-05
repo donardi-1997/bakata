@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Strict shadow foundation gate; no authority over releases or external runs."""
+"""Strict required CI aggregate; rejects missing, skipped and failed jobs."""
 import json
 import os
 import sys
 
-EXPECTED = frozenset({"parity", "offline-contracts", "store-runtime", "backup-restore"})
+EXPECTED = frozenset({
+    "offline_contracts", "backup_restore", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce",
+})
 
 
 def evaluate(needs, expected=EXPECTED):
@@ -24,7 +27,7 @@ def main():
         # Do not print untrusted job outputs or payloads.
         print("BCI gate: missing, unexpected, skipped, failed or cancelled job", file=sys.stderr)
         return 1
-    print("BCI gate: all four required shadow jobs succeeded")
+    print("BCI gate: all six required full-CI jobs succeeded")
     return 0
 
 

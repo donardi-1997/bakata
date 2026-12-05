@@ -1,88 +1,176 @@
 #!/usr/bin/env python3
-"""Render a shadow CI from the legacy checks steps; fail on unsupported layout."""
+"""Validate the required parallel CI layout and preserve the legacy test inventory."""
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
 
-HEADER = "# Generated from ci.yml by scripts/bci_parallel.py; do not hand edit.\nname: BCI parallel foundation shadow\non:\n  pull_request:\n    branches: [main]\n    paths:\n      - '.github/workflows/ci.yml'\n      - '.github/workflows/bci-*.yml'\n      - '.github/actions/bci-*/**'\n      - 'scripts/bci_*.py'\n      - 'scripts/test_bci_*.py'\n      - 'docs/ci/**'\n  workflow_dispatch:\npermissions:\n  contents: read\nconcurrency:\n  group: bci-parallel-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\njobs:\n  parity:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Verify generated workflow and strict gate tests\n        run: |\n          set -euo pipefail\n          python3 scripts/bci_parallel.py --check\n          python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v\n"
-TAIL = "  aggregate:\n    name: bci-foundation-shadow-gate\n    needs: [parity, offline-contracts, store-runtime, backup-restore]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Require all expected jobs to succeed\n        env:\n          BCI_NEEDS_JSON: ${{ toJSON(needs) }}\n        run: python3 scripts/bci_gate.py\n"
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / ".github/workflows/ci.yml"
-TARGET = ROOT / ".github/workflows/bci-parallel-foundation.yml"
-PREP = "Validate theme JSON and shell"
-BOOTSTRAP = "Bootstrap local store"
-BACKUP = "Backup consistency and isolated restore drill"
-BCC = "Conversational commerce (BCC) — offline unit and contract tests"
+NIGHTLY = ROOT / ".github/workflows/bci-nightly.yml"
+MANIFEST = ROOT / "docs/ci/required-step-manifest.json"
+VALIDATION_JOBS = frozenset({
+    "offline_contracts", "backup_restore", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce",
+})
+PR_GROUP = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
+PR_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
 
 
-def name(block):
-    return re.sub(r"^      - (name|uses): ", "", block.splitlines()[0])
+def validate_pr_cancellation(workflows):
+    """Require stale-PR cancellation on validation workflows, never unconditional cancel."""
+    if not isinstance(workflows, dict) or not workflows:
+        raise ValueError("workflow inventory missing")
+    count = 0
+    for name, text in workflows.items():
+        if not isinstance(name, str) or not isinstance(text, str):
+            raise ValueError("invalid workflow inventory")
+        header = text.split("jobs:\n", 1)[0]
+        has_pr = re.search(r"^  pull_request:\s*$", header, re.M) is not None
+        if has_pr:
+            count += 1
+            if PR_GROUP not in header or PR_CANCEL not in header:
+                raise ValueError(f"{name} must cancel only superseded pull_request runs")
+        elif re.search(r"^  cancel-in-progress:\s*(?:true|\$\{\{[^}]*\}\})", header, re.M):
+            if not re.search(r"^  cancel-in-progress:\s*false\s*$", header, re.M):
+                raise ValueError(f"{name} must not cancel non-PR validations or deployments")
+    return count
 
 
-def source_blocks(text):
-    start = text.index("    steps:\n", text.index("  checks:\n")) + len("    steps:\n")
-    end = text.index("  deploy_dev:\n", start)
-    body = text[start:end].rstrip()
-    if not body.startswith("      - "):
-        raise ValueError("unsupported checks layout")
-    blocks = [part.rstrip() + "\n" for part in re.split(r"(?=^      - )", body, flags=re.M) if part]
-    if len(blocks) < 3 or not name(blocks[0]).startswith("actions/checkout@") or not name(blocks[1]).startswith("actions/setup-node@"):
-        raise ValueError("unsupported setup")
-    if len({name(b) for b in blocks}) != len(blocks):
-        raise ValueError("duplicate step name")
-    return blocks
+def job_blocks(text):
+    start = text.find("jobs:\n")
+    if start < 0:
+        raise ValueError("missing jobs section")
+    body = text[start + len("jobs:\n"):]
+    matches = list(re.finditer(r"^  ([A-Za-z0-9_-]+):[ \t]*$", body, re.M))
+    if not matches:
+        raise ValueError("no workflow jobs")
+    return {
+        match.group(1): body[match.end():matches[i + 1].start() if i + 1 < len(matches) else len(body)]
+        for i, match in enumerate(matches)
+    }
 
 
-def partition(blocks):
-    setup, tests = blocks[:2], blocks[2:]
-    names = [name(b) for b in tests]
-    lookup = dict(zip(names, tests))
-    def section(first, last):
-        lo, hi = names.index(first), names.index(last)
-        if lo >= hi:
-            raise ValueError("invalid section ordering")
-        return tests[lo:hi]
-    offline = (section("Validate PHP syntax", BOOTSTRAP) + [lookup[BCC]]
-               + section("Dropify offline tools — syntax and quarantine callbacks",
-                         "Dropify reservation — concurrent isolated MariaDB claimants"))
-    removed = {name(b) for b in offline if name(b) != PREP} | {BACKUP}
-    runtime = [b for b in tests if name(b) not in removed]
-    # Different artifact name prevents collision with original CI in the same PR.
-    runtime = [b.replace("name: homepage-qa-", "name: bci-shadow-homepage-qa-")
-               if name(b) == "Upload browser QA evidence" else b for b in runtime]
-    if not any(name(b) == "Upload browser QA evidence" and "name: bci-shadow-homepage-qa-" in b for b in runtime):
-        raise ValueError("unsupported artifact naming")
-    backup = [lookup[n] for n in (PREP, BOOTSTRAP, BACKUP, "Diagnostic logs", "Clean up")]
-    return {"offline-contracts": setup + offline, "store-runtime": setup + runtime,
-            "backup-restore": setup + backup}
+def step_names(job):
+    start = re.search(r"^    steps:\n", job, re.M)
+    if not start:
+        return []
+    body = job[start.end():]
+    steps = re.split(r"(?=^      - )", body, flags=re.M)
+    names = []
+    for step in steps:
+        first = step.splitlines()[0] if step.splitlines() else ""
+        named = re.match(r"^      - name: (.+)$", first)
+        uses = re.match(r"^      - uses: (.+)$", first)
+        if named:
+            names.append(named.group(1))
+        elif uses:
+            names.append(uses.group(1))
+        elif first.startswith("      - "):
+            names.append(first.removeprefix("      - "))
+    return names
 
 
-def render(text):
-    lanes = partition(source_blocks(text))
-    return HEADER + "".join(
-        f"  {lane}:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    steps:\n" + "".join(steps)
-        for lane, steps in lanes.items()
-    ) + TAIL
+def _needs(job):
+    match = re.search(r"^    needs: \[([^\]]*)\]\s*$", job, re.M)
+    if not match:
+        raise ValueError("gate needs must be a literal job list")
+    return {item.strip() for item in match.group(1).split(",") if item.strip()}
+
+
+def validate(ci_text, nightly_text, manifest):
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        raise ValueError("unsupported required-step manifest")
+    jobs = job_blocks(ci_text)
+    expected_names = manifest.get("required_steps")
+    if not isinstance(expected_names, list) or not expected_names or any(
+        not isinstance(name, str) or not name for name in expected_names
+    ):
+        raise ValueError("invalid required-step inventory")
+
+    runnable = {
+        name for name, block in jobs.items()
+        if re.search(r"^    runs-on:", block, re.M) and name not in {"checks", "deploy_dev"}
+    }
+    if runnable != VALIDATION_JOBS:
+        raise ValueError("validation jobs differ from the explicit fail-closed gate inventory")
+    all_steps = [step for name, block in jobs.items() if name in VALIDATION_JOBS for step in step_names(block)]
+    missing = sorted(set(expected_names) - set(all_steps))
+    if missing:
+        raise ValueError("required validation step missing: " + ", ".join(missing))
+    if len(set(expected_names)) != len(expected_names):
+        raise ValueError("duplicate required step in manifest")
+
+    gate = jobs.get("checks")
+    if gate is None or "${{ always() }}" not in gate:
+        raise ValueError("required checks aggregate must always evaluate")
+    if _needs(gate) != VALIDATION_JOBS:
+        raise ValueError("required checks aggregate must depend on every validation job and no others")
+    if "BCI_NEEDS_JSON: ${{ toJSON(needs) }}" not in gate or "python3 scripts/bci_gate.py" not in gate:
+        raise ValueError("required checks aggregate must call the exact-result fail-closed gate")
+    for name in VALIDATION_JOBS:
+        block = jobs[name]
+        pre_steps = block.split("    steps:\n", 1)[0]
+        if re.search(r"^    if:", pre_steps, re.M):
+            raise ValueError(f"validation job {name} must not be conditionally skipped")
+
+    concurrency = ci_text.split("jobs:\n", 1)[0]
+    if PR_CANCEL not in concurrency or PR_GROUP not in concurrency:
+        raise ValueError("only obsolete pull_request validations may be cancelled")
+    deployment = jobs.get("deploy_dev", "")
+    required_deploy_guard = (
+        "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+        "github.ref_protected && vars.BAKATA_CD_ENABLED == 'true' && "
+        "vars.BAKATA_CD_REQUIRED == 'true' && vars.BAKATA_DEPLOY_ROLE_ARN != '' && "
+        "vars.BAKATA_MANAGED_INSTANCE_ID != ''"
+    )
+    if "needs: checks" not in deployment or required_deploy_guard not in deployment:
+        raise ValueError("deployment must remain opt-in, protected-main-only and gated by checks")
+    if ("group: bakata-development-deploy" not in deployment
+            or "cancel-in-progress: false" not in deployment
+            or "id-token: write" not in deployment
+            or "contents: read" not in deployment):
+        raise ValueError("deployment must require checks and must never be cancelled")
+
+    nightly_names = manifest.get("nightly_steps")
+    if not isinstance(nightly_names, list) or not nightly_names:
+        raise ValueError("invalid nightly diagnostics inventory")
+    ci_names = set(step for block in jobs.values() for step in step_names(block))
+    for name in nightly_names:
+        if name in ci_names or name not in step_names("\n" + nightly_text):
+            raise ValueError(f"nightly diagnostic must be outside required CI and present in nightly: {name}")
+    if "continue-on-error: true" not in nightly_text:
+        raise ValueError("Lighthouse must remain diagnostic and non-blocking")
+    return {
+        "validation_jobs": sorted(runnable),
+        "required_steps": len(expected_names),
+        "nightly_diagnostics": nightly_names,
+        "gate": "checks (always; exact successful needs set)",
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true")
-    mode.add_argument("--write", action="store_true")
+    parser.add_argument("--check", action="store_true", required=True)
     args = parser.parse_args()
+    del args
     try:
-        expected = render(SOURCE.read_text(encoding="utf-8"))
-        if args.write:
-            TARGET.write_text(expected, encoding="utf-8")
-        elif TARGET.read_text(encoding="utf-8") != expected:
-            raise ValueError("shadow differs from source: review dependencies and regenerate")
-    except (OSError, ValueError, KeyError) as exc:
-        print(f"BCI parity rejected: {exc}", file=sys.stderr)
+        workflow_sources = {
+            path.name: path.read_text(encoding="utf-8")
+            for path in sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+        }
+        cancellation_count = validate_pr_cancellation(workflow_sources)
+        report = validate(
+            SOURCE.read_text(encoding="utf-8"),
+            NIGHTLY.read_text(encoding="utf-8"),
+            json.loads(MANIFEST.read_text(encoding="utf-8")),
+        )
+        report["pull_request_workflows_with_safe_cancellation"] = cancellation_count
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"BCI CI contract rejected: {exc}", file=sys.stderr)
         return 1
-    print("BCI shadow parity OK (step bodies and lane structure; not runtime equivalence)")
+    print(json.dumps(report, ensure_ascii=True, sort_keys=True))
     return 0
 
 
