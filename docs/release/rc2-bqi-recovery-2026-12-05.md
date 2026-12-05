@@ -175,3 +175,7 @@ The #151 guard and #152 artifact variants remain fully accessible in archived re
 
 ## Verification gate
 Run current full Foundation, combined BQI offline/browser/Windows tests, recovery/catalog disposable suites, exact variant parity review and review of current BCI required-step coverage. Only after independent review and authorization can a real QA promotion be proposed. Do not merge on the basis of archived green checks.
+
+
+## 2026-12-05 — Mercado Pago artifact variant reconciliation
+The two artifact verifier/test paths above now use the stricter #152 implementation rather than the provisional #156 pair, retaining #156's 64 KiB entrypoint cap and foreign-root rejection test. The fixed ZIP SHA and version are unchanged. This restores bounded compressed/expanded size and entry count, casefold duplicate detection, ambiguous path and regular-file checks, encrypted member rejection, file-as-directory detection, CRC, author and WC tested-version metadata, and explicit INTEGRITY_ONLY / installation_authorized=false receipts. Added negative fixtures for foreign root, ambiguous name, colon, oversized entrypoint and duplicate identity. CLI still accepts only one ZIP path; both offline workflows invoke the CLI/test script, not the old Python return type. Current exact-head CI must verify both synthetic and pinned official ZIP before acceptance. No installation, payment approval, QA runtime change, or relaxation of remaining guard/workflow gates.

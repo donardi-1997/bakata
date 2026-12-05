@@ -1,78 +1,75 @@
 #!/usr/bin/env python3
-"""Verify the pinned official Mercado Pago for WooCommerce 8.11.0 archive."""
+"""Read-only integrity gate for the previously reviewed plugin ZIP; never installs it."""
+import argparse
 import hashlib
-from pathlib import Path, PurePosixPath
+import json
+from pathlib import Path
 import re
 import stat
-import sys
 import zipfile
 
-EXPECTED_SHA256 = "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989"
-PLUGIN_ROOT = "woocommerce-mercadopago"
-PLUGIN_FILE = f"{PLUGIN_ROOT}/{PLUGIN_ROOT}.php"
-MAX_ENTRIES = 50_000
-MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
+PIN = "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989"
+VERSION = "8.11.0"
+ROOT = "woocommerce-mercadopago"
+MAIN = ROOT + "/woocommerce-mercadopago.php"
+MAX_ARCHIVE = 20 * 1024 * 1024
+MAX_EXPANDED = 40 * 1024 * 1024
+MAX_ENTRIES = 3000
 
+def require(ok, label):
+    if not ok:
+        raise ValueError(label)
 
-def sha256_file(path):
-    digest = hashlib.sha256()
+def verify(path, *, expected=PIN):
+    # expected is injectable only for offline tests; the CLI always uses the fixed pin.
+    require(path.is_file() and not path.is_symlink(), "regular ZIP required")
+    require(0 < path.stat().st_size <= MAX_ARCHIVE, "ZIP size outside limits")
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def verify(archive, expected=EXPECTED_SHA256):
-    if sha256_file(archive) != expected:
-        raise ValueError("archive hash mismatch")
-
-    with zipfile.ZipFile(archive) as package:
-        rows = package.infolist()
-        if (len(rows) > MAX_ENTRIES
-                or sum(row.file_size for row in rows) > MAX_UNCOMPRESSED_BYTES):
-            raise ValueError("archive exceeds limits")
-
-        seen = set()
-        main_file_found = False
-        for row in rows:
-            name = row.filename
-            path = PurePosixPath(name)
-            raw_parts = name.rstrip("/").split("/")
-            mode = row.external_attr >> 16
-            file_type = stat.S_IFMT(mode)
-            if (not path.parts or path.is_absolute()
-                    or not raw_parts or raw_parts[0] != PLUGIN_ROOT
-                    or any(part in ("", ".", "..") for part in raw_parts)
-                    or "\\" in name or "\x00" in name
-                    or name in seen or stat.S_ISLNK(mode)
-                    or file_type not in (0, stat.S_IFREG, stat.S_IFDIR)
-                    or (row.is_dir() and file_type == stat.S_IFREG)
-                    or (not row.is_dir() and file_type == stat.S_IFDIR)):
-                raise ValueError("unsafe archive member")
-            seen.add(name)
-            if name.rstrip("/") == PLUGIN_FILE:
-                if row.is_dir() or row.file_size > 64 * 1024:
-                    raise ValueError("invalid plugin entry point")
-                main_file_found = True
-
-        if not main_file_found:
-            raise ValueError("plugin entry point missing")
-
-        try:
-            with package.open(PLUGIN_FILE) as stream:
-                header = stream.read(8192).decode("utf-8", errors="replace")
-        except (KeyError, OSError, RuntimeError) as exc:
-            raise ValueError("plugin entry point unreadable") from exc
-        if not re.search(r"^\s*\*?\s*Version:\s*8\.11\.0\s*$", header, re.M):
-            raise ValueError("plugin version mismatch")
-    return len(rows)
-
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(digest == expected, "ZIP SHA256 differs from reviewed pin")
+        stream.seek(0)
+        with zipfile.ZipFile(stream) as archive:
+            rows = archive.infolist()
+            require(0 < len(rows) <= MAX_ENTRIES, "ZIP entry count outside limits")
+            expanded = sum(row.file_size for row in rows)
+            require(0 < expanded <= MAX_EXPANDED, "ZIP expanded size outside limits")
+            seen = {}
+            for row in rows:
+                name = row.filename
+                parts = name.rstrip("/").split("/")
+                require(parts[0] == ROOT and all(x not in {"", ".", ".."} for x in parts)
+                        and "\\" not in name and ":" not in name
+                        and row.orig_filename == name and not any(ord(c)<32 for c in name),
+                        "unsafe member path")
+                require(all(not x.endswith((" ", ".")) for x in parts), "ambiguous member path")
+                canonical = "/".join(parts).casefold()
+                require(canonical not in seen, "duplicate member path")
+                mode = stat.S_IFMT(row.external_attr >> 16)
+                require(mode in (0, stat.S_IFDIR if row.is_dir() else stat.S_IFREG), "nonregular member")
+                require(not row.flag_bits & 1, "encrypted member")
+                require(len(parts)>1 or row.is_dir(), "root is not directory")
+                seen[canonical] = row.is_dir()
+            for name in seen:
+                parts = name.split("/")
+                require(all(seen.get("/".join(parts[:i]), True) for i in range(1,len(parts))), "file used as directory")
+            require(MAIN.casefold() in seen and not seen[MAIN.casefold()], "plugin main file missing")
+            require(archive.getinfo(MAIN).file_size <= 64 * 1024, "plugin main file exceeds limit")
+            require(archive.testzip() is None, "ZIP CRC mismatch")
+            header = archive.read(MAIN)[:8192].decode("utf-8", errors="replace")
+            versions = re.findall(r"^\s*\*?\s*Version:\s*([^\s]+)\s*$",header,re.M)
+            authors = re.findall(r"^\s*\*?\s*Author:\s*(.*?)\s*$",header,re.M)
+            wc_versions = re.findall(r"^\s*\*?\s*WC tested up to:\s*([^\s]+)\s*$",header,re.M)
+            require(versions == [VERSION] and authors == ["Mercado Pago"], "unexpected plugin identity")
+            require(wc_versions == ["11.0.1"], "unexpected tested WooCommerce version")
+    return {"schema":"bqi-mp-artifact-v1","version":VERSION,"sha256":digest,
+            "entries":len(rows),"expanded_bytes":expanded,"wc_tested_up_to":wc_versions[0],
+            "qa_wc_version":"11.3.1","result":"INTEGRITY_ONLY","installation_authorized":False}
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: verifier MERCADOPAGO_ZIP")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("zip", type=Path)
+    args = parser.parse_args()
     try:
-        entries = verify(Path(sys.argv[1]))
-        print(f"Verified Mercado Pago for WooCommerce 8.11.0: {entries} archive entries")
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
-        sys.exit("Artifact rejected: " + str(exc))
+        print(json.dumps(verify(args.zip),sort_keys=True))
+    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile):
+        parser.exit(1,"Package rejected; no installation performed.\n")

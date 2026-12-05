@@ -1,58 +1,70 @@
 #!/usr/bin/env python3
-"""Offline positive and negative tests for the pinned Mercado Pago archive."""
 import hashlib
 import importlib.util
 from pathlib import Path
+import stat
 import tempfile
 import unittest
+import warnings
 import zipfile
 
-SPEC = importlib.util.spec_from_file_location(
-    "mp_artifact", Path(__file__).with_name("bqi-lightsail-mp-artifact.py")
-)
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
+spec = importlib.util.spec_from_file_location("artifact",Path(__file__).with_name("bqi-lightsail-mp-artifact.py"))
+mp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mp)
+HEADER = b"<?php\n/*\n * Version: 8.11.0\n * Author: Mercado Pago\n * WC tested up to: 11.0.1\n */\n"
 
-
-class MercadoPagoArtifactTest(unittest.TestCase):
-    def make_archive(self, path, version="8.11.0", extra=None):
-        with zipfile.ZipFile(path, "w") as package:
-            package.writestr(
-                "woocommerce-mercadopago/woocommerce-mercadopago.php",
-                f"<?php\n/*\n * Version: {version}\n */\n".encode(),
-            )
-            if extra:
-                package.writestr(extra[0], extra[1])
+class ArtifactTests(unittest.TestCase):
+    def make(self, path, extra=(), header=HEADER):
+        with zipfile.ZipFile(path,"w") as archive:
+            archive.writestr(mp.MAIN,header)
+            for name,content in extra:
+                archive.writestr(name,content)
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    def test_valid_pinned_shape_and_negative_cases(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / "mercadopago.zip"
-            digest = self.make_archive(archive)
-            self.assertEqual(MODULE.verify(archive, digest), 1)
-            self.assertEqual(
-                MODULE.EXPECTED_SHA256,
-                "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989",
-            )
-            with self.assertRaisesRegex(ValueError, "hash mismatch"):
-                MODULE.verify(archive, "0" * 64)
+    def test_valid_fixture_and_exact_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.zip"
+            digest=self.make(path)
+            receipt=mp.verify(path,expected=digest)
+            self.assertEqual(receipt["result"],"INTEGRITY_ONLY")
+            self.assertEqual(receipt["entries"],1)
+            self.assertEqual(mp.PIN,"07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989")
+            self.assertFalse(receipt["installation_authorized"])
+            with self.assertRaises(ValueError):
+                mp.verify(path)
 
-            digest = self.make_archive(archive, version="8.10.0")
-            with self.assertRaisesRegex(ValueError, "version mismatch"):
-                MODULE.verify(archive, digest)
+    def test_negative_structure_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.zip"
+            symlink=zipfile.ZipInfo(mp.ROOT+"/link")
+            symlink.create_system=3
+            symlink.external_attr=(stat.S_IFLNK|0o777)<<16
+            cases=[
+                ([(mp.ROOT+"/../outside.php",b"x")],HEADER),
+                ([("/absolute.php",b"x")],HEADER),
+                ([("unexpected-root/file.php",b"x")],HEADER),
+                ([(mp.ROOT+"/ambiguous. ",b"x")],HEADER),
+                ([(mp.ROOT+"/a:b",b"x")],HEADER),
+                ([],HEADER+b"x"*(64*1024)),
+                ([],HEADER+HEADER),
+                ([(mp.ROOT+"/a\\b",b"x")],HEADER),
+                ([(mp.MAIN.upper(),b"x")],HEADER),
+                ([(mp.ROOT+"/foo",b"x"),(mp.ROOT+"/foo/bar",b"x")],HEADER),
+                ([(symlink,b"../outside")],HEADER),
+                ([],HEADER.replace(b"8.11.0",b"8.10.0")),
+                ([],HEADER.replace(b"Mercado Pago",b"Other")),
+                ([],HEADER.replace(b"11.0.1",b"11.3.1")),
+            ]
+            for extra,header in cases:
+                with self.subTest(extra=extra,header=header):
+                    digest=self.make(path,extra,header)
+                    with self.assertRaises(ValueError):
+                        mp.verify(path,expected=digest)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                digest=self.make(path,[(mp.MAIN,b"x")])
+            with self.assertRaises(ValueError):
+                mp.verify(path,expected=digest)
 
-            digest = self.make_archive(
-                archive, extra=("woocommerce-mercadopago/../escape.php", b"x")
-            )
-            with self.assertRaisesRegex(ValueError, "unsafe archive member"):
-                MODULE.verify(archive, digest)
-
-            digest = self.make_archive(
-                archive, extra=("unexpected-root/file.php", b"x")
-            )
-            with self.assertRaisesRegex(ValueError, "unsafe archive member"):
-                MODULE.verify(archive, digest)
-
-
-if __name__ == "__main__":
+if __name__=="__main__":
     unittest.main()
