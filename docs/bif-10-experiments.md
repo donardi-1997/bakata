@@ -1,7 +1,8 @@
 # BIF-10A — Preparación inerte de experimentos (fixture)
 
-BIF-09A pasó cinco workflows en 49e925e. BIF-10A: código offline, CI pendiente.
-PR #157 mantiene modo draft; no merge automático.
+BIF-09A pasó cinco workflows en 49e925e. BIF-10A se integró como código offline
+mediante PR #157 (`55c594b`). El merge no habilita fuentes comerciales,
+experimentos reales, publicación ni gasto.
 
 prepare(ledger, run_id, assumptions, budget=SimulationBudget(...), now=...)
 lee un terminal verificado, con costos fixture exactos del ledger privado y

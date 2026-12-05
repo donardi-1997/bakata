@@ -4,9 +4,11 @@ Snapshot: 2026-12-05. Statuses are `PASS`, `FAIL` or `BLOCKED`; synthetic
 acceptance is not evidence of a real product, supplier, market or customer
 source.
 
-The BBA change reuses the BIF adapter from PR #157, now merged into `main`
-(`55c594b`). PR #158 targets `main`; it remains a separate DRAFT. PR #156 is an
-independent payment-QA change and is not modified or treated as a BBA dependency.
+The BBA change reuses the BIF adapter from PR #157, merged into `main`
+(`55c594b`). PR #158 was merged into `main` on 2026-12-05
+(`f559c6a`) as code; that merge did not authorize production deployment or
+commercial actions. PR #156 was closed without merge; its BQI evidence is
+preserved by the separate recovery in PR #166 and is not a BBA dependency.
 
 | Acceptance criterion | Status | Evidence / remaining limit |
 |---|---|---|
@@ -25,7 +27,7 @@ independent payment-QA change and is not modified or treated as a BBA dependency
 | Synthetic 12-agent business cycle | **PASS** | BIF fixture → deterministic economics/CAC ceiling → agent recommendations → QA review panel. Input is explicitly synthetic; provider queries are zero and coverage is unverified. |
 | Real commercial recommendation/cycle | **BLOCKED** | No authorized current catalog, product, supplier, market, fulfillment, customer-policy or demand source was verified. No products were published, prices changed, ads started, commercial email sent, orders created/charged, or dispatches made. |
 | Monetary cost reconciliation | **BLOCKED** | Token usage and request IDs are recorded, including the post-hardening run; Cost Explorer has not provided verifiable account/model charges. No unverified per-token rate is used and `cost_usd` remains `null`. |
-| Production deployment or merge | **BLOCKED by scope** | No production, Dev or DNS changes; no merge performed. PR remains separate, draft and awaits human review/approval. |
+| Production deployment / commercial activation | **BLOCKED by scope** | PR #158 merged as code only. No production or DNS changes, product publication, price changes, orders, charges or dispatches were authorized or performed by that merge. Human approval gates remain. |
 
 ## AWS live-run usage
 

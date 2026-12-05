@@ -10,13 +10,22 @@ instala el paquete en el candidate. Además, se restauró un fixture completo en
 una pareja Compose desechable desde un artefacto ligado al commit, incluyendo
 MariaDB, WordPress/WooCommerce, configuración sintética y código. Esta segunda
 prueba no usa el backup del sitio activo ni equivale a recuperación productiva.
-`dev` no se considera sinónimo de producción.
 
-El usuario autorizó de forma persistente cambios de BPR/BBA en **QA** con
-backup, lock, preflight, wrapper y rollback; los recursos AWS autorizados son
-exclusivos de BBA. No está autorizado modificar producción, Dev, DNS ni PR #156,
-ni ejecutar cobros, anuncios, correo comercial o despachos. El registro
-operativo está en `docs/bba-authorization-2026-12-05.md` del worktree BBA.
+**Actualización de integración (2026-12-05):** PR #159/#164 y el staging
+consolidado de #170 (BPR) están fusionados; #166 recuperó código y evidencia
+BQI, también como código. #170 valida el overlay desde un commit inmutable en
+scratch y no instala ni prueba rollback del servicio activo. Estas fusiones no
+despliegan ni autorizan cambios en servicios activos. Solo QA y producción son
+ambientes objetivo; el host con nombre histórico `bakata-dev-2gb` se trata
+como producción, no como un ambiente Dev. Estado de PR/CI y bloqueos:
+[`docs/integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
+
+La autorización histórica para cambios BPR/BBA en **QA** no habilita operaciones
+de esta coordinación sobre servicios activos. Los recursos AWS de BBA son
+exclusivos de BBA. Esta coordinación no ejecutó cambios en QA activo,
+producción o DNS, ni cobros, anuncios, correo comercial o despachos. PR #156 se
+cerró sin merge; su recuperación versionada está separada en el ya fusionado
+#166. El registro original de autorización sigue limitado a su alcance y fecha.
 
 ## Inventario observado
 
@@ -25,12 +34,12 @@ Consulta de solo lectura del 2026-12-05 en cuenta AWS `765761474007`, región
 
 | Frontera | Observación | Límite |
 |---|---|---|
-| Lightsail | `bakata-dev-2gb` y `bakata-qa-2gb` aparecen `running`. | Los nombres no demuestran rol, build desplegado ni autorización. Existe contradicción documental sobre si `bakata-dev-2gb` es producción; no se le atribuye ese rol. No se consultaron sus volúmenes, datos ni secretos. |
+| Lightsail | El inventario de solo lectura registró `bakata-dev-2gb` y `bakata-qa-2gb` como `running`. La decisión vigente trata el host de nombre histórico `bakata-dev-2gb` como producción. | El nombre no demuestra build desplegado ni autorización de cambio. No se consultaron volúmenes, datos ni secretos. |
 | Snapshots | Está disponible `bakata-qa-recovery-20261203-1445z` para `bakata-qa-2gb` y `bakata-dev-pre-upgrade-20261125` para `bakata-dev`. | Un snapshot listado no prueba consistencia, restauración completa, RPO/RTO o correspondencia con el sitio público. No se creó, restauró ni borró snapshot. |
 | DNS/dominios | La API de dominios Lightsail no devolvió dominios. Route 53 solo listó `diaglob.tech` y `adrianguerra.net`. | El propietario/registrador/zona efectiva de `bakata.store`, `www` y `dev` no está identificado por este inventario. No se leyeron records ni se cambió DNS. |
 | S3 | Existe el bucket `bakata-dev-backups-765761474007-us-east-1`; también existe un bucket separado de evidencia de investigación. | Solo se consultaron nombres y fechas de creación; no se listaron prefijos ni objetos. La política y retención conocidas proceden de `docs/infrastructure.md` y deben revalidarse antes de cualquier promoción. |
-| Aplicación | `compose.yaml` fija digests de WordPress y MariaDB para CI. El drill documentado usa WordPress `7.1.5` y WooCommerce `11.3.1`. | No se verificó la versión del sitio público. No inferirla de CI, Dev o QA. |
-| CI/CD | `Foundation checks` corre en PR/main. `deploy_dev` solo puede iniciar en push a `main` protegido y requiere opt-ins y variables de rol/instancia; usa OIDC→SSM y el documento `Bakata-DeployDev`. | Es despliegue condicional a **Dev**, no una ruta QA→producción, no acredita que Dev sea producción y no promueve un artefacto QA inmutable. No se activó. |
+| Aplicación | `compose.yaml` fija digests de WordPress y MariaDB para CI. El drill documentado usa WordPress `7.1.5` y WooCommerce `11.3.1`. | No se verificó la versión del sitio público. No inferirla de CI ni de QA. |
+| CI/CD | `Foundation checks` corre en PR/main. El job histórico `deploy_dev` fue retirado en #163. #170 extiende staging offline con pins del manifiesto. Los workflows QA son manuales; `bpr-promotion.yml` solo genera un plan bloqueado. | No hay despliegue automático en push ni adaptador de promoción productiva. Ningún workflow QA/prod se invocó en esta coordinación. |
 | Backups | `backup-dev.sh` usa el lock compartido, pausa WordPress para el snapshot coherente, verifica checksums y sube el manifiesto al final con SSE-S3. Se ensayó un restore completo sintético en QA con proyectos Compose separados, base, archivos, configuración y release ligado a commit; ver evidencia. | La lista de snapshots no sustituye una restauración integral del objeto remoto ni esta restauración sintética acredita recovery del sitio activo. No se leyó ni restauró ningún backup con datos reales. |
 | Servicios de investigación | `bakata-research-foundation` y `bakata-research-image-publisher` figuran en la documentación operativa; son separados del storefront. | No se modificaron. No se considera que infraestructura de investigación sea preparación productiva de la tienda. |
 
@@ -236,14 +245,14 @@ harán pagos reales en este bloque.
 6. **Apertura de ventas:** checklist legal/consumidor/impuestos, catálogo y
    precio aprobados, inventario, pagos/conciliación, devoluciones, despacho,
    soporte, incident response, monitorización y backup restore pasan. Solo el
-   propietario declara GO comercial mediante aprobación explícita; Dev/QA/CI
+   propietario declara GO comercial mediante aprobación explícita; QA/CI
    verdes no bastan.
 
 ## Matriz de readiness
 
 | Área | Estado | Gate faltante |
 |---|---|---|
-| Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
+| Inventario de entornos | **PARTIAL** | La decisión vigente trata el host históricamente llamado `bakata-dev-2gb` como producción. El propietario debe confirmar formalmente dominio, cuenta y responsables antes de configurar una promoción. |
 | Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
 | Preflight/lock/rollback | **PASS — sandbox QA; promoción de aplicación PARTIAL** | En QA se adquirió lock root-only, se verificó el target fingerprint y se probó rollback de un pointer efímero. También se restauró el artefacto exacto en un Compose destination desechable. No se desplegó/revirtió el contenedor activo ni se tocó `candidate`. |
 | Backup/restore | **PASS — completo sintético aislado; sitio activo BLOCKED** | Restore real de DB, archivos, Compose/config sintética y artifact ligado a commit; SHA-256, `mariadb-check`, smoke WooCommerce/HTTP, cleanup y mediciones observadas en evidencia. Sin backup remoto/real, TLS/Basic Auth, RPO/RTO objetivo ni restore del sitio activo. |
@@ -267,10 +276,10 @@ harán pagos reales en este bloque.
 | Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |
 | Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, adapter real ni procedencia firmada. El workflow genera el packet/plan y no despliega. |
 | Backup/restore y rollback del servicio activo | **BLOCKED** | QA solo restauró un fixture sintético en un Compose aislado. No se validaron backup remoto íntegro, configuración TLS/Basic Auth, despliegue/rollback del container activo, datos reales, ni objetivos RPO/RTO aprobados. |
-| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; el verificador aislado no integra el relay, recuperación ni pruebas concurrentes integrales. |
+| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 se cerró sin merge; el código/evidencia recuperados por #166 están integrados. #171 integró un parser/receipt offline y un gate de sandbox a la recuperación existente, pero no endpoint; no habilitan relay, recuperación productiva ni aceptación concurrente end-to-end. |
 | Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
 | Vinculación comercial y apertura | **BLOCKED** | Requiere identidad/cuenta, privacidad, proveedor, inventario y aprobación del propietario; no se ejecutaron acciones comerciales. |
-| Cambios prohibidos (producción/Dev/DNS/pagos) | **PASS** | No realizados por BPR. El cambio CI solo agrega tests offline. |
+| Cambios prohibidos (producción/DNS/pagos) | **PASS** | No realizados por BPR. Los cambios de CI/staging descritos aquí son offline; no se alteraron servicios activos en esta coordinación. |
 
 No hay una aprobación de producción implícita en los criterios PASS. El resultado
 global continúa **BLOCKED / NO-GO** hasta resolver cada gate y obtener las
