@@ -27,6 +27,8 @@ final class Dashboard
         'openai.gpt-oss-20b-1:0',
         'us.amazon.nova-2-lite-v1:0',
     ];
+    private const MAX_TOOL_CALLS_PER_AGENT = 3;
+    private const MAX_TOOL_CALLS_PER_RUN = 36;
     private const REPORT_KEYS = [
         'schema',
         'run_id',
@@ -214,7 +216,11 @@ final class Dashboard
             || !self::boundedInteger($usage['agent_count'] ?? null, 0, 12)
             || $usage['agent_count'] !== $completed
             || !self::boundedInteger($usage['request_count'] ?? null, 0, 36)
-            || !self::boundedInteger($usage['tool_call_count'] ?? null, 0, 24)
+            || !self::boundedInteger(
+                $usage['tool_call_count'] ?? null,
+                0,
+                self::MAX_TOOL_CALLS_PER_RUN
+            )
             || !self::boundedInteger($usage['input_tokens'] ?? null, 0, 800000)
             || !self::boundedInteger($usage['output_tokens'] ?? null, 0, 18432)
             || !self::boundedInteger($usage['total_tokens'] ?? null, 0, 818432)
@@ -257,7 +263,11 @@ final class Dashboard
                 || !in_array($event['model_id'] ?? null, self::MODEL_IDS, true)
                 || !in_array($event['status'] ?? null, ['completed', 'blocked'], true)
                 || !self::boundedInteger($event['request_count'] ?? null, 0, 3)
-                || !self::boundedInteger($event['tool_call_count'] ?? null, 0, 2)
+                || !self::boundedInteger(
+                    $event['tool_call_count'] ?? null,
+                    0,
+                    self::MAX_TOOL_CALLS_PER_AGENT
+                )
                 || !self::boundedInteger($event['input_tokens'] ?? null, 0, 800000)
                 || !self::boundedInteger($event['output_tokens'] ?? null, 0, 1536)
                 || !self::boundedInteger($event['total_tokens'] ?? null, 0, 801536)

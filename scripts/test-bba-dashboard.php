@@ -185,6 +185,29 @@ ensure(Dashboard::storeReport($parsed), 'Validated report should be stored with 
 ensure(get_option(Dashboard::REPORT_OPTION) === $report, 'Stored report projection mismatch.');
 ensure(get_option(Dashboard::REVIEW_OPTION)['state'] === 'pending', 'Import must require a new human review.');
 
+$boundedTools = $report;
+foreach ($boundedTools['telemetry'] as &$event) {
+    $event['tool_call_count'] = 3;
+}
+unset($event);
+$boundedTools['usage']['tool_call_count'] = 36;
+ensure(
+    is_array(Dashboard::validateReport(json_encode($boundedTools, JSON_THROW_ON_ERROR))),
+    'Two evidence calls and one terminal report call per agent must pass the bound.'
+);
+$bad = $boundedTools;
+$bad['telemetry'][0]['tool_call_count'] = 4;
+ensure(
+    Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null,
+    'More than three tool calls per agent must be rejected.'
+);
+$bad = $boundedTools;
+$bad['usage']['tool_call_count'] = 37;
+ensure(
+    Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null,
+    'More than thirty-six tool calls per run must be rejected.'
+);
+
 $bad = $report;
 $bad['telemetry'][0]['model_id'] = 'openai.gpt-6-luna';
 ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Unapproved model must be rejected.');
