@@ -16,6 +16,26 @@
       "publish"
     ]
   },
+  "candidate_oidc_workflows": {
+    "qa-backup.yml": [
+      "backup"
+    ],
+    "qa-deploy.yml": [
+      "deploy"
+    ],
+    "qa-destroy.yml": [
+      "destroy"
+    ],
+    "qa-provision.yml": [
+      "provision"
+    ],
+    "qa-start.yml": [
+      "start"
+    ],
+    "qa-stop.yml": [
+      "stop"
+    ]
+  },
   "candidate_rules": {
     "require_environment_approval": true,
     "require_protected_main": true,
@@ -24,5 +44,5 @@
     "require_distinct_roles": true,
     "require_no_legacy_auto_deploy": true
   },
-  "notes": "Candidate subject format derived from existing immutable repository-ID trust example; verify actual claims before applying. No AWS policy deployed."
+  "notes": "Candidate subject format derives from the immutable repository-ID trust example. Exact job-scoped OIDC grants cover manual BQI QA workflows only; verify environment protection and IAM claims before configuring roles. No AWS policy deployed."
 }
