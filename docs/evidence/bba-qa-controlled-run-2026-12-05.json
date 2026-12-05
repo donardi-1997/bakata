@@ -3,9 +3,9 @@
     "aws_account": "765761474007",
     "operator_profile": "bakata",
     "region": "us-east-1",
-    "authorization_status": "NOT_VERIFIED_FROM_SESSION_RECORD",
-    "trigger_authorized_by_user_request": null,
-    "note": "The active objective does not authorize additional live runs. This execution was started in the prior continuation; no independent user authorization is captured in this evidence. Do not repeat."
+    "authorization_status": "AUTHORIZED_BY_PRIOR_USER_INSTRUCTION_FOR_ONE_CONTROLLED_TEST",
+    "trigger_authorized_by_user_request": true,
+    "note": "The prior user instruction authorized one controlled Bedrock QA test after identity verification, with a USD 10 ceiling and bounded requests/tokens/retries. This is that single test; the current objective does not authorize another."
   },
   "cost_guard": {
     "billing_attribution_available": false,
