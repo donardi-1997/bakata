@@ -1,18 +1,19 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 21:23 UTC, after the natural CI runs for coordinator
-draft PR #178 completed. `main` remains at the post-#173 baseline. Recheck
+**Snapshot:** 2026-12-05 21:38 UTC, after natural CI completed for #178, #174's
+current head and #177's current documentation head, and after verifying the
+dispatched BCI run for #179. `main` remains at the post-#173 baseline. Recheck
 GitHub before each integration decision; this record is not authority to
 operate AWS, active QA, production, DNS or commercial systems.
 
 ## Repository and branch protection
 
 - `origin/main`: `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc` (656 commits).
-- GitHub lists 99 branches, including 12 `archive/pr-*` refs. All 23 source
+- GitHub lists 100 branches, including 12 `archive/pr-*` refs. All 23 source
   branches for closed, unmerged PRs were still present in the branch audit.
   No branch was deleted or pruned by this coordination.
-- PR inventory: 178 total; 148 merged, 23 closed without merge, and seven open
-  drafts (#169, #172, #174–#178). All seven open PRs were drafts at the latest
+- PR inventory: 179 total; 148 merged, 23 closed without merge, and eight open
+  drafts (#169, #172, #174–#179). All eight open PRs were drafts at the latest
   observation; twenty closed/unmerged PRs were drafts when closed.
 - `main` protection: strict updates; only required status `checks`; zero
   approvals required; admins included; conversations must be resolved;
@@ -51,7 +52,9 @@ changes to active QA, production, DNS, payments, products or supplier operations
   passed on that old head (`47564223342`); serial-control jobs were skipped.
   OC-5 must synchronize and rerun checks. It changes BIF projection/UI code and
   overlaps #174's audit/readiness documentation; preserve both scopes and
-  reconcile the BIF→BBA evidence contract before integration.
+  reconcile the BIF→BBA evidence contract before integration. OC-3's explicit
+  coordination request is unanswered; no observed-data schema or handoff is
+  approved.
 - [#172 — harden Mercado Pago sandbox policy and egress](https://github.com/donardi-1997/bakata/pull/172) is **OPEN / DRAFT**, head
   `16665d7`, based on `57310a34`; **BEHIND**. Required `checks`, Foundation,
   BQI offline and Lightsail lanes passed on that older head
@@ -63,13 +66,18 @@ changes to active QA, production, DNS, payments, products or supplier operations
   `_mp_access_token_test`, the explicit test-mode selector and egress policy
   before readiness; see the [official credential documentation](https://www.mercadopago.com.co/developers/en/docs/your-integrations/credentials).
   No active QA changes were performed.
-- [#174 — BIF MVP readiness and approval gates](https://github.com/donardi-1997/bakata/pull/174) is **OPEN / DRAFT**, current head
-  `9a77e0e`, based on `88ab5db`; current Foundation run `47568324488` passed
-  (220 s), with serial-control jobs skipped. Earlier head `da07f02` also passed
-  `47567708271`, but only the current SHA validates the current diff. It is
-  documentation scope and edits `bif-01-integration-audit.md`, overlapping
-  #169 and this coordinator's status edits. Draft status and pending explicit
-  Full CI/review still block integration.
+- [#174 — BIF readiness and provider-bridge research intake](https://github.com/donardi-1997/bakata/pull/174) is **OPEN / DRAFT**, current
+  head `08e4c15`, based on `88ab5db`. The code head `8321992` added bounded,
+  read-only research intake from an existing `BridgeArchive`; it does not
+  capture provider data or make BIF observed-mode/commercial recommendations.
+  Foundation `47571101554` and BCI dispatch `47571114181` passed on that code
+  head. The current documentation head has Foundation `47571760525` and BCI
+  dispatch `47571774924` SUCCESS; serial-control jobs were skipped. OC1 found
+  a provenance pairing defect: independent `MIN(page_sha)` and
+  `MIN(approval_ref)` can combine values from different pages; see
+  [review note](https://github.com/donardi-1997/bakata/pull/174#issuecomment-7445735013).
+  Keep both scopes separate from #169; the author retitled and updated the
+  description. Draft status and this unresolved review finding block integration.
 - [#175 — BPR QA→production promotion gates](https://github.com/donardi-1997/bakata/pull/175) is **OPEN / DRAFT**, head
   `7b46bea`, based on `88ab5db`; merge state **CLEAN**, but draft status is
   respected. Foundation and required `checks` passed in `47567931358`
@@ -77,7 +85,10 @@ changes to active QA, production, DNS, payments, products or supplier operations
   dispatch `47567965932` also succeeded on the same SHA (226 s). It changes
   offline promotion contracts/tests and readiness/runbook docs that overlap
   this coordinator. No deployment occurred; retain the draft until its author
-  declares it ready and independent review is complete.
+  declares it ready and independent review is complete. OC1 flagged that an
+  unverified rollback retains the adapter lock but still deletes the
+  `TemporaryDirectory` containing rollback artifacts; see
+  [review note](https://github.com/donardi-1997/bakata/pull/175#issuecomment-7445648958).
 - [#176 — BLV-01 coordinated QA backup gate](https://github.com/donardi-1997/bakata/pull/176) is **OPEN / DRAFT**, head
   `5d0b151`, based on `88ab5db`; merge state **CLEAN**. Foundation and
   required `checks` passed in `47567945420` (216 s); serial-control jobs were
@@ -85,28 +96,34 @@ changes to active QA, production, DNS, payments, products or supplier operations
   externally quiesced writers; it does not stop/restart services or perform a
   backup. Active QA capture and isolated restore validation remain pending.
 - [#177 — BBA autonomous runtime and QA handoff](https://github.com/donardi-1997/bakata/pull/177) is **OPEN / DRAFT**, current head
-  `aaf23f5`, based on `88ab5db`; current Foundation `47568864578` passed
-  (210 s), with serial-control jobs skipped. The earlier run
-  `47568117128` was cancelled after the branch advanced; that is supersession,
-  not a test failure. The PR description's encoding corruption was corrected
-  by its author. OC1's compatibility review remains open: the new limit of 4
-  also applies to legacy `unknowns`, previously accepted up to 20; see
-  [review note](https://github.com/donardi-1997/bakata/pull/177#issuecomment-7445485546).
-  The draft changes BBA retries/checkpoints, pinned S3 report import and QA
-  dashboard code. It reports no new IAM or live operation; QA import
-  authorization/integration and explicit Full CI/handoff remain outstanding.
+  `2072fec`, based on `88ab5db`. Code head `a44608a` passed Foundation
+  `47571123372` (236 s), including required checks and all six parallel lanes;
+  serial-control was skipped. That commit restores legacy `unknowns` limit 20
+  and adds 5-item/21-item compatibility fixtures, resolving OC1's earlier
+  concern. Current documentation-only Foundation `47571851437` passed in
+  211 s; serial-control jobs were skipped. The preceding run `47570927521` was
+  cancelled on supersession, not a test failure. A read-only import preflight
+  found the operator profile account
+  `765761474007` differs from the QA instance role account `022499043430`;
+  it stopped before reading an S3 object. Import remains blocked pending an
+  owner/operator-confirmed host/account/role mapping; no IAM change is
+  requested. Automatic BIF→BBA observed-data handoff also remains unresolved.
   BBA schedule stays disabled.
+- [#179 — BLV candidate-tree integrity for QA backup](https://github.com/donardi-1997/bakata/pull/179) is **OPEN / DRAFT**, head
+  `693a5ac`, stacked on #176's head `5d0b151`. It adds a no-follow tree
+  inventory and drift checks around archiving candidate contents. BCI dispatch
+  `47571502372` passed all six parallel lanes and `checks` on the exact SHA
+  (225 s); serial-control was skipped. This remains an offline gate change,
+  not a real backup/restore. It depends on #176 and cannot be integrated alone.
 - [#178 — OC1 coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) is **OPEN / DRAFT**, head
-  `b1f1df3`, based on `88ab5db`. Natural Foundation `47569536303` passed in
-  238 s: required `checks` and all six parallel lanes passed; serial-control
-  jobs were skipped. BQI offline run `47569536356` passed (44 s), including
-  Windows profile cleanup. Earlier Foundation `47569379986` on `1a3cb25` was
-  cancelled when the head advanced; it was superseded, not a test failure.
-  The PR is documentation-only, does not deploy, and overlaps agent-owned
-  BQI/BIF/BPR/BBA documentation; resolve those overlaps before any future
-  integration.
+  `39083d6`, based on `88ab5db`. Natural Foundation `47570951128` passed in
+  233 s: required `checks` and all six parallel lanes passed; serial-control
+  jobs were skipped. BQI offline run `47570951144` passed in 70 s, including
+  Windows profile cleanup. The PR is documentation-only, does not deploy, and
+  overlaps agent-owned BQI/BIF/BPR/BBA documentation; resolve those overlaps
+  before any future integration.
 - Payments/BQI #166/#171/#173, BBA #158, BPR #159/#164/#170 and initial BIF
-  #157 are integrated as code. Follow-ups #169, #172 and #174–#178 remain
+  #157 are integrated as code. Follow-ups #169, #172 and #174–#179 remain
   drafts. **No open PR is merged or declared integration-ready by this
   coordinator.**
 
@@ -173,11 +190,20 @@ for timing; one sample per SHA is not a flakiness or percentile estimate.
 | [47567931358](https://github.com/donardi-1997/bakata/actions/runs/47567931358) | `7b46bea`, #175 current PR Foundation | success; serial jobs skipped | 200 s |
 | [47567931349](https://github.com/donardi-1997/bakata/actions/runs/47567931349) | `7b46bea`, #175 BQI offline | success | 36 s |
 | [47567945420](https://github.com/donardi-1997/bakata/actions/runs/47567945420) | `5d0b151`, #176 PR Foundation | success; serial jobs skipped | 216 s |
-| [47568324488](https://github.com/donardi-1997/bakata/actions/runs/47568324488) | `9a77e0e`, #174 current PR Foundation | success; serial jobs skipped | 220 s |
+| [47568324488](https://github.com/donardi-1997/bakata/actions/runs/47568324488) | `9a77e0e`, #174 earlier documentation PR Foundation | success; serial jobs skipped | 220 s |
 | [47568239388](https://github.com/donardi-1997/bakata/actions/runs/47568239388) | `3e2e9d5`, #177 earlier PR Foundation | success; serial jobs skipped | 216 s |
-| [47568864578](https://github.com/donardi-1997/bakata/actions/runs/47568864578) | `aaf23f5`, #177 current PR Foundation | success; serial jobs skipped | 210 s |
+| [47568864578](https://github.com/donardi-1997/bakata/actions/runs/47568864578) | `aaf23f5`, #177 earlier PR Foundation | success; serial jobs skipped | 210 s |
 | [47569536303](https://github.com/donardi-1997/bakata/actions/runs/47569536303) | `b1f1df3`, #178 current PR Foundation | success; serial jobs skipped | 238 s |
 | [47569536356](https://github.com/donardi-1997/bakata/actions/runs/47569536356) | `b1f1df3`, #178 BQI offline + Windows cleanup | success | 44 s |
+| [47570951128](https://github.com/donardi-1997/bakata/actions/runs/47570951128) | `39083d6`, #178 Foundation | success; serial jobs skipped | 233 s |
+| [47570951144](https://github.com/donardi-1997/bakata/actions/runs/47570951144) | `39083d6`, #178 BQI offline + Windows cleanup | success | 70 s |
+| [47571101554](https://github.com/donardi-1997/bakata/actions/runs/47571101554) | `8321992`, #174 code-head Foundation | success; serial jobs skipped | 224 s |
+| [47571114181](https://github.com/donardi-1997/bakata/actions/runs/47571114181) | `8321992`, #174 BCI dispatch | success; serial-control jobs skipped | 211 s |
+| [47571123372](https://github.com/donardi-1997/bakata/actions/runs/47571123372) | `a44608a`, #177 code-head Foundation | success; serial jobs skipped | 236 s |
+| [47571502372](https://github.com/donardi-1997/bakata/actions/runs/47571502372) | `693a5ac`, #179 BCI dispatch | success; serial-control jobs skipped | 225 s |
+| [47571760525](https://github.com/donardi-1997/bakata/actions/runs/47571760525) | `08e4c15`, #174 current Foundation | success; serial jobs skipped | 224 s |
+| [47571774924](https://github.com/donardi-1997/bakata/actions/runs/47571774924) | `08e4c15`, #174 current BCI dispatch | success; serial-control jobs skipped | 222 s |
+| [47571851437](https://github.com/donardi-1997/bakata/actions/runs/47571851437) | `2072fec`, #177 current docs-head Foundation | success; serial jobs skipped | 211 s |
 
 `python scripts/bci.py fast` on local `fb05d4d` ran 76 BCI tests, dependency and
 security inventories, the 69-step workflow/coverage check and design checks
@@ -191,11 +217,12 @@ workflow/coverage check and design checks, then stopped at
 host. The local run is incomplete, not green. `python scripts/bci.py
 affected --plan-only` classified this documentation-only diff as
 `offline_contracts`; `git diff --check` passed.
-Current heads #174 (`9a77e0e`) and #177 (`aaf23f5`) have successful Foundation
-checks, but remain drafts and lack explicit ready declarations. PR #177 has an
-unresolved legacy-report compatibility observation. Coordinator draft #178
-passed its natural Foundation/offline checks on `b1f1df3`; no serial
-`bci control` run was dispatched.
+PR #174's current head (`08e4c15`) has successful Foundation and BCI dispatch;
+PR #177's code head (`a44608a`) and newer documentation head (`2072fec`) passed
+Foundation. PR #179's exact head passed BCI dispatch but is stacked on draft
+#176. All remain drafts; no author has declared these PRs ready for integration.
+Coordinator draft #178 passed natural Foundation/offline checks on `39083d6`;
+no serial `bci control` run was dispatched.
 
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
@@ -211,19 +238,24 @@ of statistical stability.
   #173 adds timestamp compatibility and disposable cross-release evidence,
   but no callback endpoint or active backup. CI does not authorize payment or
   active-QA operations.
-- **BBA:** #158 is integrated; #177 remains draft despite current CI success. The recurring QA schedule remains disabled;
+- **BBA:** #158 is integrated; #177 remains draft despite its code-head CI
+  success. Its report-import preflight stopped before S3 access because the QA
+  instance account and fixed bucket account disagree. Owner confirmation,
   source coverage, cost reconciliation, commercial approval and human review
-  remain gates. No product publication or agent-initiated commerce.
+  remain gates. The recurring schedule is disabled; no product publication or
+  agent-initiated commerce.
 - **BPR:** #159/#164/#170 are integrated. #170 only stages a consolidated
   overlay from an immutable commit and reports deployment/active rollback as
   false. Promotion remains blocked without an approved production destination,
   adapter, signed provenance and separate human approvals. #175/#176 have
   promising offline checks but remain drafts; live capture/promotion has not
   occurred.
-- **BIF:** #157 is integrated, but inputs are synthetic. PR #169 remains draft
-  and behind `main`; #174 remains draft despite current checks passing.
-  Authorized source, freshness/cost review, catalog approval and human
-  decision are still required before any commercial action.
+- **BIF:** #157 is integrated, but inputs remain synthetic. PR #169 remains
+  draft and behind `main`; #174's bridge reader is a research intake, not BIF
+  observed-mode integration. Its page digest/approval pairing needs correction.
+  Authorized source, freshness/cost review, catalog approval, a versioned
+  BIF→BBA contract and human decision are still required before commercial
+  action.
 - **Commercial/legal:** real orders, charges, dispatches, ads, email and product
   publication are not authorized. Legal, price, taxes, return and privacy
   decisions remain outside CI.
