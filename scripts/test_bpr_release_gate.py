@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 import copy
 from datetime import datetime, timedelta, timezone
+import hashlib
 import unittest
 
-from bpr_release_gate import validate
+from bpr_release_gate import artifact_set_sha256, validate
 
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+PREFLIGHT_EVIDENCE = b'{"status":"pass","fixture":true}\n'
+RESTORE_EVIDENCE = b'{"restore":"pass","fixture":true}\n'
+ROLLBACK_EVIDENCE = b'{"rollback":"pass","fixture":true}\n'
+SMOKE_EVIDENCE = b'{"mutating":false,"status":"pass","fixture":true}\n'
 
 
 def good_manifest():
     return {
-        "schema": "bakata-bpr-promotion-v1",
+        "schema": "bakata-bpr-promotion-v2",
         "release_ref": "release-test-01",
         "source": {"environment": "qa", "commit": "a" * 40},
         "target": "production",
@@ -22,20 +27,45 @@ def good_manifest():
             "digest": "sha256:" + "c" * 64,
             "sha256": "c" * 64,
         }],
+        "preflight": {
+            "target_ref_sha256": "f" * 64,
+            "evidence_ref": "evidence/preflight.json",
+            "evidence_sha256": hashlib.sha256(PREFLIGHT_EVIDENCE).hexdigest(),
+            "checked_at": (NOW - timedelta(minutes=8)).isoformat(),
+        },
         "backup": {
-            "snapshot_ref": "backup:qa:fixture-01",
-            "sha256": "d" * 64,
-            "verified_at": (NOW - timedelta(minutes=10)).isoformat(),
+            "restore_test_ref": "evidence/restore.json",
+            "restore_test_sha256": hashlib.sha256(RESTORE_EVIDENCE).hexdigest(),
+            "restore_tested_at": (NOW - timedelta(minutes=9)).isoformat(),
+            "target_ref_sha256": "f" * 64,
         },
         "rollback": {
+            "artifact_name": "prior-wordpress",
             "artifact_digest": "sha256:" + "e" * 64,
+            "artifact_sha256": "e" * 64,
             "procedure_ref": "runbook:bpr-rollback-v1",
             "tested_at": (NOW - timedelta(minutes=15)).isoformat(),
+            "evidence_ref": "evidence/rollback.json",
+            "evidence_sha256": hashlib.sha256(ROLLBACK_EVIDENCE).hexdigest(),
+            "target_ref_sha256": "f" * 64,
+        },
+        "smoke": {
+            "evidence_ref": "evidence/smoke.json",
+            "sha256": hashlib.sha256(SMOKE_EVIDENCE).hexdigest(),
+            "completed_at": (NOW - timedelta(minutes=7)).isoformat(),
+            "mutating": False,
+            "result": "pass",
+            "artifact_set_sha256": artifact_set_sha256([{
+                "name": "wordpress",
+                "digest": "sha256:" + "c" * 64,
+                "sha256": "c" * 64,
+            }]),
         },
         "gates": {
             "ci": "pass",
             "qa_acceptance": "pass",
             "security_review": "pass",
+            "target_preflight": "pass",
             "backup_restore": "pass",
             "smoke_tests": "pass",
             "human_approval": "pass",
@@ -80,12 +110,36 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_stale_restore_and_rollback_evidence_are_rejected(self):
         data = good_manifest()
-        data["backup"]["verified_at"] = (NOW - timedelta(days=2)).isoformat()
-        with self.assertRaisesRegex(ValueError, "backup-evidence-stale"):
+        data["backup"]["restore_tested_at"] = (NOW - timedelta(days=2)).isoformat()
+        with self.assertRaisesRegex(ValueError, "restore-test-evidence-stale"):
             validate(data, now=NOW)
         data = good_manifest()
         data["rollback"]["tested_at"] = (NOW - timedelta(days=2)).isoformat()
         with self.assertRaisesRegex(ValueError, "rollback-evidence-stale"):
+            validate(data, now=NOW)
+
+    def test_preflight_backup_rollback_and_smoke_are_bound_to_same_target(self):
+        data = good_manifest()
+        data["backup"]["target_ref_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "backup-target-mismatch"):
+            validate(data, now=NOW)
+        data = good_manifest()
+        data["rollback"]["target_ref_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "rollback-target-mismatch"):
+            validate(data, now=NOW)
+        data = good_manifest()
+        data["smoke"]["artifact_set_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "smoke-artifact-set-mismatch"):
+            validate(data, now=NOW)
+
+    def test_mutating_smoke_and_stale_preflight_are_rejected(self):
+        data = good_manifest()
+        data["smoke"]["mutating"] = True
+        with self.assertRaisesRegex(ValueError, "smoke-must-be-read-only"):
+            validate(data, now=NOW)
+        data = good_manifest()
+        data["preflight"]["checked_at"] = (NOW - timedelta(days=2)).isoformat()
+        with self.assertRaisesRegex(ValueError, "target-preflight-stale"):
             validate(data, now=NOW)
 
     def test_expired_or_overlong_approval_window_is_rejected(self):

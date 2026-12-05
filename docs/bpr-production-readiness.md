@@ -36,23 +36,28 @@ restauración integrada. No inferir estos valores desde nombres históricos.
 ## Promoción QA → producción
 
 `scripts/bpr_release_gate.py` valida un manifiesto
-`bakata-bpr-promotion-v1`; no despliega ni emite credenciales. Requiere:
+`bakata-bpr-promotion-v2`; `scripts/bpr_promotion.py` verifica los bytes de cada
+artefacto/evidencia del paquete y produce un plan sanitizado. El contrato incluye:
 
 1. Commit inmutable de QA y digests SHA-256 de todos los artefactos; los tags
-   mutables (`latest`, ramas, versiones sin digest) se rechazan.
+   mutables (`latest`, ramas, versiones sin digest) se rechazan y el plan vuelve
+   a calcular el hash del archivo entregado.
 2. Ejecución CI exitosa sobre el mismo commit y artefactos; SBOM/procedencia
    verificadas por el proceso de release. Los checks deben referenciar digests,
    no reconstrucciones posteriores.
-3. Preflight en el destino aprobado: identidad/rol, región, dominio, versión
-   WordPress/WooCommerce, migraciones expand/contract, configuración de entorno,
-   estado de espacio/capacidad, backups y exclusión mutua de release.
-4. Backup previo verificado por hash y restore drill vigente en un destino
-   aislado. Mantener código anterior, config compatible y procedimiento de
-   rollback; no restaurar una base antigua sobre operaciones de pago posteriores
-   sin reconciliación y autorización.
-5. Smoke tests read-only: salud HTTP/TLS, storefront, administración restringida,
-   WooCommerce CRUD/HPOS y rutas de pago no mutantes. Ningún smoke debe enviar
-   pago, email, pedido a proveedor o publicación.
+3. Preflight atestado y ligado por hash a un identificador opaco del destino.
+   No se guarda nombre de host, URL, cuenta ni secreto en el packet.
+4. Prueba reciente de restore aislado y rollback probado, ligados al mismo hash
+   opaco del destino; el artefacto anterior de rollback también está en el packet
+   y su contenido se verifica. La evidencia QA de smoke debe ser `mutating=false`
+   y estar ligada al conjunto exacto de digests. Los archivos de evidencia deben
+   estar en el packet y sus bytes coincidir con el SHA-256 declarado.
+5. El ejecutor, cuando sea aprobado, debe adquirir un lock, repetir preflight,
+   crear/verificar el backup actual y su checksum, desplegar los mismos
+   artefactos, ejecutar solo smoke no mutante y hacer rollback al artefacto
+   anterior si falla el deploy/smoke.
+   Nunca restaurar una base antigua sobre operaciones de pago posteriores sin
+   reconciliación y autorización.
 6. Aprobaciones humanas independientes de Ingeniería, Seguridad/Operaciones y
    propietario comercial; autorización específica del cambio y ventana. El
    resultado `eligible-for-human-release-decision` no es una aprobación ni
@@ -61,10 +66,20 @@ restauración integrada. No inferir estos valores desde nombres históricos.
    Rollback revierte el artefacto, no borra historial financiero ni deshace
    pagos; validar salud y conciliar de nuevo por APIs nativas.
 
-Actualmente no existe gate integrado que promueva un mismo artefacto QA→
-producción, ni firma/procedencia conectada al workflow de CD. El script es un
-contrato fail-closed para el manifiesto; la acción de promoción permanece
-intencionalmente fuera de CI y requiere una integración aprobada.
+`.github/workflows/bpr-promotion.yml` ofrece un dispatch manual en `main` para
+validar un packet comprometido y guardar el plan como artifact de corta
+retención. El input de ejecución es `false` por defecto; incluso con `true`,
+el runner solo registra `execution-disabled-in-this-build`. No tiene permisos
+OIDC, secretos, entorno `production`, destino ni adaptador de despliegue. Las
+pruebas usan un adaptador in-memory para demostrar orden de preflight, backup,
+deploy, smoke no mutante y rollback; no se conectan a una tienda.
+
+Por tanto, se implementó y probó el **flujo manual de packet/plan**, no la
+promoción real QA→producción. Hasta que el propietario apruebe un destino y se
+instale un adaptador de despliegue revisado, cada plan de esta versión incluye
+`production-destination-not-configured`,
+`production-deployment-adapter-not-configured` y
+`execution-disabled-in-this-build`. No usarlo para desplegar.
 
 ## Política de conciliación de pago por entorno
 
@@ -139,12 +154,12 @@ bloque.
 |---|---|---|
 | Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
 | Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
-| Preflight/lock/rollback | **PARTIAL** | Contrato definido; falta preflight del destino real y rollback de aplicación validado en entorno aislado. |
-| Backup/restore | **PARTIAL** | CI documenta restore sintético; snapshot listing no acredita restauración remota vigente ni RPO/RTO aprobado. |
-| Smoke tests | **PARTIAL** | CI/Dev tiene smoke condicional; falta suite no-mutante en staging aprobado y postflight QA→prod. |
+| Preflight/lock/rollback | **PARTIAL** | Orden y rollback están probados con adapter fixture; falta preflight del destino real y rollback de aplicación validado en entorno aislado. |
+| Backup/restore | **PARTIAL** | El contrato ejecuta backup dentro de la transacción; CI documenta restore sintético, pero falta restauración remota vigente y RPO/RTO aprobado. |
+| Smoke tests | **PARTIAL** | El manifiesto exige evidencia no-mutante y el runner la vuelve a ejecutar; falta smoke post-deploy en destino aprobado. |
 | Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
 | Seguridad de pagos | **NO-GO** | Callbacks/firma/relay, credencial anterior, logs sanitizados e idempotencia concurrida pendientes según BQI. |
-| CI/CD producción | **NO-GO** | Solo `deploy_dev` condicional; no existe aprobación/provenance/promotion workflow de producción. |
+| CI/CD producción | **NO-GO** | Existe workflow_dispatch plan-only; no tiene target, adapter, credenciales ni promoción real. Falta procedencia firmada y aprobación del destino. |
 | Apertura comercial | **NO-GO** | Requiere runbook ejecutado y aprobaciones humanas/comerciales por separado. |
 
 ## Matriz de aceptación PASS / FAIL / BLOCKED
@@ -152,9 +167,11 @@ bloque.
 | Criterio | Estado | Evidencia / límite |
 |---|---|---|
 | Inventario del alcance observable | **PASS** | Evidencia de solo lectura documentada arriba; producción, DNS y datos reales no fueron inspeccionados. |
-| Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 8/8 pruebas; el gate no despliega. |
+| Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 10/10 pruebas; el gate no despliega. |
+| Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
+| Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS** | PHP lint y prueba funcional aislada en el contenedor PHP de QA; sin llamadas de proveedor ni cambios de pedidos. |
-| Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, procedencia firmada ni workflow de promoción aprobado. No se desplegó. |
+| Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, adapter real ni procedencia firmada. El workflow genera el packet/plan y no despliega. |
 | Backup/restore integral de producción | **BLOCKED** | No se verificó un restore remoto reciente con RPO/RTO aprobado; no se restauraron datos reales. |
 | Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; firma/relay, recuperación y pruebas concurrentes integrales siguen fuera de este cambio. |
 | Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
