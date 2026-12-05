@@ -1,8 +1,10 @@
 # BIF MVP — auditoría as-built y registro de autorizaciones
 
 Fecha: 2026-12-05. Revisión inicial en `main` `fb05d4de73714758aa3bd70a583df9b2747b74c0`;
-fast-forward final a `main` `57310a34ad6a159584b066abe3c8c732da0cdd2f`.
-Los commits intermedios tocaron BLV/BPR QA, no rutas BIF.
+revisión y rama de entrega sincronizadas con `origin/main`
+`88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`.
+Los cambios desde `57310a3` tocaron BLV/BPR/pagos y evidencia de lanzamiento,
+no rutas BIF. Foundation CI #47567418474 pasó en `88ab5db`.
 Estado: **código sintético disponible; NO-GO para recomendaciones observadas o acciones comerciales**.
 Revisión estática de repositorio y evidencias CI; no se inspeccionaron cuentas,
 hosts, archivos de datos ni configuración activa y no se hicieron consultas externas.
