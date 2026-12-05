@@ -1,0 +1,12 @@
+# Explicit opt-in, only alongside compose.yaml.
+services:
+  wordpress:
+    environment:
+      BAKATA_FUNNEL_AUTO: "1"
+    volumes:
+      - type: bind
+        source: /var/lib/bakata-funnel/view
+        target: /run/bakata-funnel-view
+        read_only: true
+        bind:
+          create_host_path: false

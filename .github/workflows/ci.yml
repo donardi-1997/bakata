@@ -200,6 +200,14 @@ jobs:
           php scripts/test-operational-center.php < /tmp/bakata-operational-center.json
           php scripts/test-operational-published-view.php < /tmp/bakata-operational-center.json
           docker compose -f compose.yaml -f compose.operational.yaml config --quiet
+      - name: BIF funnel — private projection contract
+        env:
+          PYTHONPATH: services/intelligence
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          python3 scripts/fixture-bif-view.py > /tmp/bakata-bif-view.json
+          php scripts/test-bif-view.php < /tmp/bakata-bif-view.json
+          docker compose -f compose.yaml -f compose.funnel.yaml config --quiet
       - name: Marketing center — private projection contract
         env:
           PYTHONPATH: services/intelligence
