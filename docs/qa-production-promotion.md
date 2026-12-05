@@ -93,3 +93,34 @@ Siguiente: reconciliar los overlays mediante una revisión versionada y
 preservar una copia privada de los cambios de QA; decidir montaje de los tres
 componentes sin reemplazar volúmenes/configuración, validar lock y backup
 operativo y probar rollback en un candidato desechable antes de activar CD.
+
+## CD-02B.2–3 — respaldo privado y reconciliación comprobada
+
+Foundation 47547914523 PASS. SSM 2eed0c63-e3ed-4658-b817-462ab14bab54:
+cinco blobs exactos respecto a #156 (8e1451b), tres diferencias de bytes.
+SSM 9d2dd685-0bc7-4258-b706-cf5a05f204d7: ocho archivos, 63466 bytes,
+respaldo privado bajo lock QA, manifest SHA-256
+6b814c0198e93efd793e0d7577463360b3447713535adae38ee71644497ba7a8.
+No DB, .env ni caché; no es respaldo operativo ni externo. Candidate sin cambios,
+HTTPS 401. SSM 707220c2-80d3-4526-bfc0-8ca54ca1a3fc: ninguna diferencia por línea.
+SSM 398677ee-32eb-4a14-83a6-a2fb51723a68: equivalencia de bytes tras CRLF→LF
+(104 Compose, 68 validator, 9 cart-remove-batch). SSM
+bb3c8883-7876-4181-a395-d51b8bd4a890: los ocho originales siguen coincidiendo
+con respaldo y los ocho blobs normalizados coinciden con GitHub. Todos Success.
+No modificar los originales para normalizar.
+
+`scripts/bpr_qa_overlay.py` registra los ocho SHA-256/blob esperados y permite
+CRLF exclusivamente para los tres archivos comprobados. Verifica el objeto
+Git exacto con verify-reference (requiere que el commit #156 esté disponible
+localmente) y, separadamente, los archivos y respaldo exactos en QA con
+verify-qa; no lee contenidos de secretos, no imprime código y no instala.
+El resultado no autoriza release; un status Git idéntico no prueba ausencia
+de cambios fuera de los ocho archivos, ni consistencia transaccional bajo
+concurrencia. No reemplaza un backup operativo ni autoriza fusionar #156.
+Cinco pruebas offline añadidas a la suite existente. El verificador nuevo
+requiere CI y ejecución posterior; la evidencia anterior proviene de SSM.
+
+Los ocho archivos tienen fuente versionada, pero no todos están integrados
+en main. Falta una composición revisada que mantenga los guardrails del
+entorno sin activar Mercado Pago fuera de QA ni importar infra BQI histórica,
+y un adapter de montaje/rollback. Conservar #156 intacto y la copia privada.
