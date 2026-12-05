@@ -59,6 +59,17 @@ de instalación activa no están atestados. No instalar con sus resultados.
 packet comprometido y emiten un plan; `request_execution=true` sigue bloqueado.
 No tienen target, OIDC, credenciales, Environment `production` o deploy adapter.
 
+La evidencia adicional de #173 registra un switch de dos releases exactos
+(`42eafb28` y `57310a34`) usando `stage_consolidated` y WordPress Docker
+desechable en el host QA existente. El pointer anterior fue restaurado tras
+fallo inyectado y ambos switches completaron; los hashes de ZIP/overlay y
+fingerprints limitados constan en
+[`blv-disposable-release-switch-2026-12-05.json`](evidence/blv-disposable-release-switch-2026-12-05.json).
+El candidate y los contenedores activos quedaron sin cambios. El harness
+provisionador fue one-off, incluyó un class loader de fixture y código de
+WooCommerce instalado read-only; no es evidencia de restore/rollback del
+servicio activo ni autorización para repetirlo. OC-2 conserva el control de QA.
+
 Un futuro adapter transaccional inyectado deberá satisfacer un contrato
 estricto y sanitizado antes de avanzar:
 

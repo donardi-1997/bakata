@@ -46,7 +46,10 @@ seguridad. No fueron revocados ni invocados en esta auditoría.
   esta rama y no se ha ejecutado contra QA. La
   rehearsal usa el mismo digest, scratch privado, lock, smoke PHP/read-only y
   rollback de un pointer aislado. No instala el artefacto en WordPress, no
-  cambia Candidate ni prueba restauración del servicio activo.
+  cambia Candidate ni prueba restauración del servicio activo. #173 registra
+  aparte un switch y rollback de releases exactos en WordPress Docker
+  desechable; el JSON confirma candidate y contenedores activos sin cambios,
+  pero no es un deploy ni restore del servicio activo.
 - **Restauración:** existe una restauración integral sintética en dos proyectos
   Compose desechables, con DB, files, configuración sintética e imagen/runtime
   verificados; la evidencia está en
@@ -84,8 +87,10 @@ y el [runbook de promoción](qa-production-release-runbook.md).
 3. Completar la ruta autenticada de artifact/provenance y un adapter QA-only
    revisado, manteniendo el mismo SHA-256 desde CI hasta smoke y promoción.
    #166 y #170 ya están en main; revisar los guards, pins y overlay
-   `infra/bqi-lightsail` antes de cualquier transición QA. #169 BIF permanece
-   abierto e independiente al momento de esta actualización.
+  `infra/bqi-lightsail` antes de cualquier transición QA. #173 añadió
+  evidencia de switch desechable (commits `42eafb28`→`57310a34`), sin cerrar
+  backup/restore/rollback activo ni autorizar otra rehearsal. #169 BIF y #172
+  siguen abiertos e independientes al momento de esta actualización.
 4. Obtener evidencia real autorizada de preflight, backup remoto y restore
    aislado, permisos, recursos, servicios/versiones, smoke post-deploy y
    rollback de aplicación. Mantener datos sintéticos para rehearsals.
