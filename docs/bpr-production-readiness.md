@@ -6,7 +6,10 @@ la aplicación activa de Lightsail, DNS, WooCommerce runtime, credenciales,
 backups operativos ni cuentas de proveedor. Se ejecutó una rehearsal acotada en
 QA: paquete PHP inmutable, staging/pointer temporal, lock, backup del pointer,
 rollback inyectado, pruebas PHP en el contenedor y smoke HTTPS read-only. No
-instala el paquete en el candidate ni constituye un backup/restore del sitio.
+instala el paquete en el candidate. Además, se restauró un fixture completo en
+una pareja Compose desechable desde un artefacto ligado al commit, incluyendo
+MariaDB, WordPress/WooCommerce, configuración sintética y código. Esta segunda
+prueba no usa el backup del sitio activo ni equivale a recuperación productiva.
 `dev` no se considera sinónimo de producción.
 
 El usuario autorizó de forma persistente cambios de BPR/BBA en **QA** con
@@ -28,7 +31,7 @@ Consulta de solo lectura del 2026-12-05 en cuenta AWS `765761474007`, región
 | S3 | Existe el bucket `bakata-dev-backups-765761474007-us-east-1`; también existe un bucket separado de evidencia de investigación. | Solo se consultaron nombres y fechas de creación; no se listaron prefijos ni objetos. La política y retención conocidas proceden de `docs/infrastructure.md` y deben revalidarse antes de cualquier promoción. |
 | Aplicación | `compose.yaml` fija digests de WordPress y MariaDB para CI. El drill documentado usa WordPress `7.1.5` y WooCommerce `11.3.1`. | No se verificó la versión del sitio público. No inferirla de CI, Dev o QA. |
 | CI/CD | `Foundation checks` corre en PR/main. `deploy_dev` solo puede iniciar en push a `main` protegido y requiere opt-ins y variables de rol/instancia; usa OIDC→SSM y el documento `Bakata-DeployDev`. | Es despliegue condicional a **Dev**, no una ruta QA→producción, no acredita que Dev sea producción y no promueve un artefacto QA inmutable. No se activó. |
-| Backups | `backup-dev.sh` usa el lock compartido, pausa WordPress para el snapshot coherente, verifica checksums y sube el manifiesto al final con SSE-S3. Existe un test de restore sintético de dos proyectos Docker en CI. | La lista de snapshots no sustituye una restauración integral y reciente del objeto remoto. El daemon Docker local no estuvo disponible para repetir el drill durante esta revisión. No se leyó ni restauró ningún backup real. |
+| Backups | `backup-dev.sh` usa el lock compartido, pausa WordPress para el snapshot coherente, verifica checksums y sube el manifiesto al final con SSE-S3. Se ensayó un restore completo sintético en QA con proyectos Compose separados, base, archivos, configuración y release ligado a commit; ver evidencia. | La lista de snapshots no sustituye una restauración integral del objeto remoto ni esta restauración sintética acredita recovery del sitio activo. No se leyó ni restauró ningún backup con datos reales. |
 | Servicios de investigación | `bakata-research-foundation` y `bakata-research-image-publisher` figuran en la documentación operativa; son separados del storefront. | No se modificaron. No se considera que infraestructura de investigación sea preparación productiva de la tienda. |
 
 Inventario que debe completar el propietario antes de release: correspondencia
@@ -89,6 +92,32 @@ después y lo exige idéntico. La rehearsal respalda/restaura **solo un pointer
 efímero dentro del sandbox**; no reemplaza archivos activos, no restaura
 WordPress/MariaDB y no prueba el adapter productivo. Evidencia:
 `docs/evidence/bpr-qa-promotion-rehearsal-2026-12-05.json`.
+
+## Restauración integral sintética en QA
+
+`scripts/test-backup-restore.sh` exige un árbol Git limpio y opera solo con dos
+proyectos Docker de nombre único, volúmenes nombrados y sin puertos publicados.
+El origen sintético crea un pedido WooCommerce pendiente y un archivo de uploads;
+el snapshot coherente quiesce WordPress mientras vuelca la base. El paquete de
+restore incluye los blobs de la aplicación de `HEAD` (`application.tar.gz`), el
+commit, IDs de imagen, configuración `.env` generada con secretos aleatorios
+efímeros y los Compose files. La base, los archivos del volumen y todos los
+componentes se verifican con SHA-256; `gzip`/`tar` y `mariadb-check` se validan
+antes/después. El destino se reconstruye desde el paquete y se comprueban
+WooCommerce CRUD, pedido/opciones, plugins, tema, uploads y HTTP interno 200.
+El código instalado se monta desde el archivo del commit y no del candidate.
+
+La ejecución real en QA está registrada en
+`docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`, ligada a commit
+`3f510198770259315621d4b518b88199907ff750`. Resultado observado: snapshot
+18.747 s, RTO aislado hasta smoke 45.025 s y cero pérdida observada de las
+mutaciones sintéticas incluidas. El tiempo entre última mutación y comienzo del
+snapshot fue 22 ms. No hay objetivo teórico RTO/RPO fijado (`null`); estos valores
+no describen servicio en vivo, intervalo de backups ni recovery de pagos reales.
+El candidate mantuvo el mismo HEAD, 9 entradas dirty y fingerprint antes y
+después; los dos contenedores activos conservaron sus IDs/estado y se eliminaron
+todos los recursos temporales. No se probó la configuración TLS/Basic Auth del
+host ni se importó un backup operativo.
 
 Por tanto, se implementó y probó el **flujo manual de packet/plan**, no la
 promoción real QA→producción. Hasta que el propietario apruebe un destino y se
@@ -183,8 +212,8 @@ harán pagos reales en este bloque.
 |---|---|---|
 | Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
 | Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
-| Preflight/lock/rollback | **PASS — sandbox QA; aplicación PARTIAL** | En QA se adquirió lock root-only, se verificó el target fingerprint, se respaldó/restauró el pointer efímero después de un fallo inyectado y se promocionó el mismo artifact en un intento exitoso. No se tocó `candidate`; falta backup/rollback de aplicación en un clon aislado. |
-| Backup/restore | **PARTIAL** | El contrato ejecuta backup dentro de la transacción; CI documenta restore sintético, pero falta restauración remota vigente y RPO/RTO aprobado. |
+| Preflight/lock/rollback | **PASS — sandbox QA; promoción de aplicación PARTIAL** | En QA se adquirió lock root-only, se verificó el target fingerprint y se probó rollback de un pointer efímero. También se restauró el artefacto exacto en un Compose destination desechable. No se desplegó/revirtió el contenedor activo ni se tocó `candidate`. |
+| Backup/restore | **PASS — completo sintético aislado; sitio activo BLOCKED** | Restore real de DB, archivos, Compose/config sintética y artifact ligado a commit; SHA-256, `mariadb-check`, smoke WooCommerce/HTTP, cleanup y mediciones observadas en evidencia. Sin backup remoto/real, TLS/Basic Auth, RPO/RTO objetivo ni restore del sitio activo. |
 | Smoke tests | **PASS — sandbox QA; post-deploy BLOCKED** | HTTPS read-only devolvió 401 con `WWW-Authenticate: Basic`; PHP 8.3.37 de QA ejecutó lint de 4 archivos y los dos contratos PHP desde `/tmp`. Ningún smoke se ejecutó después de un despliegue de aplicación. |
 | Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
 | Seguridad de pagos | **NO-GO** | Hay políticas y verificación HMAC aisladas con fixtures; siguen pendientes callback/relay real, credencial anterior, logs sanitizados e idempotencia concurrida según BQI. |
@@ -199,11 +228,12 @@ harán pagos reales en este bloque.
 | Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 10/10 pruebas; el gate no despliega. |
 | Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
 | Artifact reproducible y transacción ensayada en QA | **PASS — sandbox acotado** | CI `47526475063` pasó en `70eb19f`. Artifact SHA `bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504` se transfirió byte por byte; dos smoke runs PHP en QA pasaron, el rollback inyectado restauró el pointer exacto y el intento exitoso conservó el SHA. Fingerprint de candidate idéntico antes/después; no se instaló el artifact en WordPress. Ver evidencia JSON. |
+| Restauración completa sintética en QA | **PASS — destino desechable, no servicio activo** | Commit `3f510198770259315621d4b518b88199907ff750`; artefacto aplicación, DB, files, config sintética e imágenes con 6 SHA-256 verificados; `mariadb-check` origen/destino; WooCommerce pendiente/options, plugins/tema/uploads y HTTP `200 OK`. RTO observado `45.025 s`, snapshot `18.747 s`, cero pérdida de las últimas mutaciones sintéticas. Candidate fingerprint sin cambio, 9 dirty entries preservadas, contenedores activos idénticos y temporales limpiados. Ver `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`. |
 | Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS — policy fixture** | PHP lint y prueba funcional en el contenedor QA para el commit `46793c0`; incluye correlación determinista namespaced por entorno/modo/seller/evento, ausencia de correlación para IDs inválidos y redacción del seller. Sin llamada de proveedor, callback ni cambios de pedidos. |
 | Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |
 | Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, adapter real ni procedencia firmada. El workflow genera el packet/plan y no despliega. |
-| Backup/restore integral de producción | **BLOCKED** | No se verificó un restore remoto reciente con RPO/RTO aprobado; no se restauraron datos reales. |
+| Backup/restore y rollback del servicio activo | **BLOCKED** | QA solo restauró un fixture sintético en un Compose aislado. No se validaron backup remoto íntegro, configuración TLS/Basic Auth, despliegue/rollback del container activo, datos reales, ni objetivos RPO/RTO aprobados. |
 | Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; el verificador aislado no integra el relay, recuperación ni pruebas concurrentes integrales. |
 | Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
 | Vinculación comercial y apertura | **BLOCKED** | Requiere identidad/cuenta, privacidad, proveedor, inventario y aprobación del propietario; no se ejecutaron acciones comerciales. |
