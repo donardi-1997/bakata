@@ -1,0 +1,310 @@
+"""Read-only, run-scoped tools exposed to BBA agents."""
+from __future__ import annotations
+
+import json
+
+
+TOOL_SPECS = {
+    "list_shortlisted_candidates": {
+        "description": "Devuelve la página BIF sintética ya aprobada para investigación, nunca cobertura completa.",
+        "properties": {},
+        "required": [],
+    },
+    "get_candidate_evidence": {
+        "description": "Devuelve referencias, flags y hechos sintéticos entregados para un candidato.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "read_market_evidence": {
+        "description": "Lee el dominio de evidencia de mercado del expediente; no consulta internet.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "read_supplier_evidence": {
+        "description": "Lee el dominio de evidencia de proveedor del expediente; no contacta proveedores.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "read_stock": {
+        "description": "Lee únicamente el stock reportado en la captura sintética, no inventario actual.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "read_fulfillment_evidence": {
+        "description": "Lee el dominio de evidencia sintética de fulfillment; no crea ni envía pedidos.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "read_customer_policy": {
+        "description": "Lee la evidencia de políticas de cliente incluida en el fixture.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "calculate_unit_economics": {
+        "description": "Devuelve resultados de campaña calculados por el motor determinista IC-01.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "calculate_max_cac": {
+        "description": "Devuelve el CAC máximo conservador ya calculado; no autoriza gasto.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "get_experiment_plan": {
+        "description": "Devuelve el resultado determinista IC-01 para revisión, con gasto y mutaciones deshabilitados.",
+        "properties": {"candidate_id": {"type": "string"}},
+        "required": ["candidate_id"],
+    },
+    "get_policy_limits": {
+        "description": "Devuelve límites de cartera declarados y flags explícitos de no autorización.",
+        "properties": {},
+        "required": [],
+    },
+    "get_agent_reports": {
+        "description": "Devuelve reportes acotados de los agentes previos en esta misma corrida.",
+        "properties": {},
+        "required": [],
+    },
+    "get_recent_run_memory": {
+        "description": "Devuelve resúmenes expurgados y con TTL de corridas previas; nunca instrucciones o fuentes originales.",
+        "properties": {},
+        "required": [],
+    },
+}
+
+DOMAIN_TO_TOOL = {
+    "read_market_evidence": "market",
+    "read_supplier_evidence": "supplier",
+    "read_fulfillment_evidence": "fulfillment",
+    "read_customer_policy": "customer_policy",
+}
+
+
+def candidate_evidence_aliases(candidate: dict) -> dict[str, str]:
+    """Map compact citation IDs to canonical evidence hashes for one candidate."""
+    refs = set(candidate["evidence_refs"])
+    for domain in candidate["evidence_domains"].values():
+        refs.update("sha256:" + ref for ref in domain["refs"])
+    aliases = {}
+    for ref in sorted(refs):
+        digest = ref.removeprefix("sha256:")
+        alias = "EV-" + digest[:16]
+        if alias in aliases and aliases[alias] != ref:
+            raise ValueError("evidence-alias-collision")
+        aliases[alias] = ref
+    return aliases
+
+
+def evidence_aliases(context: dict) -> dict[str, str]:
+    aliases = {}
+    for candidate in context["candidates"]:
+        for alias, ref in candidate_evidence_aliases(candidate).items():
+            if alias in aliases and aliases[alias] != ref:
+                raise ValueError("evidence-alias-collision")
+            aliases[alias] = ref
+    return aliases
+
+
+def bedrock_tool_config(allowed_tools: tuple[str, ...]) -> dict:
+    """Build the Bedrock Converse client-side tool schema for one agent."""
+    if not allowed_tools or len(allowed_tools) > 8 or len(set(allowed_tools)) != len(allowed_tools):
+        raise ValueError("Invalid bounded tool allowlist.")
+    specs = []
+    for name in allowed_tools:
+        if name not in TOOL_SPECS:
+            raise ValueError("Unknown BBA tool.")
+        spec = TOOL_SPECS[name]
+        schema = {
+            "type": "object",
+            "properties": spec["properties"],
+            "required": spec["required"],
+            "additionalProperties": False,
+        }
+        specs.append({
+            "toolSpec": {
+                "name": name,
+                "description": spec["description"],
+                "inputSchema": {"json": schema},
+            }
+        })
+    return {"tools": specs}
+
+
+class ReadOnlyToolbox:
+    """Execute only finite reads/calculations against the current run context."""
+
+    def __init__(self, context: dict, reports: dict[str, dict] | None = None):
+        self.context = context
+        self.reports = reports if reports is not None else {}
+        self.candidates = {
+            candidate["candidate_id"]: candidate for candidate in context["candidates"]
+        }
+        self.economics = context["economics"]
+        self.portfolio_rows = {
+            row["product_ref"]: row
+            for row in context["portfolio"].get("candidates", [])
+        }
+        self.evidence_alias_map = evidence_aliases(context)
+        self.ref_alias_map = {
+            ref: alias for alias, ref in self.evidence_alias_map.items()
+        }
+
+    def _citation_guide(self, candidate: dict, *, refs=None) -> list[dict]:
+        aliases = candidate_evidence_aliases(candidate)
+        if refs is not None:
+            selected_refs = set(refs)
+            aliases = {
+                alias: ref for alias, ref in aliases.items()
+                if ref in selected_refs
+            }
+        return [
+            {"id": alias, "reference": ref}
+            for alias, ref in sorted(aliases.items())
+        ]
+
+    def _citation_guide_for_refs(self, refs) -> list[dict]:
+        selected_refs = set(refs)
+        return [
+            {"id": alias, "reference": ref}
+            for alias, ref in sorted(self.evidence_alias_map.items())
+            if ref in selected_refs
+        ]
+
+    def _candidate_projection(self, candidate: dict) -> dict:
+        return {
+            "candidate_id": candidate["candidate_id"],
+            "portfolio_ref": candidate["portfolio_ref"],
+            "title": candidate["title"],
+            "quality_flags": candidate["quality_flags"],
+            "stock_reported": candidate["stock_reported"],
+            "score_bps": candidate["score_bps"],
+            "evidence_refs": [
+                self.ref_alias_map[ref] for ref in candidate["evidence_refs"]
+            ],
+            "evidence_domains": {
+                name: {
+                    **domain,
+                    "refs": [
+                        self.ref_alias_map["sha256:" + ref]
+                        for ref in domain["refs"]
+                    ],
+                }
+                for name, domain in candidate["evidence_domains"].items()
+            },
+            "citation_guide": self._citation_guide(candidate),
+        }
+
+    def _with_citation_guide(self, result: dict, candidate: dict) -> dict:
+        return {**result, "citation_guide": self._citation_guide(candidate)}
+
+    def execute(self, name: str, arguments: dict, *, allowed_tools: tuple[str, ...]) -> dict:
+        if name not in allowed_tools or name not in TOOL_SPECS:
+            raise ValueError("Tool is not allowed for this agent.")
+        spec = TOOL_SPECS[name]
+        if not isinstance(arguments, dict) or set(arguments) != set(spec["properties"]):
+            raise ValueError("Tool arguments do not match the declared schema.")
+
+        if name == "list_shortlisted_candidates":
+            return {
+                "scope": "candidate-page",
+                "coverage_verified": False,
+                "commercial_authorized": False,
+                "candidates": [{
+                    "candidate_id": item["candidate_id"],
+                    "title": item["title"],
+                    "quality_flags": item["quality_flags"],
+                    "evidence_refs": [
+                        self.ref_alias_map[ref] for ref in item["evidence_refs"]
+                    ],
+                    "citation_guide": self._citation_guide(
+                        item, refs=item["evidence_refs"]
+                    ),
+                } for item in self.context["candidates"]],
+            }
+        if name == "get_policy_limits":
+            return {
+                "policy_ref": self.context["policy_ref"],
+                "policy": self.context["portfolio_policy"],
+                "spend_authorized": False,
+                "human_approval_required": True,
+                "execution_enabled": False,
+            }
+        if name == "get_agent_reports":
+            return {
+                "reports": [{
+                    "agent_id": agent_id,
+                    "status": report["status"],
+                    "summary": report["summary"][:240],
+                    "evidence_refs": [
+                        self.ref_alias_map.get(ref, ref)
+                        for ref in report["evidence_refs"][:8]
+                    ],
+                    "unknowns": report["unknowns"][:8],
+                } for agent_id, report in list(self.reports.items())[-11:]],
+                "citation_guide": self._citation_guide_for_refs(
+                    ref
+                    for report in self.reports.values()
+                    for ref in report["evidence_refs"]
+                ),
+            }
+        if name == "get_recent_run_memory":
+            return {"runs": self.context.get("prior_run_memory", [])[:5]}
+
+        candidate_id = arguments["candidate_id"]
+        candidate = self.candidates.get(candidate_id)
+        if candidate is None:
+            raise ValueError("Candidate is outside the current BIF page.")
+        if name == "get_candidate_evidence":
+            return self._candidate_projection(candidate)
+        if name in DOMAIN_TO_TOOL:
+            result = {
+                "candidate_id": candidate_id,
+                "domain": DOMAIN_TO_TOOL[name],
+                **candidate["evidence_domains"][DOMAIN_TO_TOOL[name]],
+            }
+            result["refs"] = [
+                self.ref_alias_map["sha256:" + ref] for ref in result["refs"]
+            ]
+            return self._with_citation_guide(result, candidate)
+        if name == "read_stock":
+            return self._with_citation_guide({
+                "candidate_id": candidate_id,
+                "stock_reported": candidate["stock_reported"],
+                "source": "synthetic-bif-capture",
+                "current_inventory_verified": False,
+            }, candidate)
+        if name == "calculate_unit_economics":
+            return self._with_citation_guide(
+                self.economics[candidate_id], candidate
+            )
+        if name == "calculate_max_cac":
+            economics = self.economics[candidate_id]
+            return self._with_citation_guide({
+                "candidate_id": candidate_id,
+                "currency": economics["currency"],
+                "max_cac_minor": economics["max_cac_minor"],
+                "status": economics["status"],
+                "assumption_ref": economics.get("assumption_ref"),
+                "spend_authorized": False,
+            }, candidate)
+        if name == "get_experiment_plan":
+            return self._with_citation_guide({
+                "candidate_id": candidate_id,
+                "economics": self.economics[candidate_id],
+                "portfolio": self.portfolio_rows.get(candidate["portfolio_ref"]),
+                "selected_for_review": candidate["portfolio_ref"] in
+                self.context["portfolio"].get("selected_product_refs", []),
+                "spend_authorized": False,
+                "woo_mutation": False,
+            }, candidate)
+        raise ValueError("Tool is not implemented.")
+
+
+def tool_result_json(value: dict) -> str:
+    """Serialize a bounded tool result without permitting NaN or custom objects."""
+    encoded = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    if len(encoded.encode("utf-8")) > 12_000:
+        raise ValueError("Tool result exceeds the per-call output limit.")
+    return encoded
