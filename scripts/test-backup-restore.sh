@@ -62,6 +62,7 @@ cp "$work/.env" "$repo/.env"
 chmod 600 "$repo/.env"
 source_compose="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
 export COMPOSE_FILE="$source_compose"
+cd "$repo"
 target_root="$work/restore-release"
 cleanup_projects() {
   local failed=0 project
