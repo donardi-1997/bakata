@@ -25,7 +25,9 @@ other sensitive operations remain gated by explicit human authorization.
    Instead, verify DynamoDB's conditional `LOCK#GLOBAL` lease rejects a second
    run before any Bedrock request. The schedule must target only the QA state
    machine with zero retries; inspect its state against the authorized QA
-   rollout record.
+   rollout record. `AWS::Scheduler::Schedule` does not accept a `Tags` property
+   in the deployed CloudFormation resource schema; the infrastructure test
+   guards against adding one.
 3. Do not proceed if the input is not an authorized synthetic fixture or a
    separately approved BIF snapshot. The current acceptance fixture has
    `provider_queries=0`, `coverage_verified=false`, and
