@@ -285,8 +285,8 @@ class FunnelLedger:
                     checkpoint=row["checkpoint"], updated=row["updated"],
                     error=row["error"], mode="synthetic", commercial_authorized=False)
 
-    def completed_plan(self, run_id):
-        """Read verified terminal plan and report; no raw fixture inputs exposed."""
+    def _completed_inputs(self, run_id):
+        """Private terminal read, recomputed against frozen fixture inputs."""
         self._schema()
         row = self._get(run_id)
         if row["state"] != "completed":
@@ -300,7 +300,12 @@ class FunnelLedger:
             raise ValueError("Stored checkpoint mismatch")
         if report != execute(frozen, searches, costs):
             raise ValueError("Stored report mismatch")
-        return frozen, report
+        return frozen, costs, report
+
+    def completed_plan(self, run_id):
+        """Read verified terminal plan and report; no raw fixture inputs exposed."""
+        result = self._completed_inputs(run_id)
+        return None if result is None else (result[0], result[2])
 
     def result(self, run_id):
         result = self.completed_plan(run_id)
