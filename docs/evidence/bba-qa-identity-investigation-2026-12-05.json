@@ -1,0 +1,66 @@
+{
+  "schema": "bakata-bba-qa-identity-investigation-v1",
+  "observed_at_utc": "2026-12-05T22:20:18Z",
+  "authorized_scope": {
+    "profile": "bakata",
+    "account": "765761474007",
+    "region": "us-east-1",
+    "ssh_alias": "bakata-qa"
+  },
+  "control_plane_identity": {
+    "lightsail_instance_name": "bakata-qa-2gb",
+    "lightsail_instance_arn": "arn:aws:lightsail:us-east-1:765761474007:Instance/4c881f7d-098e-4b71-898d-0c2c817d3c82",
+    "state": "running",
+    "public_ip": "34.197.184.42",
+    "private_ip": "172.26.4.126",
+    "ssh_destination_matches_public_ip": true
+  },
+  "ssm_hybrid_registration": {
+    "managed_node_id": "mi-0a10430256ad6f22d",
+    "resource_type": "ManagedInstance",
+    "source_type": "AWS::SSM::ManagedInstance",
+    "iam_role": "BakataQaSSMRole",
+    "ping_status": "Online",
+    "activation_id": "e690b7de-06e0-4fa1-9860-eea3af2856de",
+    "activation_expired": true,
+    "activation_registration_limit": 1,
+    "activation_registrations_count": 1
+  },
+  "credential_resolution": {
+    "root_environment_aws_variable_names": [],
+    "root_shared_credentials_file": {
+      "path": "/root/.aws/credentials",
+      "present": true,
+      "mode": "0600",
+      "profile": "default",
+      "credential_values_recorded": false,
+      "sts_account": "765761474007",
+      "sts_arn": "arn:aws:sts::765761474007:assumed-role/BakataQaSSMRole/mi-0a10430256ad6f22d"
+    },
+    "imds_v2_role_credentials": {
+      "instance_id": "i-0212c1f881af6c8bb",
+      "role_name": "AmazonLightsailInstanceRole",
+      "direct_sts_account": "022499043430",
+      "direct_sts_role": "AmazonLightsailInstanceRole"
+    },
+    "aws_cli_installed_for_wrapper": false,
+    "resolution": "The two observed identities are different credential sources. The IMDS role is not the SSM hybrid managed-node role. The default AWS CLI shared-credentials source resolves to the authorized account, but the wrapper cannot use that chain because AWS CLI is absent."
+  },
+  "authorization_checks": {
+    "role_arn": "arn:aws:iam::765761474007:role/BakataQaSSMRole",
+    "simulated_action": "s3:GetObjectVersion",
+    "simulated_resource": "arn:aws:s3:::bakata-bba-qa-data-765761474007-us-east-1/runs/qa/schedule-20261205T132300Z/result.json",
+    "iam_simulation_decision": "implicitDeny",
+    "host_s3_get_object_version_request_made": false
+  },
+  "operational_safety": {
+    "s3_body_downloaded_on_host": false,
+    "report_imported": false,
+    "iam_modified": false,
+    "qa_mutated": false,
+    "bedrock_invocation_started": false,
+    "daily_schedule_state": "DISABLED",
+    "running_step_functions_executions": 0
+  },
+  "result": "BLOCKED_PENDING_OC4_OC1_APPROVAL_OF_A_SUPPORTED_LEAST_PRIVILEGE_HOST_CREDENTIAL_PATH"
+}
