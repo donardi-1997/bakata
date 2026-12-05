@@ -1,0 +1,14 @@
+# CI-only BuildKit cache. Keep this override out of local/default Compose.
+services:
+  fixture:
+    build:
+      cache_from:
+        - type=gha,scope=bakata-intelligence-fixture-v1
+      cache_to:
+        - type=gha,scope=bakata-intelligence-fixture-v1,mode=max
+  scheduler:
+    build:
+      cache_from:
+        - type=gha,scope=bakata-intelligence-scheduler-v1
+      cache_to:
+        - type=gha,scope=bakata-intelligence-scheduler-v1,mode=max

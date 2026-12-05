@@ -5,6 +5,10 @@ use Bakata\Core\Webhooks\EventScope;
 use Bakata\Core\Webhooks\ReceiptResult as R;
 use Bakata\Core\Webhooks\WpReceiptLedger;
 use Bakata\Core\Webhooks\WebhookInbox;
+use Bakata\Core\Payments\MercadoPagoWebhookReceipt;
+
+require_once WP_PLUGIN_DIR . '/bakata-core/src/Payments/MercadoPagoWebhookSignature.php';
+require_once WP_PLUGIN_DIR . '/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php';
 
 if (!defined('WP_CLI') || !WP_CLI || getenv('BAKATA_CI_FIXTURES') !== '1'
     || !in_array(wp_parse_url(home_url(),PHP_URL_HOST),['localhost','127.0.0.1'],true)
@@ -57,11 +61,39 @@ try {
     $sig='v1='.hash_hmac('sha256',json_encode(['bakata-webhook-v1',...$scope->values(),'ci-key',$ts,hash('sha256',$body)],JSON_THROW_ON_ERROR),$secret);
     receipt_check($inbox->receive($scope,'ci-key',$secret,$ts,$sig,$body,$now,300)===R::Recorded,'signed receipt stored');
     receipt_check((new WebhookInbox($second))->receive($scope,'ci-key',$secret,$ts,$sig,$body,$now,300)===R::Duplicate,'signed replay persisted');
+    $mpSecret=random_bytes(32);
+    $mpNowMilliseconds=((int)$now->format('U'))*1000;
+    $mpTimestamp=(string)$mpNowMilliseconds;
+    $mpDataId='ci-payment-synthetic';
+    $mpRequestId='ci-mp-request';
+    $mpManifest='id:'.$mpDataId.';request-id:'.$mpRequestId.';ts:'.$mpTimestamp.';';
+    $mpSignature='ts='.$mpTimestamp.',v1='.hash_hmac('sha256',$mpManifest,$mpSecret);
+    $mpScope='qa.ci-store.ci-seller';
+    $mpReceipt=new MercadoPagoWebhookReceipt($ledger,$mpScope);
+    $mpFirst=$mpReceipt->receive($mpSignature,$mpRequestId,$mpDataId,$mpSecret,$mpNowMilliseconds);
+    receipt_check($mpFirst['status']==='recorded','Mercado Pago signed receipt recorded in isolated DB');
+    $mpSecond=(new MercadoPagoWebhookReceipt($second,$mpScope))
+        ->receive($mpSignature,$mpRequestId,$mpDataId,$mpSecret,$mpNowMilliseconds);
+    receipt_check($mpSecond['status']==='duplicate','Mercado Pago receipt persists across ledger instances');
+    receipt_reject(
+        fn()=>$mpReceipt->receive(
+            'ts='.$mpTimestamp.',v1='.hash_hmac(
+                'sha256',
+                'id:ci-payment-rebound;request-id:'.$mpRequestId.';ts:'.$mpTimestamp.';',
+                $mpSecret
+            ),
+            $mpRequestId,'ci-payment-rebound',$mpSecret,$mpNowMilliseconds
+        ),
+        'identity conflict'
+    );
     $table=$wpdb->prefix.'bakata_receipts_v1';
     $rows=$wpdb->get_results("SELECT * FROM {$table}",ARRAY_A);
-    receipt_check(count($rows)===3,'three unique records');
-    receipt_check(!str_contains(json_encode($rows,JSON_THROW_ON_ERROR),'CI-SYNTHETIC-TRACKING'),'no raw guide or payload');
+    receipt_check(count($rows)===4,'four unique durable records');
+    $serializedRows=json_encode($rows,JSON_THROW_ON_ERROR);
+    receipt_check(!str_contains($serializedRows,'CI-SYNTHETIC-TRACKING'),'no raw guide or payload');
+    receipt_check(!str_contains($serializedRows,$mpSecret),'no raw Mercado Pago secret');
+    receipt_check(!str_contains($serializedRows,$mpDataId) && !str_contains($serializedRows,$mpRequestId),'no raw provider identifiers');
 } finally { wp_set_current_user($previous); }
 $checks=$GLOBALS['bakata_receipt_checks'];
-if ($checks!==12) { throw new RuntimeException('Unexpected ledger check count: '.$checks); }
+if ($checks!==17) { throw new RuntimeException('Unexpected ledger check count: '.$checks); }
 echo "Webhook durable receipts: {$checks} checks passed.\n";
