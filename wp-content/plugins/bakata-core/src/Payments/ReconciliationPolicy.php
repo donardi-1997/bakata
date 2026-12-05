@@ -206,6 +206,19 @@ final readonly class ReconciliationPolicy
         array $order,
         array $payment,
     ): array {
+        $eventId = is_string($payment['event_id'] ?? null)
+            && preg_match('/\A[0-9]{1,32}\z/D', $payment['event_id'])
+            ? $payment['event_id']
+            : null;
+        $correlationId = $eventId === null
+            ? null
+            : hash('sha256', implode("\n", [
+                'bakata-payment-reconciliation-v1',
+                $this->environment,
+                $this->mode,
+                $this->sellerId,
+                $eventId,
+            ]));
         return [
             'status' => $status,
             'reason_code' => $reason,
@@ -218,6 +231,7 @@ final readonly class ReconciliationPolicy
                 'reason_code' => $reason,
                 'order_ref_sha256' => hash('sha256', is_string($order['reference'] ?? null) ? $order['reference'] : ''),
                 'event_id_sha256' => hash('sha256', is_string($payment['event_id'] ?? null) ? $payment['event_id'] : ''),
+                'correlation_id' => $correlationId,
             ],
         ];
     }

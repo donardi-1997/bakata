@@ -138,7 +138,14 @@ try {
         'controls' => ['signature_verified' => true, 'lease_acquired' => true, 'receipt_state' => 'absent', 'attempt' => 1, 'transport' => 'ok'],
     ];
     $prodPolicy = policy('production', 'live');
-    check($prodPolicy->evaluate($prod['order'], $prod['payment'], $prod['controls'])['native_reconciliation_eligible'], 'Environment-bound production fixture should be eligible.');
+    $prodDecision = $prodPolicy->evaluate($prod['order'], $prod['payment'], $prod['controls']);
+    check($prodDecision['native_reconciliation_eligible'], 'Environment-bound production fixture should be eligible.');
+    $prod['payment']['event_id'] = '2401';
+    $sameProviderEvent = $prodPolicy->evaluate($prod['order'], $prod['payment'], $prod['controls']);
+    check(
+        $sameProviderEvent['log']['correlation_id'] !== $decision['log']['correlation_id'],
+        'Correlation identifiers must be scoped to environment, mode and seller.'
+    );
 } catch (Throwable $error) {
     throw $error;
 }
@@ -146,4 +153,21 @@ try {
 $safe = $decision['log'];
 check(!isset($safe['seller_id'], $safe['event_id'], $safe['token'], $safe['email'], $safe['raw_body']), 'Logs must omit identities, secrets and raw payloads.');
 check($safe['event_id_sha256'] === hash('sha256', '2401'), 'Logs should retain only a one-way event reference digest.');
-echo "BPR reconciliation policy tests passed: environment binding, seller/amount/currency/reference, auth, lease, dedup, retries, ambiguity, state and sanitized logs.\n";
+check(
+    $safe['correlation_id'] === hash(
+        'sha256',
+        "bakata-payment-reconciliation-v1\nqa\nsandbox\nsandbox-seller-fixture\n2401"
+    ),
+    'Correlation ID must be deterministic for a provider event within its environment and seller.'
+);
+$invalidEvent = input();
+$invalidEvent['payment']['event_id'] = 'not-an-id';
+check(
+    policy()->evaluate($invalidEvent['order'], $invalidEvent['payment'], $invalidEvent['controls'])['log']['correlation_id'] === null,
+    'Invalid provider event IDs must not become correlation keys.'
+);
+check(
+    !str_contains(json_encode($safe, JSON_THROW_ON_ERROR), 'sandbox-seller-fixture'),
+    'Correlation telemetry must not disclose the configured seller identity.'
+);
+echo "BPR reconciliation policy tests passed: environment-bound correlation, seller/amount/currency/reference, auth, lease, dedup, retries, ambiguity, state and sanitized logs.\n";

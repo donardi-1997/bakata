@@ -112,9 +112,13 @@ Los reintentos son de **lecturas** transitorias, hasta el máximo configurado
 (1–5); rechazo, discrepancia y resultados ambiguos no reintentan. Una respuesta
 ambigua genera alerta para conciliación manual. Las decisiones producen códigos
 de alerta y logs con solo entorno, modo, código y hashes de referencia/evento;
-no guardan cuerpos, nombre/email, token ni credenciales. El adapter real debe
-probar firma del webhook con especificación oficial, consultas canónicas, CAS/
-lease y ledger de recibos antes de integrar esta política.
+no guardan cuerpos, nombre/email, token ni credenciales. `correlation_id` es un
+SHA-256 determinista namespaced por versión, entorno, modo, seller y event ID;
+un evento idéntico en QA y producción no colisiona y un ID inválido no genera
+correlación. Este valor es solo trazabilidad, no autentica el evento ni sustituye
+la restricción única del ledger. El adapter real debe probar firma del webhook
+con especificación oficial, consultas canónicas, CAS/lease y ledger de recibos
+antes de integrar esta política.
 
 La política y el verificador de firma no habilitan el endpoint callback, no
 validan el relay de Mercado Pago ni resuelven los bloqueos de BQI. La evidencia
