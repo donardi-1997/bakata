@@ -63,6 +63,27 @@ class BciCliTest(unittest.TestCase):
         self.assertIn("/commits/feature%2Fbci", api_mock.call_args_list[0].args[0][2])
         self.assertIn("branch=feature%2Fbci", api_mock.call_args_list[1].args[0][2])
 
+    def test_serial_control_uses_reserved_request_prefix(self):
+        expected_sha = "a" * 40
+        request_id = "serial-control-abc123"
+        with patch("bci.run") as run_mock, \
+             patch("bci.subprocess.check_output", side_effect=[
+                 "", "feature/bci\n", expected_sha + "\n",
+                 "", "feature/bci\n", expected_sha + "\n",
+             ]), \
+             patch("bci.subprocess.run", side_effect=[
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+                 SimpleNamespace(stdout='{"workflow_runs":[{"id":702,'
+                 '"display_title":"BCI dispatch ' + request_id + '",'
+                 '"head_sha":"' + expected_sha + '"}]}'),
+                 SimpleNamespace(stdout=expected_sha + "\n"),
+             ]):
+            dispatch_and_watch("ci.yml", "feature/bci", request_id=request_id)
+        self.assertEqual(run_mock.call_args_list[0].args[0][-2:],
+                         ["--field", "bci_request_id=" + request_id])
+        self.assertEqual(run_mock.call_args_list[-1].args[0],
+                         ["gh", "run", "watch", "702", "--exit-status"])
+
     def test_dispatch_refuses_a_dirty_checkout(self):
         with patch("bci.subprocess.check_output", return_value=" M README.md\n"), \
              patch("bci.run") as run_mock:
