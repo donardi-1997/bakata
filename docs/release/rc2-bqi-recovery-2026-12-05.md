@@ -191,11 +191,11 @@ Retain #156 sandbox approval and provider/checkout gates without expansion. Reco
 The isolated branch `qa/mp-policy-hardening-2026-12-05` started from PR #166
 head `894e91ad3e3190a7f395e38770a1edd75e3af152`; #166 merged at
 `f74608fb621e8c32e558737b72931b4bd387b79a`. It incorporates current
-`origin/main` `42eafb281feef24c19c1f68563239429bde01282`, including #170's
-non-executing candidate preparation and the later strict batch-shape/hydration
-tests and integrity contract. It hardens the #156 QA Guard rather than
-re-copying it, narrows sandbox egress, requires a versioned policy/mode/test
-token selection, adds offline contracts and records the callback/relay block.
-Draft #171 separately addresses notification parsing and recovery approval;
-coordinate overlap with OC-1. This follow-up is not a runtime deployment or
+`origin/main` `57310a34ad6a159584b066abe3c8c732da0cdd2f`, including #170's
+non-executing candidate preparation and #171's strict offline payment-query
+parser/recovery gate, plus the strict batch-shape/hydration tests and integrity
+contract. It hardens the #156 QA Guard rather than re-copying it, narrows
+sandbox egress, requires a versioned policy/mode/test-token selection, and
+records the remaining callback/relay block. #171 does not add a runtime
+endpoint or prove forwarding. This follow-up is not a runtime deployment or
 payment authorization. OC-1 owns review and any eventual merge.

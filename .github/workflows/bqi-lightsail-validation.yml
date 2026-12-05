@@ -8,6 +8,8 @@ on:
       - 'infra/systemd/bakata-qa-metadata-egress-guard.service'
       - 'infra/bqi/Dockerfile.wp-cli'
       - 'scripts/bqi-lightsail-*'
+      - 'scripts/test-mp-preference-recovery.php'
+      - 'wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php'
       - '.github/workflows/bqi-lightsail-validation.yml'
       - 'docs/bqi-lightsail.md'
       - 'docs/bqi-lightsail-browser-e2e.md'

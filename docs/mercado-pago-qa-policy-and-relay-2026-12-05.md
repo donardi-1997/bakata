@@ -3,12 +3,10 @@
 **Dictamen: NO-GO / aceptación E2E bloqueada.** Este seguimiento aislado partió
 del head `894e91ad3e3190a7f395e38770a1edd75e3af152` de PR #166, fusionado en
 `f74608fb621e8c32e558737b72931b4bd387b79a` el 2026-12-05. La rama integra
-`origin/main` hasta `42eafb281feef24c19c1f68563239429bde01282` (#170), incluidos
-los contratos estrictos de batch/hidratación y la preparación no ejecutora del
-candidate. #169 sigue abierto y es independiente. El borrador #171 trabaja el
-parser de notificaciones y el gate de recuperación; este seguimiento no duplica
-esa implementación. No activa QA, no inicia pagos/reembolsos ni fusiona PR;
-OC-1 revisa las dependencias e integración.
+`origin/main` hasta `57310a34ad6a159584b066abe3c8c732da0cdd2f`, incluidos #170
+y #171. #171 añadió el parser estricto de notificaciones y el gate compartido
+de recuperación, sin endpoint ni relay. #169 sigue abierto e independiente. No
+activa QA ni inicia pagos/reembolsos; OC-1 revisa el PR de seguimiento.
 
 ## Hallazgo REST
 
@@ -61,11 +59,14 @@ fallo que deba eludirse.
 
 La documentación oficial de Mercado Pago describe `x-signature` como HMAC-SHA256
 de `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, con ventana temporal.
-Se reutilizan `MercadoPagoWebhookSignature::verify()` y
-`MercadoPagoWebhookReceipt` con `ReceiptLedger` para validar el envelope y
-deduplicar receipt IDs en el contrato offline existente. No es una ruta
-WordPress ni un relay activo: no confía en el body para el estado, no hace la
-consulta autenticada del pago, no autentica al relay ni reenvía al gateway.
+`MercadoPagoWebhookSignature::verify()` y `MercadoPagoWebhookReceipt` con
+`ReceiptLedger` validan el envelope y deduplican receipt IDs. #171 añadió
+`receivePaymentQuery()` como parser puro del query crudo para `POST` con
+`data.id` numérico y `type=payment`; rechaza alias, duplicados, campos extra,
+codificación ambigua e IPN antes de reclamar el receipt. `type` no está firmado.
+Esto sigue siendo solo una primitiva offline: no es ruta WordPress ni relay,
+no autentica el relay, no consulta el pago canónico, no confirma pedido ni
+reenvía al gateway.
 
 Un relay futuro solo se podrá proponer tras acreditar propiedad y configuración
 del host receptor, secreto de webhook de sandbox, verificación exacta de
@@ -94,7 +95,7 @@ Addenda y heads; no es una nueva corrida de esta rama.
 | Reembolso parcial | **PASS histórico — #18** | Reembolso nativo Woo de 1.000 COP, reflejado en API; no se repitió la devolución. |
 | Reembolso total | **PASS histórico — #17** | 239.700 COP por flujo nativo; API y Woo `refunded`, una devolución y sin reposición duplicada. |
 | Repetición de notificación/callback en QA real | **BLOCKED** | No hay callback autenticado ni relay verificado; históricos de repetición del reconciliador no equivalen a replay de webhook. |
-| Contratos offline de firma MP | **PASS offline** | `test-bpr-mercadopago-signature.php` prueba manifest, HMAC, ventana y receipt replay en fixtures; no acredita webhook real ni forwarding. |
+| Contratos offline de firma/query MP | **PASS offline** | `test-bpr-mercadopago-signature.php` prueba manifest, HMAC, ventana, query raw estricto y replay de receipt; no acredita webhook real ni forwarding. |
 | Reconciliación offline de estados, duplicados y reembolsos | **PASS offline** | `test-payment-preview.php`: 33 checks en modelo sintético en memoria; explícitamente no muta pedidos Woo ni inventario. |
 | Conciliación HPOS/pedido/payment ID/referencia/inventario en sandbox nuevo | **BLOCKED en esta rama** | Requiere checkout sandbox autorizado y callback/recovery verificables. Mantener pruebas históricas como históricas. |
 | Callback/relay con Basic Auth conservado | **BLOCKED** | Identidad/autenticación, forwarding y reintentos del relay no verificados. |
@@ -106,9 +107,9 @@ y un reembolso parcial no se repite para obtener más evidencia.
 
 ## Procedimiento reproducible
 
-1. Confirmar que #166 y #170 están fusionados y que la rama conserva el `main`
-   actual; revisar el head/checks y coordinar con OC-1. #169 y el borrador #171
-   son cambios distintos; no inferir aprobación o despliegue de su estado.
+1. Confirmar que #166, #170 y #171 están fusionados y que la rama conserva el
+   `main` actual; revisar el head/checks y coordinar con OC-1. #169 es distinto;
+   no inferir aprobación o despliegue del estado de ningún PR.
 2. Ejecutar las suites offline en contenedores sin red (ajustar la ruta montada
    según el shell; el checkout se monta de solo lectura):
 

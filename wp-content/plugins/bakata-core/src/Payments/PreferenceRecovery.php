@@ -329,7 +329,9 @@ final class PreferenceRecovery
     {
         return function_exists('wp_get_environment_type')
             && wp_get_environment_type() === 'staging'
-            && get_option('siteurl') === 'https://qa.bakata.store';
+            && get_option('siteurl') === 'https://qa.bakata.store'
+            && function_exists('bqi_qa_mp_sandbox_enabled')
+            && bqi_qa_mp_sandbox_enabled() === true;
     }
 
     private static function isSyntheticOrder(\WC_Order $order): bool

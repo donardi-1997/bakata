@@ -1120,10 +1120,10 @@ Basic Auth y el PR #156 permanece draft; no declarar E2E completo ni fusionar.
 ## Addendum 13: endurecimiento de política y diseño offline del relay — 2026-12-05
 
 - El seguimiento aislado `qa/mp-policy-hardening-2026-12-05` partió del head de
-  PR #166, fusionado en `f74608fb`; integra `origin/main` `42eafb28` (incluido
-  #170) y conserva sus endurecimientos posteriores. El draft #171 aborda una
-  frontera de notificaciones distinta y requiere coordinación de OC-1. No
-  modifica el runtime ni repite operaciones de pago/reembolso.
+  PR #166, fusionado en `f74608fb`; integra `origin/main` `57310a34` (incluidos
+  #170 y #171). #171 aporta parsing estricto offline de notificaciones y gate
+  de recuperación, pero no un endpoint/relay ni evidencia E2E. No modifica el
+  runtime ni repite operaciones de pago/reembolso.
 - Se documentó en
   `docs/mercado-pago-qa-policy-and-relay-2026-12-05.md` la causa exacta del
   403 REST, la política `bqi-mp-sandbox-v1`, la matriz histórica PASS /

@@ -68,6 +68,46 @@ final class MercadoPagoWebhookReceipt
         ];
     }
 
+    /**
+     * Strict, offline-tested input boundary for a dedicated payment Webhook.
+     * Do not use PHP's normalized $_GET (data.id becomes data_id), a request
+     * body ID, or IPN topic/id as a substitute for the signed query ID.
+     * Only the caller's trusted, fixed payment endpoint may use this method.
+     * The type field is not signed; it never selects the canonical API route.
+     * Receipt only, not an HTTP acknowledgement or evidence of reconciliation.
+     */
+    public function receivePaymentQuery(
+        string $method,
+        string $rawQuery,
+        string $signatureHeader,
+        ?string $requestId,
+        #[\SensitiveParameter] string $secret,
+        int $nowMilliseconds,
+    ): array {
+        if ($method !== 'POST' || strlen($rawQuery) > 512) {
+            self::reject();
+        }
+        $fields = [];
+        foreach (explode('&', $rawQuery) as $part) {
+            $pair = explode('=', $part, 2);
+            if (count($pair) !== 2
+                || !in_array($pair[0], ['data.id', 'type'], true)
+                || array_key_exists($pair[0], $fields)) {
+                self::reject();
+            }
+            $fields[$pair[0]] = $pair[1];
+        }
+        // Numeric legacy payments only; no percent encoding, aliases, orders,
+        // merchant-order IPN or unsigned resource selection in this fixture.
+        if (count($fields) !== 2 || ($fields['type'] ?? '') !== 'payment'
+            || !preg_match('/\A[1-9][0-9]{0,31}\z/D', $fields['data.id'] ?? '')) {
+            self::reject();
+        }
+        return $this->receive(
+            $signatureHeader, $requestId, $fields['data.id'], $secret, $nowMilliseconds
+        );
+    }
+
     private function digest(array $values): string
     {
         return hash('sha256', json_encode($values, JSON_THROW_ON_ERROR));
