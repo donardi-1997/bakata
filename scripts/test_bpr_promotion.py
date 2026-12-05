@@ -185,6 +185,28 @@ class FakeAdapter:
 
 
 class PromotionPlanTests(unittest.TestCase):
+    def assert_retained_reconciliation_stage(self, stage_root, error, manifest):
+        reference = error.exception.reconciliation_ref
+        self.assertIsInstance(reference, str)
+        self.assertTrue(reference.startswith("bpr-promotion-"))
+        self.assertEqual(Path(reference).name, reference)
+        self.assertNotIn(reference, str(error.exception))
+        retained = stage_root / reference
+        self.assertTrue(retained.is_dir())
+        expected = {
+            artifact["name"]: artifact["sha256"]
+            for artifact in manifest["artifacts"]
+        }
+        expected[manifest["rollback"]["artifact_name"]] = (
+            manifest["rollback"]["artifact_sha256"]
+        )
+        self.assertEqual({path.name for path in retained.iterdir()}, set(expected))
+        for name, digest in expected.items():
+            path = retained / name
+            self.assertFalse(path.is_symlink())
+            self.assertFalse(path.stat().st_mode & 0o222)
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+
     def test_packet_hashes_are_verified_but_missing_target_blocks_execution(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
@@ -346,15 +368,17 @@ class PromotionPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
             adapter = FakeAdapter()
             result = execute_transaction(
                 manifest,
                 root,
                 adapter,
                 execution_enabled=True,
-                private_staging_root=make_private_stage_root(root),
+                private_staging_root=stage_root,
                 now=NOW,
             )
+            self.assertEqual(list(stage_root.iterdir()), [])
         self.assertEqual(result["decision"], "completed")
         self.assertTrue(result["deployment_performed"])
         self.assertEqual(
@@ -454,21 +478,23 @@ class PromotionPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
             adapter = FakeAdapter(
                 deploy_error=ConnectionError("fixture deploy connection loss"),
                 rollback_error=TimeoutError("fixture rollback timeout"),
             )
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rollback-failed-lock-retained"
-            ):
+            ) as failure:
                 execute_transaction(
                     manifest,
                     root,
                     adapter,
                     execution_enabled=True,
-                    private_staging_root=make_private_stage_root(root),
+                    private_staging_root=stage_root,
                     now=NOW,
                 )
+            self.assert_retained_reconciliation_stage(stage_root, failure, manifest)
         self.assertEqual(adapter.rollback_attempts, 1)
         self.assertEqual(adapter.application_state, "partially-promoted")
         self.assertEqual(
@@ -505,6 +531,7 @@ class PromotionPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
             adapter = FakeAdapter(backup_restore_status="blocked")
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-before-deploy"
@@ -514,9 +541,10 @@ class PromotionPlanTests(unittest.TestCase):
                     root,
                     adapter,
                     execution_enabled=True,
-                    private_staging_root=make_private_stage_root(root),
+                    private_staging_root=stage_root,
                     now=NOW,
                 )
+            self.assertEqual(list(stage_root.iterdir()), [])
         self.assertEqual(adapter.application_state, "previous")
         self.assertEqual(
             [event[0] for event in adapter.events],
@@ -558,21 +586,23 @@ class PromotionPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
             adapter = FakeAdapter(
                 smoke_error=TimeoutError("fixture smoke timeout"),
                 rollback_checks={"wordpress": "fail"},
             )
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rollback-failed-lock-retained"
-            ):
+            ) as failure:
                 execute_transaction(
                     manifest,
                     root,
                     adapter,
                     execution_enabled=True,
-                    private_staging_root=make_private_stage_root(root),
+                    private_staging_root=stage_root,
                     now=NOW,
                 )
+            self.assert_retained_reconciliation_stage(stage_root, failure, manifest)
         self.assertEqual(adapter.rollback_attempts, 1)
         self.assertEqual(
             [event[0] for event in adapter.events],
