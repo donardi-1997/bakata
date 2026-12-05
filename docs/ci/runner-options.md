@@ -4,7 +4,8 @@
 AWS.** This is a measured-infrastructure hold, not a claim that AWS is
 slower/always more expensive. We do not have a comparable CodeBuild/EC2 sample,
 repository billing/allowance data, or authorization to provision runner
-infrastructure. Lightsail development is not a CI runner candidate.
+infrastructure. Existing QA and production Lightsail are not CI runner
+candidates.
 
 ## Comparison
 
@@ -47,4 +48,4 @@ per-job p50/p95 where sample size supports it, raw runner minutes, rounded
 per-job minute estimate, outcomes, retry-derived flakiness and cache markers.
 The runner alternatives remain pending until the organization supplies actual
 billed usage and authorizes a sandbox experiment. Never connect CI runners to
-Lightsail development or production data/roles.
+QA or production Lightsail data/roles.

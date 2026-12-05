@@ -1,5 +1,13 @@
 # BQI — Bakatá QA Infrastructure
 
+> **Alcance:** esta es una propuesta histórica de una segunda pila BQI EC2
+> (`bakata-bqi-qa`), no la descripción del Lightsail QA que actualmente existe.
+> La consulta de solo lectura del 2026-12-05 confirmó que el stack
+> `bakata-bqi-qa` no está provisionado. No ejecutar sus workflows para sustituir
+> QA, no crear infraestructura para este plan y no reutilizar sus roles para
+> producción. La política operativa actual está en
+> [`qa-production-promotion.md`](qa-production-promotion.md).
+
 See [`bqi-approval-evidence.md`](bqi-approval-evidence.md) for the consolidated
 security evidence, BSS coordination, explicit blockers, approval inputs, and
 rollback boundaries.
