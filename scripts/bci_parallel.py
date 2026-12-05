@@ -20,6 +20,7 @@ CONSUMER_FIXTURE_STEPS = {
     },
     "browser_commerce": {
         "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
+        "Browser QA — cart quantities, coupon and removal": "scripts/cart-fixtures-ci.php",
     },
 }
 PR_GROUP = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"

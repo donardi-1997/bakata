@@ -17,9 +17,10 @@ WooCommerce runtime fixtures stay in `store_runtime`; browser admin generates
 the operational/catalog/review/profitability/alert/commercial-center files in
 its own runner before its consumer. Catalog captures its own empty homepage
 baseline before the empty→populated/footer assertions; commerce recreates the
-published shipping-policy page required by product-detail checks. Checkout and
-account fixtures share only their own `browser_commerce` store. Backup and
-restore use a separate job and disposable source/target projects.
+published shipping-policy page for product-detail checks and a featured cart
+product/coupon for cart checks. Checkout and account fixtures share only their
+own `browser_commerce` store. Backup and restore use a separate job and
+disposable source/target projects.
 
 Each WordPress job generates synthetic credentials and a unique Compose
 project, starts DB/WordPress with health-based readiness, and tears down its

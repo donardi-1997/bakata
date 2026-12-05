@@ -20,6 +20,11 @@ SHA final y la medición posterior siguen siendo gates de cierre.
   necesitaba una página de política sembrada solo en `browser_catalog`. Se
   corrigió regenerando ambos fixtures dentro de sus jobs consumidores; este run
   tampoco se usa para comparar rendimiento.
+- Full CI tras aislar esos fixtures: run `47544208723`, SHA
+  `4723e07c9bd288958dded15051939901fb4df885`, llegó al test del carrito pero
+  falló porque el producto destacado esperado se creaba solo en `browser_catalog`.
+  Se añadió ese producto sintético al setup local del carrito; tampoco es una
+  medición comparable.
 - Una ejecución fallida nunca cuenta como aceptación. Después de integrar el
   cambio se deben recoger job timestamps y resultado del Full CI exitoso y
   actualizar la tabla comparativa con el SHA/run exactos.
@@ -34,6 +39,7 @@ timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 | Antes, exitoso | `47504673628` / `256f38c…` | success | 475 s | 471 s; 8 min/job estimados |
 | PR #160 inicial | `47528142555` / `4b5fcb6…` | failure | 178 s | inválido para comparar ahorro |
 | Consolidación inicial | `47543286080` / `88dbf85…` | failure | — | defectos de aislamiento de fixtures |
+| Aislamiento de producto | `47544208723` / `4723e07…` | failure | — | fixture destacado faltante en carrito |
 | Después, consolidado | Pendiente de Full CI verde | — | — | — |
 
 La muestra previa es un único run de otro PR y sus p50/p95 equivalen a n=1;

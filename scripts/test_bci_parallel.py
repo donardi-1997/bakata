@@ -60,6 +60,14 @@ class ParallelTest(unittest.TestCase):
         ) + self.ci[end:]
         with self.assertRaisesRegex(ValueError, "fixture command missing in browser_commerce"):
             validate(changed, self.nightly, self.manifest)
+        start = self.ci.index("      - name: Browser QA — cart quantities, coupon and removal\n")
+        end = self.ci.index("      - name: Browser QA — Colombian checkout before submission\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "scripts/cart-fixtures-ci.php",
+            "scripts/missing-cart-fixtures-ci.php",
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "fixture command missing in browser_commerce"):
+            validate(changed, self.nightly, self.manifest)
 
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(
