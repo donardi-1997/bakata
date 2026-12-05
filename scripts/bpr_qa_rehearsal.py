@@ -31,12 +31,15 @@ MAX_MEMBER_BYTES = 2 * 1024 * 1024
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 
-PACKAGE_FILES = (
-    "scripts/test-bpr-mercadopago-signature.php",
-    "scripts/test-bpr-reconciliation-policy.php",
-    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
+SMOKE_FILES = (
     "wp-content/plugins/bakata-core/src/Payments/ReconciliationPolicy.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+    "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php",
+    "scripts/test-bpr-reconciliation-policy.php",
+    "scripts/test-bpr-mercadopago-signature.php",
 )
+PACKAGE_FILES = SMOKE_FILES
 COMMIT_MEMBER = "BPR_SOURCE_COMMIT"
 PACKAGE_MEMBERS = frozenset((*PACKAGE_FILES, COMMIT_MEMBER))
 
@@ -103,7 +106,7 @@ def _git_blob(repository_root: Path, commit: str, relative: str) -> bytes:
 
 
 def build_package(repository_root: Path, output: Path, source_commit: str) -> str:
-    """Create a deterministic, non-overwriting ZIP containing only BPR PHP tests."""
+    """Create a deterministic ZIP of BPR PHP tests and their exact runtime dependencies."""
     if not isinstance(source_commit, str) or not COMMIT.fullmatch(source_commit):
         raise ValueError("invalid-source-commit")
     root = Path(repository_root)
@@ -392,12 +395,7 @@ def _php_smoke(release_dir: Path, run_id: str, artifact_sha256: str) -> dict:
     _run(["docker", "exec", QA_CONTAINER, "mkdir", "-m", "0755", container_path])
     try:
         _run(["docker", "cp", str(release_dir) + "/.", f"{QA_CONTAINER}:{container_path}/"])
-        php_files = [
-            "wp-content/plugins/bakata-core/src/Payments/ReconciliationPolicy.php",
-            "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
-            "scripts/test-bpr-reconciliation-policy.php",
-            "scripts/test-bpr-mercadopago-signature.php",
-        ]
+        php_files = SMOKE_FILES
         for relative in php_files:
             _run(
                 [
@@ -439,6 +437,7 @@ def _php_smoke(release_dir: Path, run_id: str, artifact_sha256: str) -> dict:
             "php_lint_files": len(php_files),
             "reconciliation_policy": "passed",
             "mercado_pago_signature": "passed",
+            "mercado_pago_receipt": "passed",
             "artifact_sha256_verified": True,
         }
     finally:
