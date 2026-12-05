@@ -147,6 +147,10 @@ tar -czf "$work/host-config.tar.gz" \
   sha256sum -c SHA256SUMS
 )
 
+# Keep the QA host within its memory budget while the separate restore target runs.
+COMPOSE_FILE="$source_compose" COMPOSE_PROJECT_NAME="$source_project" \
+  docker compose stop --timeout 30
+
 target_root="$work/restore-release"
 mkdir -p "$target_root"
 tar -xzf "$work/application.tar.gz" -C "$target_root"
