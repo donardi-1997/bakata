@@ -128,10 +128,15 @@ database_check
 last_synthetic_write_ms=$(now_ms)
 
 snapshot_started_ms=$(now_ms)
-bash scripts/consistent-compose-snapshot.sh "$work"
+snapshot_dir="$work/snapshot"
+mkdir "$snapshot_dir"
+bash scripts/consistent-compose-snapshot.sh "$snapshot_dir"
 snapshot_finished_ms=$(now_ms)
 snapshot_ms=$((snapshot_finished_ms - snapshot_started_ms))
 synthetic_write_to_snapshot_ms=$((snapshot_started_ms - last_synthetic_write_ms))
+mv "$snapshot_dir/database.sql.gz" "$work/"
+mv "$snapshot_dir/wordpress.tar.gz" "$work/"
+rmdir "$snapshot_dir"
 if tar -tzf "$work/wordpress.tar.gz" | grep -Eq '^\./\.maintenance$|^\./wp-content/(themes/bakata|plugins/bakata-core)(/|$)'; then
   echo 'Snapshot unexpectedly contains maintenance marker or read-only code mounts' >&2
   exit 1
