@@ -11,9 +11,7 @@
   "region": "us-east-1",
   "max_session_seconds": 900,
   "legacy_privileged_workflows": {
-    "ci.yml": [
-      "deploy_dev"
-    ],
+    "ci.yml": [],
     "research-image-publish.yml": [
       "publish"
     ]

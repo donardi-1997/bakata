@@ -59,7 +59,7 @@ def validate_policy(policy):
         raise ValueError("unexpected scope")
     if policy.get("mode") != "offline-candidate" or policy.get("max_session_seconds") != 900:
         raise ValueError("unexpected activation/session configuration")
-    if policy.get("legacy_privileged_workflows") != {"ci.yml": ["deploy_dev"], "research-image-publish.yml": ["publish"]}:
+    if policy.get("legacy_privileged_workflows") != {"ci.yml": [], "research-image-publish.yml": ["publish"]}:
         raise ValueError("unexpected privilege exception")
     rules = policy.get("candidate_rules")
     required = {"require_environment_approval", "require_protected_main", "require_exact_reviewed_sha",

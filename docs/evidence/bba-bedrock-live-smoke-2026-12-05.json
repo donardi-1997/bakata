@@ -1,0 +1,104 @@
+{
+  "schema": "bakata-bba-live-smoke-evidence-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "fixture_only": true,
+  "live_inputs": false,
+  "commercial_actions": false,
+  "attempts": [
+    {
+      "tested_at": "2026-12-05T03:39:20.556185+00:00",
+      "max_output_tokens_per_request": 96,
+      "models": [
+        {
+          "model_id": "openai.gpt-oss-120b-1:0",
+          "status": "inference-passed-tool-request-invalid",
+          "request_ids": ["7866961b-657e-4210-b08a-60c6beb8ea3e"],
+          "requests": 1,
+          "tool_executions": 0,
+          "input_tokens": 178,
+          "output_tokens": 49,
+          "total_tokens": 227
+        },
+        {
+          "model_id": "openai.gpt-oss-20b-1:0",
+          "status": "inference-passed-no-tool-call",
+          "request_ids": ["5432330e-80b3-4fd4-aa8a-73f290dcaba9"],
+          "requests": 1,
+          "tool_executions": 0,
+          "input_tokens": 178,
+          "output_tokens": 96,
+          "total_tokens": 274
+        },
+        {
+          "model_id": "us.amazon.nova-2-lite-v1:0",
+          "status": "inference-and-tool-round-trip-passed",
+          "request_ids": [
+            "0a6caa64-b416-4366-a4e6-ebb2491e75d4",
+            "801e6308-67ac-430c-97d3-99e3e941a48a"
+          ],
+          "requests": 2,
+          "tool_executions": 1,
+          "input_tokens": 1967,
+          "output_tokens": 33,
+          "total_tokens": 2000
+        }
+      ],
+      "totals": {
+        "requests": 4,
+        "tool_executions": 1,
+        "input_tokens": 2323,
+        "output_tokens": 178,
+        "total_tokens": 2501
+      }
+    },
+    {
+      "tested_at": "2026-12-05T03:40:25.714432+00:00",
+      "max_output_tokens_per_request": 512,
+      "models": [
+        {
+          "model_id": "openai.gpt-oss-120b-1:0",
+          "status": "inference-and-tool-round-trip-passed",
+          "request_ids": [
+            "cdc5f009-afd0-4ff5-987c-aebed7f6608d",
+            "0e11e8ce-77de-4d59-8939-56852e634a75"
+          ],
+          "requests": 2,
+          "tool_executions": 1,
+          "input_tokens": 444,
+          "output_tokens": 63,
+          "total_tokens": 507
+        },
+        {
+          "model_id": "openai.gpt-oss-20b-1:0",
+          "status": "inference-and-tool-round-trip-passed",
+          "request_ids": [
+            "f70fbb58-a521-4b9d-ba3d-a1eb829e1df1",
+            "14c68288-aca5-491c-bcb1-ad19baa48874"
+          ],
+          "requests": 2,
+          "tool_executions": 1,
+          "input_tokens": 453,
+          "output_tokens": 72,
+          "total_tokens": 525
+        }
+      ],
+      "totals": {
+        "requests": 4,
+        "tool_executions": 2,
+        "input_tokens": 897,
+        "output_tokens": 135,
+        "total_tokens": 1032
+      }
+    }
+  ],
+  "aggregate_totals": {
+    "requests": 8,
+    "tool_executions": 3,
+    "input_tokens": 3220,
+    "output_tokens": 313,
+    "total_tokens": 3533,
+    "cost_usd": null,
+    "cost_note": "Token usage is confirmed. Monetary cost was not yet available/verified; reconcile with AWS Cost Explorer/Billing. No model output text or user data was persisted."
+  }
+}

@@ -61,16 +61,17 @@ no es una distribución ni garantiza el baseline de todos los cambios.
 Cada lane usa volúmenes/puertos/proyecto Compose de runner aislado; nunca se
 transfieren bases, usuarios ni fixtures por `/tmp` entre jobs. El manifiesto
 [`required-step-manifest.json`](required-step-manifest.json) conserva la
-lista de steps previos; `scripts/bci_parallel.py --check` rechaza omisiones,
-jobs condicionalmente omitidos, dependencias ausentes, gates no estrictos y
-cambios de seguridad de deploy/cancelación. Esto comprueba inventario y
-estructura, no equivale a una demostración semántica de cada assertion.
+lista de steps previos y las nuevas pruebas BBA/BIF de `main`;
+`scripts/bci_parallel.py --check` rechaza omisiones, jobs condicionalmente
+omitidos, dependencias ausentes, gates no estrictos y la reintroducción de CD.
+Esto comprueba inventario y estructura, no equivale a una demostración
+semántica de cada assertion.
 
 `checks` siempre evalúa resultados exactos de todos los jobs obligatorios y
 falla por ausencia, `skipped`, `cancelled` o cualquier resultado distinto de
-`success`. `deploy_dev` sigue opt-in, protegido a `main`, dependiente de
-`checks`, con OIDC y concurrencia que no cancela despliegues. No se cambió la
-protección de rama ni se concedieron permisos nuevos.
+`success`. El `deploy_dev` histórico fue retirado de `main` porque el nodo
+heredado sirve tráfico público; este workflow no reintroduce CD ni permisos
+OIDC. No se cambió la protección de rama ni se aprovisionó AWS.
 
 El restore drill continúa requerido en Full CI. Lighthouse permanece
 diagnóstico no bloqueante, separado en el workflow nocturno. El test de

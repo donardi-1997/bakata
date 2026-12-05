@@ -18,6 +18,7 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(set(result["validation_jobs"]), VALIDATION_JOBS)
         self.assertGreaterEqual(result["required_steps"], 50)
         self.assertEqual(result["gate"], "checks (always; exact successful needs set)")
+        self.assertEqual(result["deployment"], "legacy Dev CD retired")
 
     def test_missing_coverage_is_rejected(self):
         changed = self.ci.replace(
@@ -35,6 +36,21 @@ class ParallelTest(unittest.TestCase):
             1,
         )
         with self.assertRaisesRegex(ValueError, "regenerated in browser_catalog"):
+            validate(changed, self.nightly, self.manifest)
+        changed = self.ci.replace(
+            "      - name: Prepare public storefront configuration\n",
+            "      - name: Missing storefront configuration\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "regenerated in browser_commerce"):
+            validate(changed, self.nightly, self.manifest)
+        start = self.ci.index("      - name: Prepare public storefront configuration\n")
+        end = self.ci.index("      - name: Prepare published shipping-policy fixture\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "woocommerce_coming_soon no",
+            "woocommerce_coming_soon yes",
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "fixture command missing in browser_commerce"):
             validate(changed, self.nightly, self.manifest)
         changed = self.ci.replace(
             "      - name: Prepare published shipping-policy fixture\n",
@@ -99,20 +115,21 @@ class ParallelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be outside required CI"):
             validate(self.ci, changed_nightly, self.manifest)
 
-    def test_gate_requires_always_and_deploy_lock(self):
+    def test_gate_requires_always_and_pr_only_cancellation(self):
         changed = self.ci.replace("if: ${{ always() }}", "if: success()", 1)
         with self.assertRaisesRegex(ValueError, "must always evaluate"):
             validate(changed, self.nightly, self.manifest)
-        changed = self.ci.replace("cancel-in-progress: false", "cancel-in-progress: true", 1)
-        with self.assertRaisesRegex(ValueError, "must never be cancelled"):
+        changed = self.ci.replace(PR_CANCEL, "cancel-in-progress: true", 1)
+        with self.assertRaisesRegex(ValueError, "only obsolete pull_request validations"):
             validate(changed, self.nightly, self.manifest)
 
-    def test_deployment_must_stay_protected_opt_in(self):
-        changed = self.ci.replace("github.ref_protected && ", "", 1)
-        with self.assertRaisesRegex(ValueError, "opt-in, protected-main-only"):
-            validate(changed, self.nightly, self.manifest)
-        changed = self.ci.replace("needs: checks", "needs: browser_admin", 1)
-        with self.assertRaisesRegex(ValueError, "opt-in, protected-main-only"):
+    def test_legacy_dev_deployment_must_remain_retired(self):
+        changed = self.ci.replace(
+            "  checks:\n",
+            "  deploy_dev:\n    runs-on: ubuntu-latest\n  checks:\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "legacy Dev CD must remain retired"):
             validate(changed, self.nightly, self.manifest)
 
     def test_all_pr_workflows_cancel_only_superseded_runs(self):

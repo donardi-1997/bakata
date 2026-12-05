@@ -34,7 +34,7 @@ class SecurityTest(unittest.TestCase):
 
     def test_legacy_exceptions_are_narrow(self):
         source = "jobs:\n  deploy_dev:\n    permissions:\n      id-token: write"
-        self.assertFalse(inspect_workflow("ci.yml", source, ALLOWED))
+        self.assertTrue(inspect_workflow("ci.yml", source, ALLOWED))
         self.assertTrue(inspect_workflow("other.yml", source, ALLOWED))
         self.assertTrue(inspect_workflow("ci.yml", source.replace("deploy_dev", "checks"), ALLOWED))
         self.assertFalse(inspect_workflow("research-image-publish.yml", "permissions:\n  id-token: write", ALLOWED))

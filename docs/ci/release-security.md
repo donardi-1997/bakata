@@ -2,12 +2,11 @@
 
 ## Observed deployment architecture and limits
 
-At the inspected base, `ci.yml` combined checks with `deploy_dev`; the existing
-SSM document `Bakata-DeployDev` invokes `/usr/local/sbin/bakata-deploy-dev`.
-That script uses a lock, checks main ancestry/fast-forward and verifies the
-development host (401 expected). It does not prove production deployment or
-rollback/recovery. Do not infer a live target from a resource name. No role,
-environment, secret or deployment was enabled by BCI.
+Historically, `ci.yml` combined checks with `deploy_dev`; `main` subsequently
+retired that job because the legacy node receives public store traffic. The
+repository may still contain an SSM document or script with the old name; do
+not infer a live or safe target from a resource name. No role, environment,
+secret or deployment was enabled by BCI.
 
 If release promotion is redesigned later, retain this separation:
 
@@ -56,13 +55,12 @@ a nonexistent dependency. The scanner is intentionally narrow: it does not
 prove effective AWS trust, IAM policy, action provenance, environment
 protection, or arbitrary shell behavior.
 
-The existing `deploy_dev` job remains opt-in and push-to-protected-main only.
-It depends on the same `checks` aggregate, uses job-scoped OIDC, keeps
-`contents: read`, and has `cancel-in-progress: false`. BCI makes no AWS API
-calls and does not enable environments, roles, secrets, publication or
-production/development deploys. The offline evidence contract still returns
-NO-GO for any record because local JSON is unauthenticated; it is not a CD
-authorization mechanism.
+The current `ci.yml` has no deployment job and requests no OIDC permission.
+Static contracts reject reintroducing the retired `deploy_dev` job or a CI
+OIDC grant. BCI makes no AWS API calls and does not enable environments, roles,
+secrets, publication or production/development deploys. The offline evidence
+contract still returns NO-GO for any record because local JSON is
+unauthenticated; it is not a CD authorization mechanism.
 
 ## Cutover gates (not authorized or completed)
 

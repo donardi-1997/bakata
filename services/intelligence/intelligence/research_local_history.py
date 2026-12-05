@@ -153,8 +153,11 @@ class LocalHistory:
             self.db.rollback()
             raise
 
-    def import_census(self,census,*,now):
-        return self._apply_round(*verified_round(census,now=now))
+    def import_census(self,census,*,now,expected_digest=None):
+        verified=verified_round(census,now=now)
+        if expected_digest is not None and verified[1]!=expected_digest:
+            raise ValueError("Census evidence changed before import")
+        return self._apply_round(*verified)
 
     def _apply_round(self,state,digest,first_at,last_at,rows):
         """Private comparison core. Normal callers must use import_census.

@@ -23,6 +23,11 @@
     "Validate theme JSON and shell",
     "Validate design system tokens and assets",
     "Validate header disclosure selectors",
+    "BBA bounded runtime, tools, memory and deterministic package",
+    "BBA QA dashboard contract and approval boundary",
+    "BBA QA deployment wrapper syntax",
+    "BIF and BBA — joint offline adapter acceptance",
+    "BIF funnel — private projection contract",
     "Bootstrap local store",
     "Backup consistency and isolated restore drill",
     "Smoke test",
@@ -64,5 +69,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory transcribed from the pre-parallel foundation workflow. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF tests added on main. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }

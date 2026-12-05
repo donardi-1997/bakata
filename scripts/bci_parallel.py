@@ -19,6 +19,7 @@ CONSUMER_FIXTURE_STEPS = {
         "Capture empty-catalog homepage baseline": "http://localhost:8080/ -o /tmp/bakata-home.html",
     },
     "browser_commerce": {
+        "Prepare public storefront configuration": "woocommerce_coming_soon no",
         "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
         "Browser QA — cart quantities, coupon and removal": "scripts/cart-fixtures-ci.php",
     },
@@ -98,9 +99,11 @@ def validate(ci_text, nightly_text, manifest):
     ):
         raise ValueError("invalid required-step inventory")
 
+    if "deploy_dev" in jobs:
+        raise ValueError("legacy Dev CD must remain retired")
     runnable = {
         name for name, block in jobs.items()
-        if re.search(r"^    runs-on:", block, re.M) and name not in {"checks", "deploy_dev"}
+        if re.search(r"^    runs-on:", block, re.M) and name != "checks"
     }
     if runnable != VALIDATION_JOBS:
         raise ValueError("validation jobs differ from the explicit fail-closed gate inventory")
@@ -138,21 +141,6 @@ def validate(ci_text, nightly_text, manifest):
     concurrency = ci_text.split("jobs:\n", 1)[0]
     if PR_CANCEL not in concurrency or PR_GROUP not in concurrency:
         raise ValueError("only obsolete pull_request validations may be cancelled")
-    deployment = jobs.get("deploy_dev", "")
-    required_deploy_guard = (
-        "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-        "github.ref_protected && vars.BAKATA_CD_ENABLED == 'true' && "
-        "vars.BAKATA_CD_REQUIRED == 'true' && vars.BAKATA_DEPLOY_ROLE_ARN != '' && "
-        "vars.BAKATA_MANAGED_INSTANCE_ID != ''"
-    )
-    if "needs: checks" not in deployment or required_deploy_guard not in deployment:
-        raise ValueError("deployment must remain opt-in, protected-main-only and gated by checks")
-    if ("group: bakata-development-deploy" not in deployment
-            or "cancel-in-progress: false" not in deployment
-            or "id-token: write" not in deployment
-            or "contents: read" not in deployment):
-        raise ValueError("deployment must require checks and must never be cancelled")
-
     nightly_names = manifest.get("nightly_steps")
     if not isinstance(nightly_names, list) or not nightly_names:
         raise ValueError("invalid nightly diagnostics inventory")
@@ -167,6 +155,7 @@ def validate(ci_text, nightly_text, manifest):
         "required_steps": len(expected_names),
         "nightly_diagnostics": nightly_names,
         "gate": "checks (always; exact successful needs set)",
+        "deployment": "legacy Dev CD retired",
     }
 
 
