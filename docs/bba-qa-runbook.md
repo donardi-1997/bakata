@@ -24,10 +24,12 @@ other sensitive operations remain gated by explicit human authorization.
    remain unreserved; do not configure reserved concurrency for this function.
    Instead, verify DynamoDB's conditional `LOCK#GLOBAL` lease rejects a second
    run before any Bedrock request. The schedule must target only the QA state
-   machine with zero retries; inspect its state against the authorized QA
-   rollout record. `AWS::Scheduler::Schedule` does not accept a `Tags` property
-   in the deployed CloudFormation resource schema; the infrastructure test
-   guards against adding one.
+    machine with zero retries. Keep the recurring schedule `DISABLED` until
+    automatic delivery, persistence/recovery, alerting and commercial-source
+    gates are separately evidenced and reviewed; a manual Step Functions start
+    is not proof of Scheduler delivery. `AWS::Scheduler::Schedule` does not
+    accept a `Tags` property in the deployed CloudFormation resource schema; the
+    infrastructure test guards against adding one.
 3. Do not proceed if the input is not an authorized synthetic fixture or a
    separately approved BIF snapshot. The current acceptance fixture has
    `provider_queries=0`, `coverage_verified=false`, and

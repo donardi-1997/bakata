@@ -37,16 +37,17 @@ class RuntimeTemplateTests(unittest.TestCase):
             "aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'",
             template,
         )
-        self.assertIn("State: ENABLED", template)
-        self.assertIn("MaximumRetryAttempts: 0", template)
-        self.assertIn("BbaScheduleTargetErrorAlarm:", template)
-        self.assertIn("BbaScheduleDroppedInvocationAlarm:", template)
         schedule = template.split("  BbaDailySchedule:\n", 1)[1].split(
             "\n  BbaScheduleTargetErrorAlarm:", 1
         )[0]
+        self.assertIn("State: DISABLED", schedule)
+        self.assertNotIn("State: ENABLED", schedule)
+        self.assertIn("MaximumRetryAttempts: 0", template)
+        self.assertIn("BbaScheduleTargetErrorAlarm:", template)
+        self.assertIn("BbaScheduleDroppedInvocationAlarm:", template)
         self.assertNotIn("\n      Tags:", schedule)
         self.assertIn(
-            "Daily QA-only recommendations; human review is independent and commercial writes remain disabled.",
+            "Daily QA-only recommendations remain disabled until operational gates pass; human review and commercial writes remain disabled.",
             template,
         )
 
