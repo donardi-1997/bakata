@@ -19,10 +19,13 @@ other sensitive operations remain gated by explicit human authorization.
 2. Verify the active AWS identity is account `765761474007` and the region is
    `us-east-1`. Confirm stack `bakata-bba-qa-runtime` is stable, the data bucket
    is private/versioned/encrypted, DynamoDB PITR and deletion protection are
-   enabled, the Lambda has reserved concurrency 1, and the scheduler role trust
-   is restricted to the exact QA schedule and account. The schedule must target
-   only the QA state machine with zero retries; inspect its state against the
-   authorized QA rollout record.
+   enabled, and the scheduler role trust is restricted to the exact QA schedule
+   and account. The account's Lambda concurrency quota is 10, all of which must
+   remain unreserved; do not configure reserved concurrency for this function.
+   Instead, verify DynamoDB's conditional `LOCK#GLOBAL` lease rejects a second
+   run before any Bedrock request. The schedule must target only the QA state
+   machine with zero retries; inspect its state against the authorized QA
+   rollout record.
 3. Do not proceed if the input is not an authorized synthetic fixture or a
    separately approved BIF snapshot. The current acceptance fixture has
    `provider_queries=0`, `coverage_verified=false`, and

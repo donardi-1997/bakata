@@ -4,6 +4,7 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 RUNTIME_TEMPLATE = REPOSITORY / "infra" / "bba" / "runtime.yaml"
+MEMORY_MODULE = REPOSITORY / "services" / "bba" / "bba_runtime" / "memory.py"
 RUNTIME_ARN = (
     "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:"
     "function:bakata-bba-qa-runtime"
@@ -21,7 +22,16 @@ class RuntimeTemplateTests(unittest.TestCase):
 
     def test_daily_qa_schedule_is_scoped_report_only_and_bounded(self):
         template = RUNTIME_TEMPLATE.read_text(encoding="utf-8")
-        self.assertIn("ReservedConcurrentExecutions: 1", template)
+        memory = MEMORY_MODULE.read_text(encoding="utf-8")
+        # Account concurrency is at the minimum unreserved quota (10), so a
+        # reserved Lambda slot is invalid. DynamoDB's conditional lease is the
+        # authoritative single-run gate before any Bedrock request.
+        self.assertNotIn("ReservedConcurrentExecutions:", template)
+        self.assertIn('"sk": "LOCK#GLOBAL"', memory)
+        self.assertIn(
+            "ConditionExpression=\"attribute_not_exists(pk) OR expires_at < :now\"",
+            memory,
+        )
         self.assertIn("aws:SourceAccount: !Ref AWS::AccountId", template)
         self.assertIn(
             "aws:SourceArn: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/bakata-bba-qa-daily'",
