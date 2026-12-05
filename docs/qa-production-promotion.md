@@ -149,3 +149,9 @@ No hay adapter live, no acredita rollback de contenedores ni backup
 operativo, no prueba hooks/pagos ni activa el dashboard. La prueba
 de integración con el commit #156 real y una pareja Compose desechable
 sigue pendiente. #156 no se fusiona ni modifica.
+
+## CD-02B.4C.3A — contrato de cambio de contenedor desechable
+
+#163 merge 088ec56, Foundation 47556060142 PASS. Evidencia post-merge en #163: respaldo DB en caliente importado en MariaDB sin red (68 tablas), y respaldo de archivos/config QA extraído y comparado (10184 archivos). Son copias locales separadas temporalmente, no snapshot coordinado, no backup externo.
+
+`scripts/bpr_qa_switch.py` añade contrato de recreación de WordPress para una topología desechable con adaptador inyectado. Exige nombres exclusivos bakata-cd-*, identidades completas, imagen estable, red interna, sin puertos y aprobación de pagos 0. Verifica release anterior/candidato, estado sintético, identidad de DB/volúmenes/red e ID distinto de WordPress; ensaya candidato→rollback anterior→candidato y devuelve evidencia sin autorización. El adaptador debe verificar bytes, ownership/labels, aislamiento real y lock. Cinco tests offline (suite BPR existente); no ejecutor live ni modificación de workflow. El rollback no restaura una DB antigua; si cambia identidad persistente o falla la recuperación, bloquea. Falta prueba Docker con dos árboles de código reales, backup coordinado, ventana aprobada, adaptación del lifecycle a mounts nuevos y protección IAM. No ejecutar el wrapper histórico deploy (approval=1) para CD.
