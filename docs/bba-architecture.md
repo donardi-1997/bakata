@@ -8,6 +8,9 @@ client-side tools, passing the validated report/evidence projection from each
 specialist to the director. The worker is independent of OpenCode and of the
 developer computer after deployment.
 
+The gated QA release, one-time synthetic acceptance, rollback and cleanup
+procedure is documented in [`bba-qa-runbook.md`](bba-qa-runbook.md).
+
 | Concern | Decision |
 |---|---|
 | Reasoning | `openai.gpt-oss-120b-1:0` with `reasoning_effort=low`: Director, Product Hunter, Market Analyst, Supplier Analyst, Financial Controller, Pricing Analyst, Growth Strategist, Ads Analyst. |

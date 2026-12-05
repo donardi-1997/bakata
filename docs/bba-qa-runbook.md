@@ -1,0 +1,85 @@
+# BBA QA runtime release and acceptance runbook
+
+This runbook applies only to the BBA-owned resources in AWS account
+`765761474007`, region `us-east-1`. It does not authorize a production or Dev
+deployment, a commercial action, or enabling the daily schedule.
+
+## Preflight
+
+1. Require a reviewed BBA commit and passing PR checks. Run the BBA unit suite
+   and deterministic package builder:
+
+   ```sh
+   PYTHONDONTWRITEBYTECODE=1 python -B -m unittest discover -s services/bba/tests -v
+   python -B services/bba/scripts/package_lambda.py --output /tmp/bba-runtime.zip
+   ```
+
+2. Verify the active AWS identity is account `765761474007` and the region is
+   `us-east-1`. Confirm stack `bakata-bba-qa-runtime` is stable, the data bucket
+   is private/versioned/encrypted, DynamoDB PITR and deletion protection are
+   enabled, and `bakata-bba-qa-daily` remains `DISABLED`.
+3. Do not proceed if the input is not an authorized synthetic fixture or a
+   separately approved BIF snapshot. The current acceptance fixture has
+   `provider_queries=0`, `coverage_verified=false`, and
+   `commercial_authorized=false`.
+
+## Immutable Lambda release
+
+1. Compute `sha256` over the final ZIP. The only release key is
+   `releases/<sha256>/bba-runtime.zip`; never overwrite an existing content
+   address. Upload with SSE-S3 to the BBA bucket and record the S3 `VersionId`.
+   Download that exact version and independently verify its SHA-256.
+2. Create a CloudFormation change set for `bakata-bba-qa-runtime`, preserving
+   `DataBucketName` and `MemoryDeletionProtection=true`, and setting
+   `LambdaArtifactKey`, `LambdaArtifactVersion` and `RuntimeCodeSha256`.
+3. Inspect every `ResourceChange` before execution. For a code-only release it
+   must contain exactly one in-place `Modify` of `BbaRuntimeFunction`, with
+   `Replacement=False`; stop on any other resource, replacement, permission
+   expansion or unexplained change.
+4. If CloudFormation proposes transitive IAM/Step Functions updates because of
+   a runtime ARN dependency, do not execute the mixed release. First use the
+   reviewed stable-ARN template refactor as its own change set; verify it keeps
+   the exact same invoke resource and state-machine definition. Then create a
+   fresh release change set and require the Lambda-only condition above.
+5. Execute only the reviewed change set, wait for `UPDATE_COMPLETE`, and verify
+   the Lambda `CodeSha256`, environment digest, artifact key/version and stack
+   parameters. Keep the prior immutable artifact/version available for rollback.
+
+## Synthetic twelve-agent acceptance
+
+1. Upload or select an immutable version of the approved synthetic input under
+   `inputs/qa/`. Record its key, version ID and SHA-256.
+2. Create one unique EventBridge one-time schedule targeting the BBA state
+   machine. Set `scheduled=true`, reference that input key, and use
+   `<aws.scheduler.scheduled-time>` for `scheduled_time`. Set
+   `MaximumRetryAttempts=0` and `ActionAfterCompletion=DELETE`. Choose a future
+   UTC instant; never enable the daily schedule.
+3. Confirm the execution used the new schedule-derived run ID and completes all
+   twelve roles. Preserve the execution ARN, sanitized request IDs, per-model
+   token totals, status, and result S3 version in evidence. Verify twelve
+   DynamoDB agent checkpoints, PITR/deletion protection, and the report's
+   `human_approval_required=true`, `execution_enabled=false`,
+   `commercial_authorized=false`, and `actions_taken=[]`.
+4. Confirm the one-time schedule was deleted and the daily schedule remains
+   disabled. Check sanitized CloudWatch metadata only; do not export prompts,
+   raw model output, credentials, or customer data.
+5. If the run is partial or an invocation is ambiguous, do not replay the same
+   run ID or retry a billed model request. Review the checkpoint and sanitized
+   failure reason first. A new bounded acceptance attempt requires a new run ID
+   and one-time schedule.
+6. Record real token usage and request IDs. Keep `cost_usd=null` until an
+   account/model billing export supports an evidenced monetary total.
+
+## Rollback and cleanup
+
+- Roll back by creating and reviewing a Lambda-only change set pinned to the
+  previous immutable S3 key, version and SHA-256. Do not delete or replace the
+  DynamoDB table as part of code rollback.
+- Use PITR only through a separately reviewed recovery procedure. Preserve the
+  run evidence and existing backups.
+- One-time schedules self-delete. Remove only explicitly named, temporary BBA
+  test resources after retaining their evidence. Keep versioned release/input
+  objects under their configured lifecycle policy.
+- Never enable commercial writes, product publication, price changes,
+  advertising, commercial email, orders, charges or dispatch through this
+  runbook. Human approval remains mandatory.
