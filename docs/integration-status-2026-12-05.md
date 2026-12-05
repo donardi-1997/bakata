@@ -1,17 +1,18 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 21:01 UTC, after PR #173 merged to `main` at 20:47
-UTC. Recheck GitHub before each integration decision; this record is not
-authority to operate AWS, active QA, production, DNS or commercial systems.
+**Snapshot:** 2026-12-05 21:08 UTC, after coordinator draft PR #178 was
+published. `main` remains at the post-#173 baseline. Recheck GitHub before each
+integration decision; this record is not authority to operate AWS, active QA,
+production, DNS or commercial systems.
 
 ## Repository and branch protection
 
 - `origin/main`: `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc` (656 commits).
-- GitHub lists 98 branches, including 12 `archive/pr-*` refs. All 23 source
+- GitHub lists 99 branches, including 12 `archive/pr-*` refs. All 23 source
   branches for closed, unmerged PRs were still present in the branch audit.
   No branch was deleted or pruned by this coordination.
-- PR inventory: 177 total; 148 merged, 23 closed without merge, and six open
-  drafts (#169, #172, #174–#177). All six open PRs were drafts at the latest
+- PR inventory: 178 total; 148 merged, 23 closed without merge, and seven open
+  drafts (#169, #172, #174–#178). All seven open PRs were drafts at the latest
   observation; twenty closed/unmerged PRs were drafts when closed.
 - `main` protection: strict updates; only required status `checks`; zero
   approvals required; admins included; conversations must be resolved;
@@ -87,8 +88,13 @@ changes to active QA, production, DNS, payments, products or supplier operations
   dashboard code. It reports no new IAM or live operation; QA import
   authorization/integration and explicit Full CI/handoff remain outstanding.
   BBA schedule stays disabled.
+- [#178 — OC1 coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) is **OPEN / DRAFT**, head
+  `1a3cb25`, based on `88ab5db`. Its natural Foundation/offline checks were
+  pending at this snapshot (`47569379986`, `47569379995`). The PR is
+  documentation-only, does not deploy, and overlaps agent-owned BQI/BIF/BPR/
+  BBA documentation; resolve those overlaps before any future integration.
 - Payments/BQI #166/#171/#173, BBA #158, BPR #159/#164/#170 and initial BIF
-  #157 are integrated as code. Follow-ups #169, #172 and #174–#177 remain
+  #157 are integrated as code. Follow-ups #169, #172 and #174–#178 remain
   drafts. **No open PR is merged or declared integration-ready by this
   coordinator.**
 
@@ -172,6 +178,8 @@ documentation-only diff as `offline_contracts`; `git diff --check` passed.
 Current heads #174 (`9a77e0e`) and #177 (`3e2e9d5`) now have successful
 Foundation checks. They remain drafts. #177's earlier canceled run and #174's
 older successful run are not substitutes for the recorded current-SHA checks.
+Coordinator draft #178's Foundation/offline checks were still running on
+`1a3cb25` at the snapshot; no result is claimed.
 
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
