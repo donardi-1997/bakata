@@ -1,9 +1,9 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 21:08 UTC, after coordinator draft PR #178 was
-published. `main` remains at the post-#173 baseline. Recheck GitHub before each
-integration decision; this record is not authority to operate AWS, active QA,
-production, DNS or commercial systems.
+**Snapshot:** 2026-12-05 21:23 UTC, after the natural CI runs for coordinator
+draft PR #178 completed. `main` remains at the post-#173 baseline. Recheck
+GitHub before each integration decision; this record is not authority to
+operate AWS, active QA, production, DNS or commercial systems.
 
 ## Repository and branch protection
 
@@ -57,8 +57,12 @@ changes to active QA, production, DNS, payments, products or supplier operations
   BQI offline and Lightsail lanes passed on that older head
   (`47566712517`, `47566712525`, `47566712624`); serial-control jobs were
   skipped. It changes the QA Guard, sandbox policy and egress contract.
-  OC-2 must sync and revalidate against #171/#173 changes. No active QA changes
-  were performed.
+  OC-2 must sync and revalidate against #171/#173 changes. Review blocker:
+  Mercado Pago test credentials may also use the `APP_USR` prefix, so the
+  prefix alone does not prove sandbox mode. Verify the provenance of
+  `_mp_access_token_test`, the explicit test-mode selector and egress policy
+  before readiness; see the [official credential documentation](https://www.mercadopago.com.co/developers/en/docs/your-integrations/credentials).
+  No active QA changes were performed.
 - [#174 — BIF MVP readiness and approval gates](https://github.com/donardi-1997/bakata/pull/174) is **OPEN / DRAFT**, current head
   `9a77e0e`, based on `88ab5db`; current Foundation run `47568324488` passed
   (220 s), with serial-control jobs skipped. Earlier head `da07f02` also passed
@@ -81,18 +85,26 @@ changes to active QA, production, DNS, payments, products or supplier operations
   externally quiesced writers; it does not stop/restart services or perform a
   backup. Active QA capture and isolated restore validation remain pending.
 - [#177 — BBA autonomous runtime and QA handoff](https://github.com/donardi-1997/bakata/pull/177) is **OPEN / DRAFT**, current head
-  `3e2e9d5`, based on `88ab5db`; Foundation `47568239388` passed (216 s),
-  with serial-control jobs skipped. Earlier run `47568117128` was cancelled
-  after the branch advanced; that is supersession, not a test failure. The
-  draft changes BBA retries/checkpoints, pinned S3 report import and QA
+  `aaf23f5`, based on `88ab5db`; current Foundation `47568864578` passed
+  (210 s), with serial-control jobs skipped. The earlier run
+  `47568117128` was cancelled after the branch advanced; that is supersession,
+  not a test failure. The PR description's encoding corruption was corrected
+  by its author. OC1's compatibility review remains open: the new limit of 4
+  also applies to legacy `unknowns`, previously accepted up to 20; see
+  [review note](https://github.com/donardi-1997/bakata/pull/177#issuecomment-7445485546).
+  The draft changes BBA retries/checkpoints, pinned S3 report import and QA
   dashboard code. It reports no new IAM or live operation; QA import
   authorization/integration and explicit Full CI/handoff remain outstanding.
   BBA schedule stays disabled.
 - [#178 — OC1 coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) is **OPEN / DRAFT**, head
-  `1a3cb25`, based on `88ab5db`. Its natural Foundation/offline checks were
-  pending at this snapshot (`47569379986`, `47569379995`). The PR is
-  documentation-only, does not deploy, and overlaps agent-owned BQI/BIF/BPR/
-  BBA documentation; resolve those overlaps before any future integration.
+  `b1f1df3`, based on `88ab5db`. Natural Foundation `47569536303` passed in
+  238 s: required `checks` and all six parallel lanes passed; serial-control
+  jobs were skipped. BQI offline run `47569536356` passed (44 s), including
+  Windows profile cleanup. Earlier Foundation `47569379986` on `1a3cb25` was
+  cancelled when the head advanced; it was superseded, not a test failure.
+  The PR is documentation-only, does not deploy, and overlaps agent-owned
+  BQI/BIF/BPR/BBA documentation; resolve those overlaps before any future
+  integration.
 - Payments/BQI #166/#171/#173, BBA #158, BPR #159/#164/#170 and initial BIF
   #157 are integrated as code. Follow-ups #169, #172 and #174–#178 remain
   drafts. **No open PR is merged or declared integration-ready by this
@@ -162,24 +174,28 @@ for timing; one sample per SHA is not a flakiness or percentile estimate.
 | [47567931349](https://github.com/donardi-1997/bakata/actions/runs/47567931349) | `7b46bea`, #175 BQI offline | success | 36 s |
 | [47567945420](https://github.com/donardi-1997/bakata/actions/runs/47567945420) | `5d0b151`, #176 PR Foundation | success; serial jobs skipped | 216 s |
 | [47568324488](https://github.com/donardi-1997/bakata/actions/runs/47568324488) | `9a77e0e`, #174 current PR Foundation | success; serial jobs skipped | 220 s |
-| [47568239388](https://github.com/donardi-1997/bakata/actions/runs/47568239388) | `3e2e9d5`, #177 current PR Foundation | success; serial jobs skipped | 216 s |
+| [47568239388](https://github.com/donardi-1997/bakata/actions/runs/47568239388) | `3e2e9d5`, #177 earlier PR Foundation | success; serial jobs skipped | 216 s |
+| [47568864578](https://github.com/donardi-1997/bakata/actions/runs/47568864578) | `aaf23f5`, #177 current PR Foundation | success; serial jobs skipped | 210 s |
+| [47569536303](https://github.com/donardi-1997/bakata/actions/runs/47569536303) | `b1f1df3`, #178 current PR Foundation | success; serial jobs skipped | 238 s |
+| [47569536356](https://github.com/donardi-1997/bakata/actions/runs/47569536356) | `b1f1df3`, #178 BQI offline + Windows cleanup | success | 44 s |
 
 `python scripts/bci.py fast` on local `fb05d4d` ran 76 BCI tests, dependency and
 security inventories, the 69-step workflow/coverage check and design checks
 successfully, then stopped because `node` was unavailable. This is an
 incomplete local `fast`, not a pass; remote CI evidence above is separate.
 
-On current local `88ab5db`, `python scripts/bci.py fast` again passed all 76
-BCI unit tests, dependency/security inventories, the 69-step workflow/coverage
-check and design checks, then stopped at `node qa/header-css-test.mjs` because
-`node` is not installed on the Windows host. The local run is incomplete, not
-green. `python scripts/bci.py affected --plan-only` classified this
-documentation-only diff as `offline_contracts`; `git diff --check` passed.
-Current heads #174 (`9a77e0e`) and #177 (`3e2e9d5`) now have successful
-Foundation checks. They remain drafts. #177's earlier canceled run and #174's
-older successful run are not substitutes for the recorded current-SHA checks.
-Coordinator draft #178's Foundation/offline checks were still running on
-`1a3cb25` at the snapshot; no result is claimed.
+On coordinator baseline `88ab5db`, `python scripts/bci.py fast` again passed
+all 76 BCI unit tests, dependency/security inventories, the 69-step
+workflow/coverage check and design checks, then stopped at
+`node qa/header-css-test.mjs` because `node` is not installed on the Windows
+host. The local run is incomplete, not green. `python scripts/bci.py
+affected --plan-only` classified this documentation-only diff as
+`offline_contracts`; `git diff --check` passed.
+Current heads #174 (`9a77e0e`) and #177 (`aaf23f5`) have successful Foundation
+checks, but remain drafts and lack explicit ready declarations. PR #177 has an
+unresolved legacy-report compatibility observation. Coordinator draft #178
+passed its natural Foundation/offline checks on `b1f1df3`; no serial
+`bci control` run was dispatched.
 
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
