@@ -27,6 +27,9 @@ cleanup() {
   fi
   if (( stopped )); then
     docker compose up -d --wait --wait-timeout 180 wordpress || rc=1
+    docker compose run --rm -T cli wp core is-installed || rc=1
+  elif (( maintenance )); then
+    docker compose run --rm -T cli wp core is-installed || rc=1
   fi
   exit "$rc"
 }

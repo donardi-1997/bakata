@@ -22,9 +22,18 @@ function bakata_checkout_navigation(): string {
     if (empty($links['cart'])) {
         return '';
     }
-    return bakata_purchase_steps('checkout') . '<nav class="bk-checkout-navigation" aria-label="' . esc_attr__('Navegación de compra', 'bakata') .
+    $html = bakata_purchase_steps('checkout') . '<nav class="bk-checkout-navigation" aria-label="' . esc_attr__('Navegación de compra', 'bakata') .
         '"><a class="bk-link" href="' . esc_url($links['cart']) . '">' .
-        esc_html__('Volver al carrito', 'bakata') . '</a></nav>';
+        esc_html__('Volver al carrito', 'bakata') . '</a>';
+    $legalLinks = array_filter([
+        'privacy' => $links['privacy'] ?? '',
+        'terms' => $links['terms'] ?? '',
+    ]);
+    foreach ($legalLinks as $key => $url) {
+        $label = 'privacy' === $key ? __('Política de privacidad', 'bakata') : __('Términos y condiciones', 'bakata');
+        $html .= ' <a class="bk-link bk-checkout-legal-link" href="' . esc_url($url) . '">' . esc_html($label) . '</a>';
+    }
+    return $html . '</nav>';
 }
 add_shortcode('bakata_checkout_navigation', 'bakata_checkout_navigation');
 

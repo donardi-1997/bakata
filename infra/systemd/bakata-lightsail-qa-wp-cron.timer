@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Bakatá Lightsail QA WordPress cron every five minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=bakata-lightsail-qa-wp-cron.service
+
+[Install]
+WantedBy=timers.target

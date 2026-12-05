@@ -1,0 +1,128 @@
+name: BQI Lightsail offline validation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/bqi-lightsail/**'
+      - 'infra/systemd/bakata-lightsail-qa-wp-cron.*'
+      - 'infra/systemd/bakata-qa-metadata-egress-guard.service'
+      - 'infra/bqi/Dockerfile.wp-cli'
+      - 'scripts/bqi-lightsail-*'
+      - '.github/workflows/bqi-lightsail-validation.yml'
+      - 'docs/bqi-lightsail.md'
+      - 'docs/bqi-lightsail-browser-e2e.md'
+      - 'docs/bqi-lightsail-browser-e2e-results.md'
+      - 'qa/cart-write-guard*'
+      - 'qa/synthetic-product-link*'
+      - 'qa/lightsail-smoke.mjs'
+      - 'qa/run-lightsail-smoke.ps1'
+      - 'qa/bqa08-*.mjs'
+      - 'qa/bqa08-*.ps1'
+      - 'qa/run-bqa08-admin-inspect.ps1'
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bqi-lightsail-validation-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate isolated candidate and negative mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset BQI_QA_MP_SANDBOX_APPROVED
+          export DB_NAME=bakata_qa DB_USER=bakata_qa DB_PASSWORD=fixture DB_ROOT_PASSWORD=fixture
+          export WP_ADMIN_USER=qa-admin WP_ADMIN_EMAIL=qa@example.invalid WP_ADMIN_PASSWORD=fixture
+          export QA_FIXTURES_DIR="$RUNNER_TEMP/qa-fixtures"
+          mkdir -p "$QA_FIXTURES_DIR"
+          docker compose -f infra/bqi-lightsail/compose.yaml --profile bootstrap config --format json > "$RUNNER_TEMP/qa-compose.json"
+          python3 scripts/bqi-lightsail-validate.py --root "$PWD" --fixtures "$QA_FIXTURES_DIR" < "$RUNNER_TEMP/qa-compose.json"
+          python3 scripts/bqi-lightsail-test.py "$RUNNER_TEMP/qa-compose.json" "$PWD" "$QA_FIXTURES_DIR"
+          php -l infra/bqi-lightsail/mu-plugins/qa-guard.php
+          php -l infra/bqi-lightsail/mu-plugins/00-qa-cart-remove-batch.php
+          php -l infra/bqi-lightsail/mu-plugins/mp-preference-recovery.php
+          php -l wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php
+          php scripts/test-mp-preference-recovery.php
+          env -u BQI_QA_MP_SANDBOX_APPROVED php scripts/bqi-lightsail-cart-guard-test.php
+          BQI_QA_MP_SANDBOX_APPROVED=0 php scripts/bqi-lightsail-cart-guard-test.php
+          BQI_QA_MP_SANDBOX_APPROVED=1 php scripts/bqi-lightsail-cart-guard-test.php
+          bash -n scripts/bqi-lightsail-bootstrap.sh
+          bash -n scripts/bqi-lightsail-metadata-egress-guard.sh
+          bash -n scripts/bqi-lightsail-wp-cron.sh
+          bash -n scripts/bqi-lightsail-compose.sh
+          python3 scripts/bqi-lightsail-compose-test.py
+          python3 scripts/bqi-lightsail-metadata-egress-guard-test.py
+          python3 scripts/bqi-lightsail-cron-test.py
+          python3 scripts/bqi-lightsail-artifact-test.py
+          python3 scripts/bqi-lightsail-mp-artifact-test.py
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py \
+            "$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (Node.js 24)
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: qa/package-lock.json
+      - name: Check isolated live browser runner guard offline
+        working-directory: qa
+        run: |
+          npm ci
+          npm run test:cart-write-guard
+          npm run test:product-link
+          npm run test:bqa08-readonly
+          npm run test:bqa08-outcome
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:bqa08-transport
+          npm run test:bqa08-session
+          npm run test:bqa08-halt
+          npm run test:bqa08-webrtc
+          npm run test:bqa08-auth-nojs
+          npm run test:bqa08-runner
+          node --check lightsail-smoke.mjs
+          node --check bqa08-admin-inspect.mjs
+      - name: Record release gate
+        run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"
+  windows-profile-cleanup:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: qa/package-lock.json
+      - name: Install local browser fixture dependencies
+        working-directory: qa
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install --only-shell chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test interrupted profile cleanup offline
+        shell: pwsh
+        run: |
+          ./qa/bqa08-profile-cleanup.test.ps1
+          ./qa/bqa08-profile-crash.test.ps1
+          Push-Location qa
+          try {
+            npm run test:bqa08-runner
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
