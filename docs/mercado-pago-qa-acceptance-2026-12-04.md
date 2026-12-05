@@ -1,7 +1,7 @@
 # Aceptación E2E de Mercado Pago en QA — 2026-12-04
 
-> **Estado autoritativo — 2026-12-04 22:58 UTC:** prevalecen la matriz vigente
-> y los Addenda 6–8; los Addenda 1–5 son snapshots históricos. #17 fue
+> **Estado autoritativo — 2026-12-05 01:40 UTC:** prevalecen la matriz vigente
+> y los Addenda 6–11; los Addenda 1–5 son snapshots históricos. #17 fue
 > reembolsado totalmente por flujo nativo. #18 recibió pago sandbox aprobado y
 > fue recuperado automáticamente por preferencia aunque empezó sin payment ID;
 > la repetición del timer no duplicó inventario. El reembolso parcial nativo de
@@ -9,9 +9,16 @@
 > QA quedó declarado y probado tras recrear únicamente WordPress; MariaDB/CLI
 > siguen privados, metadata bloqueada y Basic Auth activo. La captura del
 > Checkout Blocks identificó `POST /wc/store/v1/cart/update-customer` dentro de
-> un batch como la escritura que el guard rechaza; no se pulsó Place Order.
-> **NO-GO** para E2E completo: rechazo/pendiente/cancelación, callback
-> autenticado y versionado/revisión del QA Guard siguen bloqueados.
+> un batch como la escritura bloqueada. El QA Guard ya está versionado y se
+> desplegó con respaldo; una recreación de WP confirmó el permiso explícito, la
+> ausencia lo bloquea y los contratos de producción fallan cerrados. Tras
+> autenticar Basic Auth en Browser, Checkout Blocks actualizó datos de cliente
+> con resultado interno 200 y limpió el carrito por la UI nativa (outer 207);
+> no se pulsó Place Order ni se creó otro pedido. La cuenta Mercado Pago activa
+> no se pudo correlacionar de forma independiente con el buyer esperado, por lo
+> que no se ejecutaron pagos rechazados/pendientes/cancelados. Callback real,
+> relay y algunas pruebas de seguridad siguen bloqueados. **NO-GO** para E2E
+> completo.
 
 ## Addendum 3: reembolso total, Checkout Blocks y estado de cierre parcial
 
@@ -378,21 +385,22 @@ recuperación pendiente real ni regresión.
   invalidación del valor anterior no puede revalidarse de forma independiente
   y queda **BLOCKED** (no se recuperó ni imprimió el valor anterior).
 
-### Matriz de aceptación vigente (actualizada 22:58 UTC)
+### Matriz de aceptación vigente (actualizada 2026-12-05 01:40 UTC)
 
-| Objetivo | Estado a este snapshot | Evidencia/límite |
+| Objetivo | Estado a este snapshot (01:40 UTC) | Evidencia/límite |
 |---|---|---|
-| Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Compose activo y runtime inspeccionados tras recrear WP; solo WordPress usa la red egress existente con prioridad 1; MariaDB/CLI solo `qa_private`; `/users/me` HTTPS HTTP 200 con `sslverify=true`, `redirection=0`; metadata bloqueada. |
-| Compose y recreación controlada | **PASS — alcance egress** | Compose resuelto con perfil `bootstrap`; solo WP recreado, volumen preservado, DB ID y network ID sin cambio; rollback de preflight ejercitado. Bootstrap de primera instalación y rollback de datos siguen pendientes. |
-| Seller/app/buyer preflight | **PASS con límite** | Seller API `test_user`; app ID del token coincide; buyer API confirma ID pero no tag; evidencia complementaria del usuario/Checkout Test. |
+| Egreso solo WordPress + DB privada y metadata bloqueada | **PASS** | Compose con red externa existente; solo WP con prioridad 1, MariaDB/CLI solo `qa_private`; DNS/TLS/API MP HTTPS 200 con `sslverify=true`, `redirection=0`; metadata bloqueada tras deploy y rollback. |
+| Compose, despliegue y rollback controlados | **PASS — wrapper versionado + rollback live** | Addendum 10: preflight, respaldo automático root-only, recreación solo WP, rollback real con gate `0`; redes, DB y volúmenes preservados; redeploy final con gate `1`. Bootstrap y restauración de datos siguen pendientes. |
+| Seller/app/buyer preflight | **PASS API; buyer Browser BLOCKED** | Seller `/users/me` test_user, app configurada y `/users/{buyer}` ID coinciden; perfil MP abierto en Browser muestra otra identidad test-user y no acredita el ID comprador esperado. |
 | Pago nuevo sandbox #18 | **PASS — API aprobada** | `193362899780`, `approved/accredited`, `59900 COP`, `WCQA-18`, merchant order cerrado. |
 | Recuperación automática por preferencia sin payment ID | **PASS — ejecución + repetición** | Timer hizo `pending→processing`; estado/fecha/stock por reconciliación oficial; segundo timer no duplicó la mutación. Latencia 19m24s. |
-| Limpieza Checkout Blocks | **PASS en QA runtime** | Batch nativo de un remove 207 y carrito vacío; dos concurrentes + retry dieron 207/403/403; runtime guard permanece no versionado. |
+| QA Guard/permiso explícito | **PASS — runtime + contratos** | El proceso final tiene flag `1`; rollback live lo dejó en `0` y el redeploy restauró `1`. Contratos offline cubren ausente/`0`/`1` y denegación en modo producción con `1`. |
+| Checkout Blocks: update-customer y limpieza | **PASS — regresión nativa básica** | Batch de cliente: HTTP outer 207 con operación interna 200; `cart/remove-item` desde la interfaz: outer 207 y carrito vacío persistente tras reload. No se llamó a Store API directamente, ni se pulsó Place Order. Idempotencia concurrente completa no revalidada en esta sesión. |
 | Callback/relay autenticado | **BLOCKED** | Ruta nativa registrada; solicitud anónima al endpoint Woo 401 por Basic Auth. No se verificó firma/autenticación de un callback real ni el contrato del relay. |
 | Reembolso parcial sandbox #18 | **PASS — un caso** | Woo #21 y API reembolso `3599984513`, `1000 COP`, aprobado; pedido `processing`, stock 9, sin reposición. Solo una mutación; no se verificó aún repetición por timer. |
-| Rechazo/pendiente/cancelación | **BLOCKED por QA Guard** | `POST /wp-json/wc/store/v1/batch` devolvió 403 para una única operación interna `POST /wc/store/v1/cart/update-customer`; no se pulsó Place Order ni se creó otra orden. |
+| Rechazo/pendiente/cancelación | **BLOCKED — identidad buyer Browser** | No se inició checkout de pago ni se pulsó Pagar porque la cuenta MP activa no se pudo verificar como buyer test ID esperado. |
 | Credencial DB anterior invalidada | **BLOCKED** | Credencial actual autentica y no aparece en logs/árbol candidato; no hay artefacto pre-rotación válido para probar la contraseña anterior. |
-| E2E completo/deploy reproducible/rollback live | **BLOCKED** | Falta matriz de estados, versionar/revisar el guard runtime y un rollout/rollback candidato aprobado; no fusionar. |
+| E2E completo/aceptación comercial | **BLOCKED / NO-GO** | Pago #18/recuperación son históricos; regresión básica Blocks pasó pero faltan concurrencia/idempotencia tras rollout, escenarios rechazo/pendiente/cancelación, callback/relay autenticados y ensayo bootstrap/restauración. No fusionar. |
 
 ## Addendum 6: reembolso parcial sandbox de #18
 
@@ -837,3 +845,165 @@ Hasta que estas puertas estén cerradas, la decisión permanece **NO-GO para
 Mercado Pago en QA**. No se creó un pedido, transacción ni despliegue. Este
 informe y sus capturas se adjuntan como evidencia al PR #151 existente; no se
 fusiona ni despliega.
+
+## Addendum 9: QA Guard explícito y recreación de WordPress — 2026-12-04 23:53 UTC
+
+- El commit `8b6eeec` versiona el guard observado en el candidato y una bandera
+  de consentimiento específica del runtime: `BQI_QA_MP_SANDBOX_APPROVED`.
+  Compose la inyecta solo al servicio WordPress y su valor predeterminado es
+  `0`; el CLI de bootstrap no la recibe. El guard requiere además entorno
+  `staging`, `siteurl` QA exacto, marcador de vendedor de prueba, app esperada
+  y la credencial seleccionada no vacía. No se versiona token ni hash de
+  credencial. `/etc/bakata-qa/store.env` no fue modificado con esta bandera.
+- Contratos offline ejecutados en PHP 8.2: variable ausente (**542 PASS**),
+  valor `0` (**542 PASS**) y valor `1` (**548 PASS**). Con `1`, los contratos
+  fijan `production` y verifican que se nieguen pasarela, pedido sintético y
+  batch; no se tocó ni se desplegó en producción. Compose pasó 17 mutaciones
+  negativas, incluidas bandera activa en WordPress/CLI y ambiente no-staging.
+  GitHub Actions `offline` pasó para `8b6eeec` (run `47448164834`).
+- Se adquirió `/run/lock/bakata-lightsail-qa.lock`; el primer intento tuvo un
+  falso negativo de la comprobación posterior porque el API representa el
+  marcador `test_user` en `tags[]`, no en un booleano raíz. El wrapper revirtió
+  automáticamente los archivos y recreó solo WordPress. Se corrigió el
+  verificador para aceptar el marcador observado, sin guardar/imprimir el
+  cuerpo de API, y el siguiente intento pasó. El rollback inicial dejó DB,
+  volumen y redes sin cambios.
+- El respaldo root-only final es
+  `/var/backups/bakata-qa/mp-qa-guard-rollout-20261204T235352Z609735318`
+  (directorio `0700`, archivos `0600`), con Compose, guard, helper y evidencia
+  sanitizada anterior/posterior. Se desplegaron los archivos del commit exacto
+  y se recreó únicamente WordPress con `BQI_QA_MP_SANDBOX_APPROVED=1` explícito
+  en el comando Compose. La verificación cambió el ID de WP; MariaDB conservó
+  su ID y no se consultó ni modificó la base directamente. El volumen nombrado
+  `bakata-lightsail-qa_wp_data` y los IDs de ambas redes permanecieron iguales.
+  Los SHA-256 Linux del runtime coinciden con Compose (`2f765cb8…346cf36`),
+  QA Guard (`6246905a…f5ff30a`) y helper (`03ac91c0…37e8765`) archivados desde
+  el commit.
+- **Permiso después de recrear WP — PASS:** el proceso WordPress tuvo la
+  bandera `1`, `bqi_qa_mp_sandbox_enabled()` devolvió true en `staging` y el
+  filtro expuso únicamente `woo-mercado-pago-basic`. En el mismo contenedor se
+  ejecutó un probe separado con la variable removida: el gate fue false, no
+  hubo pasarelas y `POST /wc/store/v1/batch` se rechazó con 403. El runtime
+  conserva `1` en el contenedor actual; una recreación Compose futura sin el
+  override explícito vuelve al default `0` (fail-closed). No se pulsó Place
+  Order ni se creó un pedido durante este rollout.
+- Tras la recreación, `/users/me` por HTTPS desde la API HTTP de WordPress
+  respondió 200: seller `3898725550`, `site_id=MCO`, marcador `test_user`
+  reconocido y app configurada coincidente; `sslverify=true`,
+  `redirection=0`. TCP a metadata siguió bloqueado, Basic Auth anónimo siguió
+  en 401, MariaDB quedó solo en `qa_private` y el timer existente continuó
+  activo.
+- **Alcance:** quedan por repetir en navegador el checkout Blocks y su limpieza
+  nativa concurrente/idempotente después de este despliegue; no se iniciaron
+  checkout ni escenarios rechazado/pendiente/cancelado en este Addendum. El
+  callback/relay sin autenticación probada, invalidación verificable de la
+  contraseña DB anterior, bootstrap limpio y restauración de datos siguen
+  **BLOCKED**. El resultado no constituye aceptación E2E.
+
+## Addendum 10: wrapper Compose versionado, rollback y egress persistente — 2026-12-05 01:17 UTC
+
+- Se versionó `scripts/bqi-lightsail-compose.sh`, su manifiesto de hashes
+  `infra/bqi-lightsail/runtime-manifest.json` y los contratos offline. El
+  wrapper centraliza todas las llamadas Compose con `env -i`; suministra
+  `QA_FIXTURES_DIR=/opt/bakata-qa/fixtures` y aprobación explícita por
+  invocación, nunca desde `store.env` ni exports heredados. `deploy` crea un
+  respaldo root-only automáticamente; `rollback BACKUP_DIR` reutiliza el
+  preflight de variables/rutas, perfiles, permisos, hashes, configuración y
+  red. No modifica ni recrea DB o el perfil `bootstrap`.
+- El preflight valida claves requeridas de `store.env` (sin mostrar valores,
+  modo `0600`), rutas canónicas root-owned, fixtures, backups, hashes SHA-256
+  normalizados a LF, Compose con flag `0` y `1`, servicios default
+  (`db`,`wordpress`) y perfil `bootstrap` (`cli`,`db`,`wordpress`). El
+  validador fija egress externo ya existente solo para WP con
+  `gw_priority: 1`, DB/CLI solo `qa_private`, volúmenes/bind mounts esperados y
+  cero puertos publicados. También verifica Basic Auth, metadata, imágenes y
+  topología runtime antes del deploy.
+- El primer preflight encontró la ruta Docker del subnet QA como solapamiento.
+  No modificó contenedores ni datos. Se corrigió para admitir solo la ruta
+  exacta `172.29.240.0/24` asociada al bridge de la red privada inspeccionada;
+  cualquier ruta/bridge adicional se rechaza. El preflight final pasó en QA
+  con Compose `2.40.3`.
+- Respaldos de puesta en sitio de herramientas:
+  `/var/backups/bakata-qa/bqi-compose-wrapper-stage-20261205T011224Z` conserva
+  el validador anterior y
+  `/var/backups/bakata-qa/bqi-compose-wrapper-upgrade-20261205T011438Z`
+  conserva wrapper/manifiesto previos. Ambos son root-only. No se sobrescribió
+  código local no relacionado del candidato.
+- El deploy final por el wrapper se guardó en
+  `/var/backups/bakata-qa/bqi-compose-deploy-20261205T011644Z-eSzdhk`
+  (directorio `0700`; archivos de configuración/runtime `0600`). Solo cambió
+  el ID de WordPress. MariaDB conservó ID, salud, volumen y red privada; los
+  volúmenes y IDs de redes no cambiaron; `bakata-qa-egress` no se duplicó y
+  quedó adjunta solo a WP con prioridad 1. El rollback real usó
+  `/var/backups/bakata-qa/bqi-compose-deploy-20261205T011506Z-IHOQvx` y pasó
+  con gate `0`; preservó DB, redes y volúmenes. El redeploy final reinyectó
+  `1` explícitamente. `store.env` sigue sin la bandera.
+- Tras el deploy final, `/users/me` respondió HTTP 200 desde `wp_remote_get`
+  sobre HTTPS con `redirection=0`, `sslverify=true`: seller esperado,
+  `site_id=MCO` y `test_user` coincidieron; la aplicación configurada y el ID
+  devuelto por la API para el buyer esperado coincidieron. No se guardó ni se
+  imprimió token o cuerpo personal. Esta API no demuestra la identidad de la
+  sesión de navegador.
+- Postflight: WordPress `running`, MariaDB `healthy` y privada, metadata TCP
+  bloqueado, portada anónima HTTP 401, timer cron y
+  `bakata-qa-metadata-egress-guard.service` activos. PHP lint de ambos MU
+  plugins pasó; timer `Result=success`, `ExecMainStatus=0`. GitHub Actions
+  `offline` pasó para `f3f358c` (run `47459630065`) y `ee112dd`
+  (run `47459998930`).
+- No se hizo compra nueva ni se pulsó Place Order; el pago #18 y su
+  recuperación automática por preferencia son evidencia histórica y no se
+  repitieron. La regresión del batch nativo Blocks y la identidad de la sesión
+  buyer siguen **BLOCKED** hasta autenticación manual en Browser con Basic
+  Auth; no compartir credenciales por chat. Rechazo/pendiente/cancelación,
+  callback/firma/relay, invalidación independiente de la contraseña DB
+  anterior y bootstrap/restauración de datos siguen **BLOCKED**. No se declara
+  E2E PASS.
+
+## Addendum 11: regresión Blocks y revisión de notificaciones/seguridad — 2026-12-05 01:40 UTC
+
+- Tras autenticación Basic Auth manual, la sesión Browser de QA mostró
+  `qa-admin`. Se añadió una unidad de `QA-SYN-003` por el formulario nativo del
+  producto y se abrió Checkout Blocks; Mercado Pago era el método seleccionado.
+  Se actualizó únicamente el email del fixture a un dominio `.invalid`, sin
+  pulsar Place Order. `POST /wp-json/wc/store/v1/batch?_locale=site` devolvió
+  HTTP `207`; la única operación interior `cart/update-customer` respondió
+  HTTP `200`, sin error Store API. No se ejecutó el endpoint de checkout.
+- La limpieza se hizo luego con el botón nativo `Remove` del carrito. La
+  solicitud batch devolvió HTTP `207`; la interfaz mostró carrito vacío y
+  permaneció vacío tras recarga. WooCommerce HPOS Admin seguía mostrando #18
+  como pedido más reciente (`processing`); no apareció pedido nuevo. No se
+  modificó el guard/runtime ni se llamó Store API directamente.
+- Dos clics simultáneos desde dos pestañas quedaron **inconclusos**: ambas
+  pestañas conservaron visualmente el artículo y la captura no registró una
+  solicitud de eliminación. No se cuentan como prueba de concurrencia. La
+  eliminación posterior, con un solo clic nativo y captura completa, sí
+  terminó correctamente. Por tanto, la operación básica Blocks pasó en vivo;
+  concurrencia e idempotencia de reintentos post-deploy permanecen
+  **BLOCKED/PENDING**. No se pulsó Place Order, Pagar ni hubo pago, pedido,
+  reembolso o cambio de stock asociado a esta regresión.
+- El perfil Mercado Pago abierto en Browser continuó mostrando una identidad
+  `test_user` distinta de la que el preflight API identifica como buyer
+  esperado; la pantalla no proporcionó ID oficial que permita correlacionar la
+  sesión. El preflight de API anterior (seller/app/buyer esperado) no prueba la
+  identidad de esa sesión. No se inició flujo de pago; rechazo/pendiente/
+  cancelación esperan que Browser autentique el buyer test ID previsto. No
+  compartir credenciales por chat.
+- Revisión de notificaciones: se conserva Basic Auth; la ruta callback nativa
+  ya observada anónimamente devuelve HTTP 401. No se envió callback de prueba,
+  no se desactivó Basic Auth, no se abrió un receptor y no se contactó al relay
+  `eplatforms-core-notification.melisystems.com`. Firma/autenticación real,
+  reentrega y contrato del relay siguen **BLOCKED**; continuar por recuperación
+  API/timer.
+- Postflight de solo lectura: WP seguía `running`; el timer
+  `bakata-lightsail-qa-wp-cron.timer` y
+  `bakata-qa-metadata-egress-guard.service` estaban activos; la última unidad
+  cron terminó `Result=success`, `ExecMainStatus=0` a `01:38:27 UTC`. El scan
+  limitado de logs no encontró evidencia de callback/relay; apareció un warning
+  PHP por definición duplicada de `WP_DEBUG` al visitar ajustes de MP. No se
+  cambió Compose ni se recreó WP solo para suprimir ese warning. Ningún log o
+  captura con credenciales se añadió al repo.
+- **Resultado:** update-customer y limpieza básica Checkout Blocks **PASS**;
+  prueba post-deploy de concurrencia/reintento, pagos de rechazo/pendiente/
+  cancelación, callback/relay autenticados y validación independiente del
+  password DB anterior **BLOCKED/PENDING**. CI pendiente de repetir para el
+  commit documental; PR #156 permanece draft y no se declara aceptación E2E.

@@ -36,11 +36,12 @@ root-owned systemd oneshot ordered after Docker and tied to Docker restarts.
 MariaDB and CLI are not attached to the egress bridge. The active runtime QA
 Guard was observed to allow WordPress HTTPS requests to
 `api.mercadopago.com:443` only with TLS verification and redirects disabled,
-and to block other WordPress HTTP and mail. Its source differs from the
-fail-closed first-install Guard in this candidate tree; do not replace the
-active Guard or deploy this candidate as a sandbox release without separately
-reviewing that mismatch and the payment gate. The external network adds no
-AWS resource or recurring charge. A rollback is
+and to block other WordPress HTTP and mail. At the time of the initial egress
+recreation its source differed from this candidate tree. That mismatch and the
+payment gate were reviewed and reconciled in PR #156 before the later
+guard-specific rollout recorded below; this does not approve first-install
+bootstrap or production use. The external network adds no AWS resource or
+recurring charge. A rollback is
 `docker network disconnect bakata-qa-egress bakata-lightsail-qa-wordpress-1`;
 the pre-change Compose and container/network inspection are root-only under
 `/var/backups/bakata-qa/mp-egress-20261204T200555Z`.
@@ -93,16 +94,23 @@ activos y la portada QA siguió devolviendo 401 sin Basic Auth. Los fallos de
 preflight previos ejercitaron el rollback automático: se restauró el Compose
 anterior y se preservó la conexión manual; no se recreó ni modificó MariaDB.
 Esta prueba valida persistencia del egress, no el bootstrap de primera
-instalación ni un rollback completo de despliegue/datos. La revisión y
-versionado del QA Guard runtime siguen pendientes.
+instalación ni un rollback completo de despliegue/datos. El Addendum 9 del
+informe de aceptación registra la revisión, versionado y despliegue posterior
+del QA Guard, con sus límites y pruebas de rollback.
 
 The full first-install bootstrap is still **not executed**: it is intentionally
 limited to a fresh empty host with a source-SHA-specific root approval, and the
 active QA instance has live state. Do not treat the disposable network probe as
 a complete application deployment or data-restore rehearsal. The runtime QA
-Guard has pending changes in `/opt/bakata-qa/candidate`; it differs from the
-fail-closed guard in this PR worktree and must be reviewed/versioned before a
-reproducible rollout.
+Guard was reconciled to the versioned source in PR #156 and deployed only to
+the existing QA instance under the host lock. This guard-only rollout did not
+run first-install bootstrap, migrate data, or alter MariaDB. The runtime
+approval flag defaults to `0`, is injected only into WordPress (not CLI), and
+must be explicitly supplied as `BQI_QA_MP_SANDBOX_APPROVED=1` for an approved
+QA recreation. The guard independently requires the staging environment, exact
+QA site, test-user marker, expected application, and a selected credential.
+Removing the flag fails closed; production-environment behavior is covered by
+offline contracts, not by a production deployment.
 
 ## Gates
 
@@ -171,3 +179,33 @@ events; it does not open egress, bypass Basic Auth, or enable mail/dispatch.
 ## Browser E2E wave 2 — proposed cart guard adjustment
 
 Second operator report: 30 PASS, 6 FAIL, 2 BLOCKED. Five POST requests to `/wp-json/wc/store/v1/cart/update-item` returned 403 across 320/375/768/1024/1440 px. Native initial add and filled cart rendering succeeded; 25 axe audits reported zero violations. Candidate permits exact POST update-item/remove-item routes only when WordPress reports staging; does not replace WooCommerce native permission or nonce validation. Native add remains unchanged. All other REST write methods/routes remain denied, including checkout, batch, orders, users, settings and providers. Existing mail, payment and outbound HTTP blocks remain. The checkout read-only redirect to cart needs separate session/fixture diagnosis. Offline contracts do not establish session isolation or live request success; require review and a QA-only guarded deployment with rollback, session/nonce negative probes and re-run of browser E2E. No production approval or payment authorization. Existing GET semantics unchanged; investigate whether Store API checkout GET creates draft orders before enabling checkout acceptance.
+
+## Reusable active-QA Compose lifecycle
+
+For the already-running QA host, use only the versioned lifecycle entry point:
+
+```sh
+sudo /opt/bakata-qa/candidate/scripts/bqi-lightsail-compose.sh preflight
+sudo /opt/bakata-qa/candidate/scripts/bqi-lightsail-compose.sh deploy
+sudo /opt/bakata-qa/candidate/scripts/bqi-lightsail-compose.sh rollback /var/backups/bakata-qa/<backup-dir>
+```
+
+`deploy` runs the same preflight, creates and validates a fresh root-only
+rollback snapshot, and then recreates only WordPress. `rollback` uses the same
+Compose/environment/profile/hash checks, restores the snapshot and recreates
+WordPress with sandbox approval explicitly `0`. `deploy` supplies explicit
+approval `1` only to WordPress. Every Compose process gets an isolated
+`env -i`, including `QA_FIXTURES_DIR=/opt/bakata-qa/fixtures`; no operator
+exports or `store.env` approval flag are required. Do not invoke ad hoc
+`docker compose` lifecycle commands for this active QA project.
+
+The preflight is read-only. It rejects missing/unsafe paths, wrong permissions,
+missing Compose variables, unexpected services/profiles/images/mounts or
+hashes, duplicate/missing external egress, DB/CLI attachment to egress,
+unprotected Basic Auth, reachable metadata, changed DB/container/volume scope,
+and a host route overlapping the private QA subnet other than its exact
+Docker bridge route. Current deployment and a real rollback/redeploy passed;
+this does not replace first-install bootstrap, payment restoration, or
+independent backup/data-restore testing. See Addenda 10–11 in the acceptance
+matrix for root-only evidence paths and the remaining browser, notification,
+and payment-state blockers.
