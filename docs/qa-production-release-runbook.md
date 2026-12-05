@@ -170,6 +170,16 @@ staging con permisos amplios, preflight/config fallida, backup no restaurable,
 smoke incompleto, pérdida de conexión durante deploy/smoke y rollback fallido;
 no usan backend real.
 
+El contrato conserva el directorio staging privado si rollback falla o sus
+checks no se pueden verificar. `PromotionError.reconciliation_ref` expone solo
+el basename del directorio bajo el `private_staging_root` configurado; contiene
+los artifacts exactos de deploy y rollback en modo read-only, para localizarlo
+junto al packet y la referencia del backup durante la conciliación. No borrar
+ese directorio hasta que un operador cierre la conciliación. En los caminos
+pre-deploy y rollback verificado, el staging se elimina. Esto solo preserva
+bytes locales: no hace durable el lock ni protege frente a pérdida del host;
+eso requiere un lease durable del adapter futuro.
+
 Para una migración de schema, clasificar compatibilidad hacia atrás y forward.
 Si el artifact anterior no es compatible con la DB nueva, no hacer rollback de
 código a ciegas: seguir un procedimiento de recuperación/migración revisado.
