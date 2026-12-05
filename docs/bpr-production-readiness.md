@@ -82,16 +82,25 @@ deploy, smoke no mutante y rollback; no se conectan a una tienda.
 
 `scripts/bpr_qa_rehearsal.py package` genera un ZIP determinista y
 no-sobrescribible leyendo blobs del commit Git declarado (no del working tree).
+El allowlist incluye las pruebas BPR y las clases requeridas por la prueba de
+recibo Mercado Pago (`MercadoPagoWebhookReceipt` y `ReceiptLedger`).
 `run` está fijado a `ip-172-26-4-126`, `/opt/bakata-qa/candidate`, el contenedor
 QA y `https://qa.bakata.store/`; rechaza otros destinos. Bajo un lock root-only,
 verifica hash, crea un workspace privado fuera de `candidate`, prueba rollback
 tras un fallo inyectado y luego el mismo artifact con smoke exitoso. El smoke
-comprueba el challenge Basic Auth y ejecuta lint más los tests de política/firma
-desde `/tmp` del contenedor QA. Mide el fingerprint Git de `candidate` antes y
-después y lo exige idéntico. La rehearsal respalda/restaura **solo un pointer
+comprueba el challenge Basic Auth y ejecuta lint más los tests de política,
+firma y recibo desde `/tmp` del contenedor QA. Mide el fingerprint Git de
+`candidate` antes y después y lo exige idéntico. La rehearsal respalda/restaura **solo un pointer
 efímero dentro del sandbox**; no reemplaza archivos activos, no restaura
 WordPress/MariaDB y no prueba el adapter productivo. Evidencia:
 `docs/evidence/bpr-qa-promotion-rehearsal-2026-12-05.json`.
+
+Esa evidencia fue generada con el artifact del commit
+`70eb19f8c5c0af5320f9e12f0cb3c607615a09eb`, antes de incluir la primitiva de
+recibos en el paquete. Prueba el rollback/promoción del pointer y el smoke del
+artifact anterior, pero **no valida el paquete actual de recibos**. Hace falta
+repetir únicamente esta rehearsal aislada cuando vuelva el acceso SSH QA; no se
+repite el backup/restore integral ya aprobado.
 
 ## Restauración integral sintética en QA
 

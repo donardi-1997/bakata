@@ -15,6 +15,7 @@ BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,240}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 WORKFLOWS = frozenset({"ci.yml", "bci-nightly.yml"})
 DISPATCH_ATTEMPTS = 12
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def run(command, cwd=ROOT):
@@ -138,7 +139,7 @@ def find_dispatch_run(rows, request_id, expected_sha=None):
     return matches[0]
 
 
-def dispatch_and_watch(workflow, ref):
+def dispatch_and_watch(workflow, ref, request_id=None):
     if workflow not in WORKFLOWS:
         raise ValueError("unsupported BCI workflow")
     if not isinstance(ref, str) or not BRANCH.fullmatch(ref) or ref.startswith("-"):
@@ -150,7 +151,9 @@ def dispatch_and_watch(workflow, ref):
         raise RuntimeError(
             "local HEAD does not match the remote ref; push the exact commit before Full CI"
         )
-    request_id = secrets.token_hex(12)
+    request_id = request_id or secrets.token_hex(12)
+    if not REQUEST_ID.fullmatch(request_id):
+        raise ValueError("invalid workflow request ID")
     run(["gh", "workflow", "run", workflow, "--ref", ref,
          "--field", "bci_request_id=" + request_id])
     encoded_ref = quote(ref, safe="")
@@ -191,6 +194,11 @@ def main():
     affected_parser.add_argument("--ref", help="GitHub branch for Full CI fallback")
     full_parser = subparsers.add_parser("full", help="dispatch and wait for the authoritative Full CI workflow")
     full_parser.add_argument("--ref", help="GitHub ref (defaults to current branch)")
+    control_parser = subparsers.add_parser(
+        "control",
+        help="run Full CI, then replay its six lanes serially for same-SHA measurement",
+    )
+    control_parser.add_argument("--ref", help="GitHub ref (defaults to current branch)")
     nightly_parser = subparsers.add_parser("nightly", help="dispatch and wait for extended/nightly diagnostics")
     nightly_parser.add_argument("--ref", default="main")
     args = parser.parse_args()
@@ -218,6 +226,12 @@ def main():
                 ["git", "branch", "--show-current"], cwd=ROOT, text=True
             ).strip()
             dispatch_and_watch("ci.yml", ref)
+        elif args.command == "control":
+            ref = args.ref or subprocess.check_output(
+                ["git", "branch", "--show-current"], cwd=ROOT, text=True
+            ).strip()
+            request_id = "serial-control-" + secrets.token_hex(12)
+            dispatch_and_watch("ci.yml", ref, request_id=request_id)
         elif args.command == "nightly":
             dispatch_and_watch("bci-nightly.yml", args.ref)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError, RuntimeError) as exc:

@@ -1,0 +1,1254 @@
+{
+  "repository": "donardi-1997/bakata",
+  "runs": [
+    {
+      "attempts": [
+        {
+          "attempt": 1,
+          "jobs": [
+            {
+              "completed_at": "2026-12-05T18:32:05Z",
+              "conclusion": "success",
+              "name": "browser_catalog",
+              "started_at": "2026-12-05T18:30:25Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Capture empty-catalog homepage baseline"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics privacy - consent and provider browser E2E"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 visible catalog export and offline archive"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 empty catalog"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Verify empty and populated homepage catalog"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Verify footer and service links"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 populated catalog and cart"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:33:39Z",
+              "conclusion": "success",
+              "name": "browser_commerce",
+              "started_at": "2026-12-05T18:30:25Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare public storefront configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare published shipping-policy fixture"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 shop filters and pagination"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 product detail and variants"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 cart quantities, coupon and removal"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 Colombian checkout before submission"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 customer account and order isolation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:33:13Z",
+              "conclusion": "success",
+              "name": "store_runtime",
+              "started_at": "2026-12-05T18:30:25Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate CI-only BuildKit cache configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence foundation \u2014 offline adapter and observation tests"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Record BuildKit fixture cache hit"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Record BuildKit fixture cache miss"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence pilot \u2014 controlled loopback TLS verification"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence jobs \u2014 persistent offline scheduler smoke"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Record BuildKit scheduler cache hit"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Record BuildKit scheduler cache miss"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence release \u2014 runtime isolation and resource limits"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence preview \u2014 Python to PHP snapshot contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Smoke test"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCC WordPress WooCommerce runtime E2E"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Draft import \u2014 isolated WooCommerce CRUD and safety tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence draft bridge \u2014 isolated WooCommerce approval and import"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence approved draft \u2014 ledger to inert WooCommerce fixture"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 isolated read-only WooCommerce reconciliation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Order preview \u2014 isolated WooCommerce CRUD tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Experiment sales \u2014 isolated WooCommerce read-only export"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Webhook receipts \u2014 isolated MariaDB uniqueness tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify reservation \u2014 concurrent isolated MariaDB claimants"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:32:21Z",
+              "conclusion": "success",
+              "name": "browser_admin",
+              "started_at": "2026-12-05T18:30:26Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare deterministic intelligence upload fixtures"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 administrator intelligence preview"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:31:16Z",
+              "conclusion": "success",
+              "name": "offline_contracts",
+              "started_at": "2026-12-05T18:30:26Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCI contracts \u2014 locks, impact, promotion, security and required CI coverage"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate all Actions workflows with pinned actionlint"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCI actionlint negative control rejects an invalid dependency"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA bounded runtime, tools, memory and deterministic package"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA QA dashboard contract and approval boundary"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA QA deployment wrapper syntax"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BIF and BBA \u2014 joint offline adapter acceptance"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate PHP syntax"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR immutable QA-to-production release gate"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR environment-aware payment reconciliation policy"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR Mercado Pago webhook signature contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Supplier foundation \u2014 isolated contract and preview tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics foundation \u2014 offline event and privacy gate tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics runtime - consent attribution and recommendation tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics privacy - no pre-consent requests and sensitive-page exclusion"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics commerce - consent-independent Woo source and granular providers"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics adapters - official payload contracts and shared event IDs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics retention - bounded automatic deletion contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Pricing preview \u2014 isolated unit economics tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Inventory preview \u2014 isolated reconciliation tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Inventory import \u2014 offline integration tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Order preview \u2014 isolated eligibility and grouping tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Fulfillment preview \u2014 isolated state machine and group tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Webhook reference protocol \u2014 isolated signature and receipt tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate theme JSON and shell"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate design system tokens and assets"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate header disclosure selectors"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 catalog-only bridge contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence catalog review \u2014 archived page export and PHP validation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence profitability \u2014 synthetic dossier contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence alert dashboard \u2014 ledger export and PHP validation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Market intelligence \u2014 projection contract and read-only panel"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Conversational commerce (BCC) \u2014 offline unit and contract tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Commercial intelligence center \u2014 Python/PHP contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Operational intelligence center \u2014 Python/PHP contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BIF funnel \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Marketing center \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Marketing portfolio \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify offline tools \u2014 syntax and quarantine callbacks"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify credential vault \u2014 authenticated encryption"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload BBA synthetic test evidence"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:32:19Z",
+              "conclusion": "success",
+              "name": "backup_restore",
+              "started_at": "2026-12-05T18:30:25Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Backup consistency and isolated restore drill"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:33:46Z",
+              "conclusion": "success",
+              "name": "checks",
+              "started_at": "2026-12-05T18:33:41Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Require every validation job to succeed"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:34:39Z",
+              "conclusion": "success",
+              "name": "serial_offline_contracts",
+              "started_at": "2026-12-05T18:33:49Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCI contracts \u2014 locks, impact, promotion, security and required CI coverage"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate all Actions workflows with pinned actionlint"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCI actionlint negative control rejects an invalid dependency"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA bounded runtime, tools, memory and deterministic package"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA QA dashboard contract and approval boundary"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BBA QA deployment wrapper syntax"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BIF and BBA \u2014 joint offline adapter acceptance"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate PHP syntax"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR immutable QA-to-production release gate"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR environment-aware payment reconciliation policy"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BPR Mercado Pago webhook signature contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Supplier foundation \u2014 isolated contract and preview tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics foundation \u2014 offline event and privacy gate tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics runtime - consent attribution and recommendation tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics privacy - no pre-consent requests and sensitive-page exclusion"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics commerce - consent-independent Woo source and granular providers"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics adapters - official payload contracts and shared event IDs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics retention - bounded automatic deletion contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Pricing preview \u2014 isolated unit economics tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Inventory preview \u2014 isolated reconciliation tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Inventory import \u2014 offline integration tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Order preview \u2014 isolated eligibility and grouping tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Fulfillment preview \u2014 isolated state machine and group tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Webhook reference protocol \u2014 isolated signature and receipt tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate theme JSON and shell"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate design system tokens and assets"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate header disclosure selectors"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 catalog-only bridge contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence catalog review \u2014 archived page export and PHP validation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence profitability \u2014 synthetic dossier contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence alert dashboard \u2014 ledger export and PHP validation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Market intelligence \u2014 projection contract and read-only panel"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Conversational commerce (BCC) \u2014 offline unit and contract tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Commercial intelligence center \u2014 Python/PHP contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Operational intelligence center \u2014 Python/PHP contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BIF funnel \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Marketing center \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Marketing portfolio \u2014 private projection contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify offline tools \u2014 syntax and quarantine callbacks"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify credential vault \u2014 authenticated encryption"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload BBA synthetic test evidence"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:36:27Z",
+              "conclusion": "success",
+              "name": "serial_backup_restore",
+              "started_at": "2026-12-05T18:34:41Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Backup consistency and isolated restore drill"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:38:55Z",
+              "conclusion": "success",
+              "name": "serial_store_runtime",
+              "started_at": "2026-12-05T18:36:30Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Validate CI-only BuildKit cache configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence foundation \u2014 offline adapter and observation tests"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Record BuildKit fixture cache hit"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Record BuildKit fixture cache miss"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence pilot \u2014 controlled loopback TLS verification"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence jobs \u2014 persistent offline scheduler smoke"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Record BuildKit scheduler cache hit"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Record BuildKit scheduler cache miss"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence release \u2014 runtime isolation and resource limits"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence preview \u2014 Python to PHP snapshot contract"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Smoke test"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "BCC WordPress WooCommerce runtime E2E"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Draft import \u2014 isolated WooCommerce CRUD and safety tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence draft bridge \u2014 isolated WooCommerce approval and import"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence approved draft \u2014 ledger to inert WooCommerce fixture"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 isolated read-only WooCommerce reconciliation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Order preview \u2014 isolated WooCommerce CRUD tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Experiment sales \u2014 isolated WooCommerce read-only export"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Webhook receipts \u2014 isolated MariaDB uniqueness tests"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Dropify reservation \u2014 concurrent isolated MariaDB claimants"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:40:46Z",
+              "conclusion": "success",
+              "name": "serial_browser_admin",
+              "started_at": "2026-12-05T18:38:57Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare deterministic intelligence upload fixtures"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 administrator intelligence preview"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:42:20Z",
+              "conclusion": "success",
+              "name": "serial_browser_catalog",
+              "started_at": "2026-12-05T18:40:47Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Capture empty-catalog homepage baseline"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Analytics privacy - consent and provider browser E2E"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Intelligence Dropify \u2014 visible catalog export and offline archive"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 empty catalog"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Verify empty and populated homepage catalog"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Verify footer and service links"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 populated catalog and cart"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:45:53Z",
+              "conclusion": "success",
+              "name": "serial_browser_commerce",
+              "started_at": "2026-12-05T18:42:24Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare isolated store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Bootstrap local store"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare public storefront configuration"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Prepare published shipping-policy fixture"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 shop filters and pagination"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 product detail and variants"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 cart quantities, coupon and removal"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 Colombian checkout before submission"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Browser QA \u2014 customer account and order isolation"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Upload browser QA evidence"
+                },
+                {
+                  "conclusion": "skipped",
+                  "name": "Diagnostic logs"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Clean up"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Install isolated browser QA tools"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            },
+            {
+              "completed_at": "2026-12-05T18:45:59Z",
+              "conclusion": "success",
+              "name": "serial_control_gate",
+              "started_at": "2026-12-05T18:45:55Z",
+              "status": "completed",
+              "steps": [
+                {
+                  "conclusion": "success",
+                  "name": "Set up job"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Require every validation job to succeed"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+                },
+                {
+                  "conclusion": "success",
+                  "name": "Complete job"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "conclusion": "success",
+      "created_at": "2026-12-05T18:30:22Z",
+      "head_sha": "ed0be5730e67a7789280a7b10701820c990dd87c",
+      "id": 47554101595,
+      "name": "BCI dispatch serial-control-5c825bb1c5c188b7324f3645",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-05T18:30:22Z",
+      "status": "completed",
+      "updated_at": "2026-12-05T18:46:00Z"
+    }
+  ],
+  "source": "GitHub Actions REST API; sanitized timings, outcomes and cache marker steps"
+}
