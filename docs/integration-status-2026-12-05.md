@@ -1,7 +1,7 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 21:54 UTC, after natural Foundation/BQI offline runs
-completed for #178 head `5d93fb9`, and review of stacked follow-up #180.
+**Snapshot:** 2026-12-05 22:02 UTC, after natural Foundation/BQI offline runs
+completed for #178 head `4341e9b` and current-head validation of #172.
 `main` remains at the post-#173 baseline. Recheck GitHub before each
 integration decision; this record is not authority to operate AWS, active QA,
 production, DNS or commercial systems.
@@ -55,17 +55,23 @@ changes to active QA, production, DNS, payments, products or supplier operations
   reconcile the BIF→BBA evidence contract before integration. OC-3's explicit
   coordination request is unanswered; no observed-data schema or handoff is
   approved.
-- [#172 — harden Mercado Pago sandbox policy and egress](https://github.com/donardi-1997/bakata/pull/172) is **OPEN / DRAFT**, head
-  `16665d7`, based on `57310a34`; **BEHIND**. Required `checks`, Foundation,
-  BQI offline and Lightsail lanes passed on that older head
-  (`47566712517`, `47566712525`, `47566712624`); serial-control jobs were
-  skipped. It changes the QA Guard, sandbox policy and egress contract.
-  OC-2 must sync and revalidate against #171/#173 changes. Review blocker:
-  Mercado Pago test credentials may also use the `APP_USR` prefix, so the
-  prefix alone does not prove sandbox mode. Verify the provenance of
-  `_mp_access_token_test`, the explicit test-mode selector and egress policy
-  before readiness; see the [official credential documentation](https://www.mercadopago.com.co/developers/en/docs/your-integrations/credentials).
-  No active QA changes were performed.
+- [#172 — harden Mercado Pago sandbox policy and egress](https://github.com/donardi-1997/bakata/pull/172) is **OPEN / DRAFT**, current
+  head `ae55016`, based on current `main` `88ab5db`; merge state **CLEAN**.
+  Exact-head Foundation `47573864695` passed in 218 s; BQI Lightsail
+  `47573864714` (53 s), BQI infrastructure `47573864654` (27 s), and recovery/
+  catalog `47573864657` (103 s) also passed. Foundation `checks` and all six
+  parallel lanes passed; serial-control was skipped. Previous code head
+  `bd4afe3` had diagnosed source-pin failures (`qa_guard` manifest mismatch
+  and consolidated-overlay hash mismatch) in `47573461446`/`47573461526`;
+  later sync/pin commits are validated by the current green head.
+  The code now requires explicit `checkbox_checkout_test_mode=yes`, the
+  versioned policy approval, `_mp_access_token_test`, and exact bearer-bound
+  allowlisted egress; it does not infer environment from `APP_USR`. The
+  code-level selector/egress concern is addressed. Before any future sandbox
+  use, the QA owner must still verify the real test-token source/provenance;
+  fixture tests cannot establish that from the option name. Callback/relay and
+  new E2E payment acceptance remain blocked/NO-GO. No active QA changes were
+  performed.
 - [#174 — BIF readiness and provider-bridge research intake](https://github.com/donardi-1997/bakata/pull/174) is **OPEN / DRAFT**, current
   head `08e4c15`, based on `88ab5db`. The code head `8321992` added bounded,
   read-only research intake from an existing `BridgeArchive`; it does not
@@ -139,7 +145,7 @@ changes to active QA, production, DNS, payments, products or supplier operations
   agent-owned BQI/BIF/BPR/BBA documentation; resolve those overlaps before any
   future integration.
 - Payments/BQI #166/#171/#173, BBA #158, BPR #159/#164/#170 and initial BIF
-  #157 are integrated as code. Follow-ups #169, #172 and #174–#179 remain
+  #157 are integrated as code. Follow-ups #169, #172 and #174–#180 remain
   drafts. **No open PR is merged or declared integration-ready by this
   coordinator.**
 
@@ -225,6 +231,16 @@ for timing; one sample per SHA is not a flakiness or percentile estimate.
 | [47572846455](https://github.com/donardi-1997/bakata/actions/runs/47572846455) | `1b48dcf`, #180 BCI Full CI dispatch | success; six parallel lanes + `checks`; serial skipped | 177 s |
 | [47573394873](https://github.com/donardi-1997/bakata/actions/runs/47573394873) | `5d93fb9`, #178 current Foundation | success; `checks` + six parallel lanes; serial jobs skipped | 217 s |
 | [47573394893](https://github.com/donardi-1997/bakata/actions/runs/47573394893) | `5d93fb9`, #178 BQI offline + Windows cleanup | success | 48 s |
+| [47573461526](https://github.com/donardi-1997/bakata/actions/runs/47573461526) | `bd4afe3`, #172 Foundation | failure; stale BPR consolidated-overlay source hash | 186 s |
+| [47573461446](https://github.com/donardi-1997/bakata/actions/runs/47573461446) | `bd4afe3`, #172 BQI Lightsail | failure; stale QA Guard manifest source hash | 50 s |
+| [47573461543](https://github.com/donardi-1997/bakata/actions/runs/47573461543) | `bd4afe3`, #172 BQI infrastructure | success | 32 s |
+| [47573461449](https://github.com/donardi-1997/bakata/actions/runs/47573461449) | `bd4afe3`, #172 recovery/catalog | success | 116 s |
+| [47573864695](https://github.com/donardi-1997/bakata/actions/runs/47573864695) | `ae55016`, #172 current Foundation | success; `checks` + six parallel lanes; serial skipped | 218 s |
+| [47573864714](https://github.com/donardi-1997/bakata/actions/runs/47573864714) | `ae55016`, #172 BQI Lightsail + Windows cleanup | success | 53 s |
+| [47573864654](https://github.com/donardi-1997/bakata/actions/runs/47573864654) | `ae55016`, #172 BQI infrastructure | success | 27 s |
+| [47573864657](https://github.com/donardi-1997/bakata/actions/runs/47573864657) | `ae55016`, #172 recovery/catalog | success | 103 s |
+| [47573974410](https://github.com/donardi-1997/bakata/actions/runs/47573974410) | `4341e9b`, #178 current Foundation | success; `checks` + six parallel lanes; serial skipped | 213 s |
+| [47573974463](https://github.com/donardi-1997/bakata/actions/runs/47573974463) | `4341e9b`, #178 BQI offline + Windows cleanup | success | 64 s |
 
 `python scripts/bci.py fast` on local `fb05d4d` ran 76 BCI tests, dependency and
 security inventories, the 69-step workflow/coverage check and design checks
@@ -238,14 +254,17 @@ workflow/coverage check and design checks, then stopped at
 host. The local run is incomplete, not green. `python scripts/bci.py
 affected --plan-only` classified this documentation-only diff as
 `offline_contracts`; `git diff --check` passed.
-PR #174's current head (`08e4c15`) has successful Foundation and BCI dispatch;
-PR #177's code head (`a44608a`) and newer documentation head (`2072fec`) passed
-Foundation. PR #179's exact head passed BCI dispatch but is stacked on draft
-#176. PR #180's exact head passed BCI Full CI, but the Windows read-only cleanup
-finding remains open and it is stacked on #175. All nine open PRs remain
-drafts; no author has declared these PRs ready for integration. Coordinator
-draft #178 passed natural Foundation/offline checks on `5d93fb9`; no serial
-`bci control` run was dispatched. Earlier #178 heads `e5b8ed1` and `39083d6`
+PR #172 is now synchronized to `main`; its current head `ae55016` passed
+Foundation and all BQI/offline lanes, but remains draft with test-token
+provenance and E2E authorization outstanding. PR #174's current head
+(`08e4c15`) has successful Foundation and BCI dispatch; PR #177's code head
+(`a44608a`) and newer documentation head (`2072fec`) passed Foundation. PR
+#179's exact head passed BCI dispatch but is stacked on draft #176. PR #180's
+exact head passed BCI Full CI, but the Windows read-only cleanup finding
+remains open and it is stacked on #175. All nine open PRs remain drafts; no
+author has declared these PRs ready for integration. Coordinator draft #178
+passed natural Foundation/offline checks on `4341e9b`; no serial `bci control`
+run was dispatched. Earlier #178 heads `5d93fb9`, `e5b8ed1` and `39083d6`
 also passed their natural runs; these are distinct SHA validations, not
 redundant manual dispatches.
 
@@ -261,7 +280,9 @@ of statistical stability.
   operational backup/restore and complete checkout acceptance remain
   **NO-GO**. #171 adds an offline receipt boundary and sandbox-approval check;
   #173 adds timestamp compatibility and disposable cross-release evidence,
-  but no callback endpoint or active backup. CI does not authorize payment or
+  but no callback endpoint or active backup. #172 is a synchronized draft
+  candidate with explicit sandbox-mode/egress checks; its actual test-token
+  provenance and new E2E remain unverified. CI does not authorize payment or
   active-QA operations.
 - **BBA:** #158 is integrated; #177 remains draft despite its code-head CI
   success. Its report-import preflight stopped before S3 access because the QA
@@ -272,9 +293,10 @@ of statistical stability.
 - **BPR:** #159/#164/#170 are integrated. #170 only stages a consolidated
   overlay from an immutable commit and reports deployment/active rollback as
   false. Promotion remains blocked without an approved production destination,
-  adapter, signed provenance and separate human approvals. #175/#176 have
-  promising offline checks but remain drafts; live capture/promotion has not
-  occurred.
+  adapter, signed provenance and separate human approvals. #175/#176/#180 have
+  promising offline checks but remain drafts; #180's Windows read-only staging
+  cleanup finding is open. #179 remains stacked on #176. Live capture/promotion
+  has not occurred.
 - **BIF:** #157 is integrated, but inputs remain synthetic. PR #169 remains
   draft and behind `main`; #174's bridge reader is a research intake, not BIF
   observed-mode integration. Its page digest/approval pairing needs correction.
