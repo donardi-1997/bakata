@@ -44,6 +44,38 @@ try {
         (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE %s",$wpdb->esc_like('bk_approved_draft_').'%')),
     ];
     $before=$counts();
+    require_once WP_PLUGIN_DIR.'/bakata-core/src/Intelligence/FunnelReviewIdentity.php';
+    $candidate=$preview['rows'][0]['candidate_id'];
+    $action='accept-for-fixture-review';
+    $pd=$preview['preview_digest'];
+    $nonceAction=\Bakata\Core\Intelligence\FunnelReviewIdentity::nonceAction($pd,$candidate,$action);
+    $nonce=wp_create_nonce($nonceAction);
+    $capture=static fn(array $v,string $digest,string $id,string $act,string $n)=>
+        \Bakata\Core\Intelligence\FunnelReviewIdentity::capture($v,$digest,$id,$act,$n);
+    $intent=$capture($preview,$pd,$candidate,$action,$nonce);
+    approved_ck($intent['wordpress_user_id']===$p['reviewer_id']
+        && $intent['wordpress_principal_checked']===true && $intent['human_verified']===false
+        && $intent['decision_persisted']===false && $intent['commercial_authorized']===false
+        && $intent['spend_authorized']===false && $intent['execution_authorized']===false
+        && $intent['woo_mutation']===false);
+    approved_reject(fn()=>$capture($preview,$pd,$candidate,$action,'bad-nonce'));
+    approved_reject(fn()=>$capture($preview,$pd,$candidate,'reject',$nonce));
+    approved_reject(fn()=>$capture($preview,$pd,$candidate,'approve-for-draft-review',$nonce));
+    $tampered=$preview; $tampered['hypothetical_direct_spend_minor']++;
+    approved_reject(fn()=>$capture($tampered,$pd,$candidate,$action,$nonce));
+    $observed=$preview; $observed['mode']='observed';
+    approved_reject(fn()=>$capture($observed,$pd,$candidate,$action,$nonce));
+    wp_set_current_user(0);
+    approved_reject(fn()=>$capture($preview,$pd,$candidate,$action,$nonce));
+    $sub=wp_insert_user(['user_login'=>'bif-ci-'.wp_generate_password(12,false,false),
+        'user_pass'=>wp_generate_password(32),'role'=>'subscriber']);
+    approved_ck(is_int($sub)&&$sub>0);
+    wp_set_current_user($sub);
+    $subNonce=wp_create_nonce($nonceAction);
+    approved_reject(fn()=>$capture($preview,$pd,$candidate,$action,$subNonce));
+    wp_set_current_user($p['reviewer_id']);
+    approved_ck($counts()===$before);
+
     approved_reject(fn()=>$service->create(json_encode($preview,JSON_THROW_ON_ERROR),$preview['preview_digest']));
     approved_reject(fn()=>$service->create(json_encode($wrapped,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),$wrapped['plan_sha256']));
     approved_ck($counts()===$before);
