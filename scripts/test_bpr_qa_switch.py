@@ -79,6 +79,14 @@ class BprQaSwitchTests(unittest.TestCase):
         with self.assertRaisesRegex(SwitchError, "rollback-failed"):
             self.run_switch(a)
 
+    def test_injected_rollback_failure_attempted_once(self):
+        a = Adapter()
+        a.fail_rollback = True
+        with self.assertRaisesRegex(SwitchError, "rollback-failed"):
+            self.run_switch(a)
+        self.assertEqual([v for k,v in a.calls if k=="recreate"],
+                         [CANDIDATE, PREVIOUS])
+
     def test_database_identity_drift_blocks(self):
         a = Adapter()
         a.drift = True

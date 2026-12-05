@@ -87,41 +87,43 @@ def exercise(adapter: DisposableAdapter, *, scope: str, previous: str, candidate
     before.validate(scope, previous)
     adapter.verify_synthetic_state()
 
-    def rollback():
-        # A recreation may have removed WP before failing; do not require an
-        # observable intermediate container. Verify the resulting runtime.
-        adapter.verify_release(previous)
-        adapter.recreate_wordpress(previous)
-        restored = adapter.observe()
-        _check_after(before, restored, previous)
-        adapter.verify_synthetic_state()
-        return restored
+    def rollback(prior, switched=None):
+        # A recreation may have removed WP before failing; never require an
+        # observable intermediate container. A rollback is attempted once.
+        try:
+            adapter.verify_release(previous)
+            adapter.recreate_wordpress(previous)
+            restored = adapter.observe()
+            _check_after(prior, restored, previous)
+            if switched is not None and restored.wordpress_id == switched.wordpress_id:
+                raise SwitchError("rollback-not-recreated")
+            adapter.verify_synthetic_state()
+            return restored
+        except Exception:
+            raise SwitchError("rehearsal-failed-rollback-failed") from None
 
-    def promote(prior, inject):
-        armed = False
+    def promote(prior):
         try:
             adapter.verify_release(candidate)
-            armed = True
+        except Exception:
+            raise SwitchError("rehearsal-blocked-before-switch") from None
+        after = None
+        try:
             adapter.recreate_wordpress(candidate)
             after = adapter.observe()
             _check_after(prior, after, candidate)
             adapter.verify_synthetic_state()
-            if inject:
-                return rollback()
             return after
         except Exception:
-            if armed:
-                try:
-                    rollback()
-                except Exception:
-                    raise SwitchError("rehearsal-failed-rollback-failed") from None
-                raise SwitchError("rehearsal-failed-rolled-back") from None
-            raise SwitchError("rehearsal-blocked-before-switch") from None
+            rollback(prior, after)
+            raise SwitchError("rehearsal-failed-rolled-back") from None
 
-    restored = promote(before, True)
-    if restored.wordpress_id == before.wordpress_id:
-        raise SwitchError("rollback-not-recreated")
-    final = promote(restored, False)
+    switched = promote(before)
+    # Inject a failure after the candidate smoke and recover the prior code.
+    # Keep recovery outside promote's exception handler: never retry an
+    # ambiguous or failed rollback automatically.
+    restored = rollback(before, switched)
+    final = promote(restored)
     return {
         "schema": "bakata-disposable-wp-switch-v1", "scope": scope,
         "previous_release_sha256": previous, "candidate_release_sha256": candidate,
