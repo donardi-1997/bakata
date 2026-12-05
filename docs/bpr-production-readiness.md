@@ -97,6 +97,9 @@ WordPress/MariaDB y no prueba el adapter productivo. Evidencia:
 
 `scripts/test-backup-restore.sh` exige un árbol Git limpio y opera solo con dos
 proyectos Docker de nombre único, volúmenes nombrados y sin puertos publicados.
+El código de origen se extrae desde `git archive` en un workspace separado; los
+permisos de lectura/travesía del código se restauran para el UID de contenedor 33,
+mientras `.env` conserva modo `0600` bajo `umask 077`.
 El origen sintético crea un pedido WooCommerce pendiente y un archivo de uploads;
 el snapshot coherente quiesce WordPress mientras vuelca la base. El paquete de
 restore incluye los blobs de la aplicación de `HEAD` (`application.tar.gz`), el
@@ -109,15 +112,18 @@ El código instalado se monta desde el archivo del commit y no del candidate.
 
 La ejecución real en QA está registrada en
 `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`, ligada a commit
-`3f510198770259315621d4b518b88199907ff750`. Resultado observado: snapshot
-18.747 s, RTO aislado hasta smoke 45.025 s y cero pérdida observada de las
+`2650ed1a3577c574e0225125b78bc645824fd5cd`. Resultado observado: snapshot
+18.270 s, RTO aislado hasta smoke 39.709 s y cero pérdida observada de las
 mutaciones sintéticas incluidas. El tiempo entre última mutación y comienzo del
 snapshot fue 22 ms. No hay objetivo teórico RTO/RPO fijado (`null`); estos valores
 no describen servicio en vivo, intervalo de backups ni recovery de pagos reales.
 El candidate mantuvo el mismo HEAD, 9 entradas dirty y fingerprint antes y
-después; los dos contenedores activos conservaron sus IDs/estado y se eliminaron
-todos los recursos temporales. No se probó la configuración TLS/Basic Auth del
-host ni se importó un backup operativo.
+después; los dos contenedores activos conservaron sus IDs/estado. Se eliminaron
+los contenedores/volúmenes Compose y el workspace temporal de la ejecución. El
+worktree detached usado para ejecutar QA permanece pendiente de limpieza tras el
+reinicio de sesión; solo contiene el JSON de evidencia generado, ya copiado al
+repositorio. No se probó la configuración TLS/Basic Auth del host ni se importó
+un backup operativo.
 
 Por tanto, se implementó y probó el **flujo manual de packet/plan**, no la
 promoción real QA→producción. Hasta que el propietario apruebe un destino y se
@@ -152,6 +158,13 @@ campos duplicados e inválidos. No es un endpoint ni confirma que el callback
 provenga del relay configurado; el adaptador todavía debe vincular la firma con
 la petición recibida, consultar el pago canónico, reclamar recibos de forma
 atómica y probar concurrencia/redelivery.
+
+El protocolo separado `SignedEvent`/`WebhookInbox`/`WpReceiptLedger` es una
+referencia interna para eventos de fulfillment, no un relay comercial ni una
+ruta REST. Sus fixtures comprueban alcance ligado a firma, ventana de expiración,
+replay/deduplicación durable, conflicto de contenido, rotación de clave y que el
+ledger no persiste el tracking/body. No encola ni ejecuta fulfillment. Esto no
+sustituye la integración Mercado Pago/BQI ni autoriza reutilizar su protocolo.
 
 Los reintentos son de **lecturas** transitorias, hasta el máximo configurado
 (1–5); rechazo, discrepancia y resultados ambiguos no reintentan. Una respuesta
@@ -228,7 +241,7 @@ harán pagos reales en este bloque.
 | Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 10/10 pruebas; el gate no despliega. |
 | Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
 | Artifact reproducible y transacción ensayada en QA | **PASS — sandbox acotado** | CI `47526475063` pasó en `70eb19f`. Artifact SHA `bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504` se transfirió byte por byte; dos smoke runs PHP en QA pasaron, el rollback inyectado restauró el pointer exacto y el intento exitoso conservó el SHA. Fingerprint de candidate idéntico antes/después; no se instaló el artifact en WordPress. Ver evidencia JSON. |
-| Restauración completa sintética en QA | **PASS — destino desechable, no servicio activo** | Commit `3f510198770259315621d4b518b88199907ff750`; artefacto aplicación, DB, files, config sintética e imágenes con 6 SHA-256 verificados; `mariadb-check` origen/destino; WooCommerce pendiente/options, plugins/tema/uploads y HTTP `200 OK`. RTO observado `45.025 s`, snapshot `18.747 s`, cero pérdida de las últimas mutaciones sintéticas. Candidate fingerprint sin cambio, 9 dirty entries preservadas, contenedores activos idénticos y temporales limpiados. Ver `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`. |
+| Restauración completa sintética en QA | **PASS — destino desechable, no servicio activo** | Rehearsal QA commit `2650ed1a3577c574e0225125b78bc645824fd5cd`; artefacto aplicación, DB, files, config sintética e imágenes con 6 SHA-256 verificados; `mariadb-check` origen/destino; WooCommerce pendiente/options, plugins/tema/uploads y HTTP `200 OK`. RTO observado `39.709 s`, snapshot `18.270 s`, cero pérdida de las últimas mutaciones sintéticas. El fix de permisos `b923012` pasó el CI completo `47542561062`. Candidate fingerprint sin cambio, 9 dirty entries preservadas y contenedores activos idénticos; Compose/volúmenes/workspace limpiados, worktree temporal pendiente de retirar. Ver `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`. |
 | Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS — policy fixture** | PHP lint y prueba funcional en el contenedor QA para el commit `46793c0`; incluye correlación determinista namespaced por entorno/modo/seller/evento, ausencia de correlación para IDs inválidos y redacción del seller. Sin llamada de proveedor, callback ni cambios de pedidos. |
 | Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |

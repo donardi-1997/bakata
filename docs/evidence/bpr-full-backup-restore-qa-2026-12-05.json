@@ -1,26 +1,26 @@
 {
   "application": {
     "artifact": "application.tar.gz",
-    "commit": "3f510198770259315621d4b518b88199907ff750",
-    "sha256": "6c9e29b5043ad36b1adb412655706b82587bdd3dc2d70c386ba39d967c7bd54c"
+    "commit": "2650ed1a3577c574e0225125b78bc645824fd5cd",
+    "sha256": "6f571669444c91cd46a42593675f3a397bb7896455f4880d7bc129f266b1a437"
   },
   "backup": {
     "checksum_verification": "PASS",
     "database_dump_integrity": "PASS (gzip validation; source and restored MariaDB checks)",
-    "database_sha256": "c71f02ede738821cc52e699e8ee72b019fbed6008d7449af60c9ad350866cfd3",
-    "release_commit_file_sha256": "c8f01676495f914457e3f04e552aea91ff964929178194357231049edc29d7aa",
-    "runtime_config_sha256": "1e9d1141fa24555439c3679c2ceecb0ed0c48a507ef49093db8cf831ec69eb9f",
-    "sha256_manifest_sha256": "528084efb49e522bf5206fa9d414d7f23635a1ad5ba9c2fee16c699654a20ad1",
-    "source_image_manifest_sha256": "32a6645114f3103945278ebed4678854f630a916266ee37b1e5d4a6a30e5bc76",
+    "database_sha256": "9bc8a16ed9bc71cd55420bec27b10afb48dbda83876a1751b2111ae74aedcb4c",
+    "release_commit_file_sha256": "9a67f1aba9824fce9e2f4b4c4d92b1a5336849ac24705fc8a13de07fe18cf043",
+    "runtime_config_sha256": "df99ce6688ebb03a7fa886d604f7ef8928de10f1560f835869d03dc0e2745780",
+    "sha256_manifest_sha256": "99ecc3c6b0a9166adcffb237d3a83b339dbc606210f6a8e638bc73a16b8877c1",
+    "source_image_manifest_sha256": "be4207632d5f4bcbf9a2e80b30ddf5f410a807ea5ad95d72bfc539b921740746",
     "synthetic_wp_order_id": "10",
-    "wordpress_files_sha256": "a055a1d95baa1f8536cc1bd8b32d94e215ec1ea9b59e32846f809354c28848d3"
+    "wordpress_files_sha256": "38c42dcd6feae3259faa3bb0deabf7470a478a4bdf675c45ef7b5dd99a7203bb"
   },
-  "captured_at": "2026-12-05T16:00:47Z",
+  "captured_at": "2026-12-05T16:24:43Z",
   "environment": "isolated disposable QA Compose projects; synthetic fixture only",
   "recovery_metrics": {
     "interpretation": "Latest synthetic DB/file mutations were present after restore; zero observed fixture loss in this drill. These are observations, not a live-service RTO/RPO or a service-level objective.",
-    "observed_isolated_restore_rto_ms": 45025,
-    "observed_isolated_snapshot_duration_ms": 18747,
+    "observed_isolated_restore_rto_ms": 39709,
+    "observed_isolated_snapshot_duration_ms": 18270,
     "observed_synthetic_data_loss_ms": 0,
     "synthetic_last_write_to_snapshot_start_ms": 22,
     "theoretical_rpo_target_ms": null,
@@ -28,8 +28,8 @@
   },
   "resources": {
     "cleanup": "PASS",
-    "restore_project": "bakata-drill-restore-20261205155839-845055",
-    "source_project": "bakata-drill-src-20261205155839-845055"
+    "restore_project": "bakata-drill-restore-20261205162254-859235",
+    "source_project": "bakata-drill-src-20261205162254-859235"
   },
   "qa_host_safety": {
     "candidate": {
@@ -56,7 +56,7 @@
   },
   "restore": {
     "candidate_or_active_application_modified": false,
-    "destination_project": "bakata-drill-restore-20261205155839-845055",
+    "destination_project": "bakata-drill-restore-20261205162254-859235",
     "functional_http_status": "HTTP/1.1 200 OK",
     "temporary_projects_and_volumes_removed": true,
     "theme_active": "PASS",
