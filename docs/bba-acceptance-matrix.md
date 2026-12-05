@@ -16,7 +16,9 @@ the intervening BLV changes had no BBA runtime paths. OC-5's PRs #169 (BIF
 projection/panel) and #174 (MVP readiness documentation) remain open; their
 current diffs do not change the BIF→BBA input adapter. BBA continues to consume
 the merged PR #157 contract. Re-run the cross-contract check if OC-5 changes
-the adapter/field contract or either PR adds such a change.
+the adapter/field contract or either PR adds such a change. A compatibility
+note was posted to OC-5's PR #174 discussion
+(`issuecomment-7445187711`) requesting coordinated review before any such change.
 
 | Acceptance criterion | Status | Evidence / remaining limit |
 |---|---|---|
