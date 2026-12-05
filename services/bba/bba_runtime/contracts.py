@@ -27,8 +27,9 @@ DOMAIN_NAMES = ("market", "supplier", "fulfillment", "customer_policy")
 DOMAIN_KEYS = {"status", "refs", "facts"}
 DOMAIN_STATES = {"missing", "synthetic"}
 OUTPUT_KEYS = {
-    "run_id", "agent_id", "status", "summary", "evidence_refs",
-    "unknowns", "recommendation", "human_approval_required", "actions_taken",
+    "run_id", "agent_id", "status", "summary", "facts", "hypotheses",
+    "evidence_refs", "missing_data", "recommendation",
+    "human_approval_required", "actions_taken",
 }
 
 
@@ -331,18 +332,49 @@ def validate_agent_output(data, *, run_id, agent_id, known_refs):
             or data["human_approval_required"] is not True
             or data["actions_taken"] != []):
         raise ValueError("agent-output-authorization-failed")
-    for key, limit in (("summary", 800), ("recommendation", 1200)):
-        if not isinstance(data[key], str) or len(data[key]) > limit:
+    for key, limit in (("summary", 180), ("recommendation", 220)):
+        if (
+            not isinstance(data[key], str)
+            or not data[key]
+            or len(data[key]) > limit
+            or re.search(r"[\x00-\x1f\x7f]", data[key])
+        ):
             raise ValueError("invalid-agent-output-text")
-    for key in ("evidence_refs", "unknowns"):
-        if not isinstance(data[key], list) or len(data[key]) > 20:
-            raise ValueError("invalid-agent-output-list")
-        if any(not isinstance(value, str) or len(value) > 160 for value in data[key]):
-            raise ValueError("invalid-agent-output-list-item")
-    if not set(data["evidence_refs"]).issubset(known_refs):
-        raise ValueError("agent-cited-unknown-evidence")
-    if len(set(data["evidence_refs"])) != len(data["evidence_refs"]):
+    if not isinstance(data["evidence_refs"], list) or len(data["evidence_refs"]) > 3:
+        raise ValueError("invalid-agent-output-list")
+    if not isinstance(data["missing_data"], list) or len(data["missing_data"]) > 4:
+        raise ValueError("invalid-agent-output-list")
+    if any(not isinstance(value, str) or not value or len(value) > 160
+           for value in data["missing_data"]):
+        raise ValueError("invalid-agent-output-list-item")
+    if any(not isinstance(ref, str) or len(ref) > 128 for ref in data["evidence_refs"]):
+        raise ValueError("invalid-agent-output-list-item")
+    cited_refs = set(data["evidence_refs"])
+    if len(cited_refs) != len(data["evidence_refs"]):
         raise ValueError("duplicate-agent-evidence")
-    if len(set(data["unknowns"])) != len(data["unknowns"]):
-        raise ValueError("duplicate-agent-unknown")
+    for key in ("facts", "hypotheses"):
+        if not isinstance(data[key], list) or len(data[key]) > 4:
+            raise ValueError("invalid-agent-output-list")
+        for claim in data[key]:
+            _exact_object(claim, {"statement", "evidence_refs"}, "invalid-agent-claim")
+            claim_refs = claim["evidence_refs"]
+            if (
+                not isinstance(claim["statement"], str)
+                or not claim["statement"]
+                or len(claim["statement"]) > 160
+                or re.search(r"[\x00-\x1f\x7f]", claim["statement"])
+                or not isinstance(claim_refs, list)
+                or not 1 <= len(claim_refs) <= 3
+                or any(not isinstance(ref, str) or len(ref) > 128 for ref in claim_refs)
+            ):
+                raise ValueError("invalid-agent-claim")
+            if (
+                len(set(claim_refs)) != len(claim_refs)
+                or not set(claim_refs).issubset(cited_refs)
+            ):
+                raise ValueError("invalid-agent-claim")
+    if not cited_refs.issubset(known_refs):
+        raise ValueError("agent-cited-unknown-evidence")
+    if len(set(data["missing_data"])) != len(data["missing_data"]):
+        raise ValueError("duplicate-agent-missing-data")
     return data
