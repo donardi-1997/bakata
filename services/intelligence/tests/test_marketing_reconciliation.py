@@ -19,7 +19,7 @@ class MarketingReconciliationTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.now = datetime(2026, 11, 30, tzinfo=timezone.utc)
         self.ledger = ExperimentLedger.initialize(Path(temp.name)/"mkt.sqlite",
-            archive_ref="marketing", maturity_days=14, clock=lambda: self.now)
+            archive_ref=getattr(self,"archive_ref","marketing"), maturity_days=14, clock=lambda: self.now)
         self.addCleanup(self.ledger.close)
         self.metrics = metrics_batch()
         self.m = metrics_report(self.metrics)
@@ -67,7 +67,7 @@ class MarketingReconciliationTests(unittest.TestCase):
                  campaign_ref=None, variant_ref=None, click_utc=None, placed_utc=None),
             dict(order_ref=self.keys[2], classification="organic", evidence_ref="attribution-3",
                  campaign_ref=None, variant_ref=None, click_utc=None, placed_utc=None)]
-        return dict(version="marketing-reconciliation-v1", archive_ref="marketing",
+        return dict(version="marketing-reconciliation-v1", archive_ref=self.ledger.archive_ref,
                     ledger_revision=snap["revision"], ledger_head_sha256=snap["head_sha256"],
                     manifest_sha256=self.m["manifest_sha256"], metrics_sha256=self.m["metrics_sha256"],
                     sales_sha256=digest(b), review_ref="review-attribution", coverage_ref="coverage-attribution",

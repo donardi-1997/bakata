@@ -1,0 +1,29 @@
+{
+  "schema": "bakata-bba-infrastructure-protection-v1",
+  "captured_at": "2026-12-05T06:04:56.641000+00:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "cloudformation": {
+    "stack_name": "bakata-bba-qa-runtime",
+    "stack_status": "UPDATE_COMPLETE",
+    "runtime_code_sha256": "749012add177970b25dfd594f3f2ef68c772c616c5dd71b940b965d7cf3381ec",
+    "change_set_arn": "arn:aws:cloudformation:us-east-1:765761474007:changeSet/bba-memory-delete-protection-20261205/7b1594ce-39b0-4f47-8a50-93f8ef6c465c",
+    "modified_resources": [
+      {
+        "logical_id": "BbaMemoryTable",
+        "physical_id": "bakata-bba-qa-memory",
+        "property": "DeletionProtectionEnabled",
+        "before": false,
+        "after": true,
+        "replacement": false
+      }
+    ]
+  },
+  "dynamodb": {
+    "table_status": "ACTIVE",
+    "deletion_protection_enabled": true,
+    "point_in_time_recovery": "ENABLED",
+    "encryption_at_rest": true
+  },
+  "scope": "BBA-only QA memory protection. No table data, checkout candidate, WooCommerce data, Dev, production, DNS, or PR #156 changed."
+}

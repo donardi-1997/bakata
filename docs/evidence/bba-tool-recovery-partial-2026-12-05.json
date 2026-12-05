@@ -1,0 +1,363 @@
+{
+  "schema": "bakata-bba-tool-recovery-live-evidence-v1",
+  "captured_at": "2026-12-05T08:41:14.023411+00:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "runtime": {
+    "stack": "bakata-bba-qa-runtime",
+    "stack_status": "UPDATE_COMPLETE",
+    "lambda_code_sha256": "a6f91385fc83d96360be6d22934ecbf5421240a75034b1b54cdc880cc5a24e1c",
+    "execution_arn": "arn:aws:states:us-east-1:765761474007:execution:bakata-bba-qa:0c6b13cb-8803-4de4-bd67-b29868348a0f",
+    "execution_status": "SUCCEEDED",
+    "run_id": "schedule-20261205T083000Z",
+    "start_date": "2026-12-05T03:30:14.067000-05:00",
+    "stop_date": "2026-12-05T03:30:41.226000-05:00"
+  },
+  "schedule": {
+    "name": "bakata-bba-qa-smoke-20261205T083000Z",
+    "expression": "at(2026-12-05T08:30:00)",
+    "timezone": "UTC",
+    "state_after_run": "deleted",
+    "auto_deleted": true,
+    "retry_attempts": 0,
+    "daily_schedule_state": "DISABLED"
+  },
+  "input": {
+    "mode": "synthetic",
+    "fixture_only": true,
+    "bucket": "bakata-bba-qa-data-765761474007-us-east-1",
+    "key": "inputs/qa/bba-report-tool-12-agent-smoke-20261205T080000Z.json",
+    "kind": "s3-versioned",
+    "sha256": "57131113bf0a122bde3eaaba812a2b2aa7002df6f6105970573e4ca93d88ff03",
+    "version_id": "nuRrqVKyQZGXekLKTHix1N8xS0kStnwv",
+    "provider_queries": 0,
+    "coverage_verified": false,
+    "commercial_authorized": false,
+    "candidate_count": 1
+  },
+  "result": {
+    "key": "runs/qa/schedule-20261205T083000Z/result.json",
+    "version_id": "IDKsCRVtmjAIjG5yD9I_z0S.yF8i17wP",
+    "sha256": "49b800789a76f8c0e67244655af3839f9ec67bab2de87cb82857679eb364ac31",
+    "server_side_encryption": "AES256"
+  },
+  "acceptance": {
+    "run_status": "partial",
+    "completed_agent_count": 11,
+    "blocked_agents": [
+      "operations"
+    ],
+    "all_reports_runtime_completed": false,
+    "human_approval_required": true,
+    "execution_enabled": false,
+    "commercial_authorized": false,
+    "actions_taken": [],
+    "persistence_status": "saved",
+    "dynamodb_agent_checkpoint_count": 11,
+    "source_snapshot_matches_fixture": true,
+    "qa_dashboard_imported": false
+  },
+  "usage": {
+    "agent_count": 11,
+    "cost_note": "No se estima dinero sin tarifa de cuenta/modelo verificada; conciliar con Cost Explorer.",
+    "cost_usd": null,
+    "input_tokens": 76976,
+    "max_output_tokens_per_request": 512,
+    "max_request_count": 36,
+    "model_ids": [
+      "openai.gpt-oss-120b-1:0",
+      "openai.gpt-oss-20b-1:0",
+      "us.amazon.nova-2-lite-v1:0"
+    ],
+    "output_tokens": 2787,
+    "request_count": 28,
+    "tool_call_count": 21,
+    "total_tokens": 79763
+  },
+  "usage_by_model": {
+    "openai.gpt-oss-120b-1:0": {
+      "attempted_agent_count": 8,
+      "completed_agent_count": 8,
+      "blocked_agent_count": 0,
+      "request_count": 17,
+      "tool_call_count": 13,
+      "input_tokens": 45713,
+      "output_tokens": 1939,
+      "total_tokens": 47652,
+      "request_ids": [
+        "4db95bd4-0119-49a7-9ae9-36762a1918fd",
+        "dffc8802-0e8a-4d10-b1f4-f0662155ec57",
+        "90232e0f-d3a1-4b55-8703-1b8295f3a6d5",
+        "f6f830ad-f36b-4f60-88be-05a1d0f62f53",
+        "f221f88c-95b9-428c-b532-d29ea3b6f53b",
+        "aa7864b1-f318-418f-97cb-87b9e76c22a0",
+        "a6ffd1d2-c656-4dd9-9c1a-b78e5de52402",
+        "1ef16ddf-a7a1-4cef-a21c-4d445b95839e",
+        "6dd735fb-cc35-4f48-94bb-7da037410a02",
+        "c8f6127d-9eae-437a-ac75-8bd7d338488d",
+        "ed2cc414-2d49-45c7-8abf-d0d316300b45",
+        "d6e4b048-b570-4df8-b24a-a6a7f1d13c83",
+        "ac9006cf-82af-43d0-813c-4f16660ce2cf",
+        "c67ad31e-e77f-4dd9-8712-57825fa4b6cc",
+        "7666998d-6915-4a14-87fc-b41fc26a8bef",
+        "5ad9f29f-86ce-4750-b658-c113d85bcb70",
+        "7e0c3717-48b9-4b42-ae81-aed244d6449e"
+      ],
+      "usage_uncertain_agents": [],
+      "blocked_agents": []
+    },
+    "us.amazon.nova-2-lite-v1:0": {
+      "attempted_agent_count": 2,
+      "completed_agent_count": 2,
+      "blocked_agent_count": 0,
+      "request_count": 6,
+      "tool_call_count": 6,
+      "input_tokens": 20962,
+      "output_tokens": 479,
+      "total_tokens": 21441,
+      "request_ids": [
+        "1ffbc9a1-33ee-41c5-b910-c9b945bf8aa3",
+        "dffd1824-b973-4fdd-a3dd-6d2ee386ea53",
+        "4fdc51d9-aab4-43ca-91f7-54b7b2b22b27",
+        "c0f5a158-84b7-45ba-80a9-316a0f958358",
+        "4c14a528-d47e-4678-9310-8c728f313f90",
+        "b10bb1b3-8f7e-46c0-8b66-b1894f7ee8b5"
+      ],
+      "usage_uncertain_agents": [],
+      "blocked_agents": []
+    },
+    "openai.gpt-oss-20b-1:0": {
+      "attempted_agent_count": 2,
+      "completed_agent_count": 1,
+      "blocked_agent_count": 1,
+      "request_count": 5,
+      "tool_call_count": 2,
+      "input_tokens": 10301,
+      "output_tokens": 369,
+      "total_tokens": 10670,
+      "request_ids": [
+        "3c0532df-858d-4767-ab81-2389808caf19",
+        "e9626023-8e1f-4f35-b7c3-bdc523190769",
+        "bc41b4fb-de20-4d41-afbe-119b2d6cba7c",
+        "9b2f6994-6283-461b-9e10-75bb67b9a0a6"
+      ],
+      "usage_uncertain_agents": [
+        "operations"
+      ],
+      "blocked_agents": [
+        "operations"
+      ]
+    }
+  },
+  "telemetry": [
+    {
+      "agent_id": "product_hunter",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 5226,
+      "output_tokens": 316,
+      "total_tokens": 5542,
+      "request_ids": [
+        "4db95bd4-0119-49a7-9ae9-36762a1918fd",
+        "dffc8802-0e8a-4d10-b1f4-f0662155ec57"
+      ]
+    },
+    {
+      "agent_id": "market",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 5160,
+      "output_tokens": 186,
+      "total_tokens": 5346,
+      "request_ids": [
+        "90232e0f-d3a1-4b55-8703-1b8295f3a6d5",
+        "f6f830ad-f36b-4f60-88be-05a1d0f62f53"
+      ]
+    },
+    {
+      "agent_id": "supplier",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 5199,
+      "output_tokens": 235,
+      "total_tokens": 5434,
+      "request_ids": [
+        "f221f88c-95b9-428c-b532-d29ea3b6f53b",
+        "aa7864b1-f318-418f-97cb-87b9e76c22a0"
+      ]
+    },
+    {
+      "agent_id": "financial_controller",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 5382,
+      "output_tokens": 219,
+      "total_tokens": 5601,
+      "request_ids": [
+        "a6ffd1d2-c656-4dd9-9c1a-b78e5de52402",
+        "1ef16ddf-a7a1-4cef-a21c-4d445b95839e"
+      ]
+    },
+    {
+      "agent_id": "pricing",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 3,
+      "tool_call_count": 2,
+      "input_tokens": 8150,
+      "output_tokens": 235,
+      "total_tokens": 8385,
+      "request_ids": [
+        "6dd735fb-cc35-4f48-94bb-7da037410a02",
+        "c8f6127d-9eae-437a-ac75-8bd7d338488d",
+        "ed2cc414-2d49-45c7-8abf-d0d316300b45"
+      ]
+    },
+    {
+      "agent_id": "growth",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 5358,
+      "output_tokens": 217,
+      "total_tokens": 5575,
+      "request_ids": [
+        "d6e4b048-b570-4df8-b24a-a6a7f1d13c83",
+        "ac9006cf-82af-43d0-813c-4f16660ce2cf"
+      ]
+    },
+    {
+      "agent_id": "creative",
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "completed",
+      "request_count": 3,
+      "tool_call_count": 3,
+      "input_tokens": 10546,
+      "output_tokens": 235,
+      "total_tokens": 10781,
+      "request_ids": [
+        "1ffbc9a1-33ee-41c5-b910-c9b945bf8aa3",
+        "dffd1824-b973-4fdd-a3dd-6d2ee386ea53",
+        "4fdc51d9-aab4-43ca-91f7-54b7b2b22b27"
+      ]
+    },
+    {
+      "agent_id": "ads",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 5204,
+      "output_tokens": 219,
+      "total_tokens": 5423,
+      "request_ids": [
+        "c67ad31e-e77f-4dd9-8712-57825fa4b6cc",
+        "7666998d-6915-4a14-87fc-b41fc26a8bef"
+      ]
+    },
+    {
+      "agent_id": "inventory",
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 1,
+      "input_tokens": 5203,
+      "output_tokens": 162,
+      "total_tokens": 5365,
+      "request_ids": [
+        "3c0532df-858d-4767-ab81-2389808caf19",
+        "e9626023-8e1f-4f35-b7c3-bdc523190769"
+      ]
+    },
+    {
+      "agent_id": "operations",
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "blocked",
+      "error_code": "bedrock-ValidationException",
+      "request_count": 3,
+      "tool_call_count": 1,
+      "input_tokens": 5098,
+      "output_tokens": 207,
+      "total_tokens": 5305,
+      "request_ids": [
+        "bc41b4fb-de20-4d41-afbe-119b2d6cba7c",
+        "9b2f6994-6283-461b-9e10-75bb67b9a0a6"
+      ],
+      "usage_uncertain": true
+    },
+    {
+      "agent_id": "customer_experience",
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "completed",
+      "request_count": 3,
+      "tool_call_count": 3,
+      "input_tokens": 10416,
+      "output_tokens": 244,
+      "total_tokens": 10660,
+      "request_ids": [
+        "c0f5a158-84b7-45ba-80a9-316a0f958358",
+        "4c14a528-d47e-4678-9310-8c728f313f90",
+        "b10bb1b3-8f7e-46c0-8b66-b1894f7ee8b5"
+      ]
+    },
+    {
+      "agent_id": "director",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 6034,
+      "output_tokens": 312,
+      "total_tokens": 6346,
+      "request_ids": [
+        "5ad9f29f-86ce-4750-b658-c113d85bcb70",
+        "7e0c3717-48b9-4b42-ae81-aed244d6449e"
+      ]
+    }
+  ],
+  "diagnosis": {
+    "error_code": "bedrock-ValidationException",
+    "agent_id": "operations",
+    "request_count": 3,
+    "response_request_ids_recorded": 2,
+    "usage_uncertain": true,
+    "raw_model_output_saved": false,
+    "cause_confirmed": false,
+    "follow_up_code_commit": "ad1b41187959749b278dac5232b0cca79f476535",
+    "change": "Preserve original toolUse order when returning toolResult blocks for mixed report/evidence batches."
+  },
+  "safeguards": {
+    "daily_schedule_unchanged": "DISABLED",
+    "global_run_lock_released": true,
+    "memory_pitr": "ENABLED",
+    "memory_deletion_protection": true,
+    "production_dev_dns_touched": false,
+    "commerce_side_effects": false,
+    "cost_usd": null
+  },
+  "cloudwatch": {
+    "schedule_group": "default",
+    "scheduler_invocation_attempt_count": 1,
+    "timestamp": "2026-12-05T08:30:00Z",
+    "namespace": "Bakata/BBA",
+    "environment": "qa",
+    "metrics": {
+      "CompletedAgents": 11,
+      "BlockedAgents": 1,
+      "BedrockRequests": 28,
+      "ToolCalls": 21,
+      "InputTokens": 76976,
+      "OutputTokens": 2787
+    },
+    "matches_s3_report_usage": true
+  }
+}
