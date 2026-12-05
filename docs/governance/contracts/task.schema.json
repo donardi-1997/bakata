@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bakata.store/schemas/bao/task-v1.schema.json",
+  "title": "BAO task v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "revision", "title", "owner", "status", "dependencies", "scope_hash", "created_at", "updated_at"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^BAO-[0-9]{2,}-[0-9]{3,}$" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "owner": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "status": { "enum": ["proposed", "ready", "in_progress", "blocked", "in_review", "accepted", "rejected", "cancelled"] },
+    "dependencies": { "type": "array", "items": { "type": "string", "pattern": "^BAO-[0-9]{2,}-[0-9]{3,}$" }, "uniqueItems": true },
+    "scope_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "reviewer": { "type": "string", "maxLength": 80 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

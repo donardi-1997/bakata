@@ -1,0 +1,41 @@
+{
+  "schema": "bakata-bba-qa-dashboard-integration-v1",
+  "captured_at": "2026-12-05T05:58:23.831910+00:00",
+  "environment": "qa",
+  "host": "ip-172-26-4-126",
+  "site_host": "qa.bakata.store",
+  "wp_admin_unauthenticated_http_status": 401,
+  "wordpress_image": "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
+  "wordpress_container": "running",
+  "database_container_health": "healthy",
+  "candidate_checkout": {
+    "commit": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+    "dirty_entries_before_and_after": 9,
+    "modified_by_bba_deploy": false,
+    "bqi_changes_preserved": true
+  },
+  "deployment": {
+    "wrapper_sha256": "5563a9c6c4ba544315ee61646001daaca3e3c9adaf40d10488c871dd73a81f81",
+    "plugin_archive_sha256": "319b452bb8694522a94d3eba4c8249fef9cb284f72c8129751e239290b5256b2",
+    "backup_id": "bba-qa-20261205T054857Z-319b452bb869",
+    "backup_directory_mode": "0700 root:root",
+    "plugin_active": true,
+    "report_imported": true,
+    "report_sha256": "9a182a8eed74501344e446ac88df33785779a223f2055315243d434f270666aa",
+    "report_run_id": "bba-synthetic-full-v3-20261205T053000Z",
+    "report_input_digest": "df01054166663f6747202bf0769f7dbf14a9594b6c54938e46187d9ca216a4f0",
+    "human_review_state": "pending",
+    "all_actions_taken_empty": true,
+    "commercial_authorized": false,
+    "execution_enabled": false
+  },
+  "postflight": {
+    "php_lint": "PASS for plugin and wrapper PHP helpers",
+    "admin_menu_hooked": true,
+    "dashboard_rendered_for_capable_user": true,
+    "woocommerce_crud": "read-only; 3 product IDs counted, no IDs persisted and no writes",
+    "basic_auth_preserved": true,
+    "automatic_rollback": "available; not invoked"
+  },
+  "scope": "Only the BBA plugin and its BBA-specific options/activation state changed. No candidate checkout, BQI, WooCommerce orders/products, DNS, Dev or production changes."
+}

@@ -1,0 +1,83 @@
+{
+  "artifact": {
+    "bytes": 8548,
+    "members": [
+      "BPR_SOURCE_COMMIT",
+      "scripts/test-bpr-mercadopago-signature.php",
+      "scripts/test-bpr-reconciliation-policy.php",
+      "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
+      "wp-content/plugins/bakata-core/src/Payments/ReconciliationPolicy.php"
+    ],
+    "sha256": "bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504",
+    "source_commit": "70eb19f8c5c0af5320f9e12f0cb3c607615a09eb",
+    "source_mode": "Git blobs at exact commit; deterministic ZIP; overwrite refused",
+    "transferred_sha256_matches": true
+  },
+  "captured_at": "2026-12-05T13:55:31Z",
+  "ci": {
+    "conclusion": "success",
+    "deploy_dev": "skipped",
+    "run_id": "47526475063",
+    "url": "https://github.com/donardi-1997/bakata/actions/runs/47526475063"
+  },
+  "cost_usd": null,
+  "cost_note": "No AWS billing data was queried or used for this QA host rehearsal; null is unknown, not an assertion of zero cost.",
+  "limitations": {
+    "active_candidate_deployed": false,
+    "application_backup_or_restore_performed": false,
+    "application_or_database_mutated": false,
+    "production_adapter_exercised": false,
+    "production_deployment_performed": false,
+    "rehearsal_backup_scope": "temporary current.json pointer inside isolated scratch workspace only",
+    "release_decision": "NO-GO; production destination, signed provenance, full restore and human/commercial approvals remain required"
+  },
+  "qa": {
+    "basic_auth": {
+      "challenge": "Basic",
+      "http_status": 401,
+      "request": "unauthenticated GET https://qa.bakata.store/",
+      "read_only": true
+    },
+    "candidate": {
+      "dirty_entry_count_after": 9,
+      "dirty_entry_count_before": 9,
+      "dirty_status_sha256_after": "abfd6d311706913d8beb77bda0e0689fc17ec43aa5f0489e6e178e012b11633f",
+      "dirty_status_sha256_before": "abfd6d311706913d8beb77bda0e0689fc17ec43aa5f0489e6e178e012b11633f",
+      "head_after": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+      "head_before": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+      "unchanged": true
+    },
+    "container": {
+      "name": "bakata-lightsail-qa-wordpress-1",
+      "php_cli": "8.3.37",
+      "smoke_runs": 2,
+      "tests": {
+        "php_lint_files_per_run": 4,
+        "reconciliation_policy": "passed",
+        "mercado_pago_signature": "passed",
+        "artifact_sha256_verified": true
+      },
+      "test_files_staged_under": "/tmp/bpr-qa-promotion-<random>"
+    },
+    "host": "ip-172-26-4-126",
+    "lock": {
+      "path": "/run/lock/bakata-bpr-qa-promotion-rehearsal.lock",
+      "owner": "root:root",
+      "mode": "0600",
+      "acquired_nonblocking": true
+    },
+    "temporary_cleanup": {
+      "host_workspace_removed": true,
+      "host_uploads_removed": true,
+      "container_test_directory_removed": true,
+      "candidate_changed": false
+    },
+    "target_ref": "ip-172-26-4-126:/opt/bakata-qa/candidate",
+    "transaction": {
+      "backup_pointer_sha256": "52a7b0203395e51c1973d339f6379f8f5f06091fa27eff71a89ef432c8eb963d",
+      "injected_failure_rollback_verified": true,
+      "successful_smoke_promoted_exact_artifact": true
+    }
+  },
+  "schema": "bakata-bpr-qa-promotion-rehearsal-evidence-v1"
+}

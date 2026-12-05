@@ -1,0 +1,81 @@
+name: BQI QA deploy CI-approved SHA (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character SHA already merged to main and passed CI
+        required: true
+        type: string
+      authorization:
+        description: Type DEPLOY APPROVED SHA TO BQI QA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: bqi-qa-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ inputs.authorization == 'DEPLOY APPROVED SHA TO BQI QA' && github.ref == 'refs/heads/main' }}
+    environment: bqi-qa-deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a full main SHA and successful Foundation plus catalog CI
+        env:
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$SHA" origin/main
+          for workflow in ci.yml dropify-catalog-validation.yml; do
+            ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?head_sha=${SHA}&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_sha == \"${SHA}\" and .conclusion == \"success\")] | length")
+            [[ "$ok" -ge 1 ]] || { echo "No successful $workflow run for $SHA" >&2; exit 1; }
+          done
+      - name: Require the QA-only deployment role and account
+        env:
+          ROLE_ARN: ${{ vars.BQI_DEPLOY_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$ROLE_ARN" == "arn:aws:iam::$ACCOUNT_ID:role/bqi-qa-deploy" ]]
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: ${{ vars.BQI_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: bqi-qa-deploy-${{ github.run_id }}
+      - name: Send only the validated SHA to the explicit QA stack instance
+        env:
+          SHA: ${{ inputs.sha }}
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$ACCOUNT_ID" ]]
+          iid=$(aws cloudformation describe-stacks --stack-name bakata-bqi-qa \
+            --query "Stacks[0].Outputs[?OutputKey=='QaInstanceId'].OutputValue | [0]" --output text)
+          [[ "$iid" =~ ^i-[0-9a-f]{8,17}$ ]]
+          aws ssm send-command \
+            --instance-ids "$iid" \
+            --document-name BQI-QA-Deploy \
+            --parameters "Sha=$SHA" \
+            --comment "BQI QA deploy $SHA" \
+            --query 'Command.CommandId' --output text

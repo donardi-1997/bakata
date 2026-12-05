@@ -81,6 +81,23 @@ add_filter('wp_preload_resources', static function (array $resources): array {
     return $resources;
 });
 
+/** Provide a concise front-page description when no SEO plugin owns metadata. */
+add_action('wp_head', static function (): void {
+    if (!is_front_page()
+        || defined('WPSEO_VERSION')
+        || defined('RANK_MATH_VERSION')
+        || defined('AIOSEO_VERSION')) {
+        return;
+    }
+    $description = trim(wp_strip_all_tags((string) get_bloginfo('description'), true));
+    $description = (string) apply_filters('bakata_theme_meta_description', $description);
+    $description = trim(wp_html_excerpt(wp_strip_all_tags($description, true), 160, ''));
+    if ($description === '') {
+        return;
+    }
+    printf('<meta name="description" content="%s">' . "\n", esc_attr($description));
+}, 2);
+
 /** Keep transactional and internal search pages out of search indexes.
  * Preserve WordPress and plugin directives; do not override site-wide visibility.
  * Robots directives are not an access-control mechanism.
