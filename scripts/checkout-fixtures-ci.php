@@ -11,6 +11,21 @@ update_option('woocommerce_specific_allowed_countries', ['CO']);
 update_option('woocommerce_ship_to_countries', 'specific');
 update_option('woocommerce_specific_ship_to_countries', ['CO']);
 update_option('woocommerce_enable_guest_checkout', 'yes');
+$legalPages = [
+    'wp_page_for_privacy_policy' => 'ci-checkout-privacy-published',
+    'woocommerce_terms_page_id' => 'ci-checkout-terms-published',
+];
+foreach ($legalPages as $option => $slug) {
+    $id = wp_insert_post([
+        'post_type' => 'page',
+        'post_title' => $slug,
+        'post_name' => $slug,
+        'post_status' => 'publish',
+        'post_content' => 'Synthetic CI-only legal-page link fixture; not approved policy text.',
+    ], true);
+    if (is_wp_error($id) || !$id) { throw new RuntimeException('Could not create isolated legal link fixture.'); }
+    update_option($option, $id);
+}
 $zone = new WC_Shipping_Zone();
 $zone->set_zone_name('CI QA Colombia');
 $zone->set_zone_order(0);

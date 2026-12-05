@@ -1,0 +1,589 @@
+<?php
+// Offline contract tests for the real MU plugin; no WordPress or AWS calls.
+define('ABSPATH', __DIR__);
+
+$hooks = [];
+$environment = 'staging';
+$currency = 'COP';
+$options = [
+    'siteurl' => 'https://qa.bakata.store',
+    '_test_user_v1' => '1',
+    '_mp_client_id' => '6096362535288103',
+    'checkbox_checkout_test_mode' => 'no',
+    '_mp_access_token_prod' => 'fixture-access-token',
+];
+$assertions = 0;
+$action_count = ['woocommerce_load_cart_from_session' => 1];
+$woo = null;
+$fixtureLoadMode = 'none';
+$nonceChecks = [];
+
+function add_filter($hook, $callback, $priority = 10, $args = 1) {
+    global $hooks;
+    $hooks[$hook] = $callback;
+}
+function add_action($hook, $callback, $priority = 10, $args = 1) {
+    add_filter($hook, $callback, $priority, $args);
+}
+function wp_get_environment_type() {
+    global $environment;
+    return $environment;
+}
+function get_option($name, $default = false) {
+    global $options;
+    return array_key_exists($name, $options) ? $options[$name] : $default;
+}
+function get_woocommerce_currency() {
+    global $currency;
+    return $currency;
+}
+function __return_false() {
+    return false;
+}
+function wp_parse_url($url) {
+    return parse_url($url);
+}
+function wp_verify_nonce($nonce, $action) {
+    global $nonceChecks, $woo, $action_count;
+    $nonceChecks[] = [
+        'loaded' => ($action_count['woocommerce_load_cart_from_session'] ?? 0) > 0,
+        'hydrated' => isset($woo->cart) && $woo->cart instanceof HydrationCart && $woo->cart->hydrated,
+    ];
+    return $nonce === 'valid-nonce' && $action === 'wc_store_api';
+}
+function is_wp_error($value) {
+    return $value instanceof WP_Error;
+}
+function did_action($hook) {
+    global $action_count;
+    return $action_count[$hook] ?? 0;
+}
+function wc_load_cart() {
+    global $action_count, $fixtureLoadMode, $woo;
+    if ($fixtureLoadMode === 'throw') { throw new RuntimeException('synthetic load failure'); }
+    $action_count['woocommerce_load_cart_from_session'] = ($action_count['woocommerce_load_cart_from_session'] ?? 0) + 1;
+    if ($fixtureLoadMode !== 'none') {
+        $items = [$fixtureLoadMode === 'foreign' ? 'foreign-key' : 'synthetic-cart-key' => ['product_id' => $fixtureLoadMode === 'wrong-product' ? 999 : 10]];
+        $woo = (object) [
+            'cart' => new HydrationCart($items, $fixtureLoadMode === 'hydrate-throw'),
+            'session' => new FixtureSession($fixtureLoadMode !== 'no-session', $fixtureLoadMode === 'no-session' ? '' : 'qa-session'),
+        ];
+    }
+}
+function WC() {
+    global $woo;
+    return $woo;
+}
+
+class WP_Error {
+    public function __construct(public $code, public $message, public $data = []) {}
+}
+class CheckoutErrors {
+    public $codes = [];
+    public function add($code, $message) {
+        $this->codes[] = $code;
+    }
+}
+class Request {
+    public function __construct(
+        private $method = 'GET',
+        private $route = '/',
+        private $body = '',
+        private $queryParams = [],
+        private $serverParams = [],
+        private $jsonParams = [],
+        private $effectiveParams = [],
+        private $contentType = ['value' => 'application/json'],
+        private $bodyParams = [],
+        private $urlParams = []
+    ) {}
+    public function get_method() { return $this->method; }
+    public function get_route() { return $this->route; }
+    public function get_body() { return $this->body; }
+    public function get_query_params() { return $this->queryParams; }
+    public function get_server_params() { return $this->serverParams; }
+    public function get_json_params() { return $this->jsonParams; }
+    public function get_params() { return $this->effectiveParams; }
+    public function get_content_type() { return $this->contentType; }
+    public function get_body_params() { return $this->bodyParams; }
+    public function get_url_params() { return $this->urlParams; }
+}
+class FixtureRouteException extends RuntimeException {
+    public function __construct($errorCode, $message, $status = 0) {
+        parent::__construct($errorCode . ': ' . $message, $status);
+    }
+}
+class WC_Cart {
+    public $cart_context = '';
+    public function __construct(private $items = []) {}
+    public function get_cart_contents() { return $this->items; }
+    public function get_cart() { return $this->items; }
+}
+class HydrationCart extends WC_Cart {
+    public $hydrated = false;
+    public $getCartCalls = 0;
+    public function __construct(private $fixtureItems, private $failHydration = false) {}
+    public function get_cart_contents() { return $this->hydrated ? $this->fixtureItems : []; }
+    public function get_cart() {
+        $this->getCartCalls++;
+        if ($this->failHydration) { throw new RuntimeException('synthetic hydration failure'); }
+        if ($this->cart_context !== 'store-api') { throw new RuntimeException('missing Store API context'); }
+        $this->hydrated = true;
+        return $this->fixtureItems;
+    }
+}
+class FixtureSession {
+    public function __construct(private $hasSession = true, private $customerId = 'qa-session') {}
+    public function has_session() { return $this->hasSession; }
+    public function get_customer_id() { return $this->customerId; }
+}
+class FixtureProduct {
+    public function __construct(private $sku) {}
+    public function get_sku() { return $this->sku; }
+}
+class FixtureOrderItem {
+    public function __construct(private $sku) {}
+    public function get_product() { return new FixtureProduct($this->sku); }
+}
+class FixtureOrder {
+    public function __construct(
+        private $method = 'woo-mercado-pago-basic',
+        private $skus = ['QA-SYN-001'],
+        private $total = 100
+    ) {}
+    public function get_payment_method() { return $this->method; }
+    public function get_items() {
+        return array_map(static fn($sku) => new FixtureOrderItem($sku), $this->skus);
+    }
+    public function get_total() { return $this->total; }
+    public function get_currency() { return 'COP'; }
+}
+class_alias(
+    FixtureRouteException::class,
+    'Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException'
+);
+
+require __DIR__ . '/../infra/bqi-lightsail/mu-plugins/00-qa-cart-remove-batch.php';
+require __DIR__ . '/../infra/bqi-lightsail/mu-plugins/qa-guard.php';
+
+function check($condition, $message) {
+    global $assertions;
+    $assertions++;
+    if (!$condition) {
+        fwrite(STDERR, $message . PHP_EOL);
+        exit(1);
+    }
+}
+function is_guard_error($value, $code = 'qa_rest_write_disabled') {
+    return $value instanceof WP_Error
+        && $value->code === $code
+        && ($value->data['status'] ?? null) === 403;
+}
+function make_batch_operation($path = '/wc/store/v1/cart/update-customer', $nonce = 'valid-nonce') {
+    $body = $path === '/wc/store/v1/cart/remove-item'
+        ? ['key' => 'synthetic-cart-key']
+        : [
+            'billing_address' => ['city' => 'Tunja QA'],
+            'shipping_address' => ['city' => 'Tunja QA'],
+        ];
+    return [
+        'method' => 'POST',
+        'path' => $path,
+        'data' => $body,
+        'cache' => 'no-store',
+        'body' => $body,
+        'headers' => ['nonce' => $nonce],
+    ];
+}
+function make_batch_request($operations = null, $options = []) {
+    if ($operations === null) {
+        $operations = [make_batch_operation()];
+    }
+    $payload = ['requests' => $operations];
+    $raw = $options['raw'] ?? json_encode($payload, JSON_UNESCAPED_SLASHES);
+    $json = json_decode($raw, true);
+    $query = $options['query'] ?? ['_locale' => 'site'];
+    $rawQuery = $options['rawQuery'] ?? ($query ? '_locale=site' : '');
+    $effective = is_array($json) ? $json : [];
+    foreach ($query as $key => $value) {
+        $effective[$key] = $value;
+    }
+    if ($options['validation'] ?? true) {
+        $effective['validation'] = 'normal';
+    }
+    return new Request(
+        $options['method'] ?? 'POST',
+        $options['route'] ?? '/wc/store/v1/batch',
+        $raw,
+        $query,
+        ['QUERY_STRING' => $rawQuery],
+        $json,
+        $effective,
+        $options['contentType'] ?? ['value' => 'application/json'],
+        $options['bodyParams'] ?? [],
+        $options['urlParams'] ?? []
+    );
+}
+
+$sandboxApproved = getenv('BQI_QA_MP_SANDBOX_APPROVED') === '1';
+check(
+    bqi_qa_mp_sandbox_enabled() === $sandboxApproved,
+    'Sandbox approval gate did not match the test mode.'
+);
+
+// The egress allowlist is exact and always requires TLS verification/no redirects.
+$http = $hooks['pre_http_request'];
+$sentinel = new stdClass();
+$safeArgs = ['redirection' => 0, 'sslverify' => true];
+check($http($sentinel, $safeArgs, 'https://api.mercadopago.com/users/me') === $sentinel, 'Approved provider HTTPS was blocked.');
+foreach ([
+    'http://api.mercadopago.com/users/me',
+    'https://api.mercadopago.com.evil.invalid/users/me',
+    'https://example.invalid/',
+    'https://user@api.mercadopago.com/users/me',
+] as $url) {
+    check($http($sentinel, $safeArgs, $url) instanceof WP_Error, "Unexpected outbound URL allowance: $url");
+}
+check($http($sentinel, ['redirection' => 1, 'sslverify' => true], 'https://api.mercadopago.com/users/me') instanceof WP_Error, 'Redirecting provider request was allowed.');
+check($http($sentinel, ['redirection' => 0, 'sslverify' => false], 'https://api.mercadopago.com/users/me') instanceof WP_Error, 'Unverified provider TLS was allowed.');
+check($hooks['pre_wp_mail']() === false, 'Mail guard missing.');
+
+// The payment gate fails closed on environment, site, seller marker, app, and selected credential.
+$savedEnvironment = $environment;
+$savedOptions = $options;
+$environment = 'production';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed outside staging.');
+$environment = 'staging';
+$options['siteurl'] = 'https://example.invalid';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed for another site.');
+$options = $savedOptions;
+$options['_test_user_v1'] = '0';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the test-user marker.');
+$options = $savedOptions;
+$options['_mp_client_id'] = 'wrong-app';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed for another app.');
+$options = $savedOptions;
+$options['_mp_access_token_prod'] = '';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the selected credential.');
+$options = $savedOptions;
+$environment = $savedEnvironment;
+
+$gateways = [
+    'woo-mercado-pago-basic' => (object) ['id' => 'woo-mercado-pago-basic'],
+    'dropi' => (object) ['id' => 'dropi'],
+];
+$available = $hooks['woocommerce_available_payment_gateways']($gateways);
+check(
+    $sandboxApproved
+        ? array_keys($available) === ['woo-mercado-pago-basic']
+        : $available === [],
+    'Payment gateway allowlist did not match sandbox approval.'
+);
+if ($sandboxApproved) {
+    $environment = 'production';
+    check(
+        $hooks['woocommerce_available_payment_gateways']($gateways) === [],
+        'Payment gateway permission activated outside staging.'
+    );
+    $environment = 'staging';
+}
+
+$checkoutData = ['payment_method' => 'woo-mercado-pago-basic'];
+$checkoutErrors = new CheckoutErrors();
+if ($sandboxApproved) {
+    $woo = (object) [
+        'cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1,
+            ],
+        ]),
+    ];
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $checkoutErrors);
+    check($checkoutErrors->codes === [], 'Approved synthetic Mercado Pago checkout was blocked.');
+
+    foreach ([
+        [['payment_method' => 'dropi'], $woo, 'COP', 'other gateway'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([
+            'real-cart-key' => [
+                'data' => new FixtureProduct('REAL-SKU'),
+                'quantity' => 1,
+            ],
+        ])], 'COP', 'non-synthetic product'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([])], 'COP', 'empty cart'],
+        [$checkoutData, $woo, 'USD', 'wrong currency'],
+    ] as [$invalidData, $invalidWoo, $invalidCurrency, $label]) {
+        $woo = $invalidWoo;
+        $currency = $invalidCurrency;
+        $errors = new CheckoutErrors();
+        $hooks['woocommerce_after_checkout_validation']($invalidData, $errors);
+        check($errors->codes === ['qa_no_checkout'], "Checkout guard allowed $label.");
+    }
+
+    $woo = (object) [
+        'cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1,
+            ],
+        ]),
+    ];
+    $currency = 'COP';
+    $environment = 'production';
+    $errors = new CheckoutErrors();
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $errors);
+    check($errors->codes === ['qa_no_checkout'], 'Production checkout permission activated.');
+    $environment = 'staging';
+} else {
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $checkoutErrors);
+    check($checkoutErrors->codes === ['qa_no_checkout'], 'Checkout passed without explicit sandbox approval.');
+}
+$woo = null;
+$currency = 'COP';
+check($hooks['pre_option_blog_public']() === '0', 'Noindex guard missing.');
+$checkoutOutput = '';
+ob_start();
+$hooks['wp_body_open']();
+$checkoutOutput = ob_get_clean();
+check(str_contains($checkoutOutput, 'QA — datos sintéticos, sin pagos ni pedidos reales.'), 'QA banner missing.');
+
+$orderHook = $hooks['woocommerce_store_api_checkout_order_processed'];
+if ($sandboxApproved) {
+    $orderHook(new FixtureOrder());
+    $rejectedOrder = false;
+    try {
+        $orderHook(new FixtureOrder('woo-mercado-pago-basic', ['REAL-SKU'], 100));
+    } catch (FixtureRouteException $error) {
+        $rejectedOrder = $error->getCode() === 403;
+    }
+    check($rejectedOrder, 'Non-synthetic sandbox order was not rejected.');
+
+    $environment = 'production';
+    $productionOrderRejected = false;
+    try {
+        $orderHook(new FixtureOrder());
+    } catch (FixtureRouteException $error) {
+        $productionOrderRejected = $error->getCode() === 403;
+    }
+    check($productionOrderRejected, 'Synthetic order permission activated outside staging.');
+    $environment = 'staging';
+} else {
+    $rejectedOrder = false;
+    try {
+        $orderHook(new FixtureOrder());
+    } catch (FixtureRouteException $error) {
+        $rejectedOrder = $error->getCode() === 403;
+    }
+    check($rejectedOrder, 'Order passed without explicit sandbox approval.');
+}
+
+$rest = $hooks['rest_pre_dispatch'];
+$methods = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'];
+$routes = [
+    '/wc/store/v1/cart/update-item',
+    '/wc/store/v1/cart/remove-item',
+    '/wc/store/v1/cart/add-item',
+    '/wc/store/v1/cart/update-customer',
+    '/wc/store/v1/cart/apply-coupon',
+    '/wc/store/v1/cart/select-shipping-rate',
+    '/wc/store/v1/checkout',
+    '/wc/store/v1/checkout/123',
+    '/wc/store/v1/batch',
+    '/batch/v1',
+    '/wc/v3/orders',
+    '/wc/v3/products',
+    '/wp/v2/users',
+    '/wp/v2/settings',
+    '/wc/store/v2/cart/update-item',
+    '/wc/store/v1/cart/update-item/extra',
+    '/wc/store/v1/cart/update-item/',
+    '/wc/store/v1/cart/UPDATE-ITEM',
+];
+$count = 0;
+foreach (['staging', 'production', 'development', 'local'] as $env) {
+    $environment = $env;
+    foreach ($methods as $method) {
+        foreach ($routes as $route) {
+            $request = new Request($method, $route);
+            $writeAllowed = $env === 'staging'
+                && $sandboxApproved
+                && in_array($method, ['POST', 'PUT', 'PATCH'], true)
+                && in_array($route, [
+                    '/wc/store/v1/cart/add-item',
+                    '/wc/store/v1/cart/update-customer',
+                    '/wc/store/v1/cart/select-shipping-rate',
+                    '/wc/store/v1/checkout',
+                ], true)
+                && ($method === 'POST' || $route === '/wc/store/v1/checkout');
+            $cartAllowed = $env === 'staging'
+                && $method === 'POST'
+                && in_array($route, [
+                    '/wc/store/v1/cart/update-item',
+                    '/wc/store/v1/cart/remove-item',
+                ], true);
+            $expected = in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)
+                || $writeAllowed
+                || $cartAllowed;
+            $result = $rest($sentinel, null, $request);
+            check(
+                $expected
+                    ? $result === $sentinel
+                    : is_guard_error($result),
+                "Unexpected REST decision: $env $method $route"
+            );
+            $count++;
+        }
+    }
+}
+
+$environment = 'staging';
+$validUpdate = make_batch_request([make_batch_operation()]);
+$parsedUpdate = bqi_qa_cart_batch_operation($validUpdate);
+check(
+    is_array($parsedUpdate)
+        && $parsedUpdate['path'] === '/wc/store/v1/cart/update-customer'
+        && $parsedUpdate['nonce'] === 'valid-nonce',
+    'Exact update-customer batch was not recognized.'
+);
+
+$batchCases = [
+    [make_batch_request([make_batch_operation('/wc/store/v1/cart/apply-coupon')]), false, 'other inner route'],
+    [make_batch_request([make_batch_operation('/wc/store/v1/cart/update-customer?x=1')]), false, 'inner query'],
+    [make_batch_request([make_batch_operation('/wc/store/v1/cart/update-customer', 'invalid')]), true, 'non-empty nonce field'],
+    [make_batch_request([make_batch_operation(), make_batch_operation()]), false, 'multiple inner requests'],
+    [make_batch_request([make_batch_operation()], ['method' => 'PUT']), false, 'outer method'],
+    [make_batch_request([make_batch_operation()], ['route' => '/wc/v3/batch']), false, 'outer route'],
+    [make_batch_request([make_batch_operation()], ['contentType' => ['value' => 'text/plain']]), false, 'content type'],
+    [make_batch_request([make_batch_operation()], ['rawQuery' => '_locale=site&extra=1']), false, 'extra query'],
+    [make_batch_request([make_batch_operation()], ['query' => ['_locale' => 'site', 'extra' => '1'], 'rawQuery' => '_locale=site&extra=1']), false, 'parsed extra query'],
+    [make_batch_request([make_batch_operation()], ['bodyParams' => ['extra' => '1']]), false, 'form body'],
+    [make_batch_request([make_batch_operation()], ['urlParams' => ['id' => 1]]), false, 'url parameters'],
+];
+foreach ($batchCases as [$request, $expected, $label]) {
+    check(
+        (bool) bqi_qa_cart_batch_operation($request) === $expected,
+        "Batch parser unexpectedly accepted/rejected $label."
+    );
+}
+
+// Preserve #151's exact remove shape and raw query negatives.
+$removeOp = make_batch_operation('/wc/store/v1/cart/remove-item');
+foreach ([
+    ['key' => 'synthetic-cart-key', 'extra' => true],
+    ['key' => 10],
+    ['key' => ''],
+] as $badBody) {
+    $op = $removeOp;
+    $op['body'] = $op['data'] = $badBody;
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$op])), 'Invalid remove body accepted.');
+}
+$objectPayload = json_encode(['requests' => (object) ['0' => $removeOp]]);
+check(!bqi_qa_cart_batch_operation(make_batch_request([], ['raw' => $objectPayload])), 'Object instead of requests array accepted.');
+foreach (['_locale=site&', '_locale=site;extra=x', '%5Flocale=site', '_locale=site%26extra%3Dx', '_locale=site&_locale=site'] as $badQuery) {
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$removeOp], ['rawQuery' => $badQuery])), 'Ambiguous raw locale accepted.');
+}
+$op = $removeOp;
+$op['headers'] = ['nOnCe' => 'valid-nonce'];
+unset($op['cache']);
+check(is_array(bqi_qa_cart_batch_operation(make_batch_request([$op]))), 'Original native nonce/cache shape rejected.');
+foreach ([['Nonce' => 'valid-nonce', 'nonce' => 'valid-nonce'], ['nonce' => ['bad']], ['nonce' => ''], ['nonce' => 'valid-nonce', 'X-Extra' => 'extra']] as $badHeaders) {
+    $op = $removeOp;
+    $op['headers'] = $badHeaders;
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$op])), 'Ambiguous nonce header accepted.');
+}
+$duplicateRaw = '{"requests":[{"method":"POST","method":"DELETE","path":"/wc/store/v1/cart/update-customer","data":{},"body":{},"headers":{"nonce":"valid-nonce"}}]}';
+$duplicateRequest = make_batch_request([], ['raw' => $duplicateRaw]);
+check(bqi_qa_json_has_duplicate_object_keys($duplicateRaw), 'Duplicate JSON key was not detected.');
+check(!bqi_qa_cart_batch_operation($duplicateRequest), 'Duplicate JSON key batch was allowed.');
+$malformedRequest = make_batch_request([], ['raw' => '{broken']);
+check(!bqi_qa_cart_batch_operation($malformedRequest), 'Malformed JSON batch was allowed.');
+
+$batchResult = $rest($sentinel, null, $validUpdate);
+check(
+    $sandboxApproved
+        ? $batchResult === $sentinel
+        : is_guard_error($batchResult),
+    'Update-customer batch decision ignored the explicit sandbox gate.'
+);
+$invalidBatchResult = $rest($sentinel, null, make_batch_request([make_batch_operation('/wc/store/v1/cart/apply-coupon')]));
+check(is_guard_error($invalidBatchResult), 'Non-allowlisted batch operation was allowed.');
+$invalidOuterNonceResult = $rest(
+    $sentinel,
+    null,
+    make_batch_request([make_batch_operation('/wc/store/v1/cart/update-customer', 'invalid')])
+);
+check(is_guard_error($invalidOuterNonceResult), 'Invalid nested nonce passed the outer batch guard.');
+if ($sandboxApproved) {
+    $environment = 'production';
+    check(
+        is_guard_error($rest($sentinel, null, $validUpdate)),
+        'Special batch operation was allowed outside staging.'
+    );
+    $environment = 'staging';
+}
+
+$beforeCallbacks = $hooks['rest_request_before_callbacks'];
+$callbackResponse = new stdClass();
+if ($sandboxApproved) {
+    $beforeUpdate = $beforeCallbacks($callbackResponse, null, $validUpdate);
+    check($beforeUpdate === $callbackResponse, 'Native update-customer batch was intercepted.');
+    $invalidNonceResponse = $beforeCallbacks(
+        $callbackResponse,
+        null,
+        make_batch_request([make_batch_operation('/wc/store/v1/cart/update-customer', 'invalid')])
+    );
+    check(is_guard_error($invalidNonceResponse), 'Invalid nested nonce was not rejected.');
+
+    $woo = (object) [
+        'cart' => new WC_Cart([
+            'synthetic-cart-key' => ['product_id' => 10],
+        ]),
+        'session' => new FixtureSession(),
+    ];
+    $removeRequest = make_batch_request([
+        make_batch_operation('/wc/store/v1/cart/remove-item'),
+    ]);
+    check(
+        $beforeCallbacks($callbackResponse, null, $removeRequest) === $callbackResponse,
+        'Native synthetic cart removal batch was not allowed.'
+    );
+    // A genuinely unhydrated fixture detects removal of get_cart() or context setup.
+    $fixtureLoadMode = 'valid';
+    $action_count['woocommerce_load_cart_from_session'] = 0;
+    $woo = null;
+    $nonceChecks = [];
+    check($beforeCallbacks($callbackResponse, null, $removeRequest) === $callbackResponse, 'Lazy cart initialization failed.');
+    check($action_count['woocommerce_load_cart_from_session'] === 1 && $woo->cart->hydrated && $woo->cart->getCartCalls === 1, 'Cart was not initialized and hydrated exactly once.');
+    check($nonceChecks === [['loaded' => false, 'hydrated' => false], ['loaded' => true, 'hydrated' => true]], 'Nonce was not checked before and after hydration.');
+    foreach (['foreign', 'wrong-product', 'no-session', 'throw', 'hydrate-throw'] as $fixtureLoadMode) {
+        $action_count['woocommerce_load_cart_from_session'] = 0;
+        $woo = null;
+        check(is_guard_error($beforeCallbacks($callbackResponse, null, $removeRequest)), 'Unsafe lazy cart fixture accepted: ' . $fixtureLoadMode);
+    }
+    $fixtureLoadMode = 'valid';
+    $action_count['woocommerce_load_cart_from_session'] = 0;
+    $woo = null;
+    $nonceChecks = [];
+    $badNonce = make_batch_request([make_batch_operation('/wc/store/v1/cart/remove-item', 'invalid')]);
+    check(is_guard_error($beforeCallbacks($callbackResponse, null, $badNonce)) && $action_count['woocommerce_load_cart_from_session'] === 0, 'Invalid nonce initialized the cart.');
+    $fixtureLoadMode = 'none';
+    $action_count['woocommerce_load_cart_from_session'] = 1;
+    $woo = (object) ['cart' => new WC_Cart(), 'session' => new FixtureSession()];
+    $woo->cart = new WC_Cart([
+        'synthetic-cart-key' => ['product_id' => 999],
+    ]);
+    check(
+        is_guard_error($beforeCallbacks($callbackResponse, null, $removeRequest)),
+        'Non-synthetic cart removal was allowed.'
+    );
+} else {
+    check(
+        $beforeCallbacks($callbackResponse, null, $validUpdate) === $callbackResponse,
+        'Sandbox-disabled callback changed a native response.'
+    );
+}
+
+$environment = $savedEnvironment;
+$options = $savedOptions;
+echo 'PASS: ' . $assertions . ' route, batch, environment, payment, egress and safety contracts; sandbox approval='
+    . ($sandboxApproved ? 'enabled' : 'disabled') . PHP_EOL;

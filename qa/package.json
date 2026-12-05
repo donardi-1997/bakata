@@ -4,6 +4,16 @@
   "type": "module",
   "scripts": {
     "test": "node homepage.mjs",
+    "test:cart-write-guard": "node cart-write-guard.test.mjs",
+    "test:product-link": "node synthetic-product-link.test.mjs",
+    "test:bqa08-readonly": "node bqa08-readonly-guard.test.mjs",
+    "test:bqa08-outcome": "node bqa08-outcome.test.mjs",
+    "test:bqa08-transport": "node bqa08-transport.test.mjs",
+    "test:bqa08-session": "node bqa08-session.test.mjs",
+    "test:bqa08-halt": "node bqa08-halt.test.mjs",
+    "test:bqa08-runner": "node bqa08-runner.integration.test.mjs",
+    "test:bqa08-webrtc": "node bqa08-webrtc.test.mjs",
+    "test:bqa08-auth-nojs": "node bqa08-auth-nojs.test.mjs",
     "empty": "node homepage.mjs empty",
     "lighthouse": "lighthouse http://localhost:8080/ --chrome-flags='--headless --no-sandbox --disable-dev-shm-usage' --only-categories=performance,accessibility,best-practices,seo --output=json --output-path=reports/lighthouse.json --quiet"
   },

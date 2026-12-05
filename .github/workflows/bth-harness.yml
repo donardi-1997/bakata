@@ -52,12 +52,6 @@ jobs:
           node --test qa/bth/*.test.mjs
   runtime:
     needs: contracts
-    # Temporary bounded benchmark for this draft only; remove PR-number
-    # override after capturing evidence, before integration.
-    strategy:
-      fail-fast: false
-      matrix:
-        order: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.number == 146 && '["compare","compare-reverse"]' || '["requested"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -68,7 +62,7 @@ jobs:
       - name: Run synthetic harness only
         env:
           BTH_FIXTURE: '1'
-          BTH_REQUEST_MODE: ${{ matrix.order != 'requested' && matrix.order || inputs.mode || 'parallel' }}
+          BTH_REQUEST_MODE: ${{ inputs.mode || 'parallel' }}
         run: |
           set -euo pipefail
           case "$BTH_REQUEST_MODE" in
@@ -96,7 +90,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: bth-phase-report-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.order }}
+          name: bth-phase-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/bth-report-*.json
             ${{ runner.temp }}/bth-comparison.json

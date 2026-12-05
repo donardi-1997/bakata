@@ -1,0 +1,14 @@
+[Unit]
+Description=Run due WordPress cron events for Bakatá Lightsail QA
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/local/sbin/bqi-lightsail-wp-cron
+TimeoutStartSec=300
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
