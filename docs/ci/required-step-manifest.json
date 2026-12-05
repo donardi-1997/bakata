@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "1dbd61e13f62acab100775c92e203a8f855447f71e0a4566fb75cbff2fbfb84a",
+  "ci_workflow_sha256": "0329dbdabf4b06765a0dd0e79fd636f645faa31d9c5085eecbcd2354b2166ce4",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -22,6 +22,7 @@
     "Fulfillment preview — isolated state machine and group tests",
     "Webhook reference protocol — isolated signature and receipt tests",
     "BAO contracts and offline acceptance fixtures",
+    "AWS security preflight and permission-set proposal — offline",
     "Validate theme JSON and shell",
     "Validate design system tokens and assets",
     "Validate header disclosure selectors",
@@ -74,5 +75,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures are included as a required step. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures and the BSS offline preflight/proposal tests are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }
