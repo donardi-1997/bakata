@@ -31,9 +31,12 @@ Only these authorized models may be used; never fall back to Luna or Ergo:
 | Inventory and routine operations | `openai.gpt-oss-20b-1:0` |
 | Creative and customer experience | `us.amazon.nova-2-lite-v1:0` |
 
-The user authorizes real inference and tool/coordinator tests. Record Bedrock
-token usage and request identifiers; cap model turns and tool calls; do not
-automatically repeat an ambiguous inference.
+The user authorizes real inference and tool/coordinator tests; do not withhold
+an authorized test solely because of estimated cost. Record actual Bedrock token
+usage, request identifiers and any supported billing evidence; keep model turns,
+tool calls and total requests bounded, remove unnecessary temporary resources,
+and do not automatically repeat an ambiguous inference. Keep `cost_usd` null
+until an account/model billing export supports an evidenced monetary amount.
 
 ## Verification before resource operations
 

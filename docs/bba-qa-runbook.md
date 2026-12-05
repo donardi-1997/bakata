@@ -71,6 +71,13 @@ deployment, a commercial action, or enabling the daily schedule.
    and one-time schedule.
 6. Record real token usage and request IDs. Keep `cost_usd=null` until an
    account/model billing export supports an evidenced monetary total.
+7. The runtime prompt supplies each role's exact tool allowlist. An
+   out-of-allowlist batch is returned as a generic error tool result without
+   executing any requested evidence tool; the model gets at most one correction
+   opportunity within the existing three-turn limit. A final report requested
+   alongside evidence tools is rejected separately (allowlisted read-only
+   evidence calls may still execute); repeated invalid batches fail closed.
+   Never increase turn, request or tool limits to force a complete run.
 
 ## Optional QA dashboard import
 
