@@ -11,6 +11,9 @@ the local BCI CLI. OpenCode/Codex/BBA development agents working in a checkout
 use `python scripts/bci.py fast` during edits and require Full CI evidence for
 the reviewed commit SHA before release; the Lambda's own tests and deterministic
 package checks below remain additional BBA-specific gates.
+The optional `python scripts/bci.py control` is a CI performance measurement
+only; it reruns all six Full CI lanes serially after the required parallel gate
+and is not needed for routine BBA acceptance.
 
 ## Preflight
 

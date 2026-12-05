@@ -103,6 +103,14 @@ falla por ausencia, `skipped`, `cancelled` o cualquier resultado distinto de
 heredado sirve tráfico público; este workflow no reintroduce CD ni permisos
 OIDC. No se cambió la protección de rama ni se aprovisionó AWS.
 
+El mismo `ci.yml` incluye seis jobs `serial_*` y el gate
+`serial_control_gate`, activables solo por dispatch manual con el prefijo
+reservado `serial-control-`. El primer replay depende del `checks` paralelo y
+los siguientes forman una cadena; el gate requerido sigue siendo siempre el
+paralelo. Los artefactos del replay tienen nombres separados para evitar
+colisiones. El contrato valida igualdad de steps/comandos, configuración de
+runner y dependencias (normaliza únicamente el prefijo de esos artefactos).
+
 El restore drill continúa requerido en Full CI. Lighthouse permanece
 diagnóstico no bloqueante, separado en el workflow nocturno. El test de
 inteligencia Python completo también corre en `bci-nightly.yml`.
@@ -160,6 +168,7 @@ la configuración efectiva de AWS/IAM ni provenance.
 | `python scripts/bci.py affected` | Plan modular asesor; Full CI ante ambigüedad/ámbito compartido. |
 | `python scripts/bci.py affected --plan-only` | Muestra el plan sin despachar CI. |
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo del ref actual. |
+| `python scripts/bci.py control` | Medición manual: Full CI obligatorio y luego replay serial de los mismos seis lanes. |
 | `python scripts/bci.py nightly` | Despacha suite extendida y Lighthouse diagnóstico en `main`. |
 
 El CLI liga cada despacho a un `bci_request_id` visible en el run-name para
@@ -188,18 +197,26 @@ uso incluido. Sin timestamps/intentos suficientes el valor queda `null`, no
 se inventa un cero. No afirmar reducción con run fallido o con muestras
 incomparables.
 
-Para un control serial con la misma revisión, el workflow manual
-[`ci-serial-control.yml`](../../.github/workflows/ci-serial-control.yml) ejecuta
-los seis lanes en runners/jobs aislados, encadenados uno por uno. El contrato
-`scripts/bci_parallel.py --check` exige que cada bloque de steps, su runner y su
-timeout sean idénticos a `ci.yml`; solo cambia la dependencia entre lanes. El
-aggregate se llama `serial_control_gate`, usa el mismo gate fail-closed y nunca
-puede satisfacer el check requerido `checks`. Ejecutarlo primero y después
-`python scripts/bci.py full --ref <branch>` sobre el mismo ref permite comparar
-la política secuencial con la paralela en el mismo SHA. Registrar también cola,
-marcadores de caché y fallos: ejecuciones consecutivas pueden tener estados de
-caché distintos, así que elapsed/runner-seconds no prueban por sí solos una
-mejora causal ni ahorro facturado.
+Para el par contenido en una ejecución de `control`, recolectar su run ID con
+`bci_collect_metrics.py` y resumir fases con
+`python scripts/bci_compare_control.py <run-sanitizado.json>`. El comparador
+verifica SHA, éxito de los 14 jobs, cadena serial no solapada y ausencia de
+reintentos; mide cada fase desde el primer lane hasta su gate e informa runner
+seconds/minutes y marcadores de caché por grupo.
+
+Para un control serial sobre la misma revisión, `python scripts/bci.py control
+--ref <branch>` despacha el `ci.yml` ya registrado con un identificador reservado
+`serial-control-*`. Primero completa los seis lanes paralelos y el `checks`
+obligatorio; solo entonces ejecuta los seis lanes seriales en runners/jobs
+aislados y encadenados uno por uno. El contrato `scripts/bci_parallel.py
+--check` exige que los steps/comandos y su configuración de runner/timeout
+coincidan con el lane paralelo, salvo el prefijo separado de los artefactos.
+`serial_control_gate` usa el mismo
+gate fail-closed, pero nunca puede satisfacer el check requerido `checks`.
+Registrar duración de ambas fases, cola, marcadores de caché y fallos: el replay
+serial empieza después de la fase paralela y puede aprovechar cachés ya
+calentadas, por lo que elapsed/runner-seconds no prueban por sí solos mejora
+causal ni ahorro facturado.
 
 ## BCI-11 — Alternativas de runner
 
