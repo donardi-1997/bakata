@@ -1,8 +1,10 @@
 # BCI — Bakatá Continuous Integration
 
-Estado de implementación: rama de trabajo `chatgpt/bci-01-11`, consolidación
-propuesta sobre PR #160. No se ha fusionado ni desplegado. El Full CI verde del
-SHA final y la medición posterior siguen siendo gates de cierre.
+Estado de implementación: PR #160 abierto sobre `main`, sin fusionar ni
+desplegar. El Full CI autoritativo pasó para la implementación en
+`5439f52f349326ea38060301944a424870bf3ec9`; la evidencia está en
+[`bci-after-change.json`](bci-after-change.json). El PR conserva `checks` como
+gate obligatorio.
 
 ## Evidencia y comparación
 
@@ -30,9 +32,18 @@ SHA final y la medición posterior siguen siendo gates de cierre.
   la prueba BIF actualizada requiere pasar preview/challenge al roundtrip WP.
   Se cambió el consumidor al fixture `fixture-bif-experiment.py --review-roundtrip`;
   ese intento tampoco se usa para comparar rendimiento.
-- Una ejecución fallida nunca cuenta como aceptación. Después de integrar el
-  cambio se deben recoger job timestamps y resultado del Full CI exitoso y
-  actualizar la tabla comparativa con el SHA/run exactos.
+- Full CI exitoso: run `47547668899`, SHA
+  `5439f52f349326ea38060301944a424870bf3ec9`, los seis lanes y el gate `checks`
+  en `success`. El elapsed observado fue 242 s (4m02s), cola 0 s; runner time
+  agregado 749 s (12m29s) y estimación de 16 minutos redondeados por job. Son
+  estimaciones de asignación, no datos de facturación.
+- En ese run, los marcadores BuildKit explícitos registraron un miss de fixture
+  y un hit del scheduler. Un solo run no permite estimar p50/p95 poblacionales
+  ni flakiness; `flaky_rate` queda sin estimar.
+- Una ejecución fallida nunca cuenta como aceptación ni como medición de
+  rendimiento. La muestra final sí es exitosa, pero no es una comparación
+  estrictamente equivalente al baseline: `main` añadió después los gates BPR
+  y cambió el conjunto de pruebas.
 
 El baseline histórico sanitizado y reproducible del 2-dic está en
 [`bci-baseline-2026-12-02.json`](bci-baseline-2026-12-02.json). Ese conjunto
@@ -45,10 +56,18 @@ timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 | PR #160 inicial | `47528142555` / `4b5fcb6…` | failure | 178 s | inválido para comparar ahorro |
 | Consolidación inicial | `47543286080` / `88dbf85…` | failure | — | defectos de aislamiento de fixtures |
 | Aislamiento de producto | `47544208723` / `4723e07…` | failure | — | fixture destacado faltante en carrito |
-| Después, consolidado | Pendiente de Full CI verde | — | — | — |
+| Después, Full CI exitoso | `47547668899` / `5439f52…` | success | 242 s | 749 s; 16 min/job estimados |
 
-La muestra previa es un único run de otro PR y sus p50/p95 equivalen a n=1;
-no es una distribución ni garantiza el baseline de todos los cambios.
+El elapsed observado bajó de 475 s a 242 s, mientras el runner agregado subió
+de 471 s a 749 s. Es una descripción de las dos ejecuciones, no una afirmación
+causal de ahorro: no son equivalentes por el aumento de cobertura entre ambas.
+Full CI cumplió el objetivo de <5 min; este PR run no alcanzó el objetivo
+orientativo de <3 min. `python scripts/bci.py fast` local pasó sus suites
+Python/estáticas, pero no terminó: falta el ejecutable `node` para
+`qa/header-css-test.mjs`; por ello no se declara medido el objetivo local Fast
+CI <90 s. Cada muestra tiene n=1: sus p50/p95 son el valor único, no una
+tendencia ni una garantía. No integrar hasta que el SHA actual del PR tenga el
+Full CI y el check requerido `checks` exitosos.
 
 ## BCI-01/05/06 — Full CI paralelo y gate
 
