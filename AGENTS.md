@@ -20,6 +20,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py affected` | Clasifica cambios y sus suites conocidas; es asesoría, no aprobación ni sustituto de Full CI. Si hay rutas compartidas, ambiguas o sin clasificar, despacha Full CI. |
 | `python scripts/bci.py affected --plan-only` | Imprime el plan conservador sin despachar. |
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
+| `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los seis lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
 
 OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
@@ -30,4 +31,6 @@ BBA no tiene checkout ni shell: sus releases requieren que el operador aporte
 la evidencia Full CI del SHA revisado, además de su suite y paquete propios.
 No reintentar suites fallidas indiscriminadamente; conservar logs/evidencia y
 diagnosticar primero. `nightly` es diagnóstico extendido, no reemplaza el gate
-de Full CI.
+de Full CI. `control` es un modo de medición explícito que necesita minutos
+adicionales: primero exige Full CI paralelo y su `checks` exitoso, y después
+ejecuta la misma cobertura serial en el SHA fijado.

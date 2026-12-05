@@ -9,6 +9,7 @@ import zipfile
 from bpr_qa_rehearsal import (
     COMMIT_MEMBER,
     PACKAGE_FILES,
+    SMOKE_FILES,
     build_package,
     exercise_release_pointer,
     inspect_package,
@@ -66,7 +67,14 @@ class BprQaRehearsalTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), second.read_bytes())
             package = inspect_package(first, first_sha)
             self.assertEqual(package[COMMIT_MEMBER], (commit + "\n").encode("ascii"))
-            self.assertEqual(set(package), set((*PACKAGE_FILES, COMMIT_MEMBER)))
+            self.assertEqual(set(package), set((*SMOKE_FILES, COMMIT_MEMBER)))
+            self.assertEqual(set(PACKAGE_FILES), set(SMOKE_FILES))
+            self.assertTrue(
+                {
+                    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+                    "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php",
+                }.issubset(package)
+            )
 
     def test_package_rejects_overwrite_and_changed_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:

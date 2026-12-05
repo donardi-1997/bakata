@@ -1,9 +1,10 @@
 import json
+import re
 import unittest
 
 from bci_parallel import (
-    MANIFEST, NIGHTLY, PR_CANCEL, PR_GROUP, SOURCE, VALIDATION_JOBS,
-    validate, validate_pr_cancellation, validate_workflow_digest,
+    MANIFEST, NIGHTLY, PR_CANCEL, PR_GROUP, SERIAL_IF, SOURCE, VALIDATION_JOBS,
+    validate, validate_pr_cancellation, validate_serial_control, validate_workflow_digest,
 )
 
 
@@ -19,6 +20,61 @@ class ParallelTest(unittest.TestCase):
         self.assertGreaterEqual(result["required_steps"], 50)
         self.assertEqual(result["gate"], "checks (always; exact successful needs set)")
         self.assertEqual(result["deployment"], "legacy Dev CD retired")
+
+    def test_serial_control_replays_exact_lanes_in_a_separate_serial_chain(self):
+        result = validate_serial_control(self.ci)
+        self.assertEqual(
+            result["serial_lanes"],
+            [
+                "offline_contracts", "backup_restore", "store_runtime",
+                "browser_admin", "browser_catalog", "browser_commerce",
+            ],
+        )
+        self.assertIn("checks remains the required PR gate", result["serial_gate"])
+
+    def test_serial_control_rejects_step_or_dependency_drift(self):
+        start = self.ci.index("  serial_offline_contracts:\n")
+        end = self.ci.index("  serial_backup_restore:\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "python3 scripts/bci_security.py",
+            "echo 'skip security'",
+            1,
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "steps drifted"):
+            validate_serial_control(changed)
+
+        changed = self.ci.replace(
+            "name: serial-browser-commerce-qa-${{ github.run_id }}",
+            "name: browser-commerce-qa-${{ github.run_id }}",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "artifacts must have unique names"):
+            validate_serial_control(changed)
+
+        changed = self.ci.replace(
+            "needs: [serial_offline_contracts]",
+            "needs: [serial_store_runtime]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "invalid dependency for serial_backup_restore"):
+            validate_serial_control(changed)
+
+    def test_serial_control_is_manual_only_and_fail_closed(self):
+        changed = self.ci.replace(
+            f"    if: {SERIAL_IF}",
+            "    if: ${{ github.event_name == 'push' }}",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "must be opt-in to the manual serial request"):
+            validate_serial_control(changed)
+
+        changed = self.ci.replace(
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "gate must evaluate all six serial lane results"):
+            validate_serial_control(changed)
 
     def test_missing_coverage_is_rejected(self):
         changed = self.ci.replace(
@@ -122,11 +178,14 @@ class ParallelTest(unittest.TestCase):
             validate(changed, self.nightly, self.manifest)
 
     def test_lighthouse_is_nightly_not_merge_gate(self):
-        changed = self.ci.replace(
-            "  checks:\n",
-            "      - name: Lighthouse diagnostic report\n        continue-on-error: true\n  checks:\n",
-            1,
-        )
+        changed = self.ci
+        extra = "      - name: Lighthouse diagnostic report\n        continue-on-error: true\n"
+        for job_name in ("browser_commerce", "serial_browser_commerce"):
+            start = changed.index(f"  {job_name}:\n")
+            following = re.search(r"^  [A-Za-z0-9_-]+:\s*$", changed[start + 1:], re.M)
+            end = start + 1 + following.start() if following else len(changed)
+            block = changed[start:end].replace("      - name: Clean up\n", extra + "      - name: Clean up\n", 1)
+            changed = changed[:start] + block + changed[end:]
         with self.assertRaisesRegex(ValueError, "outside required CI"):
             validate(changed, self.nightly, self.manifest)
         changed_nightly = self.nightly.replace("Lighthouse diagnostic report", "Lighthouse renamed", 1)
