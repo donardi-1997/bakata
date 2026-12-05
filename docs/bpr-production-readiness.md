@@ -2,9 +2,12 @@
 
 **Estado: NO-GO para promoción comercial.** Inventario de solo lectura, release
 gate offline y política de conciliación por entorno implementados. No se cambió
-Lightsail, DNS, WooCommerce runtime, credenciales, backups ni cuentas de
-proveedor. El único cambio de CI es añadir pruebas offline de BPR; no habilita
-despliegues. `dev` no se considera sinónimo de producción.
+la aplicación activa de Lightsail, DNS, WooCommerce runtime, credenciales,
+backups operativos ni cuentas de proveedor. Se ejecutó una rehearsal acotada en
+QA: paquete PHP inmutable, staging/pointer temporal, lock, backup del pointer,
+rollback inyectado, pruebas PHP en el contenedor y smoke HTTPS read-only. No
+instala el paquete en el candidate ni constituye un backup/restore del sitio.
+`dev` no se considera sinónimo de producción.
 
 El usuario autorizó de forma persistente cambios de BPR/BBA en **QA** con
 backup, lock, preflight, wrapper y rollback; los recursos AWS autorizados son
@@ -73,6 +76,19 @@ el runner solo registra `execution-disabled-in-this-build`. No tiene permisos
 OIDC, secretos, entorno `production`, destino ni adaptador de despliegue. Las
 pruebas usan un adaptador in-memory para demostrar orden de preflight, backup,
 deploy, smoke no mutante y rollback; no se conectan a una tienda.
+
+`scripts/bpr_qa_rehearsal.py package` genera un ZIP determinista y
+no-sobrescribible leyendo blobs del commit Git declarado (no del working tree).
+`run` está fijado a `ip-172-26-4-126`, `/opt/bakata-qa/candidate`, el contenedor
+QA y `https://qa.bakata.store/`; rechaza otros destinos. Bajo un lock root-only,
+verifica hash, crea un workspace privado fuera de `candidate`, prueba rollback
+tras un fallo inyectado y luego el mismo artifact con smoke exitoso. El smoke
+comprueba el challenge Basic Auth y ejecuta lint más los tests de política/firma
+desde `/tmp` del contenedor QA. Mide el fingerprint Git de `candidate` antes y
+después y lo exige idéntico. La rehearsal respalda/restaura **solo un pointer
+efímero dentro del sandbox**; no reemplaza archivos activos, no restaura
+WordPress/MariaDB y no prueba el adapter productivo. Evidencia:
+`docs/evidence/bpr-qa-promotion-rehearsal-2026-12-05.json`.
 
 Por tanto, se implementó y probó el **flujo manual de packet/plan**, no la
 promoción real QA→producción. Hasta que el propietario apruebe un destino y se
@@ -167,9 +183,9 @@ harán pagos reales en este bloque.
 |---|---|---|
 | Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
 | Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
-| Preflight/lock/rollback | **PARTIAL** | Orden y rollback están probados con adapter fixture; falta preflight del destino real y rollback de aplicación validado en entorno aislado. |
+| Preflight/lock/rollback | **PASS — sandbox QA; aplicación PARTIAL** | En QA se adquirió lock root-only, se verificó el target fingerprint, se respaldó/restauró el pointer efímero después de un fallo inyectado y se promocionó el mismo artifact en un intento exitoso. No se tocó `candidate`; falta backup/rollback de aplicación en un clon aislado. |
 | Backup/restore | **PARTIAL** | El contrato ejecuta backup dentro de la transacción; CI documenta restore sintético, pero falta restauración remota vigente y RPO/RTO aprobado. |
-| Smoke tests | **PARTIAL** | El manifiesto exige evidencia no-mutante y el runner la vuelve a ejecutar; falta smoke post-deploy en destino aprobado. |
+| Smoke tests | **PASS — sandbox QA; post-deploy BLOCKED** | HTTPS read-only devolvió 401 con `WWW-Authenticate: Basic`; PHP 8.3.37 de QA ejecutó lint de 4 archivos y los dos contratos PHP desde `/tmp`. Ningún smoke se ejecutó después de un despliegue de aplicación. |
 | Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
 | Seguridad de pagos | **NO-GO** | Hay políticas y verificación HMAC aisladas con fixtures; siguen pendientes callback/relay real, credencial anterior, logs sanitizados e idempotencia concurrida según BQI. |
 | CI/CD producción | **NO-GO** | Existe workflow_dispatch plan-only; no tiene target, adapter, credenciales ni promoción real. Falta procedencia firmada y aprobación del destino. |
@@ -182,6 +198,7 @@ harán pagos reales en este bloque.
 | Inventario del alcance observable | **PASS** | Evidencia de solo lectura documentada arriba; producción, DNS y datos reales no fueron inspeccionados. |
 | Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 10/10 pruebas; el gate no despliega. |
 | Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
+| Artifact reproducible y transacción ensayada en QA | **PASS — sandbox acotado** | CI `47526475063` pasó en `70eb19f`. Artifact SHA `bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504` se transfirió byte por byte; dos smoke runs PHP en QA pasaron, el rollback inyectado restauró el pointer exacto y el intento exitoso conservó el SHA. Fingerprint de candidate idéntico antes/después; no se instaló el artifact en WordPress. Ver evidencia JSON. |
 | Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS — policy fixture** | PHP lint y prueba funcional en el contenedor QA para el commit `46793c0`; incluye correlación determinista namespaced por entorno/modo/seller/evento, ausencia de correlación para IDs inválidos y redacción del seller. Sin llamada de proveedor, callback ni cambios de pedidos. |
 | Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |
