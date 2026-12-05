@@ -190,7 +190,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - lambda:InvokeFunction
-                Resource: !GetAtt BbaRuntimeFunction.Arn
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bakata-bba-qa-runtime'
               - Effect: Allow
                 Action:
                   - logs:CreateLogDelivery
@@ -233,7 +233,7 @@ Resources:
               }
             }
           }
-        - RuntimeArn: !GetAtt BbaRuntimeFunction.Arn
+        - RuntimeArn: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:bakata-bba-qa-runtime'
       LoggingConfiguration:
         Level: ERROR
         IncludeExecutionData: false
