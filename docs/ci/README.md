@@ -70,7 +70,7 @@ pero el runner agregado posterior fue mayor (749/750 s frente a 471 s). Es una
 descripción, no una afirmación causal de ahorro: no son equivalentes porque
 `main` incorporó gates BPR y cambió la cobertura.
 
-La primera comparación controlada en el run `47554101595`, SHA
+La comparación preliminar en el run `47554101595`, SHA
 `ed0be5730e67a7789280a7b10701820c990dd87c`, completó ambas fases y sus gates
 con éxito, intento 1 y cola 0 s. La fase paralela tardó 201 s (3m21s), con
 741 runner-seconds (12.35 min; 14 minutos/job redondeados). El replay serial
@@ -85,16 +85,39 @@ después dos contratos offline (BAO y AWS), por lo que no se debe atribuirle
 tiempos de la cobertura actual de 69 steps. Además, el replay ocurrió después
 del paralelo y pudo aprovechar cachés compartidas: los marcadores BuildKit
 fueron fixture miss 1/scheduler hit 1 en ambas fases, pero no miden todas las
-cachés. Una pareja y un intento no permiten estimar flakiness, p50/p95
-poblacionales ni causalidad; los runner-minutes son duraciones observadas, no
-facturación. Hace falta medir otra vez en el SHA actual de seguimiento.
+cachés. Esta pareja sirve como historial de la cobertura de 67 steps, no de la
+cobertura actual.
 
-Los Full CI anteriores cumplieron <5 min; ninguno alcanzó el objetivo
-orientativo de <3 min. `python scripts/bci.py fast` local pasó sus suites
-Python/estáticas, pero no terminó: falta `node` para
-`qa/header-css-test.mjs`; por ello no se declara medido Fast CI <90 s. No
-integrar hasta que el SHA de seguimiento tenga Full CI y el check requerido
-`checks` exitosos.
+La pareja controlada actual está en el run
+[`47556839494`](https://github.com/donardi-1997/bakata/actions/runs/47556839494),
+SHA `ab5765d41a2db7eb9adf01b240400892ffde6912`, intento 1. Los seis lanes
+paralelos, `checks`, los seis lanes seriales y `serial_control_gate` terminaron
+con éxito. Ambos modos incluyen los 69 steps requeridos y el `checks`
+obligatorio; cola observada: 0 s. Evidencia sanitizada:
+[`bci-controlled-run-47556839494.json`](bci-controlled-run-47556839494.json).
+
+| Fase | Elapsed hasta el gate | Runner observado | Estimación redondeada por job |
+|---|---:|---:|---:|
+| Paralela + `checks` | 225 s (3m45s) | 735 s (12.25 min) | 14 min |
+| Serial + `serial_control_gate` | 757 s (12m37s) | 738 s (12.30 min) | 16 min |
+
+El replay tardó 532 s más en elapsed (3.36×); el runner agregado difirió solo
+3 s a favor del paralelo. Estas cifras no son facturación: la estimación
+redondeada por job fue 14 vs. 16 min. Marcadores BuildKit en cada fase:
+fixture miss 1, scheduler hit 1. El replay ocurre después del paralelo y puede
+aprovechar cachés compartidas; los marcadores no miden todas las cachés.
+Muestra n=1: no se estiman flakiness ni p50/p95 poblacionales, y no se atribuye
+causalidad.
+
+El Full CI de 69 steps cumplió el objetivo <5 min; no alcanzó el objetivo
+orientativo <3 min. `python scripts/bci.py fast` pasó localmente en Windows en
+2.18 s con Node 22.23.5; incluyó 76 tests BCI, inventario de seguridad y
+Compose config. Es una muestra única, no p50/p95. También pasó `actionlint`
+1.7.12 local. Los 47 tests BPR pasaron en Linux/Python 3.12. El arranque local
+aislado de WordPress/MariaDB llegó a healthy y `/wp-login.php` respondió HTTP
+200; se retiró únicamente el proyecto y los volúmenes temporales de prueba. No
+se tocaron los otros proyectos Docker. Full CI y `checks` deben seguir pasando
+en el SHA final del PR.
 
 ## BCI-01/05/06 — Full CI paralelo y gate
 
