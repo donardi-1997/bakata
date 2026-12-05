@@ -1,0 +1,535 @@
+{
+  "account_id": "765761474007",
+  "hard_blockers": [
+    "Reviewed Ubuntu AMI ID is not selected; ec2:RunInstances cannot yet be narrowed to the approved image.",
+    "Resource-provider API calls, replacement, and rollback behavior have not been observed in CloudTrail; no stack exists and preparation is constrained to USD 0.",
+    "The CloudFormation service-role aws:SourceArn condition is only a candidate; the normal stack-operation AssumeRole context must be verified before relying on it.",
+    "logs:DescribeLogGroups has no resource-level authorization type and would require Resource *; decide whether account-wide log-group metadata access is acceptable or prove the provider does not require it.",
+    "No owner-approved permissions-boundary ARN is known.",
+    "This generated inventory is not a policy; do not attach it or apply any IAM changes."
+  ],
+  "pass_role_constraints": [
+    {
+      "iam_passed_to_service": "ec2.amazonaws.com",
+      "role_arn": "arn:aws:iam::765761474007:role/bqi/qa/bakata-bqi-qa-instance"
+    },
+    {
+      "iam_passed_to_service": "lambda.amazonaws.com",
+      "role_arn": "arn:aws:iam::765761474007:role/bqi/qa/bakata-bqi-qa-watchdog"
+    }
+  ],
+  "region": "us-east-1",
+  "resources": [
+    {
+      "candidate_actions": [
+        "s3:CreateBucket",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutBucketVersioning",
+        "s3:PutLifecycleConfiguration",
+        "s3:PutBucketTagging",
+        "s3:GetBucketLocation",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketVersioning",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetBucketTagging",
+        "s3:ListBucket",
+        "s3:DeleteBucket"
+      ],
+      "candidate_resource_scope": "exact bakata-qa-backups-765761474007-us-east-1 bucket ARN; CreateBucket auth to verify",
+      "caution": "DeletionPolicy/UpdateReplacePolicy Retain; do not grant object delete or broad S3 access. Verify provider read calls.",
+      "deletion_policy": "Retain",
+      "logical_id": "QaBackupBucket",
+      "template_tags": [
+        "BakataEnvironment",
+        "BakataManaged"
+      ],
+      "type": "AWS::S3::Bucket",
+      "update_replace_policy": "Retain",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "s3:PutBucketPolicy",
+        "s3:GetBucketPolicy",
+        "s3:DeleteBucketPolicy"
+      ],
+      "candidate_resource_scope": "exact BQI backup bucket ARN",
+      "caution": "Policy write authority can replace transport-deny policy; protect through the exact stack and role.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaBackupBucketPolicy",
+      "template_tags": [],
+      "type": "AWS::S3::BucketPolicy",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ssm:CreateDocument",
+        "ssm:UpdateDocument",
+        "ssm:UpdateDocumentDefaultVersion",
+        "ssm:GetDocument",
+        "ssm:DescribeDocument",
+        "ssm:DeleteDocument",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "candidate_resource_scope": "the four exact BQI-QA-* document ARNs",
+      "caution": "Document write authority controls commands run on the QA instance; tag calls depend on provider behavior.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaBackupDocument",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::SSM::Document",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ssm:CreateDocument",
+        "ssm:UpdateDocument",
+        "ssm:UpdateDocumentDefaultVersion",
+        "ssm:GetDocument",
+        "ssm:DescribeDocument",
+        "ssm:DeleteDocument",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "candidate_resource_scope": "the four exact BQI-QA-* document ARNs",
+      "caution": "Document write authority controls commands run on the QA instance; tag calls depend on provider behavior.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaBootstrapDocument",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::SSM::Document",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "budgets:ModifyBudget",
+        "budgets:ViewBudget"
+      ],
+      "candidate_resource_scope": "exact arn:aws:budgets::765761474007:budget/bakata-bqi-qa-monthly",
+      "caution": "CreateBudget, DeleteBudget, notifications, and subscriber operations map to budgets:ModifyBudget; verify provider calls and any dependent permissions.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaBudget",
+      "template_tags": [],
+      "type": "AWS::Budgets::Budget",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateRoute",
+        "ec2:ReplaceRoute",
+        "ec2:DeleteRoute"
+      ],
+      "candidate_resource_scope": "route-table ARN and referenced gateway ARN where supported",
+      "caution": "No route ARN exists; confirm dependent-resource authorization.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaDefaultRoute",
+      "template_tags": [],
+      "type": "AWS::EC2::Route",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ssm:CreateDocument",
+        "ssm:UpdateDocument",
+        "ssm:UpdateDocumentDefaultVersion",
+        "ssm:GetDocument",
+        "ssm:DescribeDocument",
+        "ssm:DeleteDocument",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "candidate_resource_scope": "the four exact BQI-QA-* document ARNs",
+      "caution": "Document write authority controls commands run on the QA instance; tag calls depend on provider behavior.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaDeployDocument",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::SSM::Document",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:RunInstances",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:TerminateInstances",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "instance, image, subnet, security-group, volume, and network-interface ARNs",
+      "caution": "RunInstances authorizes multiple resource types; reviewed AMI and request-tag/instance-type/VPC constraints are unresolved.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaInstance",
+      "template_tags": [
+        "BakataEnvironment",
+        "BakataExpiresAt",
+        "BakataManaged",
+        "Name"
+      ],
+      "type": "AWS::EC2::Instance",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "iam:CreateInstanceProfile",
+        "iam:GetInstanceProfile",
+        "iam:AddRoleToInstanceProfile",
+        "iam:RemoveRoleFromInstanceProfile",
+        "iam:DeleteInstanceProfile"
+      ],
+      "candidate_resource_scope": "arn:aws:iam::765761474007:instance-profile/bqi/qa/bakata-bqi-qa-instance-profile",
+      "caution": "Allow association only with the exact BQI instance role.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaInstanceProfile",
+      "template_tags": [],
+      "type": "AWS::IAM::InstanceProfile",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:DeleteRole",
+        "iam:PassRole"
+      ],
+      "candidate_resource_scope": "only the two named role ARNs under /bqi/qa/",
+      "caution": "Role inline policies and trust documents are privilege-bearing; PassRole must be split by exact role and service.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaInstanceRole",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::IAM::Role",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateInternetGateway",
+        "ec2:DeleteInternetGateway",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "internet-gateway ARN pattern in us-east-1/account",
+      "caution": "Verify create-time tag authorization and resource type ARN support.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaInternetGateway",
+      "template_tags": [
+        "BakataEnvironment",
+        "Name"
+      ],
+      "type": "AWS::EC2::InternetGateway",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateSubnet",
+        "ec2:ModifySubnetAttribute",
+        "ec2:DeleteSubnet",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "subnet and VPC ARN patterns in us-east-1/account",
+      "caution": "Verify CreateSubnet resource support and create-time tag conditions.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaPublicSubnet",
+      "template_tags": [
+        "BakataEnvironment",
+        "Name"
+      ],
+      "type": "AWS::EC2::Subnet",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateRouteTable",
+        "ec2:DeleteRouteTable",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "route-table ARN pattern in us-east-1/account",
+      "caution": "Verify create-time tag authorization.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaRouteTable",
+      "template_tags": [
+        "Name"
+      ],
+      "type": "AWS::EC2::RouteTable",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateSecurityGroup",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifySecurityGroupRules",
+        "ec2:DeleteSecurityGroup",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "security-group and VPC ARN patterns in us-east-1/account",
+      "caution": "Verify provider calls and tag conditions; ingress includes public TCP 80/443.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaSecurityGroup",
+      "template_tags": [
+        "BakataEnvironment",
+        "Name"
+      ],
+      "type": "AWS::EC2::SecurityGroup",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ssm:CreateDocument",
+        "ssm:UpdateDocument",
+        "ssm:UpdateDocumentDefaultVersion",
+        "ssm:GetDocument",
+        "ssm:DescribeDocument",
+        "ssm:DeleteDocument",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "candidate_resource_scope": "the four exact BQI-QA-* document ARNs",
+      "caution": "Document write authority controls commands run on the QA instance; tag calls depend on provider behavior.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaStopDocument",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::SSM::Document",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:AssociateRouteTable",
+        "ec2:DisassociateRouteTable",
+        "ec2:ReplaceRouteTableAssociation"
+      ],
+      "candidate_resource_scope": "subnet and route-table ARN patterns in us-east-1/account",
+      "caution": "Association ID is generated; confirm both dependent resources are supported.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaSubnetRouteTableAssociation",
+      "template_tags": [],
+      "type": "AWS::EC2::SubnetRouteTableAssociation",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:CreateVpc",
+        "ec2:ModifyVpcAttribute",
+        "ec2:DeleteVpc",
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "candidate_resource_scope": "VPC ARN pattern in us-east-1/account",
+      "caution": "Verify create-time tag conditions and provider read-before-write calls.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaVpc",
+      "template_tags": [
+        "BakataEnvironment",
+        "BakataManaged",
+        "Name"
+      ],
+      "type": "AWS::EC2::VPC",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "ec2:AttachInternetGateway",
+        "ec2:DetachInternetGateway"
+      ],
+      "candidate_resource_scope": "referenced VPC and internet-gateway ARN patterns",
+      "caution": "Confirm authorization against both resource types.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaVpcGatewayAttachment",
+      "template_tags": [],
+      "type": "AWS::EC2::VPCGatewayAttachment",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "sns:Subscribe",
+        "sns:GetSubscriptionAttributes",
+        "sns:SetSubscriptionAttributes",
+        "sns:Unsubscribe"
+      ],
+      "candidate_resource_scope": "exact watchdog SNS topic; Subscribe resource support to verify",
+      "caution": "Email confirmation is a separate human action; do not invent endpoint.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogAlertSubscription",
+      "template_tags": [],
+      "type": "AWS::SNS::Subscription",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "sns:CreateTopic",
+        "sns:GetTopicAttributes",
+        "sns:SetTopicAttributes",
+        "sns:TagResource",
+        "sns:UntagResource",
+        "sns:DeleteTopic"
+      ],
+      "candidate_resource_scope": "exact bakata-bqi-qa-watchdog-alerts topic ARN",
+      "caution": "Verify create-time topic and tag authorization.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogAlerts",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::SNS::Topic",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "lambda:CreateFunction",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:PutFunctionConcurrency",
+        "lambda:DeleteFunction",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "iam:PassRole"
+      ],
+      "candidate_resource_scope": "exact function bakata-bqi-qa-watchdog",
+      "caution": "Pass only exact watchdog role with iam:PassedToService=lambda.amazonaws.com.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogFunction",
+      "template_tags": [
+        "BakataEnvironment",
+        "BakataManaged"
+      ],
+      "type": "AWS::Lambda::Function",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "lambda:AddPermission",
+        "lambda:RemovePermission",
+        "lambda:GetPolicy"
+      ],
+      "candidate_resource_scope": "exact watchdog function ARN",
+      "caution": "Constrain added permission to events.amazonaws.com and exact schedule SourceArn.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogInvokePermission",
+      "template_tags": [],
+      "type": "AWS::Lambda::Permission",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "logs:CreateLogGroup",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
+        "logs:PutRetentionPolicy",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:DeleteLogGroup"
+      ],
+      "candidate_resource_scope": "exact /aws/lambda/bakata-bqi-qa-watchdog log group ARN",
+      "caution": "logs:DescribeLogGroups has no resource type in the Service Authorization Reference and requires Resource *; separate it from the exact-log-group actions if retained.",
+      "deletion_policy": "Delete",
+      "logical_id": "QaWatchdogLogGroup",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::Logs::LogGroup",
+      "update_replace_policy": "Delete",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:DeleteRole",
+        "iam:PassRole"
+      ],
+      "candidate_resource_scope": "only the two named role ARNs under /bqi/qa/",
+      "caution": "Role inline policies and trust documents are privilege-bearing; PassRole must be split by exact role and service.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogRole",
+      "template_tags": [
+        "BakataEnvironment"
+      ],
+      "type": "AWS::IAM::Role",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    },
+    {
+      "candidate_actions": [
+        "events:PutRule",
+        "events:DescribeRule",
+        "events:PutTargets",
+        "events:RemoveTargets",
+        "events:DeleteRule",
+        "events:EnableRule",
+        "events:DisableRule",
+        "events:TagResource",
+        "events:UntagResource"
+      ],
+      "candidate_resource_scope": "exact rule name bakata-bqi-qa-watchdog-every-five-minutes",
+      "caution": "Constrain targets to the BQI watchdog Lambda ARN; verify tag actions.",
+      "deletion_policy": "Delete by default",
+      "logical_id": "QaWatchdogSchedule",
+      "template_tags": [],
+      "type": "AWS::Events::Rule",
+      "update_replace_policy": "Delete by default",
+      "verification_status": "candidate-unverified"
+    }
+  ],
+  "role_name": "bqi-qa-cloudformation-execution",
+  "schema": "bqi-cfn-execution-role-review-v1",
+  "status": "inventory-only-not-an-iam-policy",
+  "trust_policy_candidate": {
+    "basis": "AWS documents cloudformation.amazonaws.com for ordinary stack service roles. The cited aws:SourceArn examples concern StackSets or registry extensions; support and exact context for this CreateChangeSet/ExecuteChangeSet flow remain unverified.",
+    "principal": "cloudformation.amazonaws.com",
+    "source_account": "765761474007",
+    "source_arn_pattern": "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*",
+    "source_arn_verification_status": "unverified-do-not-attach"
+  }
+}

@@ -1,0 +1,58 @@
+name: BQI QA destroy (exceptional, manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Type DESTROY bakata-bqi-qa AND RETAIN BACKUPS
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bqi-qa-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    if: ${{ inputs.authorization == 'DESTROY bakata-bqi-qa AND RETAIN BACKUPS' && github.ref == 'refs/heads/main' }}
+    environment: bqi-qa-destroy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require an exceptional QA-only destroy role and account
+        env:
+          ROLE_ARN: ${{ vars.BQI_DESTROY_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$ROLE_ARN" == "arn:aws:iam::$ACCOUNT_ID:role/bqi-qa-destroy" ]]
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: ${{ vars.BQI_DESTROY_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: bqi-qa-destroy-${{ github.run_id }}
+      - name: Verify account and require the QA stack to be stopped before deletion
+        env:
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$ACCOUNT_ID" ]]
+          iid=$(aws cloudformation describe-stacks --stack-name bakata-bqi-qa \
+            --query "Stacks[0].Outputs[?OutputKey=='QaInstanceId'].OutputValue | [0]" --output text)
+          [[ "$iid" =~ ^i-[0-9a-f]{8,17}$ ]]
+          state=$(aws ec2 describe-instances --instance-ids "$iid" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text)
+          [[ "$state" == stopped ]] || { echo 'Run qa-stop and reconcile work before destroy.' >&2; exit 1; }
+          aws cloudformation delete-stack --stack-name bakata-bqi-qa
+          aws cloudformation wait stack-delete-complete --stack-name bakata-bqi-qa
+          echo 'QA stack removed. S3 backup bucket is intentionally retained by DeletionPolicy; inspect/expire it separately under an approved retention decision.'
