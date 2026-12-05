@@ -1,0 +1,26 @@
+name: BAO static agent candidate
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/governance/opencode/**'
+      - 'scripts/test_bao_agents_v2.py'
+      - '.github/workflows/bao-agent-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bao-static-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_bao_agents_v2.py
+      - run: python3 -m json.tool docs/governance/opencode/agents.v2.json > /dev/null
+      - name: Record runtime gate
+        run: echo 'NO-GO runtime; static permission/model-neutral canaries only.' >> "$GITHUB_STEP_SUMMARY"
