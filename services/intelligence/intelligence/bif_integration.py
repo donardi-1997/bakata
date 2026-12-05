@@ -1,0 +1,122 @@
+"""BIF-08A: read-only handoffs from a verified synthetic terminal run.
+
+Never send fixture evidence to observed commerce, marketing or analytics stores.
+The optional BBA adapter is owned by its separate stacked PR.
+"""
+from dataclasses import asdict
+from datetime import datetime, timezone
+import hashlib
+
+from .bif_ledger import FunnelLedger
+from .bif_market import _digest
+from .commercial_action import Policy, classify
+from .research_receipts import timestamp
+
+MAX_AGE = 86400
+# Deliberately conservative fixture policy, not a commercial recommendation.
+REVIEW_POLICY = Policy(
+    min_completed=2, min_placed_orders=1, min_retained_bps=1,
+    min_realized_margin_bps=1, max_history_age_days=1, max_plan_age_days=0,
+    max_demand_lag_weeks=0, max_gross_realized_loss_minor=0,
+    available_direct_spend_minor=0, available_loss_minor=0,
+    min_failed_experiments_to_discard=2, max_scale_growth_bps=1,
+    required_demand_metric="placed-order-rate")
+
+
+def _completed(ledger, run_id, now):
+    if type(ledger) is not FunnelLedger:
+        raise ValueError("Private funnel ledger required")
+    timestamp(now)
+    result = ledger.completed_plan(run_id)
+    if result is None:
+        raise ValueError("Completed funnel run required")
+    frozen, report = result
+    if now < frozen.as_of:
+        raise ValueError("Future funnel snapshot")
+    if (report["mode"] != "synthetic" or report["commercial_authorized"] is not False
+            or report["coverage_verified"] is not False or report["provider_queries"] != 0):
+        raise ValueError("Synthetic read-only run required")
+    return frozen, report, now - frozen.as_of > MAX_AGE
+
+
+def _product_ref(ident):
+    return "bif-" + hashlib.sha256(ident.encode()).hexdigest()[:32]
+
+
+def _commercial(row, date, source):
+    # Unknown operations, no fabricated history, demand or campaign inputs.
+    result = classify(dict(currency="COP", product_ref=_product_ref(row["candidate_id"]),
+                           as_of=date, policy_ref="bif-fixture-hold-v1",
+                           policy=asdict(REVIEW_POLICY),
+                           operations=dict(evidence_ref="fixture-" + source,
+                                           reviewed_on=date, status="unknown"),
+                           learning=None, demand=None, next_plan=None))
+    if (result["recommendation"] != "hold" or result["spend_authorized"]
+            or result["execution_authorized"] or result["woo_mutation"]):
+        raise ValueError("Unexpected commercial engine result")
+    # Do not project the legacy engine's zero counters as observed activity.
+    return dict(product_ref=result["product_ref"], action=result["recommendation"],
+                reasons=result["evidence_gaps"], observed_metrics=None,
+                next_plan=None, spend_authorized=False)
+
+
+def review_bundle(ledger, run_id, *, now):
+    """A distinct fixture review contract, never the IC/ICO/MKT/BAA live schema."""
+    frozen, report, stale = _completed(ledger, run_id, now)
+    date = datetime.fromtimestamp(frozen.as_of, timezone.utc).date().isoformat()
+    rows = []
+    for row in report["results"]:
+        ic = _commercial(row, date, report["report_digest"])
+        rows.append(dict(product_ref=ic["product_ref"], candidate_id=row["candidate_id"],
+                         market_status=row["market_status"], score=None,
+                         blockers=row["blockers"], missing_costs=row["missing_costs"],
+                         commercial=ic,
+                         operational=dict(status="blocked", reason="no-approved-experiment"),
+                         marketing=dict(status="blocked", reason="no-approved-campaign"),
+                         analytics=dict(status="blocked", reason="no-observed-outcomes"),
+                         commercial_authorized=False))
+    payload = dict(schema="bakata-bif-integration-v1", mode="synthetic",
+                   run_id=run_id, as_of=frozen.as_of,
+                   report_digest=report["report_digest"], stale=stale,
+                   scanned=report["scanned"], shortlist_count=len(rows),
+                   truncated=report["truncated"], coverage_verified=False,
+                   rows=rows, routes=dict(
+                       bba="blocked-stale" if stale else "fixture-input-only",
+                       ic="fixture-hold-review",
+                       ico="blocked-no-approved-experiment",
+                       mkt="blocked-no-approved-campaign",
+                       baa="blocked-no-observed-outcomes"),
+                   commercial_authorized=False, spend_authorized=False,
+                   execution_authorized=False, provider_queries=0)
+    return dict(payload, bundle_digest=_digest(payload))
+
+
+def agent_pages(ledger, run_id, *, now):
+    """Exact frozen page/FilterResult pairs for the existing BBA adapter.
+
+    Global shortlist has already been allocated. Empty pages never dispatch.
+    Historical snapshots can be reviewed but cannot be routed to agents.
+    """
+    frozen, report, stale = _completed(ledger, run_id, now)
+    if stale:
+        raise ValueError("Stale snapshot cannot route to BBA")
+    return tuple(("bif-" + run_id + "-p" + str(index), result, page)
+                 for index, (result, page) in enumerate(zip(frozen.filters, frozen.pages))
+                 if result.shortlist)
+
+
+def build_agent_inputs(ledger, run_id, *, now):
+    """Call the existing BBA adapter if installed; no Bedrock invocation.
+
+    The BBA PR is stacked separately. Import is deferred so BIF remains
+    deployable and testable independently, and missing integration fails closed.
+    """
+    pages = agent_pages(ledger, run_id, now=now)
+    if not pages:
+        return ()
+    try:
+        from bba_runtime.bif_adapter import build_run_input
+    except ModuleNotFoundError as exc:
+        raise ValueError("BBA adapter not installed") from exc
+    return tuple(build_run_input(result, page, run_id=page_id)
+                 for page_id, result, page in pages)

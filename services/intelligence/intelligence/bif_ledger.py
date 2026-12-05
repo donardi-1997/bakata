@@ -285,13 +285,23 @@ class FunnelLedger:
                     checkpoint=row["checkpoint"], updated=row["updated"],
                     error=row["error"], mode="synthetic", commercial_authorized=False)
 
-    def result(self, run_id):
+    def completed_plan(self, run_id):
+        """Read verified terminal plan and report; no raw fixture inputs exposed."""
         self._schema()
         row = self._get(run_id)
         if row["state"] != "completed":
             return None
+        if row["stage"] != "completed":
+            raise ValueError("Invalid terminal stage")
         report = _unpack(row["report"], MAX_REPORT_BYTES)
         frozen, searches, costs = _restore(row["payload"], run_id)
+        refs = _digest([r["report_digest"] for r in research_plan(frozen, searches)])
+        if row["checkpoint"] != refs:
+            raise ValueError("Stored checkpoint mismatch")
         if report != execute(frozen, searches, costs):
             raise ValueError("Stored report mismatch")
-        return report
+        return frozen, report
+
+    def result(self, run_id):
+        result = self.completed_plan(run_id)
+        return None if result is None else result[1]
