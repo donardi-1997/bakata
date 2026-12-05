@@ -27,6 +27,43 @@ Fecha: 2026-12-01. Objetivo: responder cada semana, solo con evidencia verificab
 
 `market_dropi.py` lee en solo lectura el archivo `dropify_bridge` que producen las capturas autorizadas del conector Dropify/WooCommerce (`--dropi-bridge <archivo> --dropi-store <id>`, también `-DropiBridge/-DropiStore` en el script). Para cada candidato con ID de producto Dropi toma la última observación de ≤1 día: precio base reportado, precio sugerido y stock simple; si no, informa `no_dropi_id`, `not_captured` o `stale`. El panel muestra esos datos y el múltiplo *mediana de mercado ÷ precio base* solo si están frescos.
 
+### Entrada directa desde el archivo puente
+
+`market_run` puede tomar candidatos directamente del `BridgeArchive` persistente,
+sin exportar ni cargar un JSON intermedio:
+
+```sh
+python -m intelligence.market_run --db /datos/market.sqlite \
+  --dropi-bridge /datos/bridge.sqlite --dropi-store 7 \
+  --limit 40 --bridge-offset 0 --costs /datos/costs.csv \
+  --out /datos/report.json
+```
+
+La consulta del puente valida su `application_id`, abre SQLite en modo solo
+lectura, selecciona la observación más reciente por ID y pagina por ID estable.
+Cada candidato conserva tienda, fecha, SKU, stock y precio reportado, referencia
+de aprobación y SHA-256 de la página. El precio base de Dropi no se convierte en
+COGS ni precio de venta; sin costos revisados el margen, precio mínimo y CAC de
+equilibrio siguen desconocidos. La búsqueda pública se mantiene separada y
+limitada por los adaptadores/robots y sus cuotas.
+
+Un run admite hasta 60 candidatos; para revisar hasta 100 capturados, usar
+páginas sucesivas solo mientras el archivo puente no cambie entre ejecuciones.
+No se inicia captura ni sincronización desde `market_run`. En modo directo se
+rechaza `--commercial-db`: el contrato de procedencia de ese archivo aún atribuye
+candidatos al CSV histórico y sería incorrecto reutilizarlo para Dropi. El SQLite
+de mercado conserva los recibos de las búsquedas públicas. Este camino no conecta
+todavía el embudo BIF sintético a modo observado, no calcula `int06-v1` y no
+estima demanda: su resultado es investigación de precios/competencia, no una
+selección automática ni recomendación comercial.
+
+La proyección privada minimizada conserva ahora fecha UTC, SHA-256 de página,
+referencia de aprobación, SKU, tipo y stock reportado de la captura Dropi. El
+panel de solo lectura permite inspeccionar esos datos junto al estado de frescura;
+también acepta proyecciones `v1` antiguas sin esas referencias. No cambia el
+estado `insufficient evidence` cuando faltan costos, identidad equivalente o
+señales de demanda.
+
 Límites verificados:
 - El conector no tiene API de Dropi; la captura requiere el WordPress con Dropify y la cuenta Dropi del responsable. El entorno dev (AWS) está inactivo por el pago pendiente, así que **aún no hay capturas reales**.
 - Solo 4 de 94 candidatos tienen ID de producto Dropi (2213796, 347022, 2187425, 1829011).

@@ -127,3 +127,38 @@ después integración de mercado 05B y costos/scoring 06B sobre motores existent
 finalmente contrato de recomendación BBA, panel de evidencia y pruebas de
 consistencia, sin actor comercial. Hasta entonces, la salida válida es sintética
 o `insufficient evidence`, nunca un producto recomendado para venta.
+
+## Seguimiento de implementación — 2026-12-05
+
+El responsable autorizó una captura *one-shot* de hasta 100 filas por los
+conectores existentes, investigación de fuentes públicas permitidas y uso
+provisional de `int06-v1` solo como rúbrica de investigación. No autoriza
+sincronización recurrente, compras, publicaciones ni campañas.
+
+Se añadió una ruta independiente en `market_run`: puede leer candidatos
+directamente de un `BridgeArchive` existente, en SQLite de solo lectura, con
+paginación, deduplicación por ID/observación más reciente y referencias de
+captura (tienda, timestamp, SKU, stock, aprobación y SHA-256). El panel de radar
+expone esa procedencia y sigue aceptando el contrato `v1` previo. La ruta rechaza
+`--commercial-db` para no etiquetar una captura Dropi como el CSV histórico. Se
+documentó el comando de uso en `docs/market-intelligence.md`.
+
+La captura real no se ejecutó: este checkout no contiene un archivo puente ni un
+wrapper de operador; la configuración descrita en INT-18 exige staging aislado,
+build catalog-only, WP-CLI y autorización de tienda verificables, y excluye
+`dev`/producción. No se consultaron proveedores ni fuentes públicas durante esta
+implementación.
+
+Esto no cambia el embudo BIF a modo observado: el adaptador de `market_run` es
+solo la ruta de investigación existente; no asigna score `int06-v1`, no mide
+demanda ni integra recomendaciones BBA. Sin señal de demanda, equivalencia y
+costos completos (incluidos COD, rechazos, devoluciones, impuestos y publicidad)
+la salida permanece `insufficient evidence`; no se elabora una selección de tres
+productos a partir de fixtures o datos parciales.
+
+Verificación local de este cambio: 130 pruebas de market/marketing pasaron en
+contenedor Linux; lint de `MarketSnapshot.php` y `MarketPanel.php` pasó; ambos
+chequeos Compose pasaron. `bci affected --plan-only` pide Full CI por rutas
+compartidas. El `fast` del host no concluye porque falta `node.exe`; el test Node
+equivalente sí pasó en contenedor. Full CI para el SHA actualizado sigue siendo
+el gate de integración.
