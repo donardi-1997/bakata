@@ -19,6 +19,8 @@ $options = [
 $assertions = 0;
 $action_count = ['woocommerce_load_cart_from_session' => 1];
 $woo = null;
+$fixtureLoadMode = 'none';
+$nonceChecks = [];
 
 function add_filter($hook, $callback, $priority = 10, $args = 1) {
     global $hooks;
@@ -46,6 +48,11 @@ function wp_parse_url($url) {
     return parse_url($url);
 }
 function wp_verify_nonce($nonce, $action) {
+    global $nonceChecks, $woo, $action_count;
+    $nonceChecks[] = [
+        'loaded' => ($action_count['woocommerce_load_cart_from_session'] ?? 0) > 0,
+        'hydrated' => isset($woo->cart) && $woo->cart instanceof HydrationCart && $woo->cart->hydrated,
+    ];
     return $nonce === 'valid-nonce' && $action === 'wc_store_api';
 }
 function is_wp_error($value) {
@@ -56,8 +63,16 @@ function did_action($hook) {
     return $action_count[$hook] ?? 0;
 }
 function wc_load_cart() {
-    global $action_count;
-    $action_count['woocommerce_load_cart_from_session']++;
+    global $action_count, $fixtureLoadMode, $woo;
+    if ($fixtureLoadMode === 'throw') { throw new RuntimeException('synthetic load failure'); }
+    $action_count['woocommerce_load_cart_from_session'] = ($action_count['woocommerce_load_cart_from_session'] ?? 0) + 1;
+    if ($fixtureLoadMode !== 'none') {
+        $items = [$fixtureLoadMode === 'foreign' ? 'foreign-key' : 'synthetic-cart-key' => ['product_id' => $fixtureLoadMode === 'wrong-product' ? 999 : 10]];
+        $woo = (object) [
+            'cart' => new HydrationCart($items, $fixtureLoadMode === 'hydrate-throw'),
+            'session' => new FixtureSession($fixtureLoadMode !== 'no-session', $fixtureLoadMode === 'no-session' ? '' : 'qa-session'),
+        ];
+    }
 }
 function WC() {
     global $woo;
@@ -108,6 +123,19 @@ class WC_Cart {
     public function get_cart_contents() { return $this->items; }
     public function get_cart() { return $this->items; }
     public function get_total($context = 'view') { return $this->total; }
+}
+class HydrationCart extends WC_Cart {
+    public $hydrated = false;
+    public $getCartCalls = 0;
+    public function __construct(private $fixtureItems, private $failHydration = false) {}
+    public function get_cart_contents() { return $this->hydrated ? $this->fixtureItems : []; }
+    public function get_cart() {
+        $this->getCartCalls++;
+        if ($this->failHydration) { throw new RuntimeException('synthetic hydration failure'); }
+        if ($this->cart_context !== 'store-api') { throw new RuntimeException('missing Store API context'); }
+        $this->hydrated = true;
+        return $this->fixtureItems;
+    }
 }
 class FixtureSession {
     public function __construct(private $hasSession = true, private $customerId = 'qa-session') {}
@@ -586,6 +614,31 @@ foreach ($batchCases as [$request, $expected, $label]) {
     );
 }
 
+// Preserve #151's exact remove shape and raw query negatives.
+$removeOp = make_batch_operation('/wc/store/v1/cart/remove-item');
+foreach ([
+    ['key' => 'synthetic-cart-key', 'extra' => true],
+    ['key' => 10],
+    ['key' => ''],
+] as $badBody) {
+    $op = $removeOp;
+    $op['body'] = $op['data'] = $badBody;
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$op])), 'Invalid remove body accepted.');
+}
+$objectPayload = json_encode(['requests' => (object) ['0' => $removeOp]]);
+check(!bqi_qa_cart_batch_operation(make_batch_request([], ['raw' => $objectPayload])), 'Object instead of requests array accepted.');
+foreach (['_locale=site&', '_locale=site;extra=x', '%5Flocale=site', '_locale=site%26extra%3Dx', '_locale=site&_locale=site'] as $badQuery) {
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$removeOp], ['rawQuery' => $badQuery])), 'Ambiguous raw locale accepted.');
+}
+$op = $removeOp;
+$op['headers'] = ['nOnCe' => 'valid-nonce'];
+unset($op['cache']);
+check(is_array(bqi_qa_cart_batch_operation(make_batch_request([$op]))), 'Original native nonce/cache shape rejected.');
+foreach ([['Nonce' => 'valid-nonce', 'nonce' => 'valid-nonce'], ['nonce' => ['bad']], ['nonce' => ''], ['nonce' => 'valid-nonce', 'X-Extra' => 'extra']] as $badHeaders) {
+    $op = $removeOp;
+    $op['headers'] = $badHeaders;
+    check(!bqi_qa_cart_batch_operation(make_batch_request([$op])), 'Ambiguous nonce header accepted.');
+}
 $duplicateRaw = '{"requests":[{"method":"POST","method":"DELETE","path":"/wc/store/v1/cart/update-customer","data":{},"body":{},"headers":{"nonce":"valid-nonce"}}]}';
 $duplicateRequest = make_batch_request([], ['raw' => $duplicateRaw]);
 check(bqi_qa_json_has_duplicate_object_keys($duplicateRaw), 'Duplicate JSON key was not detected.');
@@ -642,6 +695,28 @@ if ($sandboxApproved) {
         $beforeCallbacks($callbackResponse, null, $removeRequest) === $callbackResponse,
         'Native synthetic cart removal batch was not allowed.'
     );
+    // A genuinely unhydrated fixture detects removal of get_cart() or context setup.
+    $fixtureLoadMode = 'valid';
+    $action_count['woocommerce_load_cart_from_session'] = 0;
+    $woo = null;
+    $nonceChecks = [];
+    check($beforeCallbacks($callbackResponse, null, $removeRequest) === $callbackResponse, 'Lazy cart initialization failed.');
+    check($action_count['woocommerce_load_cart_from_session'] === 1 && $woo->cart->hydrated && $woo->cart->getCartCalls === 1, 'Cart was not initialized and hydrated exactly once.');
+    check($nonceChecks === [['loaded' => false, 'hydrated' => false], ['loaded' => true, 'hydrated' => true]], 'Nonce was not checked before and after hydration.');
+    foreach (['foreign', 'wrong-product', 'no-session', 'throw', 'hydrate-throw'] as $fixtureLoadMode) {
+        $action_count['woocommerce_load_cart_from_session'] = 0;
+        $woo = null;
+        check(is_guard_error($beforeCallbacks($callbackResponse, null, $removeRequest)), 'Unsafe lazy cart fixture accepted: ' . $fixtureLoadMode);
+    }
+    $fixtureLoadMode = 'valid';
+    $action_count['woocommerce_load_cart_from_session'] = 0;
+    $woo = null;
+    $nonceChecks = [];
+    $badNonce = make_batch_request([make_batch_operation('/wc/store/v1/cart/remove-item', 'invalid')]);
+    check(is_guard_error($beforeCallbacks($callbackResponse, null, $badNonce)) && $action_count['woocommerce_load_cart_from_session'] === 0, 'Invalid nonce initialized the cart.');
+    $fixtureLoadMode = 'none';
+    $action_count['woocommerce_load_cart_from_session'] = 1;
+    $woo = (object) ['cart' => new WC_Cart(), 'session' => new FixtureSession()];
     $woo->cart = new WC_Cart([
         'synthetic-cart-key' => ['product_id' => 999],
     ]);

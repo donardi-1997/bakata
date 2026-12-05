@@ -2,14 +2,14 @@
   "schema": 1,
   "source_sha256": {
     "compose": "a138347ab65c260c90e8ce0fd23450be60234b68c4537a5a46349b3848dec1f1",
-    "qa_guard": "5065aa5693c7e880f6691489f75f6c43a8ab4d3519f10ed3a29781bd13c8e1a7",
+    "qa_guard": "2d6c382e2e731187613598b8f5a35106d7635e0d64fce72c057778063eafcb4d",
     "cart_batch_helper": "3016f4d4eaec0bdfa32c2280dde479d0f0c1793c9336e6f107e410a9d95bb792",
     "compose_wrapper": "614628d3e8eaaedde23a172f0efea5fbab03901275fadaef809ab463fd47b294",
     "validator": "ec1188f803b27b7d585a97a86222a039d51690f2591785aba427e783775ef7eb"
   },
   "rollback_sha256": {
-    "compose": "e37b23e9d103ec425135e3ecf319deba158a43af7dae034f2d51462b13826742",
-    "qa_guard": "0b8cd424b4a678497990a11f0d00fd83b89c91f63517f3cf3e7652e1e0afa09f",
+    "compose": "a138347ab65c260c90e8ce0fd23450be60234b68c4537a5a46349b3848dec1f1",
+    "qa_guard": "2d6c382e2e731187613598b8f5a35106d7635e0d64fce72c057778063eafcb4d",
     "cart_batch_helper": "3016f4d4eaec0bdfa32c2280dde479d0f0c1793c9336e6f107e410a9d95bb792"
   },
   "images": {

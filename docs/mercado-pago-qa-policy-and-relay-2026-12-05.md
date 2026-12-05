@@ -1,10 +1,14 @@
 # Política QA Mercado Pago y aceptación comercial — 2026-12-05
 
-**Dictamen: NO-GO / aceptación E2E bloqueada.** Este seguimiento aislado parte
-del head `894e91ad3e3190a7f395e38770a1edd75e3af152` de PR #166
-(https://github.com/donardi-1997/bakata/pull/166). No modifica main, no activa
-el runtime QA, no inicia pagos ni reembolsos, y no fusiona PR. OC-1 debe
-reconciliar este cambio con #166 antes de cualquier despliegue.
+**Dictamen: NO-GO / aceptación E2E bloqueada.** Este seguimiento aislado partió
+del head `894e91ad3e3190a7f395e38770a1edd75e3af152` de PR #166, fusionado en
+`f74608fb621e8c32e558737b72931b4bd387b79a` el 2026-12-05. La rama integra
+`origin/main` hasta `42eafb281feef24c19c1f68563239429bde01282` (#170), incluidos
+los contratos estrictos de batch/hidratación y la preparación no ejecutora del
+candidate. #169 sigue abierto y es independiente. El borrador #171 trabaja el
+parser de notificaciones y el gate de recuperación; este seguimiento no duplica
+esa implementación. No activa QA, no inicia pagos/reembolsos ni fusiona PR;
+OC-1 revisa las dependencias e integración.
 
 ## Hallazgo REST
 
@@ -102,8 +106,9 @@ y un reembolso parcial no se repite para obtener más evidencia.
 
 ## Procedimiento reproducible
 
-1. Confirmar que #166 continúa abierto y que este seguimiento parte exactamente
-   de su head; OC-1 reconcilia los dos cambios antes de proponer despliegue.
+1. Confirmar que #166 y #170 están fusionados y que la rama conserva el `main`
+   actual; revisar el head/checks y coordinar con OC-1. #169 y el borrador #171
+   son cambios distintos; no inferir aprobación o despliegue de su estado.
 2. Ejecutar las suites offline en contenedores sin red (ajustar la ruta montada
    según el shell; el checkout se monta de solo lectura):
 

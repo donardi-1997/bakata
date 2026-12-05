@@ -319,6 +319,7 @@ function bqi_qa_cart_batch_operation($request) {
     }
 
     try {
+        $shape = json_decode($request->get_body(), false, 512, JSON_THROW_ON_ERROR);
         $decoded = json_decode($request->get_body(), true, 512, JSON_THROW_ON_ERROR);
     } catch (Throwable $error) {
         return false;
@@ -331,7 +332,12 @@ function bqi_qa_cart_batch_operation($request) {
         $expected_effective['_locale'] = 'site';
     }
 
-    if (!is_array($decoded)
+    if (!is_object($shape)
+        || !isset($shape->requests)
+        || !is_array($shape->requests)
+        || count($shape->requests) !== 1
+        || !is_object($shape->requests[0])
+        || !is_array($decoded)
         || array_keys($decoded) !== ['requests']
         || !is_array($payload)
         || $payload !== $decoded
@@ -369,6 +375,15 @@ function bqi_qa_cart_batch_operation($request) {
         || !is_array($operation['headers'])
         || (array_key_exists('cache', $operation)
             && (!is_string($operation['cache']) || $operation['cache'] !== 'no-store'))) {
+        return false;
+    }
+
+    // Preserve the original #151 exact remove-item contract. Native customer
+    // address validation remains separate; no additional remove fields allowed.
+    if ($operation['path'] === '/wc/store/v1/cart/remove-item'
+        && (array_keys($operation['body']) !== ['key']
+            || !is_string($operation['body']['key'])
+            || $operation['body']['key'] === '')) {
         return false;
     }
 

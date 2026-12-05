@@ -1,0 +1,8 @@
+# Reuse a single locally built test image; never push or use it in production.
+services:
+  fixture:
+    build: !reset null
+    image: ${BTH_INTELLIGENCE_IMAGE:?Set local BTH image}
+  scheduler:
+    build: !reset null
+    image: ${BTH_INTELLIGENCE_IMAGE:?Set local BTH image}

@@ -176,12 +176,26 @@ The #151 guard and #152 artifact variants remain fully accessible in archived re
 ## Verification gate
 Run current full Foundation, combined BQI offline/browser/Windows tests, recovery/catalog disposable suites, exact variant parity review and review of current BCI required-step coverage. Only after independent review and authorization can a real QA promotion be proposed. Do not merge on the basis of archived green checks.
 
+## 2026-12-05 — Mercado Pago artifact variant reconciliation
+The two artifact verifier/test paths above now use the stricter #152 implementation rather than the provisional #156 pair, retaining #156's 64 KiB entrypoint cap and foreign-root rejection test. The fixed ZIP SHA and version are unchanged. This restores bounded compressed/expanded size and entry count, casefold duplicate detection, ambiguous path and regular-file checks, encrypted member rejection, file-as-directory detection, CRC, author and WC tested-version metadata, and explicit INTEGRITY_ONLY / installation_authorized=false receipts. Added negative fixtures for foreign root, ambiguous name, colon, oversized entrypoint and duplicate identity. CLI still accepts only one ZIP path; both offline workflows invoke the CLI/test script, not the old Python return type. Current exact-head CI must verify both synthetic and pinned official ZIP before acceptance. No installation, payment approval, QA runtime change, or relaxation of remaining guard/workflow gates.
+
+
+## QA Guard reconciliation (2026-12-05)
+Retain #156 sandbox approval and provider/checkout gates without expansion. Recovered #151's exact one-key remove payload and JSON-array requirement (associative decoding alone cannot distinguish a numeric-key object). Added negative fixtures for extra/non-string/empty key, object-shaped requests, ambiguous raw locale, duplicate/invalid nonce headers, and lazy session/cart hydration (including pre/post nonce checks, foreign key, wrong product, missing session, load/hydrate exceptions, and invalid nonce before initialization). Current CI in approval unset/0/1 must pass; remaining workflow coverage and live operational approval stay separate. No real payment, checkout or cloud execution.
+
+
+## Candidate integrity manifest refresh
+
 ## Mercado Pago sandbox policy follow-up
 
-The isolated follow-up branch `qa/mp-policy-hardening-2026-12-05` is based on
-PR #166 head `894e91ad3e3190a7f395e38770a1edd75e3af152`; it hardens the #156
-QA Guard recovery rather than re-copying #156. It narrows sandbox egress,
-requires the versioned policy/mode/test-token selection, adds offline contracts
-and records the callback/relay block. This follow-up is not a runtime deployment
-or payment authorization. OC-1 must reconcile the policy and tests with #166's
-unresolved guard/workflow variants and own any eventual merge.
+The isolated branch `qa/mp-policy-hardening-2026-12-05` started from PR #166
+head `894e91ad3e3190a7f395e38770a1edd75e3af152`; #166 merged at
+`f74608fb621e8c32e558737b72931b4bd387b79a`. It incorporates current
+`origin/main` `42eafb281feef24c19c1f68563239429bde01282`, including #170's
+non-executing candidate preparation and the later strict batch-shape/hydration
+tests and integrity contract. It hardens the #156 QA Guard rather than
+re-copying it, narrows sandbox egress, requires a versioned policy/mode/test
+token selection, adds offline contracts and records the callback/relay block.
+Draft #171 separately addresses notification parsing and recovery approval;
+coordinate overlap with OC-1. This follow-up is not a runtime deployment or
+payment authorization. OC-1 owns review and any eventual merge.
