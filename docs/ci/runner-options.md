@@ -24,6 +24,14 @@ future authorized proposal.
 
 ## Evidence and follow-up gate
 
+The current GitHub-hosted baseline includes one successful controlled run
+(`47556839494`): the parallel Full CI phase completed in 225 s with 735
+runner-seconds and zero observed queue time. A same-SHA serial replay was
+757 s elapsed / 738 runner-seconds. This is a single sample, with shared-cache
+warmup possible; neither runner-seconds nor rounded job minutes are billing
+records. It establishes a reproducible GitHub-hosted point of comparison, not
+an EC2/CodeBuild performance or cost comparison.
+
 Official documentation consulted 2026-12-05:
 
 - [GitHub Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing)
