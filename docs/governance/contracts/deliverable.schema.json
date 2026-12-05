@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bakata.store/schemas/bao/deliverable-v1.schema.json",
+  "title": "BAO deliverable v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "task_id", "revision", "kind", "status", "artifact_ref", "content_hash", "created_at"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^BAO-D-[0-9]{3,}$" },
+    "task_id": { "type": "string", "pattern": "^BAO-[0-9]{2,}-[0-9]{3,}$" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": ["document", "code", "report", "decision", "test_evidence"] },
+    "status": { "enum": ["draft", "submitted", "accepted", "rejected", "superseded"] },
+    "artifact_ref": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "content_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

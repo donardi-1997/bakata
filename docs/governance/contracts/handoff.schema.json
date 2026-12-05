@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bakata.store/schemas/bao/handoff-v1.schema.json",
+  "title": "BAO handoff v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "task_id", "from", "to", "status", "summary", "deliverable_ids", "created_at"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "id": { "type": "string", "pattern": "^BAO-H-[0-9]{3,}$" },
+    "task_id": { "type": "string", "pattern": "^BAO-[0-9]{2,}-[0-9]{3,}$" },
+    "from": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "to": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "status": { "enum": ["offered", "received", "declined", "returned"] },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "deliverable_ids": { "type": "array", "items": { "type": "string", "pattern": "^BAO-D-[0-9]{3,}$" }, "uniqueItems": true },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

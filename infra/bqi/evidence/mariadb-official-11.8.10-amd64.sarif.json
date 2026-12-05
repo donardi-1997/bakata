@@ -1,0 +1,1448 @@
+{
+  "version": "2.1.0",
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "fullName": "Docker Scout",
+          "informationUri": "https://docker.com/products/docker-scout",
+          "name": "docker scout",
+          "rules": [
+            {
+              "id": "CVE-2025-58187",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-58187"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-58187?s=golang&n=stdlib&t=golang&vr=%3C1.24.9",
+              "help": {
+                "text": "Due to the design of the name constraint checking algorithm, the processing time of some inputs scale non-linearly with respect to the size of the certificate.\n\nThis affects programs which validate arbitrary certificate chains.\n",
+                "markdown": "> Due to the design of the name constraint checking algorithm, the processing time of some inputs scale non-linearly with respect to the size of the certificate.\n\nThis affects programs which validate arbitrary certificate chains.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.9                   |\n|Fixed version   1.24.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-58188",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-58188"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-58188?s=golang&n=stdlib&t=golang&vr=%3C1.24.8",
+              "help": {
+                "text": "Validating certificate chains which contain DSA public keys can cause programs to panic, due to a interface cast that assumes they implement the Equal method.\n\nThis affects programs which validate arbitrary certificate chains.\n",
+                "markdown": "> Validating certificate chains which contain DSA public keys can cause programs to panic, due to a interface cast that assumes they implement the Equal method.\n\nThis affects programs which validate arbitrary certificate chains.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.8                   |\n|Fixed version   1.24.8                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.8",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.8",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-61723",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-61723"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-61723?s=golang&n=stdlib&t=golang&vr=%3C1.24.8",
+              "help": {
+                "text": "The processing time for parsing some invalid inputs scales non-linearly with respect to the size of the input.\n\nThis affects programs which parse untrusted PEM inputs.\n",
+                "markdown": "> The processing time for parsing some invalid inputs scales non-linearly with respect to the size of the input.\n\nThis affects programs which parse untrusted PEM inputs.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.8                   |\n|Fixed version   1.24.8                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.8",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.8",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-61725",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-61725"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-61725?s=golang&n=stdlib&t=golang&vr=%3C1.24.8",
+              "help": {
+                "text": "The ParseAddress function constructs domain-literal address components through repeated string concatenation. When parsing large domain-literal components, this can cause excessive CPU consumption.\n",
+                "markdown": "> The ParseAddress function constructs domain-literal address components through repeated string concatenation. When parsing large domain-literal components, this can cause excessive CPU consumption.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.8                   |\n|Fixed version   1.24.8                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.8",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.8",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-61726",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-61726"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-61726?s=golang&n=stdlib&t=golang&vr=%3C1.24.12",
+              "help": {
+                "text": "The net/url package does not set a limit on the number of query parameters in a query.\n\nWhile the maximum size of query parameters in URLs is generally limited by the maximum request header size, the net/http.Request.ParseForm method can parse large URL-encoded forms. Parsing a large form containing many unique query parameters can cause excessive memory consumption.\n",
+                "markdown": "> The net/url package does not set a limit on the number of query parameters in a query.\n\nWhile the maximum size of query parameters in URLs is generally limited by the maximum request header size, the net/http.Request.ParseForm method can parse large URL-encoded forms. Parsing a large form containing many unique query parameters can cause excessive memory consumption.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.12                  |\n|Fixed version   1.24.12                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.12",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.12",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-61729",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-61729"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-61729?s=golang&n=stdlib&t=golang&vr=%3C1.24.11",
+              "help": {
+                "text": "Within HostnameError.Error(), when constructing an error string, there is no limit to the number of hosts that will be printed out. Furthermore, the error string is constructed by repeated string concatenation, leading to quadratic runtime. Therefore, a certificate provided by a malicious actor can result in excessive resource consumption.\n",
+                "markdown": "> Within HostnameError.Error(), when constructing an error string, there is no limit to the number of hosts that will be printed out. Furthermore, the error string is constructed by repeated string concatenation, leading to quadratic runtime. Therefore, a certificate provided by a malicious actor can result in excessive resource consumption.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.11                  |\n|Fixed version   1.24.11                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.11",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.24.11",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-25679",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-25679"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-25679?s=golang&n=stdlib&t=golang&vr=%3C1.25.8",
+              "help": {
+                "text": "url.Parse insufficiently validated the host/authority component and accepted some invalid URLs.\n",
+                "markdown": "> url.Parse insufficiently validated the host/authority component and accepted some invalid URLs.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.8                   |\n|Fixed version   1.25.8                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.8",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.8",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-32280",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-32280"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-32280?s=golang&n=stdlib&t=golang&vr=%3C1.25.9",
+              "help": {
+                "text": "During chain building, the amount of work that is done is not correctly limited when a large number of intermediate certificates are passed in VerifyOptions.Intermediates, which can lead to a denial of service. This affects both direct users of crypto/x509 and users of crypto/tls.\n",
+                "markdown": "> During chain building, the amount of work that is done is not correctly limited when a large number of intermediate certificates are passed in VerifyOptions.Intermediates, which can lead to a denial of service. This affects both direct users of crypto/x509 and users of crypto/tls.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.9                   |\n|Fixed version   1.25.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-32281",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-32281"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-32281?s=golang&n=stdlib&t=golang&vr=%3C1.25.9",
+              "help": {
+                "text": "Validating certificate chains which use policies is unexpectedly inefficient when certificates in the chain contain a very large number of policy mappings, possibly causing denial of service.\n\nThis only affects validation of otherwise trusted certificate chains, issued by a root CA in the VerifyOptions.Roots CertPool, or in the system certificate pool.\n",
+                "markdown": "> Validating certificate chains which use policies is unexpectedly inefficient when certificates in the chain contain a very large number of policy mappings, possibly causing denial of service.\n\nThis only affects validation of otherwise trusted certificate chains, issued by a root CA in the VerifyOptions.Roots CertPool, or in the system certificate pool.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.9                   |\n|Fixed version   1.25.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-32283",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-32283"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-32283?s=golang&n=stdlib&t=golang&vr=%3C1.25.9",
+              "help": {
+                "text": "If one side of the TLS connection sends multiple key update messages post-handshake in a single record, the connection can deadlock, causing uncontrolled consumption of resources. This can lead to a denial of service.\n\nThis only affects TLS 1.3.\n",
+                "markdown": "> If one side of the TLS connection sends multiple key update messages post-handshake in a single record, the connection can deadlock, causing uncontrolled consumption of resources. This can lead to a denial of service.\n\nThis only affects TLS 1.3.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.9                   |\n|Fixed version   1.25.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-33811",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-33811"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-33811?s=golang&n=stdlib&t=golang&vr=%3C1.25.10",
+              "help": {
+                "text": "When using LookupCNAME with the cgo DNS resolver, a very long CNAME response can trigger a double-free of C memory and a crash.\n",
+                "markdown": "> When using LookupCNAME with the cgo DNS resolver, a very long CNAME response can trigger a double-free of C memory and a crash.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.10                  |\n|Fixed version   1.25.10                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.10",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.10",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-33814",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-33814"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-33814?s=golang&n=stdlib&t=golang&vr=%3C1.25.10",
+              "help": {
+                "text": "When processing HTTP/2 SETTINGS frames, transport will enter an infinite loop of writing CONTINUATION frames if it receives a SETTINGS_MAX_FRAME_SIZE with a value of 0.\n",
+                "markdown": "> When processing HTTP/2 SETTINGS frames, transport will enter an infinite loop of writing CONTINUATION frames if it receives a SETTINGS_MAX_FRAME_SIZE with a value of 0.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.10                  |\n|Fixed version   1.25.10                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.10",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.10",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-33818",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-33818"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-33818?s=golang&n=stdlib&t=golang&vr=%3C1.25.13",
+              "help": {
+                "text": "Enforce a recursion limit in Unmarshal to prevent stack exhaustion when parsing deeply-nested, recursive structures.\n",
+                "markdown": "> Enforce a recursion limit in Unmarshal to prevent stack exhaustion when parsing deeply-nested, recursive structures.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.13                  |\n|Fixed version   1.25.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.13",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-39820",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-39820"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-39820?s=golang&n=stdlib&t=golang&vr=%3C1.25.10",
+              "help": {
+                "text": "Well-crafted inputs reaching ParseAddress, ParseAddressList, and ParseDate were able to trigger excessive CPU exhaustion and memory allocations.\n",
+                "markdown": "> Well-crafted inputs reaching ParseAddress, ParseAddressList, and ParseDate were able to trigger excessive CPU exhaustion and memory allocations.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.10                  |\n|Fixed version   1.25.10                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.10",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.10",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-39836",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-39836"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-39836?s=golang&n=stdlib&t=golang&vr=%3C1.25.10",
+              "help": {
+                "text": "The Dial and LookupPort functions panic on Windows when provided with an input containing a NUL (0).\n",
+                "markdown": "> The Dial and LookupPort functions panic on Windows when provided with an input containing a NUL (0).\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.10                  |\n|Fixed version   1.25.10                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.10",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.10",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-42499",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-42499"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-42499?s=golang&n=stdlib&t=golang&vr=%3C1.25.10",
+              "help": {
+                "text": "Pathological inputs could cause DoS through consumePhrase when parsing an email address according to RFC 5322.\n",
+                "markdown": "> Pathological inputs could cause DoS through consumePhrase when parsing an email address according to RFC 5322.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.10                  |\n|Fixed version   1.25.10                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.10",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.10",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-42504",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-42504"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-42504?s=golang&n=stdlib&t=golang&vr=%3C1.25.11",
+              "help": {
+                "text": "Decoding a maliciously-crafted MIME header containing many invalid encoded-words can consume excessive CPU.\n",
+                "markdown": "> Decoding a maliciously-crafted MIME header containing many invalid encoded-words can consume excessive CPU.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.11                  |\n|Fixed version   1.25.11                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.11",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.11",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-56853",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-56853"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-56853?s=golang&n=stdlib&t=golang&vr=%3C1.25.13",
+              "help": {
+                "text": "When a server is configured to support unencrypted HTTP/2, it reads a few bytes from each new connection to see if they contain the HTTP/2 client preface. ReadHeaderTimeout is unexpectedly not being applied when doing this.\n",
+                "markdown": "> When a server is configured to support unencrypted HTTP/2, it reads a few bytes from each new connection to see if they contain the HTTP/2 client preface. ReadHeaderTimeout is unexpectedly not being applied when doing this.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.13                  |\n|Fixed version   1.25.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.13",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-56859",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-56859"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-56859?s=golang&n=stdlib&t=golang&vr=%3C1.25.13",
+              "help": {
+                "text": "Previously, DecodeElement would reset the depth counter causing it to never fire; this could lead to stack exhaustion.\n",
+                "markdown": "> Previously, DecodeElement would reset the depth counter causing it to never fire; this could lead to stack exhaustion.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.13                  |\n|Fixed version   1.25.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.13",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-56862",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-56862"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-56862?s=golang&n=stdlib&t=golang&vr=%3C1.25.13",
+              "help": {
+                "text": "Handshake messages, such as KeyUpdate, are always considered as state-advancing, regardless of whether a handshake has been completed or not. As a result, a malicious client can keep sending KeyUpdate messages to force the server to keep performing key derivation operations indefinitely.\n",
+                "markdown": "> Handshake messages, such as KeyUpdate, are always considered as state-advancing, regardless of whether a handshake has been completed or not. As a result, a malicious client can keep sending KeyUpdate messages to force the server to keep performing key derivation operations indefinitely.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.13                  |\n|Fixed version   1.25.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.13",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-56866",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-56866"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-56866?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "When http.Transport sends an HTTP/1 CONNECT request with a non-empty Request.Body, it writes the body directly to the connection without framing after the request headers. If the server rejects the CONNECT request with a non-2xx keep-alive response, Transport returns the connection to the idle pool. Because CONNECT requests do not have a request body, the server may interpret the trailing body bytes as a subsequent pipelined HTTP/1.1 request on the connection, leaving the pooled connection desynchronized and causing the next caller that reuses it to read the response to the injected request. In reverse proxies (including httputil.ReverseProxy) that forward CONNECT requests through a shared Transport, this can lead to cross-user response poisoning.\n",
+                "markdown": "> When http.Transport sends an HTTP/1 CONNECT request with a non-empty Request.Body, it writes the body directly to the connection without framing after the request headers. If the server rejects the CONNECT request with a non-2xx keep-alive response, Transport returns the connection to the idle pool. Because CONNECT requests do not have a request body, the server may interpret the trailing body bytes as a subsequent pipelined HTTP/1.1 request on the connection, leaving the pooled connection desynchronized and causing the next caller that reuses it to read the response to the injected request. In reverse proxies (including httputil.ReverseProxy) that forward CONNECT requests through a shared Transport, this can lead to cross-user response poisoning.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-78659",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-78659"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-78659?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "When \"Trailer\" headers are sent by a client, the HTTP server internally uses the header values to populate the Request.Trailer map passed to the server handler. Because Request.Trailer is a map, each entry incurs memory overhead. For HTTP/2 servers, a malicious client can exploit this by sending a \"Trailer\" header that declares a large number of fields, causing the server to allocate a disproportionate amount of memory while bypassing Server.MaxHeaderValueCount and Server.MaxHeaderBytes limits. This exploit is not applicable for HTTP/1 servers, which do not support multiplexing a large number of requests over one TCP connection, and whose Server.MaxHeaderBytes are calculated differently.\n",
+                "markdown": "> When \"Trailer\" headers are sent by a client, the HTTP server internally uses the header values to populate the Request.Trailer map passed to the server handler. Because Request.Trailer is a map, each entry incurs memory overhead. For HTTP/2 servers, a malicious client can exploit this by sending a \"Trailer\" header that declares a large number of fields, causing the server to allocate a disproportionate amount of memory while bypassing Server.MaxHeaderValueCount and Server.MaxHeaderBytes limits. This exploit is not applicable for HTTP/1 servers, which do not support multiplexing a large number of requests over one TCP connection, and whose Server.MaxHeaderBytes are calculated differently.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-78660",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-78660"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-78660?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "Historically, we have been rather lax about malformed framing-related headers in our HTTP/2 implementation, as they cannot interfere with HTTP/2 framing. However, this makes it possible for our HTTP/2 implementation to forward responses containing such headers to an HTTP/1 client when acting as a reverse proxy. If the HTTP/1 client also does not behave strictly enough, this can result in response smuggling.\n",
+                "markdown": "> Historically, we have been rather lax about malformed framing-related headers in our HTTP/2 implementation, as they cannot interfere with HTTP/2 framing. However, this makes it possible for our HTTP/2 implementation to forward responses containing such headers to an HTTP/1 client when acting as a reverse proxy. If the HTTP/1 client also does not behave strictly enough, this can result in response smuggling.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-78667",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-78667"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-78667?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "When parsing a Range header containing a large number of small ranges, FileServer(FS), ServeContent, and ServeFile(FS) can consume an excessive amount of CPU.\n",
+                "markdown": "> When parsing a Range header containing a large number of small ranges, FileServer(FS), ServeContent, and ServeFile(FS) can consume an excessive amount of CPU.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-78669",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-78669"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-78669?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.\n",
+                "markdown": "> A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-94439",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-94439"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-94439?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "When an HTTP server handler sends a 2xx response to an HTTP/1 CONNECT request and returns without hijacking the connection, the server improperly continues to read and serve requests from the connection. Since a 2xx response to an HTTP/1 CONNECT converts the connection into a tunnel, the server should not treat the connection as continuing to contain HTTP.\n\nThe impact of this misbehavior is mostly limited to potential request smuggling, where an intermediate proxy considers the data on the connection to be tunneled and the server considers it to be HTTP.\n",
+                "markdown": "> When an HTTP server handler sends a 2xx response to an HTTP/1 CONNECT request and returns without hijacking the connection, the server improperly continues to read and serve requests from the connection. Since a 2xx response to an HTTP/1 CONNECT converts the connection into a tunnel, the server should not treat the connection as continuing to contain HTTP.\n\nThe impact of this misbehavior is mostly limited to potential request smuggling, where an intermediate proxy considers the data on the connection to be tunneled and the server considers it to be HTTP.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-94440",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-94440"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-94440?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "Parsing a multipart form can bypass memory limits and read an arbitrarily long line into memory when the remaining limit at the start of a part is less than 400 bytes.\n",
+                "markdown": "> Parsing a multipart form can bypass memory limits and read an arbitrarily long line into memory when the remaining limit at the start of a part is less than 400 bytes.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-97031",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-97031"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-97031?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "Multiple ECH outer extension references are not permitted under RFC 9849; previously, a client could send a well-crafted packet that could trigger memory exhaustion in the server process by specifying multiple references.\n\nWe now reject these as malformed and curb the memory amplification vector as a result.\n",
+                "markdown": "> Multiple ECH outer extension references are not permitted under RFC 9849; previously, a client could send a well-crafted packet that could trigger memory exhaustion in the server process by specifying multiple references.\n\nWe now reject these as malformed and curb the memory amplification vector as a result.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-97032",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-97032"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-97032?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "HTTP/2 servers could end up crashing due to inadvertently modifying its HPACK encoder concurrently. This happens because the server modifies the HPACK encoder from two goroutines without synchronization: one uses the encoder to encode a HEADERS frame as part of a response sent to a client and the other modifies the encoder's table size when handling a SETTINGS frame containing SETTINGS_HEADER_TABLE_SIZE that a client sends. A malicious client can repeatedly send a request while changing the header table size to crash the server.\n",
+                "markdown": "> HTTP/2 servers could end up crashing due to inadvertently modifying its HPACK encoder concurrently. This happens because the server modifies the HPACK encoder from two goroutines without synchronization: one uses the encoder to encode a HEADERS frame as part of a response sent to a client and the other modifies the encoder's table size when handling a SETTINGS frame containing SETTINGS_HEADER_TABLE_SIZE that a client sends. A malicious client can repeatedly send a request while changing the header table size to crash the server.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.5",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-39822",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-39822"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-39822?s=golang&n=stdlib&t=golang&vr=%3C1.25.12",
+              "help": {
+                "text": "On Unix systems, opening a file in an os.Root improperly follows symlinks to locations outside of the Root when the final path component of the a path is a symbolic link and the path ends in /.\n\nFor example, 'root.Open(\"symlink/\")' will open \"symlink\" even when \"symlink\" is a symbolic link pointing outside of the root.\n",
+                "markdown": "> On Unix systems, opening a file in an os.Root improperly follows symlinks to locations outside of the Root when the final path component of the a path is a symbolic link and the path ends in /.\n\nFor example, 'root.Open(\"symlink/\")' will open \"symlink\" even when \"symlink\" is a symbolic link pointing outside of the root.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.12                  |\n|Fixed version   1.25.12                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.12",
+                "cvssV3_severity": "HIGH",
+                "fixed_version": "1.25.12",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "7.8",
+                "tags": [
+                  "HIGH"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-78663",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-78663"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-78663?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "The HTTP/2 server can refund connection-level flow control twice for the same data: Once when a client resets a stream (refunding data for any sent-but-unread portion of the stream), and again when a request handler reads the buffered data. A malicious client can exploit this to bypass the configured connection-level flow control limit (MaxReceiveBufferPerConnection). Total buffered data is still limited by the concurrent stream limit and stream-level flow control.\n",
+                "markdown": "> The HTTP/2 server can refund connection-level flow control twice for the same data: Once when a client resets a stream (refunding data for any sent-but-unread portion of the stream), and again when a request handler reads the buffered data. A malicious client can exploit this to bypass the configured connection-level flow control limit (MaxReceiveBufferPerConnection). Total buffered data is still limited by the concurrent stream limit and stream-level flow control.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "CRITICAL",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "9.1",
+                "tags": [
+                  "CRITICAL"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-39821",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-39821"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-39821?s=golang&n=stdlib&t=golang&vr=%3C1.25.13",
+              "help": {
+                "text": "The ToASCII and ToUnicode functions incorrectly accept Punycode-encoded labels that decode to an ASCII-only label. For example, ToUnicode(\"xn--example-.com\") incorrectly returns the name \"example.com\" rather than an error.\n\nThis behavior can lead to privilege escalation in programs using the idna package. For example, a program which performs privilege checks on the ASCII hostname may reject \"example.com\" but permit \"xn--example-.com\". If that program subsequently converts the ASCII hostname to Unicode, it will inadvertently permits access to the Unicode name \"example.com\".\n",
+                "markdown": "> The ToASCII and ToUnicode functions incorrectly accept Punycode-encoded labels that decode to an ASCII-only label. For example, ToUnicode(\"xn--example-.com\") incorrectly returns the name \"example.com\" rather than an error.\n\nThis behavior can lead to privilege escalation in programs using the idna package. For example, a program which performs privilege checks on the ASCII hostname may reject \"example.com\" but permit \"xn--example-.com\". If that program subsequently converts the ASCII hostname to Unicode, it will inadvertently permits access to the Unicode name \"example.com\".\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.25.13                  |\n|Fixed version   1.25.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.25.13",
+                "cvssV3_severity": "CRITICAL",
+                "fixed_version": "1.25.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "9.6",
+                "tags": [
+                  "CRITICAL"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2026-56857",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2026-56857"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2026-56857?s=golang&n=stdlib&t=golang&vr=%3C1.26.9",
+              "help": {
+                "text": "On Windows, when the target of Root.Mkdir or Root.MkdirAll is a junction pointing to an empty location, the operation can create a directory at the junction target even when that target is located outside the root. This only applies to operations where the last path component is a junction (path/to/junction, but not path/junction/target).\n",
+                "markdown": "> On Windows, when the target of Root.Mkdir or Root.MkdirAll is a junction pointing to an empty location, the operation can create a directory at the junction target even when that target is located outside the root. This only applies to operations where the last path component is a junction (path/to/junction, but not path/junction/target).\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.26.9                   |\n|Fixed version   1.26.9                    |\n"
+              },
+              "properties": {
+                "affected_version": "<1.26.9",
+                "cvssV3_severity": "CRITICAL",
+                "fixed_version": "1.26.9",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "9.8",
+                "tags": [
+                  "CRITICAL"
+                ]
+              }
+            },
+            {
+              "id": "CVE-2025-68121",
+              "name": "OsPackageVulnerability",
+              "shortDescription": {
+                "text": "CVE-2025-68121"
+              },
+              "helpUri": "https://scout.docker.com/v/CVE-2025-68121?s=golang&n=stdlib&t=golang&vr=%3C1.24.13",
+              "help": {
+                "text": "During session resumption in crypto/tls, if the underlying Config has its ClientCAs or RootCAs fields mutated between the initial handshake and the resumed handshake, the resumed handshake may succeed when it should have failed. This may happen when a user calls Config.Clone and mutates the returned Config, or uses Config.GetConfigForClient. This can cause a client to resume a session with a server that it would not have resumed with during the initial handshake, or cause a server to resume a session with a client that it would not have resumed with during the initial handshake.\n",
+                "markdown": "> During session resumption in crypto/tls, if the underlying Config has its ClientCAs or RootCAs fields mutated between the initial handshake and the resumed handshake, the resumed handshake may succeed when it should have failed. This may happen when a user calls Config.Clone and mutates the returned Config, or uses Config.GetConfigForClient. This can cause a client to resume a session with a server that it would not have resumed with during the initial handshake, or cause a server to resume a session with a client that it would not have resumed with during the initial handshake.\n\n|                                          |\n|Package         pkg:golang/stdlib@1.24.6  |\n|Affected range  <1.24.13                  |\n|Fixed version   1.24.13                   |\n"
+              },
+              "properties": {
+                "affected_version": "<1.24.13",
+                "cvssV3_severity": "CRITICAL",
+                "fixed_version": "1.24.13",
+                "purls": [
+                  "pkg:golang/stdlib@1.24.6"
+                ],
+                "security-severity": "10.0",
+                "tags": [
+                  "CRITICAL"
+                ]
+              }
+            }
+          ],
+          "version": "1.24.0"
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CVE-2025-58187",
+          "ruleIndex": 0,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-58187            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.9                   \nFixed version    :1.24.9                    \nEPSS Score       :0.004260                  \nEPSS Percentile  :0.388000                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-58188",
+          "ruleIndex": 1,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-58188            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.8                   \nFixed version    :1.24.8                    \nEPSS Score       :0.004000                  \nEPSS Percentile  :0.363950                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-61723",
+          "ruleIndex": 2,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-61723            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.8                   \nFixed version    :1.24.8                    \nEPSS Score       :0.006610                  \nEPSS Percentile  :0.529150                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-61725",
+          "ruleIndex": 3,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-61725            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.8                   \nFixed version    :1.24.8                    \nEPSS Score       :0.006790                  \nEPSS Percentile  :0.536360                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-61726",
+          "ruleIndex": 4,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-61726            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.12                  \nFixed version    :1.24.12                   \nEPSS Score       :0.022920                  \nEPSS Percentile  :0.837200                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-61729",
+          "ruleIndex": 5,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-61729            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.11                  \nFixed version    :1.24.11                   \nEPSS Score       :0.004900                  \nEPSS Percentile  :0.437290                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-25679",
+          "ruleIndex": 6,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-25679            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.8                   \nFixed version    :1.25.8                    \nEPSS Score       :0.008150                  \nEPSS Percentile  :0.582240                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-32280",
+          "ruleIndex": 7,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-32280            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.9                   \nFixed version    :1.25.9                    \nEPSS Score       :0.006260                  \nEPSS Percentile  :0.513430                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-32281",
+          "ruleIndex": 8,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-32281            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.9                   \nFixed version    :1.25.9                    \nEPSS Score       :0.003610                  \nEPSS Percentile  :0.319610                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-32283",
+          "ruleIndex": 9,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-32283            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.9                   \nFixed version    :1.25.9                    \nEPSS Score       :0.006230                  \nEPSS Percentile  :0.512050                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-33811",
+          "ruleIndex": 10,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-33811            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.10                  \nFixed version    :1.25.10                   \nEPSS Score       :0.008750                  \nEPSS Percentile  :0.600300                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-33814",
+          "ruleIndex": 11,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-33814            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.10                  \nFixed version    :1.25.10                   \nEPSS Score       :0.008400                  \nEPSS Percentile  :0.589850                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-33818",
+          "ruleIndex": 12,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-33818            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.13                  \nFixed version    :1.25.13                   \nEPSS Score       :0.005680                  \nEPSS Percentile  :0.484330                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-39820",
+          "ruleIndex": 13,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-39820            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.10                  \nFixed version    :1.25.10                   \nEPSS Score       :0.007840                  \nEPSS Percentile  :0.572270                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-39836",
+          "ruleIndex": 14,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-39836            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.10                  \nFixed version    :1.25.10                   \nEPSS Score       :0.006330                  \nEPSS Percentile  :0.516470                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-42499",
+          "ruleIndex": 15,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-42499            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.10                  \nFixed version    :1.25.10                   \nEPSS Score       :0.007980                  \nEPSS Percentile  :0.576790                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-42504",
+          "ruleIndex": 16,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-42504            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.11                  \nFixed version    :1.25.11                   \nEPSS Score       :0.005400                  \nEPSS Percentile  :0.468560                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-56853",
+          "ruleIndex": 17,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-56853            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.13                  \nFixed version    :1.25.13                   \nEPSS Score       :0.005680                  \nEPSS Percentile  :0.484330                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-56859",
+          "ruleIndex": 18,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-56859            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.13                  \nFixed version    :1.25.13                   \nEPSS Score       :0.005680                  \nEPSS Percentile  :0.484320                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-56862",
+          "ruleIndex": 19,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-56862            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.13                  \nFixed version    :1.25.13                   \nEPSS Score       :0.005680                  \nEPSS Percentile  :0.484320                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-56866",
+          "ruleIndex": 20,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-56866            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.006040                  \nEPSS Percentile  :0.502580                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-78659",
+          "ruleIndex": 21,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-78659            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.008510                  \nEPSS Percentile  :0.593080                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-78660",
+          "ruleIndex": 22,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-78660            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.005230                  \nEPSS Percentile  :0.458260                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-78667",
+          "ruleIndex": 23,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-78667            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.006630                  \nEPSS Percentile  :0.529880                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-78669",
+          "ruleIndex": 24,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-78669            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.008170                  \nEPSS Percentile  :0.582710                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-94439",
+          "ruleIndex": 25,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-94439            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.006160                  \nEPSS Percentile  :0.508780                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-94440",
+          "ruleIndex": 26,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-94440            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.007060                  \nEPSS Percentile  :0.545940                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-97031",
+          "ruleIndex": 27,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-97031            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.007160                  \nEPSS Percentile  :0.549690                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-97032",
+          "ruleIndex": 28,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-97032            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.006510                  \nEPSS Percentile  :0.525100                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-39822",
+          "ruleIndex": 29,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-39822            \nSeverity         :HIGH                      \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.12                  \nFixed version    :1.25.12                   \nEPSS Score       :0.002240                  \nEPSS Percentile  :0.139070                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-78663",
+          "ruleIndex": 30,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-78663            \nSeverity         :CRITICAL                  \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.008270                  \nEPSS Percentile  :0.585750                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-39821",
+          "ruleIndex": 31,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-39821            \nSeverity         :CRITICAL                  \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.25.13                  \nFixed version    :1.25.13                   \nEPSS Score       :0.018340                  \nEPSS Percentile  :0.795310                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2026-56857",
+          "ruleIndex": 32,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2026-56857            \nSeverity         :CRITICAL                  \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.26.9                   \nFixed version    :1.26.9                    \nEPSS Score       :0.005530                  \nEPSS Percentile  :0.476030                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "CVE-2025-68121",
+          "ruleIndex": 33,
+          "kind": "fail",
+          "level": "error",
+          "message": {
+            "text": "Vulnerability    :CVE-2025-68121            \nSeverity         :CRITICAL                  \nPackage          :pkg:golang/stdlib@1.24.6  \nAffected range   :<1.24.13                  \nFixed version    :1.24.13                   \nEPSS Score       :0.009020                  \nEPSS Percentile  :0.607740                  \n"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/local/bin/gosu"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

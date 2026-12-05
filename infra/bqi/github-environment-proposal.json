@@ -1,0 +1,153 @@
+{
+  "account_id": "765761474007",
+  "environments": {
+    "bqi-qa-backup": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_BACKUP_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    },
+    "bqi-qa-deploy": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_DEPLOY_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    },
+    "bqi-qa-destroy": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_DESTROY_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    },
+    "bqi-qa-provision": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_CFN_EXECUTION_ROLE_ARN": {
+          "status": "blocked-until-execution-role-policy-approved",
+          "value": null
+        },
+        "BQI_PROVISION_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    },
+    "bqi-qa-start": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_START_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    },
+    "bqi-qa-stop": {
+      "deployment_branch_policy": {
+        "allowed_branch_patterns": [
+          "main"
+        ],
+        "custom_branch_policies": true,
+        "protected_branches": false
+      },
+      "required_reviewers": null,
+      "reviewer_status": "human-input-required",
+      "secrets": [],
+      "variables": {
+        "BQI_AWS_ACCOUNT_ID": {
+          "status": "known-proposal-value",
+          "value": "765761474007"
+        },
+        "BQI_STOP_ROLE_ARN": {
+          "status": "blocked-until-approved-role-exists",
+          "value": null
+        }
+      }
+    }
+  },
+  "notes": [
+    "No GitHub API call or protected-setting change is made by this renderer.",
+    "Reviewer identities are deliberately unresolved; do not create environments until authorized reviewers are supplied.",
+    "The custom deployment branch rule is main only; verify that repository and organization policy permit this rule before applying.",
+    "Role ARN variable values remain unresolved until matching IAM roles are separately approved and created.",
+    "The CloudFormation execution-role ARN remains blocked because its policy is not validated or attached.",
+    "No GitHub Environment secrets are required or proposed; use OIDC and repository Environment variables only."
+  ],
+  "region": "us-east-1",
+  "repository": "donardi-1997/bakata",
+  "schema": "bqi-github-environment-proposal-v1",
+  "status": "proposal-only-not-applied"
+}

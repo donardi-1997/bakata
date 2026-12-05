@@ -1,0 +1,628 @@
+{
+  "account_id": "765761474007",
+  "notes": [
+    "No role or policy is applied by this artifact.",
+    "The separate CloudFormation execution-role policy is intentionally absent and remains a hard provisioning gate.",
+    "IAM service-specific resource and condition-key support requires AWS IAM Policy Simulator and Access Analyzer review.",
+    "CloudFormation deploy's CreateChangeSet cannot be restricted by cloudformation:ResourceTypes here because it uses CAPABILITY_NAMED_IAM; AWS CLI CreateChangeSet disallows using Capabilities and ResourceTypes together. The separate execution-role policy must enforce the resource boundary.",
+    "The provision role grants CloudFormation TagResource only during CreateChangeSet and only for the two fixed BQI stack tag keys; it does not grant UntagResource.",
+    "DeleteStack cannot be IAM-conditioned on the EC2 instance being stopped; the stop check is workflow-only.",
+    "SSM SendCommand requires both the exact document and QA instance resources to authorize."
+  ],
+  "oidc_provider_arn": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com",
+  "permissions_boundary_arn": null,
+  "region": "us-east-1",
+  "repository_subject_prefix": "repo:donardi-1997@306037785/bakata@1472601840:environment:",
+  "roles": {
+    "bqi-qa-backup": {
+      "environment": "bqi-qa-backup",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks",
+              "ssm:GetCommandInvocation"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadOnlyWorkflowState"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ssm:us-east-1:765761474007:document/BQI-QA-Backup"
+            ],
+            "Sid": "SendOnlyTheRoleSpecificBqiDocument"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "ssm:resourceTag/BakataEnvironment": "qa",
+                "ssm:resourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "SendCommandsOnlyToTaggedBqiQaInstances"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-backup",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-backup"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    "bqi-qa-deploy": {
+      "environment": "bqi-qa-deploy",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadOnlyWorkflowState"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ssm:us-east-1:765761474007:document/BQI-QA-Deploy"
+            ],
+            "Sid": "SendOnlyTheRoleSpecificBqiDocument"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "ssm:resourceTag/BakataEnvironment": "qa",
+                "ssm:resourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "SendCommandsOnlyToTaggedBqiQaInstances"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-deploy",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-deploy"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    "bqi-qa-destroy": {
+      "environment": "bqi-qa-destroy",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks",
+              "ec2:DescribeInstances"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadOnlyDestroyPreconditions"
+          },
+          {
+            "Action": [
+              "cloudformation:DeleteStack"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*"
+            ],
+            "Sid": "DeleteOnlyBqiQaStack"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-destroy",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-destroy"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    "bqi-qa-provision": {
+      "environment": "bqi-qa-provision",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks",
+              "cloudformation:GetTemplateSummary",
+              "cloudformation:ValidateTemplate",
+              "ec2:DescribeImages"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadOnlyProvisionPreflight"
+          },
+          {
+            "Action": [
+              "cloudformation:CreateChangeSet"
+            ],
+            "Condition": {
+              "ForAllValues:StringEquals": {
+                "aws:TagKeys": [
+                  "BakataEnvironment",
+                  "BakataManaged"
+                ]
+              },
+              "StringEquals": {
+                "aws:RequestTag/BakataEnvironment": "qa",
+                "aws:RequestTag/BakataManaged": "bqi",
+                "aws:RequestedRegion": "us-east-1",
+                "cloudformation:RoleArn": "arn:aws:iam::765761474007:role/bqi-qa-cloudformation-execution"
+              },
+              "StringLike": {
+                "cloudformation:ChangeSetName": "awscli-cloudformation-package-deploy-*"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*"
+            ],
+            "Sid": "CreateOnlyBqiStackChangeSet"
+          },
+          {
+            "Action": [
+              "cloudformation:TagResource"
+            ],
+            "Condition": {
+              "ForAllValues:StringEquals": {
+                "aws:TagKeys": [
+                  "BakataEnvironment",
+                  "BakataManaged"
+                ]
+              },
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "cloudformation:CreateAction": "CreateChangeSet"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*"
+            ],
+            "Sid": "TagOnlyBqiStackForApprovedChangeSetCreation"
+          },
+          {
+            "Action": [
+              "cloudformation:ExecuteChangeSet"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              },
+              "StringLike": {
+                "cloudformation:ChangeSetName": "awscli-cloudformation-package-deploy-*"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*"
+            ],
+            "Sid": "ExecuteOnlyBqiStackChangeSet"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeChangeSet"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              },
+              "StringLike": {
+                "cloudformation:ChangeSetName": "awscli-cloudformation-package-deploy-*"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:cloudformation:us-east-1:765761474007:stack/bakata-bqi-qa/*"
+            ],
+            "Sid": "DescribeOnlyBqiChangeSets"
+          },
+          {
+            "Action": [
+              "iam:PassRole"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "iam:PassedToService": "cloudformation.amazonaws.com"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:iam::765761474007:role/bqi-qa-cloudformation-execution"
+            ],
+            "Sid": "PassOnlyBqiCloudFormationExecutionRole"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-provision",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-provision"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    "bqi-qa-start": {
+      "environment": "bqi-qa-start",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks",
+              "ec2:DescribeInstances",
+              "ssm:GetCommandInvocation"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadStackAndInstanceState"
+          },
+          {
+            "Action": [
+              "ec2:StartInstances"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "aws:ResourceTag/BakataEnvironment": "qa",
+                "aws:ResourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "StartOnlyTaggedBqiQaInstances"
+          },
+          {
+            "Action": [
+              "ec2:CreateTags"
+            ],
+            "Condition": {
+              "ForAllValues:StringEquals": {
+                "aws:TagKeys": [
+                  "BakataStartedAt",
+                  "BakataExpiresAt"
+                ]
+              },
+              "Null": {
+                "aws:RequestTag/BakataExpiresAt": "false",
+                "aws:RequestTag/BakataStartedAt": "false"
+              },
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "aws:ResourceTag/BakataEnvironment": "qa",
+                "aws:ResourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "WriteOnlySessionTtlTags"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ssm:us-east-1:765761474007:document/BQI-QA-Bootstrap"
+            ],
+            "Sid": "SendOnlyTheRoleSpecificBqiDocument"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "ssm:resourceTag/BakataEnvironment": "qa",
+                "ssm:resourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "SendCommandsOnlyToTaggedBqiQaInstances"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-start",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-start"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    },
+    "bqi-qa-stop": {
+      "environment": "bqi-qa-stop",
+      "inline_policy": {
+        "Statement": [
+          {
+            "Action": [
+              "sts:GetCallerIdentity"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "IdentifyWorkflowSession"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStacks",
+              "ec2:DescribeInstances",
+              "ssm:GetCommandInvocation"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "*"
+            ],
+            "Sid": "ReadOnlyWorkflowState"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ssm:us-east-1:765761474007:document/BQI-QA-SafeStop"
+            ],
+            "Sid": "SendOnlyTheRoleSpecificBqiDocument"
+          },
+          {
+            "Action": [
+              "ssm:SendCommand"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1",
+                "ssm:resourceTag/BakataEnvironment": "qa",
+                "ssm:resourceTag/BakataManaged": "bqi"
+              }
+            },
+            "Effect": "Allow",
+            "Resource": [
+              "arn:aws:ec2:us-east-1:765761474007:instance/*"
+            ],
+            "Sid": "SendCommandsOnlyToTaggedBqiQaInstances"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "role_arn": "arn:aws:iam::765761474007:role/bqi-qa-stop",
+      "trust_policy": {
+        "Statement": [
+          {
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:bqi-qa-stop"
+              }
+            },
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            }
+          }
+        ],
+        "Version": "2012-10-17"
+      }
+    }
+  },
+  "schema": "bqi-oidc-role-proposal-v1",
+  "status": "proposal-only-not-deployable"
+}
