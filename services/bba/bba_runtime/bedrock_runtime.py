@@ -8,14 +8,19 @@ import time
 from .agent_catalog import (
     MAX_MODEL_TURNS,
     MAX_TOOL_CALLS,
+    MAX_TOTAL_TOOL_CALLS,
     MAX_OUTPUT_TOKENS,
     AGENT_BY_ID,
+    MODEL_GPT_OSS_120B,
+    MODEL_GPT_OSS_20B,
+    REASONING_EFFORT,
     model_assignments,
     system_prompt,
 )
 from .contracts import validate_agent_output
 from .tools import (
     ReadOnlyToolbox,
+    agent_report_tool_config,
     bedrock_tool_config,
     evidence_aliases,
     tool_result_json,
@@ -92,8 +97,8 @@ class BedrockAgentRunner:
                 "text": (
                     "Analiza solo esta corrida y cita referencias de evidencia. "
                     "Usa herramientas permitidas cuando aporten evidencia. No atribuyas "
-                    "actualidad ni cobertura global a la página sintética. Devuelve el "
-                    "JSON exacto definido en el mensaje de sistema. Contexto: "
+                    "actualidad ni cobertura global a la página sintética. Entrega el "
+                    "informe según el contrato del sistema, preferiblemente con submit_agent_report. Contexto: "
                     + json.dumps(context, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 )
             }],
@@ -101,8 +106,12 @@ class BedrockAgentRunner:
         alias_map = evidence_aliases(context)
         known_refs = set(context["known_evidence_refs"]) | set(alias_map)
         tool_config = bedrock_tool_config(agent.allowed_tools)
+        report_tool = agent_report_tool_config(
+            strict=model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
+        )["tools"][0]
         usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
         tool_calls = 0
+        evidence_tool_calls = 0
         request_ids = []
         request_count = 0
         response_count = 0
@@ -118,7 +127,21 @@ class BedrockAgentRunner:
                     inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS},
                     toolConfig=(
                         {**tool_config, "toolChoice": {"any": {}}}
-                        if turn == 0 else tool_config
+                        if turn == 0 else
+                        {
+                            "tools": tool_config["tools"] + [report_tool],
+                            "toolChoice": {"any": {}},
+                        }
+                        if turn == 1 else
+                        {
+                            "tools": [report_tool],
+                            "toolChoice": {"tool": {"name": "submit_agent_report"}},
+                        }
+                    ),
+                    **(
+                        {"additionalModelRequestFields": {"reasoning_effort": REASONING_EFFORT}}
+                        if model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
+                        else {}
                     ),
                 )
                 response_count += 1
@@ -143,13 +166,41 @@ class BedrockAgentRunner:
                     report["runtime_status"] = "completed"
                     break
 
-                if turn + 1 >= MAX_MODEL_TURNS:
-                    raise ValueError("agent-tool-loop-limit")
                 requests = [
                     block["toolUse"] for block in message["content"]
                     if isinstance(block, dict) and isinstance(block.get("toolUse"), dict)
                 ]
-                if not requests or len(requests) + tool_calls > MAX_TOOL_CALLS:
+                if not requests:
+                    raise ValueError("agent-tool-call-limit")
+                report_requests = [
+                    request for request in requests
+                    if request.get("name") == "submit_agent_report"
+                ]
+                if report_requests:
+                    if len(requests) != 1 or turn == 0:
+                        raise ValueError("agent-report-tool-batch-invalid")
+                    if (
+                        not isinstance(report_requests[0].get("toolUseId"), str)
+                        or not report_requests[0]["toolUseId"]
+                    ):
+                        raise ValueError("agent-tool-call-invalid")
+                    tool_calls += 1
+                    if tool_calls > MAX_TOTAL_TOOL_CALLS:
+                        raise ValueError("agent-tool-call-limit")
+                    report = validate_agent_output(
+                        report_requests[0].get("input"),
+                        run_id=context["run_id"],
+                        agent_id=agent_id,
+                        known_refs=known_refs,
+                    )
+                    report["evidence_refs"] = [
+                        alias_map.get(ref, ref) for ref in report["evidence_refs"]
+                    ]
+                    report["runtime_status"] = "completed"
+                    break
+                if turn + 1 >= MAX_MODEL_TURNS:
+                    raise ValueError("agent-report-tool-required")
+                if evidence_tool_calls + len(requests) > MAX_TOOL_CALLS:
                     raise ValueError("agent-tool-call-limit")
                 # Validate the whole batch before executing any requested tool.
                 for request in requests:
@@ -165,11 +216,12 @@ class BedrockAgentRunner:
                     )
                     results.append({
                         "toolResult": {
-                            "toolUseId": request["toolUseId"],
-                            "content": [{"text": tool_result_json(result)}],
-                        }
+                        "toolUseId": request["toolUseId"],
+                        "content": [{"text": tool_result_json(result)}],
+                    }
                     })
                 tool_calls += len(requests)
+                evidence_tool_calls += len(requests)
                 messages.append(message)
                 messages.append({"role": "user", "content": results})
             else:

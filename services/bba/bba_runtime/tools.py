@@ -130,6 +130,40 @@ def bedrock_tool_config(allowed_tools: tuple[str, ...]) -> dict:
     return {"tools": specs}
 
 
+def agent_report_tool_config(*, strict: bool) -> dict:
+    """Build the terminal, side-effect-free report submission tool."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "description": "Exact validated run identifier."},
+            "agent_id": {"type": "string", "description": "Exact machine identifier for this role."},
+            "status": {"type": "string", "enum": ["recommendation", "blocked"]},
+            "summary": {"type": "string", "description": "Short factual summary, at most 180 characters."},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+            "unknowns": {"type": "array", "items": {"type": "string"}},
+            "recommendation": {"type": "string", "description": "Human-review-only next step, at most 220 characters."},
+            "human_approval_required": {"type": "boolean"},
+            "actions_taken": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": [
+            "run_id", "agent_id", "status", "summary", "evidence_refs",
+            "unknowns", "recommendation", "human_approval_required", "actions_taken",
+        ],
+        "additionalProperties": False,
+    }
+    spec = {
+        "name": "submit_agent_report",
+        "description": (
+            "Terminal report submission only. This records a recommendation for human review; "
+            "it does not authorize or perform commercial actions."
+        ),
+        "inputSchema": {"json": schema},
+    }
+    if strict:
+        spec["strict"] = True
+    return {"tools": [{"toolSpec": spec}]}
+
+
 class ReadOnlyToolbox:
     """Execute only finite reads/calculations against the current run context."""
 

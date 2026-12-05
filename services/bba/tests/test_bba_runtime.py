@@ -36,7 +36,11 @@ from bba_runtime.input_loader import resolve_input, resolve_input_with_provenanc
 from bba_runtime import lambda_handler  # noqa: E402
 from bba_runtime.memory import DynamoRunMemory, TENANT_PK  # noqa: E402
 from bba_runtime.orchestrator import run_agents  # noqa: E402
-from bba_runtime.tools import ReadOnlyToolbox, TOOL_SPECS  # noqa: E402
+from bba_runtime.tools import (  # noqa: E402
+    ReadOnlyToolbox,
+    TOOL_SPECS,
+    agent_report_tool_config,
+)
 from package_lambda import build as build_lambda_package  # noqa: E402
 try:
     from intelligence.bif_catalog import candidates as bif_candidates, ingest_fixture  # noqa: E402
@@ -245,6 +249,14 @@ class AgentCatalogTests(unittest.TestCase):
         self.assertIn("máximo 180 caracteres", prompt)
         self.assertIn("IDs EV- exactos", prompt)
         self.assertIn("Copia el ID corto", prompt)
+        self.assertIn("submit_agent_report", prompt)
+
+    def test_report_tool_schema_is_strict_only_for_open_weight_models(self):
+        strict = agent_report_tool_config(strict=True)["tools"][0]["toolSpec"]
+        standard = agent_report_tool_config(strict=False)["tools"][0]["toolSpec"]
+        self.assertTrue(strict["strict"])
+        self.assertNotIn("strict", standard)
+        self.assertFalse(strict["inputSchema"]["json"]["additionalProperties"])
 
     def test_overrides_are_per_agent_and_allowlisted(self):
         self.assertEqual(
@@ -440,6 +452,143 @@ class BedrockToolLoopTests(unittest.TestCase):
         tool_result = client.calls[1]["messages"][-1]["content"][0]["toolResult"]
         self.assertEqual(tool_result["toolUseId"], "tooluse-fixture-001")
         self.assertIn('"spend_authorized":false', tool_result["content"][0]["text"])
+
+    def test_gpt_oss_uses_low_reasoning_and_strict_terminal_report_tool(self):
+        final = final_message("bba-fixture-run-001", "market")
+        client = FakeClient([
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-evidence",
+                    "name": "read_market_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }], request_id="market-evidence-request"),
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }], request_id="market-report-request"),
+        ])
+
+        report, usage = BedrockAgentRunner(client).run("market", self.context, self.toolbox)
+
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(report["agent_id"], "market")
+        self.assertEqual(usage["request_count"], 2)
+        self.assertEqual(usage["tool_call_count"], 2)
+        self.assertEqual(
+            client.calls[0]["additionalModelRequestFields"],
+            {"reasoning_effort": "low"},
+        )
+        report_spec = next(
+            item["toolSpec"]
+            for item in client.calls[1]["toolConfig"]["tools"]
+            if item["toolSpec"]["name"] == "submit_agent_report"
+        )
+        self.assertTrue(report_spec["strict"])
+        self.assertEqual(
+            client.calls[1]["toolConfig"]["toolChoice"],
+            {"any": {}},
+        )
+
+    def test_nova_report_tool_is_locally_validated_without_unsupported_strict_mode(self):
+        final = final_message("bba-fixture-run-001", "creative")
+        client = FakeClient([
+            response("creative", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "creative-evidence",
+                    "name": "get_candidate_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }]),
+            response("creative", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "creative-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }]),
+        ])
+
+        report, usage = BedrockAgentRunner(client).run("creative", self.context, self.toolbox)
+
+        report_spec = next(
+            item["toolSpec"]
+            for item in client.calls[1]["toolConfig"]["tools"]
+            if item["toolSpec"]["name"] == "submit_agent_report"
+        )
+        self.assertNotIn("strict", report_spec)
+        self.assertNotIn("additionalModelRequestFields", client.calls[0])
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(usage["tool_call_count"], 2)
+
+    def test_report_tool_cannot_claim_commercial_actions(self):
+        invalid = final_message("bba-fixture-run-001", "market")
+        invalid["actions_taken"] = ["publish"]
+        client = FakeClient([
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-evidence",
+                    "name": "read_market_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }]),
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-invalid-report",
+                    "name": "submit_agent_report",
+                    "input": invalid,
+                }
+            }]),
+        ])
+
+        with self.assertRaises(AgentRunError) as error:
+            BedrockAgentRunner(client).run("market", self.context, self.toolbox)
+
+        self.assertEqual(error.exception.reason_code, "agent-output-authorization-failed")
+        self.assertEqual(error.exception.telemetry["tool_call_count"], 2)
+
+    def test_report_tool_is_terminal_after_two_evidence_round_trips(self):
+        final = final_message("bba-fixture-run-001", "market")
+        client = FakeClient([
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-evidence",
+                    "name": "read_market_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }]),
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "candidate-evidence",
+                    "name": "get_candidate_evidence",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }]),
+            response("market", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "market-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }]),
+        ])
+
+        report, usage = BedrockAgentRunner(client).run("market", self.context, self.toolbox)
+
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(usage["request_count"], 3)
+        self.assertEqual(usage["tool_call_count"], 3)
+        self.assertEqual(
+            [item["toolSpec"]["name"] for item in client.calls[2]["toolConfig"]["tools"]],
+            ["submit_agent_report"],
+        )
+        self.assertEqual(
+            client.calls[2]["toolConfig"]["toolChoice"],
+            {"tool": {"name": "submit_agent_report"}},
+        )
 
     def test_compact_evidence_alias_is_normalized_to_verified_sha256_reference(self):
         alias = next(iter(self.toolbox.evidence_alias_map))

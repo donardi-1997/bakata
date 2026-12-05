@@ -10,10 +10,10 @@ developer computer after deployment.
 
 | Concern | Decision |
 |---|---|
-| Reasoning | `openai.gpt-oss-120b-1:0`: Director, Product Hunter, Market Analyst, Supplier Analyst, Financial Controller, Pricing Analyst, Growth Strategist, Ads Analyst. |
+| Reasoning | `openai.gpt-oss-120b-1:0` with `reasoning_effort=low`: Director, Product Hunter, Market Analyst, Supplier Analyst, Financial Controller, Pricing Analyst, Growth Strategist, Ads Analyst. |
 | Routine work | `openai.gpt-oss-20b-1:0`: Inventory Manager and Operations Manager. |
 | Creative/CX | `us.amazon.nova-2-lite-v1:0`: Creative Strategist and Customer Experience. |
-| Runtime/model API | Python 3.12 Lambda and Bedrock Runtime Converse; only the three explicit model IDs are accepted. There is no fallback. Overrides are per agent and allowlisted. |
+| Runtime/model API | Python 3.12 Lambda and Bedrock Runtime Converse; only the three explicit model IDs are accepted. GPT-OSS uses a strict-schema terminal report tool and low reasoning effort; Nova uses the same report tool without provider strict mode and validates it locally. There is no model fallback. Overrides are per agent and allowlisted. |
 | Orchestration | Standard Step Functions task with one Lambda invocation; Lambda performs the fixed 12-role pipeline. This avoids a distributed map of model calls that could amplify retries/costs. |
 | Persistence | DynamoDB on-demand table with SSE, PITR, TTL and deletion protection; one conditional global run lease, one idempotent run lock, one agent checkpoint per role, final summary, token usage and 30-day retention. S3 versioned bucket stores BIF input snapshots (90 days), result projections (90 days) and immutable-hash Lambda artifacts (365 days). |
 | Scheduling | EventBridge Scheduler daily schedule is deployed **disabled** until the approved BIF export is present and reviewed. A one-time QA smoke uses a unique BBA-only schedule, pinned versioned synthetic input, zero retries and `ActionAfterCompletion=DELETE`; scheduled run IDs derive from scheduled UTC time. |
@@ -36,8 +36,9 @@ path; no independent asynchronous agent jobs currently require it.
 
 ## Bounded inference and recovery
 
-- Maximum 12 agents; maximum 3 Converse requests and 2 read-only tool calls per
-  agent; maximum 36 requests and 512 output tokens per request. Reserved Lambda
+- Maximum 12 agents; maximum 3 Converse requests, 2 read-only evidence tool
+  calls and one terminal report submission per agent; maximum 36 requests and
+  512 output tokens per request. Reserved Lambda
   concurrency is unavailable under the account's current minimum unreserved
   concurrency of 10; an atomic DynamoDB singleton lease allows one Bedrock run
   at a time. A second invocation exits before Bedrock.
@@ -53,10 +54,12 @@ path; no independent asynchronous agent jobs currently require it.
 - Usage logs report actual Bedrock input/output/total tokens and request IDs.
   No hard-coded monetary rate is used; charge reconciliation is against AWS
   Billing/Cost Explorer.
-- The system prompt pins the exact machine run/agent IDs and a compact JSON
-  template (summary ≤180 characters, recommendation ≤220). A model response that
-  misses the strict schema, authorization flags or evidence references is
-  blocked; malformed output is never repaired by another inference.
+- The system prompt pins the exact machine run/agent IDs and a compact report
+  template (summary ≤180 characters, recommendation ≤220). GPT-OSS report
+  submission is schema-constrained by Bedrock; Nova's report is validated by
+  the same local contract. Wrong IDs, authorization flags, evidence references
+  or malformed reports are blocked; malformed output is never repaired by
+  another inference.
 - Model citations use short per-run `EV-` aliases in tool results and are
   normalized to their source SHA-256 references before persistence.
 
