@@ -41,6 +41,10 @@ class RuntimeTemplateTests(unittest.TestCase):
         self.assertIn("MaximumRetryAttempts: 0", template)
         self.assertIn("BbaScheduleTargetErrorAlarm:", template)
         self.assertIn("BbaScheduleDroppedInvocationAlarm:", template)
+        schedule = template.split("  BbaDailySchedule:\n", 1)[1].split(
+            "\n  BbaScheduleTargetErrorAlarm:", 1
+        )[0]
+        self.assertNotIn("\n      Tags:", schedule)
         self.assertIn(
             "Daily QA-only recommendations; human review is independent and commercial writes remain disabled.",
             template,

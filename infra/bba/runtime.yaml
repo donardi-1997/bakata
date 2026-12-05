@@ -295,13 +295,6 @@ Resources:
         RetryPolicy:
           MaximumEventAgeInSeconds: 3600
           MaximumRetryAttempts: 0
-      Tags:
-        - Key: Project
-          Value: BakataBBA
-        - Key: Environment
-          Value: qa
-        - Key: ManagedBy
-          Value: CloudFormation
   BbaScheduleTargetErrorAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
