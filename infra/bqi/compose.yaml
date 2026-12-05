@@ -1,0 +1,111 @@
+name: bakata-bqi-qa
+
+services:
+  db:
+    image: ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7
+    platform: linux/amd64
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1.0
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:?Set a QA-only database name}
+      MARIADB_USER: ${DB_USER:?Set a QA-only database user}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Set a generated QA-only database password}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set a generated QA-only root password}
+    volumes:
+      - qa_db_data:/var/lib/mysql
+    networks: [qa_private]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    security_opt: ["no-new-privileges:true"]
+
+  wordpress:
+    image: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+    platform: linux/amd64
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1.5
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: ${DB_NAME:?}
+      WORDPRESS_DB_USER: ${DB_USER:?}
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_ENVIRONMENT_TYPE', 'staging');
+        define('WP_HOME', 'https://qa.bakata.store');
+        define('WP_SITEURL', 'https://qa.bakata.store');
+        define('DISALLOW_FILE_MODS', true);
+        define('DISALLOW_FILE_EDIT', true);
+        define('WP_DEBUG', false);
+        define('WP_AUTO_UPDATE_CORE', false);
+    volumes:
+      - qa_wp_data:/var/www/html
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ../../wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
+      - ../../wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+    networks: [qa_private]
+    security_opt: ["no-new-privileges:true"]
+
+  cli:
+    image: bakata-bqi-qa-wp-cli:7.1.5
+    platform: linux/amd64
+    build:
+      context: ../..
+      dockerfile: infra/bqi/Dockerfile.wp-cli
+    user: "33:33"
+    profiles: ["bootstrap"]
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_started
+    working_dir: /var/www/html
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: ${DB_NAME:?}
+      WORDPRESS_DB_USER: ${DB_USER:?}
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_ENVIRONMENT_TYPE', 'staging');
+        define('WP_HOME', 'https://qa.bakata.store');
+        define('WP_SITEURL', 'https://qa.bakata.store');
+        define('DISALLOW_FILE_MODS', true);
+        define('DISALLOW_FILE_EDIT', true);
+        define('WP_DEBUG', false);
+        define('WP_AUTO_UPDATE_CORE', false);
+      HOME: /tmp
+      WP_URL: https://qa.bakata.store
+      WP_TITLE: Bakata QA
+      WP_ADMIN_USER: ${WP_ADMIN_USER:?Set a synthetic QA administrator name}
+      WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:?Set a controlled QA-only email address}
+      WP_ADMIN_PASSWORD: ${WP_ADMIN_PASSWORD:?Set a generated QA-only administrator password}
+      WP_VERSION: "7.1.5"
+      WC_VERSION: "11.3.1"
+    volumes:
+      - qa_wp_data:/var/www/html
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ../../wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
+      - ../../wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+    networks: [qa_private, qa_bootstrap_egress]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  qa_private:
+    internal: true
+    driver: bridge
+  qa_bootstrap_egress:
+    driver: bridge
+
+volumes:
+  qa_db_data:
+    name: bakata-bqi-qa-db
+  qa_wp_data:
+    name: bakata-bqi-qa-wordpress

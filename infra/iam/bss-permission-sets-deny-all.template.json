@@ -1,0 +1,129 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "BSS-07 fail-closed Identity Center scaffold. Five unassigned permission sets with explicit deny-all policies; grants no access and is not a production-ready permissions design.",
+  "Parameters": {
+    "IdentityCenterInstanceArn": {
+      "Type": "String",
+      "Description": "Existing IAM Identity Center instance ARN in us-east-2. Required input; no default is provided.",
+      "AllowedPattern": "^arn:aws:sso:::instance/ssoins-[A-Za-z0-9]+$"
+    }
+  },
+  "Resources": {
+    "BakataAdmin": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "Name": "BakataAdmin",
+        "Description": "FAIL-CLOSED PLACEHOLDER: explicit deny all; replace only after owner-approved policy review.",
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "SessionDuration": "PT2H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "FailClosedUntilReviewed",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "BakataDeveloper": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "Name": "BakataDeveloper",
+        "Description": "FAIL-CLOSED PLACEHOLDER: explicit deny all; development scope is not yet reviewed.",
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "SessionDuration": "PT8H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "FailClosedUntilReviewed",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "BakataQA": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "Name": "BakataQA",
+        "Description": "FAIL-CLOSED PLACEHOLDER: explicit deny all; no isolated QA environment is verified.",
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "SessionDuration": "PT8H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "FailClosedUntilReviewed",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "BakataReadOnly": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "Name": "BakataReadOnly",
+        "Description": "FAIL-CLOSED PLACEHOLDER: explicit deny all; audit scope and data denials are not yet reviewed.",
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "SessionDuration": "PT12H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "FailClosedUntilReviewed",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "BakataFinOps": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "Name": "BakataFinOps",
+        "Description": "FAIL-CLOSED PLACEHOLDER: explicit deny all; account cost visibility scope is not yet reviewed.",
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "SessionDuration": "PT4H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "FailClosedUntilReviewed",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "SafetyMode": {
+      "Description": "No permission-set assignments are declared; the inline policies explicitly deny every action.",
+      "Value": "DENY_ALL_UNASSIGNED"
+    }
+  }
+}

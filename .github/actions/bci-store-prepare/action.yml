@@ -1,0 +1,19 @@
+name: BCI isolated store preparation
+description: Create per-job synthetic credentials and start a disposable Compose project.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        cp .env.example .env
+        for key in WP_ADMIN_PASSWORD DB_PASSWORD DB_ROOT_PASSWORD; do
+          value="$(openssl rand -hex 24)"
+          echo "::add-mask::$value"
+          sed -i "s|^${key}=.*|${key}=${value}|" .env
+        done
+        export COMPOSE_PROJECT_NAME="bci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
+        printf 'COMPOSE_PROJECT_NAME=%s\n' "$COMPOSE_PROJECT_NAME" >> "$GITHUB_ENV"
+        docker compose config --quiet
+        docker compose up -d db wordpress

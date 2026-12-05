@@ -1,0 +1,94 @@
+name: BQI QA provision (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorization:
+        description: Type CREATE BQI QA to request a reviewed provision operation
+        required: true
+        type: string
+      ubuntu_ami_id:
+        description: Reviewed Ubuntu 24.04 amd64 AMI ID in us-east-1
+        required: true
+        type: string
+      budget_alert_email:
+        description: Approved recipient for USD 40 early-warning and USD 50 monthly budget notifications
+        required: true
+        type: string
+      reviewed_mariadb_digest:
+        description: Exact digest approved by Security for isolated QA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bqi-qa-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: ${{ inputs.authorization == 'CREATE BQI QA' && github.ref == 'refs/heads/main' }}
+    environment: bqi-qa-provision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fail closed until owner configures the QA-only account and role
+        env:
+          ROLE_ARN: ${{ vars.BQI_PROVISION_ROLE_ARN }}
+          CFN_ROLE_ARN: ${{ vars.BQI_CFN_EXECUTION_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+          AMI_ID: ${{ inputs.ubuntu_ami_id }}
+          ALERT_EMAIL: ${{ inputs.budget_alert_email }}
+          MARIADB_DIGEST: ${{ inputs.reviewed_mariadb_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/bqi-qa-provision$ ]]
+          [[ "$CFN_ROLE_ARN" == "arn:aws:iam::$ACCOUNT_ID:role/bqi-qa-cloudformation-execution" ]]
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+          [[ "$ROLE_ARN" == "arn:aws:iam::$ACCOUNT_ID:role/bqi-qa-provision" ]]
+          [[ "$AMI_ID" =~ ^ami-[0-9a-f]{8,17}$ ]]
+          [[ "$ALERT_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]
+          [[ "$MARIADB_DIGEST" == "sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7" ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          role-to-assume: ${{ vars.BQI_PROVISION_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: bqi-qa-provision-${{ github.run_id }}
+      - name: Verify expected AWS account and validate template
+        env:
+          ACCOUNT_ID: ${{ vars.BQI_AWS_ACCOUNT_ID }}
+          AMI_ID: ${{ inputs.ubuntu_ami_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$ACCOUNT_ID" ]]
+          image=$(aws ec2 describe-images --image-ids "$AMI_ID" --output json)
+          python3 -c 'import json,os,sys; x=json.loads(sys.argv[1])["Images"]; assert len(x)==1; i=x[0]; assert i["OwnerId"]=="099720109477" and i["Architecture"]=="x86_64" and i["State"]=="available" and i["RootDeviceType"]=="ebs" and i["VirtualizationType"]=="hvm" and "ubuntu-noble-24.04-amd64-server" in i["Name"]' "$image"
+          aws cloudformation validate-template --template-body file://infra/bqi/qa-stack.json
+      - name: Create or update the isolated QA stack
+        env:
+          AMI_ID: ${{ inputs.ubuntu_ami_id }}
+          ALERT_EMAIL: ${{ inputs.budget_alert_email }}
+          CFN_ROLE_ARN: ${{ vars.BQI_CFN_EXECUTION_ROLE_ARN }}
+          MARIADB_DIGEST: ${{ inputs.reviewed_mariadb_digest }}
+        run: |
+          set -euo pipefail
+          aws cloudformation deploy \
+            --stack-name bakata-bqi-qa \
+            --template-file infra/bqi/qa-stack.json \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --role-arn "$CFN_ROLE_ARN" \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides UbuntuAmiId="$AMI_ID" BudgetAlertEmail="$ALERT_EMAIL" ReviewedMariaDbDigest="$MARIADB_DIGEST" \
+            --tags BakataEnvironment=qa BakataManaged=bqi
+          aws cloudformation describe-stacks --stack-name bakata-bqi-qa \
+            --query 'Stacks[0].Outputs[?OutputKey==`QaPublicIPv4` || OutputKey==`QaInstanceId` || OutputKey==`QaBackupBucketName`]'
