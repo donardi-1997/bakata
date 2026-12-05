@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Fail-closed promotion packet planner and adapter-driven transaction contract.
+
+The CLI only builds a plan. No production target, credentials, deploy adapter or
+execution switch is shipped or configured in this repository.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import tempfile
+
+from bpr_release_gate import MAX_INPUT_BYTES, validate
+
+MAX_PACKET_FILE_BYTES = 2 * 1024 * 1024 * 1024
+ARTIFACT_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,120}\Z")
+OPAQUE_REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}\Z")
+SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
+EVIDENCE_REFS = (
+    ("preflight", "evidence_ref", "evidence_sha256"),
+    ("backup", "restore_test_ref", "restore_test_sha256"),
+    ("rollback", "evidence_ref", "evidence_sha256"),
+    ("smoke", "evidence_ref", "sha256"),
+)
+PROMOTION_STEPS = (
+    "verify-qa-commit-and-immutable-artifact-bytes",
+    "acquire-single-release-lock",
+    "read-only-target-preflight",
+    "create-and-verify-backup-and-restore-evidence",
+    "promote-exact-verified-artifacts",
+    "run-non-mutating-smoke-tests",
+    "rollback-exact-prior-artifact-on-failure",
+    "release-single-release-lock",
+)
+
+
+class PromotionError(RuntimeError):
+    """Sanitized promotion failure code."""
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            total += len(chunk)
+            if total > MAX_PACKET_FILE_BYTES:
+                raise ValueError("packet-file-too-large")
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _safe_packet_file(root: Path, relative: str) -> Path:
+    ref = PurePosixPath(relative)
+    if (
+        not relative
+        or "\\" in relative
+        or ref.is_absolute()
+        or any(part in {"", ".", ".."} for part in relative.split("/"))
+    ):
+        raise ValueError("invalid-packet-file-ref")
+
+    current = root
+    for part in ref.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("packet-file-symlink")
+    resolved = current.resolve(strict=True)
+    if root not in resolved.parents or not stat.S_ISREG(resolved.stat().st_mode):
+        raise ValueError("invalid-packet-file")
+    if resolved.stat().st_size > MAX_PACKET_FILE_BYTES:
+        raise ValueError("packet-file-too-large")
+    return resolved
+
+
+def verify_packet_files(manifest: dict, packet_root: Path) -> list[dict]:
+    """Verify all deploy artifacts and referenced evidence bytes in a packet."""
+    root_input = Path(packet_root)
+    if root_input.is_symlink() or not root_input.is_dir():
+        raise ValueError("invalid-packet-root")
+    root = root_input.resolve(strict=True)
+    verified = []
+
+    deploy_names = set()
+    for artifact in manifest["artifacts"]:
+        name = artifact["name"]
+        if not isinstance(name, str) or not ARTIFACT_NAME.fullmatch(name):
+            raise ValueError("invalid-artifact-name")
+        deploy_names.add(name)
+        path = _safe_packet_file(root, "artifacts/" + name)
+        digest = _sha256(path)
+        if digest != artifact["sha256"] or "sha256:" + digest != artifact["digest"]:
+            raise ValueError("artifact-content-mismatch")
+        verified.append({"name": name, "sha256": digest, "role": "deploy"})
+
+    rollback = manifest["rollback"]
+    rollback_name = rollback["artifact_name"]
+    if (
+        not isinstance(rollback_name, str)
+        or not ARTIFACT_NAME.fullmatch(rollback_name)
+        or rollback_name in deploy_names
+    ):
+        raise ValueError("invalid-rollback-artifact-name")
+    rollback_path = _safe_packet_file(root, "artifacts/" + rollback_name)
+    rollback_sha = _sha256(rollback_path)
+    if (
+        rollback_sha != rollback["artifact_sha256"]
+        or "sha256:" + rollback_sha != rollback["artifact_digest"]
+    ):
+        raise ValueError("rollback-artifact-content-mismatch")
+    verified.append({
+        "name": rollback_name,
+        "sha256": rollback_sha,
+        "role": "rollback",
+    })
+
+    seen_evidence = set()
+    for section, ref_key, hash_key in EVIDENCE_REFS:
+        reference = manifest[section][ref_key]
+        if reference in seen_evidence:
+            raise ValueError("duplicate-evidence-ref")
+        seen_evidence.add(reference)
+        path = _safe_packet_file(root, reference)
+        if _sha256(path) != manifest[section][hash_key]:
+            raise ValueError("evidence-content-mismatch")
+        verified.append({
+            "name": reference,
+            "sha256": manifest[section][hash_key],
+            "role": "evidence",
+        })
+    return verified
+
+
+def _stage_deploy_artifacts(manifest: dict, packet_root: Path, stage_root: Path) -> list[dict]:
+    """Copy and re-hash artifacts into a private, read-only staging directory."""
+    root_input = Path(packet_root)
+    if root_input.is_symlink() or not root_input.is_dir():
+        raise ValueError("invalid-packet-root")
+    root = root_input.resolve(strict=True)
+    staged = []
+    artifacts = [
+        {**artifact, "role": "deploy"}
+        for artifact in manifest["artifacts"]
+    ]
+    rollback = manifest["rollback"]
+    artifacts.append({
+        "name": rollback["artifact_name"],
+        "sha256": rollback["artifact_sha256"],
+        "digest": rollback["artifact_digest"],
+        "role": "rollback",
+    })
+    for artifact in artifacts:
+        name = artifact["name"]
+        if not isinstance(name, str) or not ARTIFACT_NAME.fullmatch(name):
+            raise ValueError("invalid-artifact-name")
+        source = _safe_packet_file(root, "artifacts/" + name)
+        target = stage_root / name
+        digest = hashlib.sha256()
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(source, flags)
+        try:
+            with os.fdopen(descriptor, "rb", closefd=False) as reader, target.open("xb") as writer:
+                if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
+                    raise ValueError("invalid-artifact-file")
+                total = 0
+                while chunk := reader.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_PACKET_FILE_BYTES:
+                        raise ValueError("packet-file-too-large")
+                    digest.update(chunk)
+                    writer.write(chunk)
+        finally:
+            os.close(descriptor)
+        actual = digest.hexdigest()
+        if actual != artifact["sha256"] or "sha256:" + actual != artifact["digest"]:
+            raise ValueError("artifact-content-mismatch")
+        target.chmod(0o400)
+        staged.append({
+            "name": name,
+            "sha256": actual,
+            "path": target,
+            "role": artifact["role"],
+        })
+    return staged
+
+
+def build_plan(
+    manifest: dict,
+    packet_root: Path,
+    *,
+    now=None,
+    production_target_configured: bool = False,
+    production_adapter_configured: bool = False,
+    request_execution: bool = False,
+) -> dict:
+    """Validate a release packet; the CLI intentionally has no production target."""
+    gate = validate(manifest, now=now)
+    blockers = list(gate["blockers"])
+    verified_files = []
+    try:
+        verified_files = verify_packet_files(manifest, packet_root)
+    except (OSError, ValueError, TypeError):
+        blockers.append("packet-files-not-verified")
+
+    if not production_target_configured:
+        blockers.append("production-destination-not-configured")
+    if not production_adapter_configured:
+        blockers.append("production-deployment-adapter-not-configured")
+    if request_execution:
+        blockers.append("execution-disabled-in-this-build")
+
+    unique_blockers = list(dict.fromkeys(blockers))
+    return {
+        "schema": "bakata-bpr-promotion-plan-v1",
+        "decision": "blocked" if unique_blockers else "eligible-for-protected-manual-execution",
+        "release_ref": manifest["release_ref"],
+        "source_commit": manifest["source"]["commit"],
+        "manifest_sha256": gate["manifest_sha256"],
+        "verified_file_count": len(verified_files),
+        "verified_files": verified_files,
+        "steps": [
+            {"name": name, "mode": "planned-only"}
+            for name in PROMOTION_STEPS
+        ],
+        "execution_enabled": False,
+        "deployment_performed": False,
+        "blockers": unique_blockers,
+    }
+
+
+def _require_matching(result, expected: dict, fields: tuple[str, ...], reason: str):
+    if not isinstance(result, dict) or any(result.get(field) != expected.get(field) for field in fields):
+        raise PromotionError(reason)
+
+
+def execute_transaction(
+    manifest: dict,
+    packet_root: Path,
+    adapter,
+    *,
+    execution_enabled: bool = False,
+    private_staging_root: Path | None = None,
+    now=None,
+) -> dict:
+    """Run the transaction only with an explicitly injected, approved adapter.
+
+    This repository contains no such adapter. Tests use an in-memory fixture to
+    exercise ordering and rollback behavior without contacting a real service.
+    """
+    if execution_enabled is not True:
+        raise PromotionError("execution-disabled")
+    if private_staging_root is None:
+        raise PromotionError("private-staging-directory-not-configured")
+    gate = validate(manifest, now=now)
+    if gate["decision"] != "eligible-for-human-release-decision":
+        raise PromotionError("release-gates-blocked")
+    files = verify_packet_files(manifest, packet_root)
+    target_ref = manifest["preflight"]["target_ref_sha256"]
+    if getattr(adapter, "target_ref_sha256", None) != target_ref:
+        raise PromotionError("adapter-target-mismatch")
+    stage_parent = Path(private_staging_root)
+    if stage_parent.is_symlink() or not stage_parent.is_dir():
+        raise PromotionError("invalid-private-staging-directory")
+
+    try:
+        lock = adapter.acquire_lock(manifest["release_ref"])
+    except Exception:
+        raise PromotionError("release-lock-failed") from None
+    if not lock:
+        raise PromotionError("release-lock-unavailable")
+
+    deployed = False
+    backup_result = None
+    stage = None
+    try:
+        preflight = adapter.preflight(manifest)
+        _require_matching(
+            preflight,
+            {"status": "pass", "target_ref_sha256": target_ref},
+            ("status", "target_ref_sha256"),
+            "target-preflight-failed",
+        )
+        stage = tempfile.TemporaryDirectory(
+            prefix="bpr-promotion-", dir=stage_parent
+        )
+        staged_files = _stage_deploy_artifacts(
+            manifest, packet_root, Path(stage.name)
+        )
+        backup_result = adapter.create_backup(manifest)
+        if (
+            not isinstance(backup_result, dict)
+            or set(backup_result) != {"snapshot_ref", "sha256", "target_ref_sha256"}
+            or not isinstance(backup_result.get("snapshot_ref"), str)
+            or not OPAQUE_REF.fullmatch(backup_result["snapshot_ref"])
+            or not isinstance(backup_result.get("sha256"), str)
+            or not SHA256.fullmatch(backup_result["sha256"])
+            or backup_result.get("target_ref_sha256") != target_ref
+        ):
+            raise PromotionError("backup-verification-failed")
+        deployed = True
+        deploy_files = [item for item in staged_files if item["role"] == "deploy"]
+        adapter.deploy(deploy_files, manifest["artifacts"])
+        smoke = adapter.read_only_smoke(manifest)
+        _require_matching(
+            smoke,
+            {
+                "result": "pass",
+                "mutating": False,
+                "target_ref_sha256": target_ref,
+                "artifact_set_sha256": manifest["smoke"]["artifact_set_sha256"],
+            },
+            ("result", "mutating", "target_ref_sha256", "artifact_set_sha256"),
+            "read-only-smoke-failed",
+        )
+        return {
+            "decision": "completed",
+            "deployment_performed": True,
+            "release_ref": manifest["release_ref"],
+        }
+    except Exception:
+        if deployed:
+            try:
+                rollback_files = [
+                    item for item in staged_files if item["role"] == "rollback"
+                ]
+                adapter.rollback(
+                    backup_result, manifest["rollback"], rollback_files
+                )
+            except Exception:
+                raise PromotionError("promotion-failed-rollback-failed") from None
+            raise PromotionError("promotion-failed-rolled-back") from None
+        raise PromotionError("promotion-failed-before-deploy") from None
+    finally:
+        if stage is not None:
+            stage.cleanup()
+        try:
+            adapter.release_lock(lock)
+        except Exception:
+            # Lock cleanup failures are surfaced without leaking adapter details.
+            raise PromotionError("release-lock-release-failed") from None
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate-json-key")
+        result[key] = value
+    return result
+
+
+def _load_packet(repo_root: Path, packet_path: str) -> tuple[dict, Path]:
+    relative = PurePosixPath(packet_path)
+    if (
+        not packet_path
+        or "\\" in packet_path
+        or relative.is_absolute()
+        or any(part in {"", ".", ".."} for part in packet_path.split("/"))
+    ):
+        raise ValueError("invalid-packet-path")
+    root = repo_root.resolve(strict=True)
+    packet = root
+    for part in relative.parts:
+        packet = packet / part
+        if packet.is_symlink():
+            raise ValueError("invalid-packet-path")
+    packet = packet.resolve(strict=True)
+    if root not in packet.parents or not packet.is_dir():
+        raise ValueError("invalid-packet-path")
+    manifest_path = packet / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("manifest-not-found")
+    if manifest_path.stat().st_size > MAX_INPUT_BYTES:
+        raise ValueError("invalid-manifest-size")
+    raw = manifest_path.read_bytes()
+    if not 0 < len(raw) <= MAX_INPUT_BYTES:
+        raise ValueError("invalid-manifest-size")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs), packet
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repository-root", type=Path, default=Path.cwd())
+    parser.add_argument("--packet-path", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--request-execution",
+        action="store_true",
+        help="Record an execution request as blocked; this build has no deploy switch.",
+    )
+    args = parser.parse_args(argv)
+    try:
+        manifest, packet = _load_packet(args.repository_root, args.packet_path)
+        plan = build_plan(
+            manifest,
+            packet,
+            request_execution=args.request_execution,
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError):
+        plan = {
+            "schema": "bakata-bpr-promotion-plan-v1",
+            "decision": "blocked",
+            "execution_enabled": False,
+            "deployment_performed": False,
+            "blockers": ["invalid-promotion-packet"],
+        }
+    encoded = json.dumps(plan, sort_keys=True, separators=(",", ":")) + "\n"
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = args.output.with_name(args.output.name + ".tmp")
+    temporary.write_text(encoded, encoding="utf-8")
+    os.replace(temporary, args.output)
+    print(encoded, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

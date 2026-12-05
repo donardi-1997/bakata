@@ -1,4 +1,7 @@
 name: Research synthetic retention scale
+concurrency:
+  group: research-retention-scale-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
     branches: [main]

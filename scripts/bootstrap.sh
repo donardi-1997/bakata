@@ -7,19 +7,7 @@ if [[ ! -f .env ]]; then
 fi
 bash scripts/install-fonts.sh
 docker compose config --quiet
-docker compose up -d db wordpress
-for ((i=0; i<90; i++)); do
-  if docker compose exec -T wordpress test -f /var/www/html/wp-config.php &&
-     docker compose exec -T wordpress test -f /var/www/html/wp-includes/version.php &&
-     docker compose exec -T wordpress test -f /var/www/html/.htaccess; then
-    break
-  fi
-  if ((i == 89)); then
-    echo "WordPress no terminó su inicialización; revisa docker compose logs wordpress." >&2
-    exit 1
-  fi
-  sleep 2
-done
+docker compose up -d --wait --wait-timeout 180 db wordpress
 docker compose run --rm -T cli sh -eu -c '
   : "${WP_VERSION:?Define an exact WordPress version in .env}"
   : "${WC_VERSION:?Define an exact WooCommerce version in .env}"

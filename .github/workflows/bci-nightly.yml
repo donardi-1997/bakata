@@ -1,0 +1,70 @@
+name: BCI nightly extended validation
+run-name: ${{ inputs.bci_request_id && format('BCI dispatch {0}', inputs.bci_request_id) || 'BCI nightly extended validation' }}
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      bci_request_id:
+        description: Unique local BCI CLI request identifier
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: bci-nightly-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  extended-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Full intelligence test discovery
+        env:
+          PYTHONPATH: services/intelligence
+        run: python3 -m unittest discover -s services/intelligence/tests -v
+      - name: Validate complete BCI contracts
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
+          python3 scripts/bci_dependencies.py
+          python3 scripts/bci_security.py
+          python3 scripts/bci_parallel.py --check
+  lighthouse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Install isolated browser QA tools
+        uses: ./.github/actions/bci-qa-dependencies
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Lighthouse diagnostic report
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p qa/reports
+          export CHROME_PATH="$(node --input-type=module -e "import { chromium } from './qa/node_modules/playwright/index.mjs'; console.log(chromium.executablePath())")"
+          npm --prefix qa run lighthouse
+      - name: Upload Lighthouse evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bci-nightly-lighthouse-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then docker compose logs --tail=100; fi
+      - name: Clean up
+        if: always()
+        run: docker compose down -v

@@ -1,4 +1,7 @@
-name: Research pilot readiness — offline guard
+name: Research pilot readiness - offline guard
+concurrency:
+  group: research-pilot-readiness-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
     branches: [main]

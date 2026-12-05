@@ -1,0 +1,118 @@
+{
+  "schema": "bakata-bba-report-tool-live-probes-v1",
+  "captured_at": "2026-12-05T07:04:06.470823+00:00",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "source": {
+    "kind": "synthetic-fixture",
+    "path": "services/bba/dist/bba-synthetic-full-v3-input.json",
+    "sha256": "57131113bf0a122bde3eaaba812a2b2aa7002df6f6105970573e4ca93d88ff03",
+    "bytes": 2219,
+    "provider_queries": 0,
+    "commercial_authorized": false
+  },
+  "report_tool_compatibility": [
+    {
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "pass",
+      "schema_mode": "bedrock-strict-tool",
+      "request_id": "4ff03842-02bb-4ed0-bab1-29102998057e",
+      "input_tokens": 141,
+      "output_tokens": 40,
+      "total_tokens": 181
+    },
+    {
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "pass",
+      "schema_mode": "bedrock-strict-tool",
+      "request_id": "3691be13-dc54-48a7-afdc-d387aa7ff8f7",
+      "input_tokens": 141,
+      "output_tokens": 39,
+      "total_tokens": 180
+    },
+    {
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "pass",
+      "schema_mode": "local-validation",
+      "strict_mode": "rejected-by-provider",
+      "strict_mode_error_code": "ValidationException",
+      "strict_mode_request_id": "254f301d-3fb1-4f91-9ef9-fe5901eea816",
+      "request_id": "d9aa39a5-0d8a-493e-8655-ff6b2d899c25",
+      "input_tokens": 958,
+      "output_tokens": 50,
+      "total_tokens": 1008
+    }
+  ],
+  "live_single_agent_runs": [
+    {
+      "run_id": "bba-tool-probe-20261205t014900z-120b",
+      "agent_id": "market",
+      "model_id": "openai.gpt-oss-120b-1:0",
+      "status": "completed",
+      "report_status": "recommendation",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 3311,
+      "output_tokens": 219,
+      "total_tokens": 3530,
+      "request_ids": [
+        "ba825d11-61ed-4350-beae-1ff2b1d4c659",
+        "7d9c18ff-99fc-49d5-9772-0cd3b3903950"
+      ],
+      "evidence_ref_count": 1
+    },
+    {
+      "run_id": "bba-tool-probe-20261205t014900z-20b",
+      "agent_id": "operations",
+      "model_id": "openai.gpt-oss-20b-1:0",
+      "status": "completed",
+      "report_status": "blocked",
+      "request_count": 2,
+      "tool_call_count": 2,
+      "input_tokens": 3256,
+      "output_tokens": 148,
+      "total_tokens": 3404,
+      "request_ids": [
+        "dfc1d793-caac-4397-bd0e-94bfc5bc2b58",
+        "4f7ba75e-9110-4c37-b8b9-84744b7e2aa6"
+      ],
+      "evidence_ref_count": 0
+    },
+    {
+      "run_id": "bba-tool-probe-20261205t014900z-nova",
+      "agent_id": "creative",
+      "model_id": "us.amazon.nova-2-lite-v1:0",
+      "status": "completed",
+      "report_status": "recommendation",
+      "request_count": 3,
+      "tool_call_count": 3,
+      "input_tokens": 7618,
+      "output_tokens": 264,
+      "total_tokens": 7882,
+      "request_ids": [
+        "bcda2465-9385-4925-8dba-8dbbe5a5c58e",
+        "c9681883-e413-4643-9eca-ee5fe18db601",
+        "fe72f274-ca72-4234-a807-e0642f64cb92"
+      ],
+      "evidence_ref_count": 3
+    }
+  ],
+  "totals": {
+    "request_count": 10,
+    "tool_call_count": 10,
+    "input_tokens": 15425,
+    "output_tokens": 760,
+    "total_tokens": 16185,
+    "cost_usd": null,
+    "no_raw_model_outputs_saved": true,
+    "lambda_invocation": false,
+    "dynamodb_persistence": false,
+    "commercial_actions": false
+  },
+  "limits": [
+    "These are direct single-agent adapter probes, not the scheduled 12-agent acceptance run.",
+    "All product and evidence facts came from a synthetic BIF fixture.",
+    "No QA WooCommerce, product, order, price, advertising, email or dispatch mutation occurred.",
+    "Monetary cost is not asserted; reconcile token usage against AWS billing exports."
+  ]
+}
