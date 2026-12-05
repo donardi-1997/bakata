@@ -115,6 +115,13 @@ retained in the private BBA backup. This removes routine JSON transfer between
 machines, but remains an operator handoff: no S3 event, webhook, IAM expansion,
 or automatic WordPress delivery is introduced.
 
+Automatic BIF-to-BBA input delivery is not implemented. The runtime currently
+requires an explicit `input_ref`; the BIF adapter accepts only the synthetic
+filter contract and has no publisher into the BBA input prefix. Do not add a
+second contract or automate delivery of observed commercial data until OC-5
+agrees the versioned source/evidence schema and the owners authorize a producer
+and least-privilege delivery path.
+
 ## BIF, Intelligence and WooCommerce boundary
 
 BBA accepts the strict `bakata-bif-filter-v1` page contract and reuses
