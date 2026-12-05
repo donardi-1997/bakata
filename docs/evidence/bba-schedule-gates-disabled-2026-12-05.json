@@ -1,0 +1,33 @@
+{
+  "schema": "bakata-bba-schedule-gates-disabled-v1",
+  "captured_at": "2026-12-05T14:16:17Z",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "schedule": {
+    "name": "bakata-bba-qa-daily",
+    "state": "DISABLED",
+    "expression": "rate(1 day)",
+    "last_modification_date": "2026-12-05T14:09:41.990-05:00",
+    "retry_policy": {
+      "maximum_event_age_seconds": 3600,
+      "maximum_retry_attempts": 0
+    },
+    "target": "arn:aws:states:us-east-1:765761474007:stateMachine:bakata-bba-qa"
+  },
+  "observation": {
+    "automatic_daily_delivery_observed": false,
+    "running_state_machine_executions": [],
+    "scheduler_cloudwatch_metrics_found": false,
+    "recent_post_hardening_execution": {
+      "name": "bba-post-hardening-20261205T1323Z",
+      "status": "SUCCEEDED",
+      "trigger": "manual Step Functions start; not a Scheduler delivery"
+    },
+    "one_time_schedule_acceptance": {
+      "execution": "schedule-20261205T090000Z",
+      "completed_agents": 12,
+      "trigger": "one-time EventBridge Scheduler smoke; not recurring-schedule evidence"
+    },
+    "decision": "Keep the recurring schedule disabled until an automatic delivery and persistence/recovery/alerting/source gates have reproducible evidence."
+  }
+}

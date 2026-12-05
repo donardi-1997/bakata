@@ -283,8 +283,8 @@ Resources:
     Type: AWS::Scheduler::Schedule
     Properties:
       Name: bakata-bba-qa-daily
-      Description: Daily QA-only recommendations; human review is independent and commercial writes remain disabled.
-      State: ENABLED
+      Description: Daily QA-only recommendations remain disabled until operational gates pass; human review and commercial writes remain disabled.
+      State: DISABLED
       ScheduleExpression: rate(1 day)
       FlexibleTimeWindow:
         Mode: 'OFF'
