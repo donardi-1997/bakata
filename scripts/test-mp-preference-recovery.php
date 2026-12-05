@@ -84,4 +84,39 @@ check(
     'duplicate approved attempt accepted'
 );
 
-echo 'PASS: approved-payment correlation and 10 negative/deduplication cases' . PHP_EOL;
+// Exercise the same public run/schedule boundary with a revoked sandbox gate.
+// If the worker slips through, the test traps the first order/provider access.
+$fixtureEnvironment = 'staging';
+$fixtureSite = 'https://qa.bakata.store';
+$fixtureApproved = false;
+$fixtureOrderReads = 0;
+$fixtureScheduleCalls = 0;
+function wp_get_environment_type() { return $GLOBALS['fixtureEnvironment']; }
+function get_option($name) { return $name === 'siteurl' ? $GLOBALS['fixtureSite'] : false; }
+function bqi_qa_mp_sandbox_enabled() { return $GLOBALS['fixtureApproved']; }
+function wc_get_orders($args) { $GLOBALS['fixtureOrderReads']++; throw new RuntimeException('Unexpected order scan'); }
+function wp_next_scheduled($hook) { $GLOBALS['fixtureScheduleCalls']++; return false; }
+function wp_schedule_event($time, $schedule, $hook) { $GLOBALS['fixtureScheduleCalls']++; }
+$mercadopago = new stdClass();
+$mercadopago->sellerConfig = new class {
+    public function getCredentialsAccessToken() { throw new RuntimeException('Unexpected credential read'); }
+    public function isTestUser() { return true; }
+};
+$mercadopago->hooks = (object) ['order' => new class {
+    public function syncOrderStatus($order) { throw new RuntimeException('Unexpected sync'); }
+}];
+foreach ([
+    ['staging', 'https://qa.bakata.store', false],
+    ['production', 'https://qa.bakata.store', true],
+    ['staging', 'https://other.example.invalid', true],
+] as [$fixtureEnvironment, $fixtureSite, $fixtureApproved]) {
+    \Bakata\Core\Payments\PreferenceRecovery::schedule();
+    \Bakata\Core\Payments\PreferenceRecovery::run();
+}
+check($fixtureOrderReads === 0 && $fixtureScheduleCalls === 0, 'Recovery must not schedule or read orders with revoked approval or wrong environment.');
+$fixtureEnvironment = 'staging';
+$fixtureSite = 'https://qa.bakata.store';
+$fixtureApproved = true;
+\Bakata\Core\Payments\PreferenceRecovery::schedule();
+check($fixtureScheduleCalls === 2, 'Explicitly approved QA may schedule native recovery.');
+echo 'PASS: approved-payment correlation, negative/deduplication and revoked-approval runtime gates' . PHP_EOL;

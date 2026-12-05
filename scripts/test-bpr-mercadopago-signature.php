@@ -311,4 +311,44 @@ foreach ([$deliveryId, $deliveryRequestId, $secret, $mpScope] as $privateValue) 
     mpCheck(!str_contains($receiptOutput, $privateValue), 'Receipt output must omit raw identifiers, scope and secret.');
 }
 
+$paymentLedger = new MpMemoryReceiptLedger();
+$paymentReceipt = new MercadoPagoWebhookReceipt($paymentLedger, 'qa.fixture.payment');
+$numericId = '123456789012';
+$numericRequest = 'fixture-payment-request';
+$numericSignature = signedHeader($secret, $nowMilliseconds, $numericId, $numericRequest);
+$paymentQuery = 'data.id=' . $numericId . '&type=payment';
+$first = $paymentReceipt->receivePaymentQuery('POST', $paymentQuery, $numericSignature, $numericRequest, $secret, $nowMilliseconds);
+mpCheck($first['status'] === 'recorded', 'Exact payment query should claim a receipt.');
+$again = $paymentReceipt->receivePaymentQuery('POST', 'type=payment&data.id=' . $numericId, $numericSignature, $numericRequest, $secret, $nowMilliseconds);
+mpCheck($again['status'] === 'duplicate', 'Field order must not change receipt identity.');
+foreach ([
+    ['GET', $paymentQuery],
+    ['POST', 'data_id=' . $numericId . '&type=payment'],
+    ['POST', 'data%2Eid=' . $numericId . '&type=payment'],
+    ['POST', $paymentQuery . '&data.id=' . $numericId],
+    ['POST', $paymentQuery . '&type=payment'],
+    ['POST', $paymentQuery . '&id=' . $numericId],
+    ['POST', 'data.id[]=' . $numericId . '&type=payment'],
+    ['POST', 'data.id=0&type=payment'],
+    ['POST', 'data.id=01&type=payment'],
+    ['POST', 'data.id=12%33&type=payment'],
+    ['POST', 'id=' . $numericId . '&topic=merchant_order&source_news=ipn'],
+    ['POST', 'data.id=' . $numericId . '&type=merchant_order'],
+    ['POST', 'data.id=' . $numericId],
+    ['POST', $paymentQuery . '&'],
+    ['POST', str_repeat('a', 513)],
+] as [$method, $query]) {
+    receiptRejects(
+        static fn() => $paymentReceipt->receivePaymentQuery($method, $query, $numericSignature, $numericRequest, $secret, $nowMilliseconds),
+        'Mercado Pago webhook delivery receipt rejected.',
+        'Invalid payment query accepted.',
+    );
+}
+receiptRejects(
+    static fn() => $paymentReceipt->receivePaymentQuery('POST', 'data.id=987654321&type=payment', $numericSignature, $numericRequest, $secret, $nowMilliseconds),
+    'Mercado Pago webhook signature rejected.',
+    'Modified signed resource must be rejected.',
+);
+mpCheck(count($paymentLedger->rows) === 1, 'Invalid queries must not claim additional receipts.');
+
 echo "BPR Mercado Pago callback gate tests passed: HMAC, expiry, replay receipt, scope isolation, idempotency and sanitized traceability (no provider or WooCommerce writes).\n";
