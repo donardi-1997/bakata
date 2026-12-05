@@ -461,6 +461,8 @@ jobs:
         uses: ./.github/actions/bci-qa-dependencies
       - name: Bootstrap local store
         uses: ./.github/actions/bci-store-bootstrap
+      - name: Capture empty-catalog homepage baseline
+        run: curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
       - name: Analytics privacy - consent and provider browser E2E
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -558,6 +560,12 @@ jobs:
         uses: ./.github/actions/bci-qa-dependencies
       - name: Bootstrap local store
         uses: ./.github/actions/bci-store-bootstrap
+      - name: Prepare published shipping-policy fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/footer-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/footer-fixtures-ci.php)"
       - name: Browser QA — shop filters and pagination
         env:
           BAKATA_CI_FIXTURES: '1'

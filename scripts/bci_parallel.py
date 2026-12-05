@@ -14,6 +14,14 @@ VALIDATION_JOBS = frozenset({
     "offline_contracts", "backup_restore", "store_runtime",
     "browser_admin", "browser_catalog", "browser_commerce",
 })
+CONSUMER_FIXTURE_STEPS = {
+    "browser_catalog": {
+        "Capture empty-catalog homepage baseline": "http://localhost:8080/ -o /tmp/bakata-home.html",
+    },
+    "browser_commerce": {
+        "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
+    },
+}
 PR_GROUP = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
 PR_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
 
@@ -101,6 +109,17 @@ def validate(ci_text, nightly_text, manifest):
         raise ValueError("required validation step missing: " + ", ".join(missing))
     if len(set(expected_names)) != len(expected_names):
         raise ValueError("duplicate required step in manifest")
+    for job_name, expected in CONSUMER_FIXTURE_STEPS.items():
+        names = set(step_names(jobs[job_name]))
+        missing_names = sorted(set(expected) - names)
+        if missing_names:
+            raise ValueError(
+                f"consumer fixtures must be regenerated in {job_name}: "
+                + ", ".join(missing_names)
+            )
+        for step_name, command in expected.items():
+            if command not in jobs[job_name]:
+                raise ValueError(f"consumer fixture command missing in {job_name}: {step_name}")
 
     gate = jobs.get("checks")
     if gate is None or "${{ always() }}" not in gate:

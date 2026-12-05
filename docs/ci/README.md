@@ -14,6 +14,12 @@ SHA final y la medición posterior siguen siendo gates de cierre.
 - PR #160 inicial: run `47528142555`, falló en 2m58s por fixtures `/tmp`
   producidos en un runner/job distinto. No es una medición de rendimiento
   comparable ni evidencia de mejora.
+- Full CI de consolidación: run `47543286080`, SHA
+  `88dbf858ca4c09d48973e413825c1661e73c7ef6`, falló porque `browser_catalog`
+  necesitaba el snapshot `/tmp/bakata-home.html` de otro job y `browser_commerce`
+  necesitaba una página de política sembrada solo en `browser_catalog`. Se
+  corrigió regenerando ambos fixtures dentro de sus jobs consumidores; este run
+  tampoco se usa para comparar rendimiento.
 - Una ejecución fallida nunca cuenta como aceptación. Después de integrar el
   cambio se deben recoger job timestamps y resultado del Full CI exitoso y
   actualizar la tabla comparativa con el SHA/run exactos.
@@ -27,6 +33,7 @@ timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 |---|---|---|---:|---:|
 | Antes, exitoso | `47504673628` / `256f38c…` | success | 475 s | 471 s; 8 min/job estimados |
 | PR #160 inicial | `47528142555` / `4b5fcb6…` | failure | 178 s | inválido para comparar ahorro |
+| Consolidación inicial | `47543286080` / `88dbf85…` | failure | — | defectos de aislamiento de fixtures |
 | Después, consolidado | Pendiente de Full CI verde | — | — | — |
 
 La muestra previa es un único run de otro PR y sus p50/p95 equivalen a n=1;

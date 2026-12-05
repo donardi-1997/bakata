@@ -28,6 +28,39 @@ class ParallelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "required validation step missing"):
             validate(changed, self.nightly, self.manifest)
 
+    def test_consumer_fixtures_are_regenerated_in_their_isolated_jobs(self):
+        changed = self.ci.replace(
+            "      - name: Capture empty-catalog homepage baseline\n",
+            "      - name: Missing homepage fixture\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "regenerated in browser_catalog"):
+            validate(changed, self.nightly, self.manifest)
+        changed = self.ci.replace(
+            "      - name: Prepare published shipping-policy fixture\n",
+            "      - name: Missing shipping-policy fixture\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "regenerated in browser_commerce"):
+            validate(changed, self.nightly, self.manifest)
+        start = self.ci.index("  browser_catalog:\n")
+        end = self.ci.index("  browser_commerce:\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "http://localhost:8080/ -o /tmp/bakata-home.html",
+            "http://localhost:8080/ -o /tmp/missing-home.html",
+            1,
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "fixture command missing in browser_catalog"):
+            validate(changed, self.nightly, self.manifest)
+        start = self.ci.index("      - name: Prepare published shipping-policy fixture\n")
+        end = self.ci.index("      - name: Browser QA — shop filters and pagination\n", start)
+        changed = self.ci[:start] + self.ci[start:end].replace(
+            "scripts/footer-fixtures-ci.php",
+            "scripts/missing-fixtures-ci.php",
+        ) + self.ci[end:]
+        with self.assertRaisesRegex(ValueError, "fixture command missing in browser_commerce"):
+            validate(changed, self.nightly, self.manifest)
+
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(
             "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]",

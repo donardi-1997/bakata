@@ -15,10 +15,11 @@ contracts to prove omissions and weakened gates are rejected.
 Fixture dependencies remain in their consumers. The scheduler snapshot and
 WooCommerce runtime fixtures stay in `store_runtime`; browser admin generates
 the operational/catalog/review/profitability/alert/commercial-center files in
-its own runner before its consumer. Catalog empty→populated/footer assertions
-stay in one fresh database. Checkout/account fixtures share only their own
-`browser_commerce` store. Backup and restore use a separate job and disposable
-source/target projects.
+its own runner before its consumer. Catalog captures its own empty homepage
+baseline before the empty→populated/footer assertions; commerce recreates the
+published shipping-policy page required by product-detail checks. Checkout and
+account fixtures share only their own `browser_commerce` store. Backup and
+restore use a separate job and disposable source/target projects.
 
 Each WordPress job generates synthetic credentials and a unique Compose
 project, starts DB/WordPress with health-based readiness, and tears down its
