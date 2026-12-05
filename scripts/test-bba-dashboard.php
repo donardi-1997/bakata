@@ -74,7 +74,15 @@ foreach ($agentIds as $index => $agentId) {
         'status' => 'recommendation',
         'summary' => 'Synthetic test; human review required.',
         'evidence_refs' => ['sha256:' . str_repeat('a', 64)],
-        'unknowns' => ['No authorized live source connected.'],
+        'facts' => [[
+            'statement' => 'The candidate is synthetic.',
+            'evidence_refs' => ['sha256:' . str_repeat('a', 64)],
+        ]],
+        'hypotheses' => [[
+            'statement' => 'Market fit requires validation.',
+            'evidence_refs' => ['sha256:' . str_repeat('a', 64)],
+        ]],
+        'missing_data' => ['No authorized live source connected.'],
         'recommendation' => 'Do not execute a commercial action.',
         'human_approval_required' => true,
         'actions_taken' => [],
@@ -91,6 +99,11 @@ foreach ($agentIds as $index => $agentId) {
         'total_tokens' => 120,
         'elapsed_ms' => 10,
         'request_ids' => ['request-fixture-' . $index],
+        'model_ids' => [$modelIds[$index]],
+        'fallback_count' => 0,
+        'fallback_errors' => [],
+        'retry_count' => 0,
+        'usage_uncertain' => false,
         'cost_usd' => null,
         'cost_note' => 'Reconcile with billing.',
     ];
@@ -178,6 +191,17 @@ $report = [
     'execution_enabled' => false,
     'commercial_authorized' => false,
     'actions_taken' => [],
+    'runtime_trace' => [
+        'trigger_kind' => 'scheduled',
+        'scheduled_time' => '2026-12-05T12:00:00Z',
+        'invocation_id' => 'lambda-request-fixture',
+        'attempt' => 2,
+        'resumed' => true,
+        'elapsed_ms' => 1200,
+        'error_count' => 0,
+        'fallback_count' => 0,
+        'uncertain_agent_count' => 0,
+    ],
     'persistence_status' => 'saved',
     's3_export_status' => 'saved',
     's3_result_ref' => 'runs/qa/bba-dashboard-fixture-001/result.json',
@@ -265,6 +289,10 @@ ensure(
         && str_contains($html, 'reviewed')
         && str_contains($html, 'usuario 7')
         && str_contains($html, 'pending')
+        && str_contains($html, 'Hechos con evidencia')
+        && str_contains($html, 'runs/qa/bba-dashboard-fixture-003/result.json')
+        && str_contains($html, 'No authorized live source connected.')
+        && str_contains($html, 'The candidate is synthetic.')
         && str_contains($html, 'Los informes pendientes no bloquean nuevas ejecuciones.'),
     'The panel must display prior decisions and every still-pending report.'
 );
@@ -310,8 +338,14 @@ $bad = $report;
 $bad['usage']['total_tokens']++;
 ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Inconsistent token totals must be rejected.');
 $bad = $report;
-$bad['reports'][0]['unknowns'] = [['unsafe' => 'nested']];
-ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Malformed unknown evidence must be rejected.');
+$bad['reports'][0]['missing_data'] = [['unsafe' => 'nested']];
+ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Malformed missing-data evidence must be rejected.');
+$bad = $report;
+$bad['reports'][0]['facts'][0]['evidence_refs'] = ['sha256:' . str_repeat('f', 64)];
+ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'A fact must cite evidence attached to its report.');
+$bad = $report;
+$bad['runtime_trace']['trigger_kind'] = 'manual';
+ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Manual traces cannot claim a scheduled timestamp.');
 $bad = $report;
 $bad['source_snapshot']['key'] = '../secret.json';
 ensure(Dashboard::validateReport(json_encode($bad, JSON_THROW_ON_ERROR)) === null, 'Input reference traversal must be rejected.');

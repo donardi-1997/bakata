@@ -5,6 +5,7 @@ import unittest
 REPOSITORY = Path(__file__).resolve().parents[3]
 RUNTIME_TEMPLATE = REPOSITORY / "infra" / "bba" / "runtime.yaml"
 MEMORY_MODULE = REPOSITORY / "services" / "bba" / "bba_runtime" / "memory.py"
+WRAPPER = REPOSITORY / "scripts" / "bba-qa-deploy.sh"
 RUNTIME_ARN = (
     "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:"
     "function:bakata-bba-qa-runtime"
@@ -50,6 +51,28 @@ class RuntimeTemplateTests(unittest.TestCase):
             "Daily QA-only recommendations remain disabled until operational gates pass; human review and commercial writes remain disabled.",
             template,
         )
+
+    def test_dashboard_s3_import_is_pinned_to_existing_bba_result_scope(self):
+        wrapper = WRAPPER.read_text(encoding="utf-8")
+        self.assertIn("readonly AWS_ACCOUNT='765761474007'", wrapper)
+        self.assertIn(
+            "readonly BBA_DATA_BUCKET='bakata-bba-qa-data-765761474007-us-east-1'",
+            wrapper,
+        )
+        self.assertIn('object_key="runs/qa/${run_id}/result.json"', wrapper)
+        self.assertIn("--version-id \"$version_id\"", wrapper)
+        self.assertIn('--expected-bucket-owner "$AWS_ACCOUNT"', wrapper)
+        self.assertIn('[[ "$version_readback" == "$version_id" ]]', wrapper)
+        self.assertIn("import-s3)", wrapper)
+        self.assertIn("validate_report_in_live_container", wrapper)
+        self.assertIn("head-object", wrapper)
+        self.assertIn("--expected-bucket-owner \"$AWS_ACCOUNT\"", wrapper)
+        self.assertIn('metadata.get("ServerSideEncryption") != "AES256"', wrapper)
+        self.assertIn('custom.get("result-schema") != "bakata-bba-run-result-v1"', wrapper)
+        self.assertIn("dashboard-import.json", wrapper)
+        self.assertIn("s3-source.json", wrapper)
+        self.assertIn("BBA_QA_S3_REPORT_IMPORT_OK", wrapper)
+        self.assertIn("State: DISABLED", RUNTIME_TEMPLATE.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

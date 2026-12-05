@@ -57,6 +57,7 @@ final class Dashboard
         's3_result_ref',
         's3_result_version_id',
         'source_snapshot',
+        'runtime_trace',
     ];
 
     public function register(): void
@@ -132,10 +133,13 @@ final class Dashboard
                 'actions_taken',
                 'runtime_status',
             ];
+            $legacyRowKeys = $expectedRowKeys;
+            $newRowKeys = array_values(array_diff($expectedRowKeys, ['unknowns']));
+            $newRowKeys = array_merge($newRowKeys, ['facts', 'hypotheses', 'missing_data']);
             if (
                 !is_array($row)
-                || array_diff($expectedRowKeys, $rowKeys) !== []
-                || array_diff($rowKeys, $expectedRowKeys) !== []
+                || (!self::sameKeys($rowKeys, $legacyRowKeys)
+                    && !self::sameKeys($rowKeys, $newRowKeys))
                 || ($row['run_id'] ?? null) !== $report['run_id']
                 || ($row['agent_id'] ?? null) !== $agentId
                 || !in_array($row['status'] ?? null, ['recommendation', 'blocked'], true)
@@ -148,10 +152,19 @@ final class Dashboard
                 || strlen($row['recommendation']) > 1200
                 || !is_array($row['evidence_refs'] ?? null)
                 || !array_is_list($row['evidence_refs'])
-                || !is_array($row['unknowns'] ?? null)
-                || !array_is_list($row['unknowns'])
                 || count($row['evidence_refs']) > 20
-                || count($row['unknowns']) > 20
+            ) {
+                return null;
+            }
+            $missingData = $row['missing_data'] ?? $row['unknowns'] ?? null;
+            if (!is_array($missingData) || !array_is_list($missingData) || count($missingData) > 4) {
+                return null;
+            }
+            $facts = $row['facts'] ?? [];
+            $hypotheses = $row['hypotheses'] ?? [];
+            if (
+                !is_array($facts) || !array_is_list($facts) || count($facts) > 4
+                || !is_array($hypotheses) || !array_is_list($hypotheses) || count($hypotheses) > 4
             ) {
                 return null;
             }
@@ -169,9 +182,37 @@ final class Dashboard
                 }
                 $agentEvidenceRefs[] = $reference;
             }
-            foreach ($row['unknowns'] as $unknown) {
+            foreach ($missingData as $unknown) {
                 if (!is_string($unknown) || strlen($unknown) > 160) {
                     return null;
+                }
+            }
+            foreach ([$facts, $hypotheses] as $claims) {
+                foreach ($claims as $claim) {
+                    if (
+                        !is_array($claim)
+                        || !self::sameKeys(array_keys($claim), ['statement', 'evidence_refs'])
+                        || !is_string($claim['statement'] ?? null)
+                        || $claim['statement'] === ''
+                        || strlen($claim['statement']) > 160
+                        || preg_match('/[\x00-\x1f\x7f]/', $claim['statement'])
+                        || !is_array($claim['evidence_refs'] ?? null)
+                        || !array_is_list($claim['evidence_refs'])
+                        || count($claim['evidence_refs']) < 1
+                        || count($claim['evidence_refs']) > 3
+                    ) {
+                        return null;
+                    }
+                    foreach ($claim['evidence_refs'] as $reference) {
+                        if (
+                            !is_string($reference)
+                            || !in_array($reference, $row['evidence_refs'], true)
+                            || !preg_match('/\Asha256:[0-9a-f]{64}\z/D', $reference)
+                        ) {
+                            return null;
+                        }
+                        $agentEvidenceRefs[] = $reference;
+                    }
                 }
             }
         }
@@ -253,7 +294,8 @@ final class Dashboard
                 'agent_id', 'model_id', 'status', 'request_count', 'tool_call_count',
                 'input_tokens', 'output_tokens', 'total_tokens', 'elapsed_ms',
                 'request_ids', 'cost_usd', 'cost_note', 'usage_uncertain',
-                'error_code', 'checkpoint_status',
+                'error_code', 'checkpoint_status', 'model_ids', 'fallback_count',
+                'fallback_errors', 'retry_count',
             ];
             if (
                 !is_array($event)
@@ -296,6 +338,79 @@ final class Dashboard
             }
             if (isset($event['checkpoint_status'])
                 && !in_array($event['checkpoint_status'], ['failed'], true)) {
+                return null;
+            }
+            if (isset($event['elapsed_ms'])
+                && !self::boundedInteger($event['elapsed_ms'], 0, 180000)) {
+                return null;
+            }
+            if (isset($event['usage_uncertain']) && !is_bool($event['usage_uncertain'])) {
+                return null;
+            }
+            if (isset($event['model_ids'])) {
+                if (
+                    !is_array($event['model_ids'])
+                    || !array_is_list($event['model_ids'])
+                    || count($event['model_ids']) > 2
+                    || count(array_unique($event['model_ids'])) !== count($event['model_ids'])
+                ) {
+                    return null;
+                }
+                foreach ($event['model_ids'] as $modelId) {
+                    if (!in_array($modelId, self::MODEL_IDS, true)) {
+                        return null;
+                    }
+                }
+            }
+            if (isset($event['fallback_count'])
+                && !self::boundedInteger($event['fallback_count'], 0, 1)) {
+                return null;
+            }
+            if (isset($event['retry_count'])
+                && !self::boundedInteger($event['retry_count'], 0, 1)) {
+                return null;
+            }
+            if (isset($event['fallback_errors'])) {
+                if (
+                    !is_array($event['fallback_errors'])
+                    || !array_is_list($event['fallback_errors'])
+                    || count($event['fallback_errors']) > 1
+                ) {
+                    return null;
+                }
+                foreach ($event['fallback_errors'] as $fallbackError) {
+                    if (!is_string($fallbackError)
+                        || !preg_match('/\A[A-Za-z0-9._-]{1,80}\z/D', $fallbackError)) {
+                        return null;
+                    }
+                }
+            }
+        }
+        if (isset($report['runtime_trace'])) {
+            $trace = $report['runtime_trace'];
+            if (
+                !is_array($trace)
+                || !self::sameKeys(array_keys($trace), [
+                    'trigger_kind', 'scheduled_time', 'invocation_id', 'attempt',
+                    'resumed', 'elapsed_ms', 'error_count', 'fallback_count',
+                    'uncertain_agent_count',
+                ])
+                || !in_array($trace['trigger_kind'] ?? null, ['manual', 'scheduled'], true)
+                || !is_int($trace['attempt'] ?? null)
+                || $trace['attempt'] < 1 || $trace['attempt'] > 3
+                || !is_bool($trace['resumed'] ?? null)
+                || !self::boundedInteger($trace['elapsed_ms'] ?? null, 0, 900000)
+                || !self::boundedInteger($trace['error_count'] ?? null, 0, 12)
+                || !self::boundedInteger($trace['fallback_count'] ?? null, 0, 12)
+                || !self::boundedInteger($trace['uncertain_agent_count'] ?? null, 0, 12)
+                || ($trace['trigger_kind'] === 'manual' && ($trace['scheduled_time'] ?? null) !== null)
+                || ($trace['trigger_kind'] === 'scheduled'
+                    && (!is_string($trace['scheduled_time'] ?? null)
+                        || !preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/D', $trace['scheduled_time'])))
+                || (($trace['invocation_id'] ?? null) !== null
+                    && (!is_string($trace['invocation_id'])
+                        || !preg_match('/\A[A-Za-z0-9-]{1,128}\z/D', $trace['invocation_id'])))
+            ) {
                 return null;
             }
         }
@@ -982,6 +1097,9 @@ final class Dashboard
         if (isset($report['s3_result_version_id'])) {
             $this->definition(__('Versión del informe S3', 'bakata-agent-dashboard'), $report['s3_result_version_id']);
         }
+        if (isset($report['s3_result_ref'])) {
+            $this->definition(__('Objeto del informe S3', 'bakata-agent-dashboard'), $report['s3_result_ref']);
+        }
         echo '</dl>';
         echo '<p><strong>' . esc_html__('Aprobación humana requerida; ninguna aprobación en este panel ejecuta acciones comerciales.', 'bakata-agent-dashboard') . '</strong></p>';
         echo '<h3>' . esc_html__('Cálculo determinista IC-01 (supuestos explícitos)', 'bakata-agent-dashboard') . '</h3>';
@@ -996,18 +1114,36 @@ final class Dashboard
         }
         echo '</tbody></table>';
         echo '<h3>' . esc_html__('Trazabilidad y consumo por agente', 'bakata-agent-dashboard') . '</h3>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelo', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelos / fallback', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Latencia / reintentos', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['telemetry'] as $event) {
             $trace = implode(', ', $event['request_ids']);
             if (isset($event['error_code'])) {
                 $trace .= ($trace === '' ? '' : ' · ') . $event['error_code'];
             }
-            echo '<tr><td>' . esc_html($event['agent_id']) . '</td><td>' . esc_html($event['model_id']) . '</td><td>' . esc_html($event['status']) . '</td><td>' . esc_html((string) $event['request_count'] . ' / ' . (string) $event['tool_call_count']) . '</td><td>' . esc_html((string) $event['input_tokens'] . ' / ' . (string) $event['output_tokens']) . '</td><td>' . esc_html($trace) . '</td></tr>';
+            $models = $event['model_ids'] ?? [$event['model_id']];
+            $latency = (string) ($event['elapsed_ms'] ?? 0) . ' ms';
+            $latency .= ' / ' . (string) ($event['retry_count'] ?? 0) . ' retry';
+            if (($event['fallback_count'] ?? 0) > 0) {
+                $latency .= ' / ' . (string) $event['fallback_count'] . ' fallback';
+            }
+            if (($event['usage_uncertain'] ?? false) === true) {
+                $latency .= ' / uso incierto';
+            }
+            echo '<tr><td>' . esc_html($event['agent_id']) . '</td><td>' . esc_html(implode(', ', $models)) . '</td><td>' . esc_html($event['status']) . '</td><td>' . esc_html((string) $event['request_count'] . ' / ' . (string) $event['tool_call_count']) . '</td><td>' . esc_html((string) $event['input_tokens'] . ' / ' . (string) $event['output_tokens']) . '</td><td>' . esc_html($latency) . '</td><td>' . esc_html($trace) . '</td></tr>';
         }
         echo '</tbody></table>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Desconocidos', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hechos con evidencia', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hipótesis', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Datos faltantes', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Siguiente paso (revisión humana)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['reports'] as $row) {
-            echo '<tr><td>' . esc_html($row['agent_id']) . '</td><td>' . esc_html($row['status']) . '</td><td>' . esc_html($row['summary']) . '</td><td>' . esc_html(implode(', ', $row['unknowns'])) . '</td></tr>';
+            $facts = [];
+            foreach ($row['facts'] ?? [] as $claim) {
+                $facts[] = $claim['statement'] . ' [' . implode(', ', $claim['evidence_refs']) . ']';
+            }
+            $hypotheses = [];
+            foreach ($row['hypotheses'] ?? [] as $claim) {
+                $hypotheses[] = $claim['statement'] . ' [' . implode(', ', $claim['evidence_refs']) . ']';
+            }
+            $missingData = $row['missing_data'] ?? $row['unknowns'] ?? [];
+            echo '<tr><td>' . esc_html($row['agent_id']) . '</td><td>' . esc_html($row['status']) . '</td><td>' . esc_html($row['summary']) . '</td><td>' . esc_html(implode('; ', $facts)) . '</td><td>' . esc_html(implode('; ', $hypotheses)) . '</td><td>' . esc_html(implode(', ', $missingData)) . '</td><td>' . esc_html($row['recommendation']) . '</td></tr>';
         }
         echo '</tbody></table></div>';
     }
@@ -1015,6 +1151,13 @@ final class Dashboard
     private static function boundedInteger(mixed $value, int $min, int $max): bool
     {
         return is_int($value) && $value >= $min && $value <= $max;
+    }
+
+    private static function sameKeys(array $actual, array $expected): bool
+    {
+        return count($actual) === count($expected)
+            && array_diff($actual, $expected) === []
+            && array_diff($expected, $actual) === [];
     }
 
     private function readOnlyWooStatus(): array

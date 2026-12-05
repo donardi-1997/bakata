@@ -35,14 +35,20 @@
    concurrent runs globally and duplicate run IDs. Do not resend a request
    whose result is uncertain. The account has a total Lambda concurrency limit
    of 10; do not change that shared quota.
-3. Confirm 12 agent outcomes, 12 model assignments, per-agent/tool counts,
-   token totals, DynamoDB checkpoints, S3 result hash and CloudWatch status.
-   Inspect only synthetic outputs. No direct Woo write is permitted.
+3. Confirm 12 agent outcomes, selected/used model IDs, per-agent request and
+   tool counts, latency, retry/fallback/error codes, token totals, DynamoDB
+   checkpoints, S3 result version and CloudWatch status. Inspect only synthetic
+   outputs. No direct Woo write is permitted.
 4. A scheduled run uses a unique UTC schedule ID, exact input object key, one
    attempt, one DynamoDB singleton lease and one 12-agent pipeline. Keep the
    daily schedule disabled until its source file and freshness controls are
    reviewed. For a scheduler smoke, create a one-time BBA-only schedule,
-   observe one execution, then delete that temporary schedule.
+    observe one execution, then delete that temporary schedule.
+5. An interrupted run may resume only with the same run ID and input digest.
+   The runtime reuses checkpoints, blocks an uncertain in-flight role without
+   repeating its model request, and caps recovery at three attempts. Terminal
+   duplicate runs and changed input digests are rejected. Do not create a fresh
+   run ID merely to bypass a recovery lock.
 
 ## QA dashboard and rollback
 
@@ -54,21 +60,31 @@ call a supplier or dispatch. All commercial adapters remain absent/disabled.
 
 Before plugin activation, keep the exact BBA plugin artifact and BBA-specific
 option/activation snapshot privately under `/var/backups/bba-qa/<backup-id>`.
-Use `sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh deploy <archive> <sha256> <report.json>`
-for deployment, `status` for a read-only check, and
-`rollback <backup-id>` for scoped rollback. A whole-database restore is not
-part of this procedure because it could overwrite unrelated QA payment work.
+Use `deploy <archive> <sha256>` for plugin release. Import completed reports
+from their immutable result object with
+`sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh import-s3 <run-id> <result-version-id>`.
+This reads only the fixed BBA bucket/key after checking the QA-host AWS account,
+the pinned version and expected BBA export metadata; it requires pre-existing
+least-privilege `s3:GetObjectVersion` on `runs/qa/*`, does not copy JSON between
+machines, and does not enable recurrence. The dashboard stores the exact result
+key/version alongside the validated report. Use
+`status` for a read-only check and `rollback <backup-id>` for scoped rollback.
+A whole-database restore is not part of this procedure because it could
+overwrite unrelated QA payment work.
 
 ## Cost, errors and cleanup
 
-Each run records Bedrock token totals and request IDs. Review AWS Billing/Cost
-Explorer separately; the runtime does not invent a per-token rate. An atomic
+Each run records Bedrock token totals, request IDs, per-agent latency and
+bounded retry/fallback/error telemetry. Review AWS Billing/Cost Explorer
+separately; the runtime does not invent a per-token rate. An atomic
 DynamoDB lease serializes runs because reserving Lambda concurrency would
 violate the account's minimum 10 unreserved slots. Requests are bounded at 36
 per run (three turns per role); each role can make at most two read-only
 evidence calls plus one terminal report call, for at most 36 tool calls total.
-Output is capped at 512 tokens/request, SDK retries at one attempt and Step
-Functions retries are disabled.
+Output is capped at 512 tokens/request. SDK retries are one attempt; the
+application retries a single explicit recoverable provider error and permits at
+most one approved fallback inside the same request budget. Ambiguous transport
+timeouts are not retried; Step Functions retries are disabled.
 
 For a temporary test, delete only the named `bakata-bba-qa-*` schedule/state
 machine/Lambda/logs/table objects created for that test after preserving the
