@@ -32,7 +32,11 @@ cp "$repo/tools/dropify-quarantine/sandbox-fixture.php" "$temp/sandbox-fixture.p
 cp "$repo/scripts/test-dropify-sandbox-http.php" "$temp/http.php"
 cp "$repo/scripts/dropify-capture-page.php" "$temp/capture-page.php"
 chmod 644 "$temp/"*
-for image in mariadb:11.4 wordpress:php8.3-apache wordpress:cli-php8.3; do
+# Match the pinned runtime already used by compose.yaml. No mutable image tags.
+db_image='mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5'
+wp_image='wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5'
+cli_image='wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029'
+for image in "$db_image" "$wp_image" "$cli_image"; do
   docker pull "$image" >/dev/null
 done
 docker network create --internal "$network" >/dev/null
@@ -41,12 +45,12 @@ docker volume create "$volume" >/dev/null
 docker volume create "$dbvol" >/dev/null
 docker run -d --pull=never --name "$db" --network "$network" --network-alias db \
   -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-db-only \
-  -e MARIADB_ROOT_PASSWORD=ci-root-only -v "$dbvol:/var/lib/mysql" mariadb:11.4 >/dev/null
+  -e MARIADB_ROOT_PASSWORD=ci-root-only -v "$dbvol:/var/lib/mysql" "$db_image" >/dev/null
 common=(-e WORDPRESS_DB_HOST=db:3306 -e WORDPRESS_DB_NAME=fixture -e WORDPRESS_DB_USER=fixture \
   -e WORDPRESS_DB_PASSWORD=ci-db-only -e BAKATA_DROPIFY_SANDBOX=1 \
   -e "WORDPRESS_CONFIG_EXTRA=define('WP_ENVIRONMENT_TYPE','staging');" \
   -v "$volume:/var/www/html" -v "$temp:/fixtures:ro")
-docker run -d --pull=never --name "$wp" --network "$network" "${common[@]}" wordpress:php8.3-apache >/dev/null
+docker run -d --pull=never --name "$wp" --network "$network" "${common[@]}" "$wp_image" >/dev/null
 for i in $(seq 1 90); do
   if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 &&
      docker exec "$wp" test -f /var/www/html/wp-config.php &&
@@ -56,18 +60,26 @@ for i in $(seq 1 90); do
 done
 cli() {
   docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" \
-    wordpress:cli-php8.3 wp "$@"
+    "$cli_image" wp "$@"
 }
 cli core install --url=http://localhost --title='Dropify isolated fixture' --admin_user=sandbox_admin \
   --admin_password=ci-sandbox-only-password-2026 --admin_email=admin@example.invalid --skip-email
 # The MU fixture blocks ALL external WP HTTP requests, independent of network isolation.
 docker exec "$wp" sh -ec 'mkdir -p /var/www/html/wp-content/mu-plugins; cp /fixtures/sandbox-fixture.php /var/www/html/wp-content/mu-plugins/'
-cli plugin install /fixtures/woocommerce.zip --activate
+echo 'Install pinned WooCommerce fixture'
+cli plugin install /fixtures/woocommerce.zip
+test "$(cli core version)" = 7.1.5 || { echo 'Unexpected WordPress version' >&2; exit 1; }
+test "$(cli plugin get woocommerce --field=version)" = 11.3.1 || { echo 'Unexpected WooCommerce version' >&2; exit 1; }
+cli plugin activate woocommerce
+cli plugin is-active woocommerce || { echo 'WooCommerce activation failed' >&2; exit 1; }
 cli option update woocommerce_default_country CO
 cli option update woocommerce_currency COP
 cli user create sandbox_reader reader@example.invalid --role=subscriber --user_pass=ci-sandbox-only-password-2026
-cli plugin install /fixtures/dropify.zip --activate
-cli plugin is-active wc-dropi-integration
+echo 'Install audited Dropify catalog package'
+cli plugin install /fixtures/dropify.zip || { echo 'Dropify package installation failed' >&2; exit 1; }
+echo 'Activate audited Dropify catalog package'
+cli plugin activate wc-dropi-integration || { echo 'Dropify activation failed' >&2; exit 1; }
+cli plugin is-active wc-dropi-integration || { echo 'Dropify inactive after activation' >&2; exit 1; }
 cli eval 'global $wpdb; $table=$wpdb->prefix."dropi_tokens"; if($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s",$wpdb->esc_like($table)))!==null) throw new RuntimeException("Activation migrated token table"); if($wpdb->query("CREATE TABLE `".$table."` (id int NOT NULL PRIMARY KEY, store tinytext NOT NULL, token varchar(1000) NOT NULL, create_prod_empr boolean, sync varchar(50))")===false) throw new RuntimeException("Fixture schema"); if($wpdb->insert($table,["id"=>7,"store"=>"Fixture store","token"=>"ci-only-token-canary","create_prod_empr"=>0,"sync"=>"MANUALMENTE"])!==1) throw new RuntimeException("Fixture token row");'
 cli option update bk_fixture_http_calls 0
 docker exec "$wp" php /fixtures/http.php disabled
@@ -95,7 +107,7 @@ cli option update bk_fixture_batch_enabled 1
 # Fixed reviewed wrapper: receives only run, store and page arguments.
 {
   printf '#!/usr/bin/env bash\nexec '
-  printf '%q ' docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" wordpress:cli-php8.3 wp --user=sandbox_admin eval-file /fixtures/capture-page.php
+  printf '%q ' docker run --rm --pull=never --network "$network" --user 33:33 -e HOME=/tmp "${common[@]}" "$cli_image" wp --user=sandbox_admin eval-file /fixtures/capture-page.php
   printf '"$@"\n'
 } > "$temp/capture-wrapper"
 chmod 700 "$temp/capture-wrapper"

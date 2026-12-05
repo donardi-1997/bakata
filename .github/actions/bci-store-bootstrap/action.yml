@@ -1,0 +1,7 @@
+name: BCI isolated WordPress and WooCommerce store
+description: Complete the health-checked WordPress and WooCommerce bootstrap.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash scripts/bootstrap.sh
