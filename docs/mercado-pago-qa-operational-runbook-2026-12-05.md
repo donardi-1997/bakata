@@ -178,6 +178,45 @@ se presenta como hash/correlación, no con firma, secreto ni cabeceras completas
   venta requiere aprobación comercial/financiera distinta, cambio de entorno
   revisado y checklist de producción independiente.
 
+## Preflight reanudado — evidencia de solo lectura (2026-12-05)
+
+- `aws sts get-caller-identity` confirmó la cuenta `765761474007` bajo un rol
+  `AWSReservedSSO_CodexAdmin`, coincidente con la cuenta AWS registrada en la
+  documentación del proyecto. Las consultas Lightsail se limitaron a
+  `us-east-1`; no se hicieron cambios AWS.
+- Lightsail informa `bakata-qa-2gb` en estado `running`, etiquetado
+  `Environment=qa` y `Purpose=isolated-testing`. Existe el snapshot
+  `bakata-qa-recovery-20261203-1445z`, estado `available`, de ese host y con
+  etiqueta `Purpose=owner-approved-recovery`. Esto demuestra que AWS conserva
+  el snapshot, **no** que la tienda pueda restaurarse desde él. No se lanzó un
+  clon ni se importó una copia; el restore drill y la recuperación verificada
+  siguen pendientes y son un gate de operación.
+- GET HTTPS anónimo, sin seguir redirecciones, devolvió `401` para `/`,
+  `/wp-json/` y `/wp-json/bakata/v1/mercadopago/payment`. Esto confirma que
+  Basic Auth global continúa activo. No se hizo POST, no se autenticó el
+  callback y esa respuesta no prueba que la ruta esté instalada ni operativa.
+- La inspección estática del candidate muestra una sola directiva
+  `auth_basic off` en la ubicación Nginx exacta
+  `= /wp-json/bakata/v1/mercadopago/payment`; los demás paths conservan la
+  autenticación global. `qa-guard.php` requiere las aprobaciones separadas de
+  sandbox y webhook, IDs de política, secreto HMAC externo y credencial de test
+  distinta de producción. El egreso no permite reembolsos. **Son propiedades
+  del candidate, no estado desplegado en QA.**
+- Verificación offline nueva: `scripts/test-bqi-contracts.py` pasó los contratos
+  de aislamiento/least-exposure y mutaciones negativas. El contrato
+  `scripts/test-mp-webhook-runtime.php` pasó en el contenedor PHP fijado, con
+  `--network none`. Las tres pruebas del verificador del ZIP pasaron en Python
+  3.12 aislado; el artefacto devolvió `INTEGRITY_ONLY`,
+  `installation_authorized=false`, SHA fijado
+  `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989` y
+  `wc_tested_up_to=11.0.1`. El Python 3.10 local no soporta
+  `hashlib.file_digest`; no se modificó código por esa limitación del entorno.
+- Aún no hay confirmación registrada de OC-1/OC-4 de ventana, despliegue o
+  restore drill. Tampoco se inspeccionaron secretos, opciones de Woo ni se
+  contactó Mercado Pago. No existe una preferencia nueva cuyo
+  `notification_url` efectivo verificar. Por lo tanto no se habilita checkout,
+  no se instala inbox/Nginx ni se ejecuta simulador, pago o reembolso.
+
 ## Resultado hasta recibir intervención
 
 | Gate | Estado |
