@@ -138,12 +138,199 @@ function bqi_qa_mp_authorization_is_test_token($args) {
         && hash_equals('Bearer ' . $token, $authorization[0]);
 }
 
+function bqi_qa_mp_refund_payment_ids() {
+    $raw = getenv('BQI_QA_MP_REFUND_PAYMENT_IDS');
+    if (!is_string($raw) || $raw === '') {
+        return [];
+    }
+
+    $ids = explode(',', $raw);
+    if (count($ids) > 2) {
+        return [];
+    }
+    foreach ($ids as $id) {
+        if (!is_string($id) || preg_match('/\A[1-9][0-9]{0,31}\z/D', $id) !== 1) {
+            return [];
+        }
+    }
+    return count(array_unique($ids, SORT_STRING)) === count($ids) ? $ids : [];
+}
+
+function bqi_qa_mp_refund_enabled() {
+    if (bqi_qa_mp_sandbox_enabled() !== true
+        || getenv('BQI_QA_MP_REFUND_APPROVED') !== '1'
+        || getenv('BQI_QA_MP_REFUND_POLICY_ID') !== 'bqi-mp-refund-v1') {
+        return false;
+    }
+
+    $paymentIds = bqi_qa_mp_refund_payment_ids();
+    $maximum = getenv('BQI_QA_MP_REFUND_MAX_AMOUNT');
+    $expiresAt = getenv('BQI_QA_MP_REFUND_EXPIRES_AT');
+    if (!$paymentIds
+        || !is_string($maximum)
+        || preg_match('/\A[1-9][0-9]{0,5}\z/D', $maximum) !== 1
+        || (int) $maximum > bqi_qa_mp_policy()['max_order_total']
+        || !is_string($expiresAt)
+        || preg_match('/\A[1-9][0-9]{9}\z/D', $expiresAt) !== 1) {
+        return false;
+    }
+
+    $remaining = (int) $expiresAt - time();
+    return $remaining > 0 && $remaining <= 14400;
+}
+
+function bqi_qa_mp_refund_headers($args) {
+    if (!is_array($args['headers'] ?? null)) {
+        return null;
+    }
+
+    $headers = [];
+    foreach ($args['headers'] as $name => $value) {
+        if (is_int($name)) {
+            if (!is_string($value) || strpos($value, ':') === false) {
+                return null;
+            }
+            [$name, $value] = explode(':', $value, 2);
+        }
+        if (!is_string($name) || !is_string($value)) {
+            return null;
+        }
+        $name = strtolower(trim($name));
+        $value = trim($value);
+        if ($name === ''
+            || $value === ''
+            || preg_match('/[\r\n]/', $name . $value) === 1
+            || array_key_exists($name, $headers)) {
+            return null;
+        }
+        $headers[$name] = $value;
+    }
+
+    $expected = [
+        'authorization',
+        'content-type',
+        'x-idempotency-key',
+        'x-platform-id',
+        'x-product-id',
+    ];
+    $actual = array_keys($headers);
+    sort($expected);
+    sort($actual);
+    return $actual === $expected
+        && bqi_qa_mp_authorization_is_test_token($args)
+        && $headers['content-type'] === 'application/json'
+        && preg_match('/\A[a-f0-9]{64}\z/D', $headers['x-idempotency-key']) === 1
+        && preg_match('/\A[A-Za-z0-9._-]{1,128}\z/D', $headers['x-platform-id']) === 1
+        && preg_match('/\A[A-Za-z0-9._-]{1,128}\z/D', $headers['x-product-id']) === 1
+        ? $headers
+        : null;
+}
+
+/**
+ * Optional one-path sandbox refund egress. The payment IDs, amount cap and
+ * short expiry must be explicitly set for a separately approved test window.
+ */
+function bqi_qa_mp_refund_request_is_allowed($args, $url) {
+    $headers = is_array($args) ? bqi_qa_mp_refund_headers($args) : null;
+    if (!bqi_qa_mp_refund_enabled()
+        || !is_array($args)
+        || !is_string($url)
+        || !is_array($headers)
+        || ($args['method'] ?? null) !== 'POST'
+        || ($args['redirection'] ?? null) !== 0
+        || ($args['sslverify'] ?? true) !== true
+        || ($args['reject_unsafe_urls'] ?? null) !== true
+        || ($args['timeout'] ?? null) !== 30
+        || ($args['user-agent'] ?? null) !== 'platform:v1-whitelabel,type:mp_sdk'
+        || ($args['data_format'] ?? null) !== 'body'
+        || ($args['blocking'] ?? true) !== true
+        || ($args['cookies'] ?? []) !== []
+        || ($args['stream'] ?? false) !== false
+        || !is_string($args['body'] ?? null)
+        || strlen($args['body']) > 1024
+        || bqi_qa_json_has_duplicate_object_keys($args['body'])) {
+        return false;
+    }
+
+    $parts = wp_parse_url($url);
+    if (!is_array($parts)
+        || ($parts['scheme'] ?? '') !== 'https'
+        || strtolower((string) ($parts['host'] ?? '')) !== 'api.mercadopago.com'
+        || !in_array($parts['port'] ?? 443, [443], true)
+        || isset($parts['user'])
+        || isset($parts['pass'])
+        || isset($parts['fragment'])
+        || isset($parts['query'])) {
+        return false;
+    }
+
+    if (preg_match(
+        '#\A/ppcore/prod/transaction/v1/payments/([1-9][0-9]{0,31})/refund\z#D',
+        $parts['path'] ?? '',
+        $matches
+    ) !== 1
+        || !in_array($matches[1], bqi_qa_mp_refund_payment_ids(), true)) {
+        return false;
+    }
+
+    try {
+        $payload = json_decode($args['body'], true, 8, JSON_THROW_ON_ERROR);
+    } catch (Throwable $error) {
+        return false;
+    }
+    if (!is_array($payload)
+        || count($payload) !== 2
+        || !array_key_exists('amount', $payload)
+        || !array_key_exists('metadata', $payload)
+        || (!is_int($payload['amount']) && !is_float($payload['amount']))
+        || !is_finite((float) $payload['amount'])
+        || floor((float) $payload['amount']) !== (float) $payload['amount']
+        || (float) $payload['amount'] < 1
+        || (float) $payload['amount'] > (int) getenv('BQI_QA_MP_REFUND_MAX_AMOUNT')
+        || !is_array($payload['metadata'])
+        || !array_key_exists('origin', $payload['metadata'])
+        || $payload['metadata']['origin'] !== 'painel_woocommerce') {
+        return false;
+    }
+
+    $metadata = $payload['metadata'];
+    if (count($metadata) === 2
+        && (!array_key_exists('reason', $metadata)
+            || $metadata['reason'] !== 'BQI QA sandbox refund test')) {
+        return false;
+    }
+    if (count($metadata) !== 1 && count($metadata) !== 2) {
+        return false;
+    }
+
+    // Reserve the first exact refund request per authorized payment ID. Only
+    // a byte-identical retry with the same provider idempotency key may pass;
+    // changed amount/reason/key requires canonical reconciliation and a new
+    // owner-approved payment ID. Persist only a digest, never the token/body.
+    $reservationKey = '_bqi_qa_mp_refund_' . $matches[1];
+    $fingerprint = hash(
+        'sha256',
+        $url . "\n" . $args['body'] . "\n" . $headers['x-idempotency-key']
+    );
+    $reserved = get_option($reservationKey, false);
+    if ($reserved === false && function_exists('add_option')) {
+        if (add_option($reservationKey, $fingerprint, '', 'no')) {
+            return true;
+        }
+        $reserved = get_option($reservationKey, false);
+    }
+    return is_string($reserved) && hash_equals($reserved, $fingerprint);
+}
+
 /**
  * Keep server-side provider access inside the reviewed Checkout Pro v8.11.0
- * contract. Refunds, payment creation, arbitrary API paths, redirects and
- * production credentials are denied.
+ * contract. Refunds are denied unless the separate, expiring refund policy
+ * authorizes the exact native refund request.
  */
 function bqi_qa_mp_api_request_is_allowed($args, $url) {
+    if (bqi_qa_mp_refund_request_is_allowed($args, $url)) {
+        return true;
+    }
     if (!bqi_qa_mp_sandbox_enabled()
         || !is_array($args)
         || !is_string($url)

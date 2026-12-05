@@ -28,12 +28,30 @@ def validate(cfg, root, fixture):
         "WordPress must use the versioned sandbox policy identifier",
     )
     require(
+        wp_environment.get("BQI_QA_MP_REFUND_APPROVED") == "0"
+        and wp_environment.get("BQI_QA_MP_REFUND_POLICY_ID") == "bqi-mp-refund-v1"
+        and wp_environment.get("BQI_QA_MP_REFUND_PAYMENT_IDS") == ""
+        and wp_environment.get("BQI_QA_MP_REFUND_MAX_AMOUNT") == "0"
+        and wp_environment.get("BQI_QA_MP_REFUND_EXPIRES_AT") == "0",
+        "refund policy must be versioned, unapproved, and have no IDs/amount/window by default",
+    )
+    require(
         "BQI_QA_MP_SANDBOX_APPROVED" not in cfg["services"]["cli"].get("environment", {}),
         "bootstrap CLI must not inherit sandbox approval",
     )
     require(
         "BQI_QA_MP_SANDBOX_POLICY_ID" not in cfg["services"]["cli"].get("environment", {}),
         "bootstrap CLI must not inherit the sandbox policy identifier",
+    )
+    require(
+        not {
+            "BQI_QA_MP_REFUND_APPROVED",
+            "BQI_QA_MP_REFUND_POLICY_ID",
+            "BQI_QA_MP_REFUND_PAYMENT_IDS",
+            "BQI_QA_MP_REFUND_MAX_AMOUNT",
+            "BQI_QA_MP_REFUND_EXPIRES_AT",
+        }.intersection(cfg["services"]["cli"].get("environment", {})),
+        "bootstrap CLI must not inherit refund policy configuration",
     )
     wp_config = wp_environment.get("WORDPRESS_CONFIG_EXTRA", "")
     require(

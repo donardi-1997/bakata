@@ -58,7 +58,7 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
 | **Dueño de cuentas de prueba** | Proveer/configurar un vendedor de prueba colombiano asociado a la app y un comprador de prueba colombiano distinto. Un operador humano valida el login del comprador y usa tarjetas/datos ficticios oficiales. No entregar contraseñas al agente. |
 | **Dueño de catálogo QA** | Confirmar que los SKU permitidos existen, son sintéticos, gestionan inventario Woo y no disparan envío/despacho ni comunicaciones reales. Proporcionar baseline de stock por SKU mediante CRUD. |
 | **Dueño de QA + OC-1** | Antes de pagar, autorizar y verificar la URL efectiva `notification_url` de una preferencia recién creada. Debe ser exactamente el callback aprobado y no un relay. Si el plugin agrega `wc-api` u otros parámetros/ruta incompatibles, detenerse y acordar con OC-1 el cambio mínimo; no se ha validado una configuración de 8.11.0 que resuelva esta prioridad. |
-| **Dueño de QA + OC-1** | Para reembolsos, decidir si autoriza preparar una política separada default-OFF que solo permita la ruta nativa 8.11.0, bearer de prueba, monto acotado y payment IDs nuevos expresamente permitidos. La allowlist actual la bloquea y este cambio no está implementado. Autorizar además el importe sandbox de prueba y la regla de reposición de inventario para devoluciones. |
+| **Dueño de QA + OC-1** | Para reembolsos, revisar y autorizar por separado la política candidate default-OFF descrita abajo: ruta nativa 8.11.0, bearer de prueba, IDs nuevos expresamente permitidos, importe máximo y expiración. Definir el importe de las corridas y aprobar la regla de reposición. La autorización no se infiere de aprobar checkout/webhook. |
 
 ### Valores exactos del candidate (no activar hasta las aprobaciones)
 
@@ -67,6 +67,29 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
 - Webhook independiente: `BQI_QA_MP_WEBHOOK_APPROVED=1`,
   `BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1` y
   `BQI_QA_MP_WEBHOOK_SECRET` guardado fuera de Git (32–4096 bytes).
+- Reembolsos separados y **default-OFF**: `BQI_QA_MP_REFUND_APPROVED=0`,
+  `BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1`,
+  `BQI_QA_MP_REFUND_PAYMENT_IDS=` (vacío),
+  `BQI_QA_MP_REFUND_MAX_AMOUNT=0` y
+  `BQI_QA_MP_REFUND_EXPIRES_AT=0`. Solo con aprobación independiente se
+  configuran `APPROVED=1`, hasta dos payment IDs sandbox nuevos separados por
+  coma, un máximo entero de 1–300.000 COP y expiración Unix futura de no más de
+  cuatro horas. Se limita a HTTPS `api.mercadopago.com`, POST al path nativo
+  exacto `/ppcore/prod/transaction/v1/payments/{id}/refund`, ID allowlisted,
+  bearer que coincide con `_mp_access_token_test`, TLS verificado, sin query ni
+  redirects, JSON nativo con monto COP entero y máximo autorizado, `origin`
+  `painel_woocommerce`, razón fija `BQI QA sandbox refund test` si se usa, los
+  cinco headers nativos esperados y clave de idempotencia de 64 hex (el plugin
+  fijado genera SHA-256). Reserva atómicamente un intento por payment ID en
+  `wp_options` usando solo un digest del request; acepta replay idéntico con la
+  misma clave, pero bloquea un segundo refund distinto para ese ID. La reserva
+  no expira ni se borra automáticamente: si hay timeout/error, conciliar el
+  estado canónico antes de pedir a OC-1/dueño una nueva autorización; no borrar
+  la marca para reintentar. La política no permite otra ruta/método/header/cuerpo
+  ni reemplaza la validación del refund por WooCommerce. El owner debe verificar
+  la procedencia sandbox del token; esta política no puede demostrarla por su
+  prefijo. No activar ni introducir IDs hasta revisión de OC-1 y autorización
+  del dueño.
 - WooCommerce QA: ambiente `staging`, URL `https://qa.bakata.store`, app
   `6096362535288103`, gateway `woo-mercado-pago-basic`, moneda COP, solo SKUs
   `QA-SYN-001`, `QA-SYN-002`, `QA-SYN-003`, cantidades 1–3 y total máximo COP
@@ -77,6 +100,27 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
   desplegarlo sin autorización. Basic Auth continúa activo en todo lo demás.
 - La tabla se instala solo después de aprobar/desplegar el candidate en QA,
   mediante `wp bakata-mp-webhook-install`; el comando no activa los gates.
+
+### Decisión propuesta de reposición de inventario
+
+- Rechazo/fallo o cancelación antes de fulfillment: usar solo la transición
+  nativa del pedido y verificar si Woo ya liberó el stock reservado
+  (`_order_stock_reduced` y cantidad por CRUD). Reponer únicamente el delta
+  realmente descontado, una vez; no editar cantidades directamente ni volver a
+  procesar un ajuste cuando llegue una notificación duplicada.
+- Reembolso parcial/total: el callback no crea el refund Woo ni repone stock.
+  Iniciar el reembolso desde el flujo nativo Woo y marcar **Restock refunded
+  items** solo para unidades concretas que estén efectivamente disponibles
+  para reventa. El dinero devuelto no implica por sí solo que se devuelva el
+  producto o que deba subir inventario.
+- Un pedido enviado/en fulfillment/en tránsito/entregado no se repone por el
+  evento de refund; esperar cancelación logística y, si corresponde, recepción
+  e inspección física. Si el operador no puede confirmar estado logístico,
+  mantener sin reposición y escalar al dueño.
+- Para los SKUs sintéticos QA, el dueño de catálogo confirma antes que no habrá
+  despacho real. Aun así, elegir reposición nativa solo una vez por la cantidad
+  sintética acordada y comprobar el baseline posterior mediante CRUD. Un replay
+  de webhook no vuelve a crear el objeto refund ni altera el stock.
 
 ## Configuración oficial de Webhooks y simulador
 
@@ -200,8 +244,9 @@ se presenta como hash/correlación, no con firma, secreto ni cabeceras completas
   `= /wp-json/bakata/v1/mercadopago/payment`; los demás paths conservan la
   autenticación global. `qa-guard.php` requiere las aprobaciones separadas de
   sandbox y webhook, IDs de política, secreto HMAC externo y credencial de test
-  distinta de producción. El egreso no permite reembolsos. **Son propiedades
-  del candidate, no estado desplegado en QA.**
+  distinta de producción. El egreso de reembolsos permanece denegado por
+  defecto y exige además el gate/política/IDs/monto/expiry propios. **Son
+  propiedades del candidate, no estado desplegado en QA.**
 - Verificación offline nueva: `scripts/test-bqi-contracts.py` pasó los contratos
   de aislamiento/least-exposure y mutaciones negativas. El contrato
   `scripts/test-mp-webhook-runtime.php` pasó en el contenedor PHP fijado, con
@@ -211,6 +256,13 @@ se presenta como hash/correlación, no con firma, secreto ni cabeceras completas
   `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989` y
   `wc_tested_up_to=11.0.1`. El Python 3.10 local no soporta
   `hashlib.file_digest`; no se modificó código por esa limitación del entorno.
+- Se preparó en el candidate una allowlist de refund independiente y
+  default-OFF; Compose resuelto la valida con aprobación `0`, IDs vacíos, monto
+  `0` y expiración `0`, excluida del CLI/bootstrap. El MU-plugin y su prueba
+  offline pasaron PHP lint y **671 contratos**: ruta/ID/header/body/importe
+  estrictos, TLS/no redirect, expiración máxima de cuatro horas, reserva
+  atómica por ID, replay idéntico con clave nativa y bloqueo de segundo refund
+  distinto. Esta es evidencia offline, no autorización ni ejecución sandbox.
 - Aún no hay confirmación registrada de OC-1/OC-4 de ventana, despliegue o
   restore drill. Tampoco se inspeccionaron secretos, opciones de Woo ni se
   contactó Mercado Pago. No existe una preferencia nueva cuyo
@@ -226,7 +278,7 @@ se presenta como hash/correlación, no con firma, secreto ni cabeceras completas
 | Webhooks oficiales en app de prueba, secreto y simulador | **BLOCKED: configuración del propietario** |
 | `notification_url` exacto por preferencia, sin relay | **BLOCKED: inspección/configuración y decisión OC-1** |
 | Checkout y estados nuevos en QA | **BLOCKED: gates/credenciales/autorización** |
-| Reembolsos nuevos desde el gateway nativo | **BLOCKED: egress actual los deniega; falta política aislada y autorización** |
+| Reembolsos nuevos desde el gateway nativo | **BLOCKED runtime: policy default-OFF preparada y probada offline; falta revisión OC-1, autorización del dueño y payment IDs nuevos** |
 | Primera venta | **NO-GO; requiere aceptación y autorización de producción separadas** |
 
 ### Referencias oficiales

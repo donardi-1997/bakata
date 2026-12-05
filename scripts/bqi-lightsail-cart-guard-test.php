@@ -11,6 +11,11 @@ putenv('BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1');
 putenv('BQI_QA_MP_WEBHOOK_APPROVED=1');
 putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1');
 putenv('BQI_QA_MP_WEBHOOK_SECRET=fixture-secret-for-offline-tests-only-0123456789');
+putenv('BQI_QA_MP_REFUND_APPROVED=0');
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=0');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=0');
 $options = [
     'siteurl' => 'https://qa.bakata.store',
     '_test_user_v1' => '1',
@@ -39,6 +44,14 @@ function wp_get_environment_type() {
 function get_option($name, $default = false) {
     global $options;
     return array_key_exists($name, $options) ? $options[$name] : $default;
+}
+function add_option($name, $value, $deprecated = '', $autoload = 'yes') {
+    global $options;
+    if (array_key_exists($name, $options)) {
+        return false;
+    }
+    $options[$name] = $value;
+    return true;
 }
 function get_woocommerce_currency() {
     global $currency;
@@ -277,6 +290,225 @@ foreach ([
         "Reviewed read-only provider request was blocked: $url"
     );
 }
+
+// Native refunds are denied by default and require a short-lived, exact ID,
+// amount, test-bearer, body, and header allowlist.
+$refundPaymentId = '123456789998';
+$refundUrl = 'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/'
+    . $refundPaymentId . '/refund';
+$refundBody = json_encode([
+    'amount' => 25000,
+    'metadata' => [
+        'origin' => 'painel_woocommerce',
+        'reason' => 'BQI QA sandbox refund test',
+    ],
+], JSON_THROW_ON_ERROR);
+$refundArgs = [
+    'method' => 'POST',
+    'headers' => [
+        'Authorization' => 'Bearer ' . $fixtureTestToken,
+        'Content-Type' => 'application/json',
+        'x-platform-id' => 'test-platform',
+        'x-product-id' => 'test-product',
+        'x-idempotency-key' => str_repeat('a', 64),
+    ],
+    'body' => $refundBody,
+    'timeout' => 30,
+    'redirection' => 0,
+    'reject_unsafe_urls' => true,
+    'user-agent' => 'platform:v1-whitelabel,type:mp_sdk',
+    'data_format' => 'body',
+    'blocking' => true,
+    'cookies' => [],
+    'stream' => false,
+];
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Native refund egress was allowed by default'
+);
+
+$refundExpiresAt = (string) (time() + 3600);
+putenv('BQI_QA_MP_REFUND_APPROVED=1');
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=100000');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . $refundExpiresAt);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) === $sentinel,
+    'Explicitly approved bounded native sandbox refund was blocked'
+);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) === $sentinel,
+    'Byte-identical refund replay with the same provider idempotency key was blocked'
+);
+check(
+    is_string(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, false))
+        && preg_match('/\A[a-f0-9]{64}\z/D', get_option('_bqi_qa_mp_refund_' . $refundPaymentId, '')) === 1
+        && !str_contains(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, ''), $fixtureTestToken)
+        && !str_contains(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, ''), $refundBody),
+    'Refund reservation stores only a non-secret request digest'
+);
+$changedRefundKey = $refundArgs;
+$changedRefundKey['headers']['x-idempotency-key'] = str_repeat('b', 64);
+check(
+    $http($sentinel, $changedRefundKey, $refundUrl) instanceof WP_Error,
+    'A changed refund request was allowed for a reserved payment ID'
+);
+$secondRefundId = '123456789997';
+$secondRefundUrl = 'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/'
+    . $secondRefundId . '/refund';
+check(
+    $http($sentinel, $refundArgs, $secondRefundUrl) === $sentinel,
+    'Second explicitly allowlisted payment ID was blocked'
+);
+$refundDenials = [
+    [
+        array_merge($refundArgs, ['body' => '{"amount":100001,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'over-cap refund amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1.5,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'fractional COP refund amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"amount":2,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'duplicate JSON amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"other"}}']),
+        $refundUrl,
+        'non-native refund origin',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"painel_woocommerce","reason":"customer data"}}']),
+        $refundUrl,
+        'unapproved free-text refund reason',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['Content-Type' => 'text/plain'])]),
+        $refundUrl,
+        'non-JSON refund content type',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['Authorization' => 'Bearer APP_USR-production-fixture-token'])]),
+        $refundUrl,
+        'production bearer token',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"painel_woocommerce"},"extra":true}']),
+        $refundUrl,
+        'extra refund body field',
+    ],
+    [
+        $refundArgs,
+        'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/123456789996/refund',
+        'payment ID not explicitly allowlisted',
+    ],
+    [
+        $refundArgs,
+        $refundUrl . '?redirect=1',
+        'refund query string',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['X-Unreviewed' => 'value'])]),
+        $refundUrl,
+        'unreviewed refund header',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['X-Idempotency-Key' => str_repeat('b', 64)])]),
+        $refundUrl,
+        'duplicate refund idempotency header',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['authorization' => 'Bearer ' . $fixtureTestToken])]),
+        $refundUrl,
+        'duplicate refund authorization header',
+    ],
+    [
+        array_merge($refundArgs, ['redirection' => 1]),
+        $refundUrl,
+        'refund redirect',
+    ],
+    [
+        array_merge($refundArgs, ['sslverify' => false]),
+        $refundUrl,
+        'unverified refund TLS',
+    ],
+    [
+        array_merge($refundArgs, ['timeout' => 120]),
+        $refundUrl,
+        'unbounded native timeout',
+    ],
+    [
+        array_merge($refundArgs, ['reject_unsafe_urls' => false]),
+        $refundUrl,
+        'unsafe URL validation disabled',
+    ],
+    [
+        array_merge($refundArgs, ['user-agent' => 'unreviewed']),
+        $refundUrl,
+        'unreviewed native client identity',
+    ],
+    [
+        array_merge($refundArgs, ['cookies' => ['wordpress_logged_in' => 'fixture']]),
+        $refundUrl,
+        'cookies attached to provider refund',
+    ],
+    [
+        array_merge($refundArgs, ['stream' => true]),
+        $refundUrl,
+        'streamed provider refund',
+    ],
+];
+foreach ($refundDenials as [$args, $url, $description]) {
+    check(
+        $http($sentinel, $args, $url) instanceof WP_Error,
+        'Unsafe native refund request was allowed: ' . $description
+    );
+}
+putenv('BQI_QA_MP_REFUND_POLICY_ID=wrong-policy');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with an unrecognized policy ID'
+);
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',' . $refundPaymentId);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with duplicate payment IDs'
+);
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997,123456789996');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with more than two payment IDs'
+);
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=300001');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund policy accepted a per-request cap above the checkout ceiling'
+);
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=100000');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . (string) (time() + 14401));
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed beyond the four-hour maximum window'
+);
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . (string) (time() - 1));
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed after policy expiry'
+);
+putenv('BQI_QA_MP_REFUND_APPROVED=0');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . $refundExpiresAt);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed after refund approval was revoked'
+);
+
 foreach ([
     'http://api.mercadopago.com/users/me',
     'https://api.mercadopago.com.evil.invalid/users/me',
