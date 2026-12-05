@@ -58,3 +58,7 @@ bloqueada hasta contar con un adaptador de destino aprobado.
 
 Estado: fase 1 propuesta en este PR; fase 2 y 3 pendientes. No se habilita
 captura real de proveedores, pagos, ads, cron ni Bedrock adicional.
+
+## CD-02A — artefacto de código propio
+
+`scripts/bpr_qa_artifact.py` genera un ZIP determinista sin sobrescritura a partir de blobs Git del SHA completo. Incluye únicamente tema bakata y plugins bakata-core y bakata-agent-dashboard; no empaqueta .env, base, uploads, plugins de terceros, MU plugins ni configuración de host. Verifica límites, rutas, archivos regulares, colisiones, digest del ZIP y manifiesto canónico por archivo. El verificador necesita SHA y digest de una fuente confiable; no autentica por sí solo CI ni autoriza despliegue. Foundation reutiliza la suite test_bpr*.py y genera/verifica el paquete contra el checkout de CI; no lo instala, publica ni promueve. El siguiente gate es compatibilidad con los mounts reales de QA, preservación de overlays y backup/rollback activo. Artefacto de código propio, no release completo de imágenes, WordPress, dependencias, servicios Python o infraestructura BBA. No usar para sustituir el candidate ni instalar en producción.
