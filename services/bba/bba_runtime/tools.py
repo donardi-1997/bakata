@@ -205,7 +205,7 @@ class ReadOnlyToolbox:
         ]
 
     def _candidate_projection(self, candidate: dict) -> dict:
-        return {
+        result = {
             "candidate_id": candidate["candidate_id"],
             "portfolio_ref": candidate["portfolio_ref"],
             "title": candidate["title"],
@@ -227,6 +227,9 @@ class ReadOnlyToolbox:
             },
             "citation_guide": self._citation_guide(candidate),
         }
+        if "screening" in candidate:
+            result["screening"] = candidate["screening"]
+        return result
 
     def _with_citation_guide(self, result: dict, candidate: dict) -> dict:
         return {**result, "citation_guide": self._citation_guide(candidate)}
@@ -239,11 +242,8 @@ class ReadOnlyToolbox:
             raise ValueError("Tool arguments do not match the declared schema.")
 
         if name == "list_shortlisted_candidates":
-            return {
-                "scope": "candidate-page",
-                "coverage_verified": False,
-                "commercial_authorized": False,
-                "candidates": [{
+            candidates = [{
+                **{
                     "candidate_id": item["candidate_id"],
                     "title": item["title"],
                     "quality_flags": item["quality_flags"],
@@ -253,7 +253,14 @@ class ReadOnlyToolbox:
                     "citation_guide": self._citation_guide(
                         item, refs=item["evidence_refs"]
                     ),
-                } for item in self.context["candidates"]],
+                },
+                **({"screening": item["screening"]} if "screening" in item else {}),
+            } for item in self.context["candidates"]]
+            return {
+                "scope": "candidate-page",
+                "coverage_verified": False,
+                "commercial_authorized": False,
+                "candidates": candidates,
             }
         if name == "get_policy_limits":
             return {

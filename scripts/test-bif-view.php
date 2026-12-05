@@ -6,6 +6,16 @@ function check(bool $ok): void { if (!$ok) throw new RuntimeException('BIF contr
 $raw=stream_get_contents(STDIN); $input=json_decode($raw,true,32,JSON_THROW_ON_ERROR);
 $now=$input['published_at']; $d=View::decode($raw,$now);
 check($d['counts']['shortlisted']===1 && $d['rows'][0]['price_minor']===null);
+check($d['schema']==='bakata-bif-view-v2'&&$d['rows'][0]['screening']['status']==='insufficient-evidence');
+check($d['rows'][0]['screening']['rubric_version']==='int06-v1'&&$d['rows'][0]['screening']['score_bps']===null);
+$legacy=$input; $legacy['schema']='bakata-bif-view-v1'; unset($legacy['rows'][0]['screening']);
+check(View::decode(json_encode($legacy),$now)['schema']==='bakata-bif-view-v1');
+$bad=$input; $bad['rows'][0]['screening']['score_bps']=9000;
+try { View::decode(json_encode($bad),$now); throw new RuntimeException('Invented score accepted'); }
+catch (InvalidArgumentException $e) {}
+$bad=$input; $bad['rows'][0]['screening']['eligible_for_test']=true;
+try { View::decode(json_encode($bad),$now); throw new RuntimeException('Eligibility mutation accepted'); }
+catch (InvalidArgumentException $e) {}
 foreach (['commercial_authorized'=>true,'mode'=>'observed','scanned'=>999] as $key=>$value) {
     $bad=$input; $bad[$key]=$value;
     try { View::decode(json_encode($bad),$now); throw new RuntimeException('Mutation accepted'); }

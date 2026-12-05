@@ -16,11 +16,44 @@ final class FunnelPublishedView
     private static function integer($v,int $low,int $high): void {
         if (!is_int($v)||$v<$low||$v>$high) throw new \InvalidArgumentException();
     }
+    private static function screening($s,string $productRef): void {
+        if (!is_array($s)) throw new \InvalidArgumentException();
+        self::keys($s,['schema','product_ref','rubric_version','status','score_bps','coverage_pct','missing_costs','components','blockers','eligible_for_test','commercial_authorized']);
+        if ($s['schema']!=='bakata-bif-screening-v1'||!is_string($s['product_ref'])||$s['product_ref']!==$productRef||!preg_match('/\Abif-[0-9a-f]{32}\z/D',$s['product_ref'])||$s['rubric_version']!=='int06-v1'||$s['status']!=='insufficient-evidence'||$s['score_bps']!==null||$s['coverage_pct']!==0||$s['eligible_for_test']!==false||$s['commercial_authorized']!==false) throw new \InvalidArgumentException();
+        $costs=['supplier_cost_minor','shipping_minor','fixed_fee_minor','return_reserve_minor','other_cost_minor','variable_deduction_bps'];
+        $missing=$s['missing_costs'];
+        if (!is_array($missing)||!array_is_list($missing)||count($missing)>count($costs)) throw new \InvalidArgumentException();
+        foreach ($missing as $cost) if (!is_string($cost)||!in_array($cost,$costs,true)) throw new \InvalidArgumentException();
+        if (count(array_unique($missing))!==count($missing)) throw new \InvalidArgumentException();
+        $expectedCosts=array_values(array_filter($costs,static fn(string $cost):bool=>in_array($cost,$missing,true)));
+        if ($missing!==$expectedCosts) throw new \InvalidArgumentException();
+        $blockers=$s['blockers'];
+        if (!is_array($blockers)||!array_is_list($blockers)||count($blockers)<2||count($blockers)>20) throw new \InvalidArgumentException();
+        foreach ($blockers as $blocker) if (!is_string($blocker)||!preg_match('/\A[a-z0-9-]{1,96}\z/D',$blocker)) throw new \InvalidArgumentException();
+        if ($blockers!==array_values(array_unique($blockers))) throw new \InvalidArgumentException();
+        $sorted=$blockers; sort($sorted);
+        if ($blockers!==$sorted||!in_array('synthetic-evidence',$blockers,true)||!in_array('commercial-criteria-unreviewed',$blockers,true)||($missing&&!in_array('unknown-costs',$blockers,true))||(!$missing&&in_array('unknown-costs',$blockers,true))) throw new \InvalidArgumentException();
+        $criteria=['profitability'=>25,'demand'=>20,'supplier_reliability'=>15,'logistics'=>15,'advertising'=>10,'differentiation'=>10,'return_risk'=>5];
+        if (!is_array($s['components'])) throw new \InvalidArgumentException();
+        self::keys($s['components'],array_keys($criteria));
+        $reasons=['demand'=>'no-observed-demand','supplier_reliability'=>'no-observed-supplier-history','logistics'=>'no-verified-logistics','advertising'=>'no-observed-advertising-data','differentiation'=>'no-reviewed-differentiation','return_risk'=>'no-observed-return-data'];
+        foreach ($criteria as $criterion=>$weight) {
+            $component=$s['components'][$criterion];
+            if (!is_array($component)) throw new \InvalidArgumentException();
+            self::keys($component,['weight','status','score','points','evidence_ref','reason']);
+            if (!is_int($component['weight'])||$component['weight']!==$weight||$component['status']!=='missing'||$component['score']!==null||$component['points']!==null||$component['evidence_ref']!==null||!is_string($component['reason'])) throw new \InvalidArgumentException();
+            if ($criterion==='profitability') {
+                $validReasons=['unknown-costs','nonpositive-median-contribution','synthetic-scenario-only','missing-economic-scenario'];
+                $nonpositive=in_array('nonpositive-median-contribution',$blockers,true);
+                if (!in_array($component['reason'],$validReasons,true)||($missing&&$component['reason']!=='unknown-costs')||(!$missing&&$component['reason']==='unknown-costs')||($nonpositive&&$component['reason']!=='nonpositive-median-contribution')||(!$nonpositive&&$component['reason']==='nonpositive-median-contribution')) throw new \InvalidArgumentException();
+            } elseif ($component['reason']!==$reasons[$criterion]) throw new \InvalidArgumentException();
+        }
+    }
     public static function decode(string $raw,int $now): array {
         if (strlen($raw)<1||strlen($raw)>self::MAX_BYTES) throw new \InvalidArgumentException();
         $d=json_decode($raw,true,32,JSON_THROW_ON_ERROR);
         self::keys($d,['schema','mode','run_id','report_digest','as_of','published_at','scanned','counts','budget','truncated','coverage_verified','commercial_authorized','provider_queries','rows']);
-        if ($d['schema']!=='bakata-bif-view-v1'||$d['mode']!=='synthetic'||$d['coverage_verified']!==false||$d['commercial_authorized']!==false||$d['provider_queries']!==0||!is_bool($d['truncated'])) throw new \InvalidArgumentException();
+        if (!in_array($d['schema'],['bakata-bif-view-v1','bakata-bif-view-v2'],true)||$d['mode']!=='synthetic'||$d['coverage_verified']!==false||$d['commercial_authorized']!==false||$d['provider_queries']!==0||!is_bool($d['truncated'])) throw new \InvalidArgumentException();
         foreach (['run_id','report_digest'] as $k) if (!is_string($d[$k])||!preg_match('/\A[0-9a-f]{64}\z/D',$d[$k])) throw new \InvalidArgumentException();
         self::integer($d['as_of'],1,$now); self::integer($d['published_at'],$d['as_of'],$now);
         if ($now-$d['as_of']>86400||$now-$d['published_at']>self::MAX_AGE) throw new \OutOfRangeException();
@@ -30,7 +63,9 @@ final class FunnelPublishedView
         if (array_sum($d['counts'])!==$d['scanned']||$d['counts']['shortlisted']>$d['budget']||!is_array($d['rows'])||!array_is_list($d['rows'])||count($d['rows'])!==$d['counts']['shortlisted']) throw new \InvalidArgumentException();
         $seen=[];
         foreach ($d['rows'] as $r) {
-            self::keys($r,['product_ref','title','market_status','action','blockers','min_price_minor','price_minor','contribution_minor','cpa_minor','roas']);
+            $rowKeys=['product_ref','title','market_status','action','blockers','min_price_minor','price_minor','contribution_minor','cpa_minor','roas'];
+            if ($d['schema']==='bakata-bif-view-v2') $rowKeys[]='screening';
+            self::keys($r,$rowKeys);
             if (!is_string($r['product_ref'])||!preg_match('/\Abif-[0-9a-f]{32}\z/D',$r['product_ref'])||isset($seen[$r['product_ref']])) throw new \InvalidArgumentException();
             $seen[$r['product_ref']]=true;
             if (!is_string($r['title'])||trim($r['title'])===''||strlen($r['title'])>1200||preg_match('/[\x00-\x1f]/',$r['title'])||$r['action']!=='hold'||!in_array($r['market_status'],['ok','empty','blocked','error','missing'],true)) throw new \InvalidArgumentException();
@@ -41,6 +76,7 @@ final class FunnelPublishedView
             if ($r['price_minor']===null) {
                 if ($r['contribution_minor']!==null||$r['cpa_minor']!==null||$r['roas']!==null) throw new \InvalidArgumentException();
             } elseif ($r['contribution_minor']===null||$r['cpa_minor']!==max(0,$r['contribution_minor'])||(($r['contribution_minor']>0)!==($r['roas']!==null))) throw new \InvalidArgumentException();
+            if ($d['schema']==='bakata-bif-view-v2') self::screening($r['screening'],$r['product_ref']);
         }
         return $d;
     }

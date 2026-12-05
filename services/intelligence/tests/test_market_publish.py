@@ -31,9 +31,31 @@ class MarketPublishTests(unittest.TestCase):
         self.assertEqual(c["listings"][0]["price_change_pct"], "-10.0")
         self.assertIsNone(c["margin_pct"])
         self.assertEqual(c["status"], "needs_costs")
+        self.assertIsNone(c["dropi_capture_at"])
+        self.assertIsNone(c["dropi_capture_sha256"])
         self.assertNotIn("query", c)
         self.assertFalse(p["approval_granted"])
         json.loads(encode(p))
+
+    def test_projection_keeps_dropi_capture_provenance(self):
+        source = report()
+        candidate = source["candidates"][0]
+        candidate.update({
+            "supplier_captured_at": "2026-12-01T05:00:00+00:00",
+            "supplier_page_sha256": "a" * 64,
+            "supplier_approval_ref": "owner-read-100",
+            "supplier_sku": "SKU-17",
+            "supplier_type": "simple",
+            "supplier_stock_reported": 0,
+            "dropi": {"status": "fresh", "captured_at": "2026-12-01T05:00:00+00:00",
+                      "base_price_minor": 1200000, "simple_stock": 0, "sku": "SKU-17"},
+        })
+        c = project(source)["candidates"][0]
+        self.assertEqual(c["dropi_capture_at"], "2026-12-01T05:00:00+00:00")
+        self.assertEqual(c["dropi_capture_sha256"], "a" * 64)
+        self.assertEqual(c["dropi_approval_ref"], "owner-read-100")
+        self.assertEqual(c["dropi_stock_reported"], 0)
+        self.assertEqual(c["dropi_stock"], 0)
 
     def test_atomic_private_publish_idempotent_and_no_rollback(self):
         with tempfile.TemporaryDirectory() as parent:

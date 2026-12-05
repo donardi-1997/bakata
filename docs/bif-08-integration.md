@@ -1,11 +1,12 @@
 # BIF-08A — Handoff de revisión, solo fixtures
 
-BIF-07B aprobado en 2d2b3ee (5 workflows). BIF-08A código offline; CI pendiente.
+BIF-07B aprobado en 2d2b3ee (5 workflows). BIF-08A opera offline; el gate
+versionado descrito abajo se valida en el head de PR #174.
 
 El ledger expone completed_plan(run_id) únicamente para ejecuciones terminales,
 verificando de nuevo plan, checkpoint y resultado. No devuelve las entradas
 crudas de mercado o costos. bif_integration.review_bundle(ledger, run_id, now=...)
-produce el esquema propio bakata-bif-integration-v1; no es un export de IC,
+produce el esquema propio bakata-bif-integration-v2; no es un export de IC,
 ICO, MKT ni BAA. No puede usarse como evidencia autenticada o autorización.
 
 - IC: llama al motor existente commercial_action.classify con operaciones
@@ -13,18 +14,26 @@ ICO, MKT ni BAA. No puede usarse como evidencia autenticada o autorización.
   de gasto/pérdida cero. Exige hold; no convierte contadores vacíos en ventas
   observadas. Devuelve solo motivos de evidencia faltante.
 - BBA: agent_pages entrega pares exactos FilterResult/página del plan congelado,
-  omite páginas sin shortlist y mantiene el presupuesto global. build_agent_inputs
-  llama al adaptador existente bba_runtime.bif_adapter.build_run_input si está
-  instalado; no invoca Bedrock. PR #158 separado: su aceptación conjunta y
-  packaging siguen pendientes; no se cambia su contrato. Snapshot mayor de
-  24 horas bloquea el handoff BBA. IDs de corrida por página deterministas.
+  omite páginas sin shortlist y mantiene el presupuesto global. `build_agent_inputs`
+  llama al adaptador `bba_runtime.bif_adapter.build_run_input` si está instalado;
+  no invoca Bedrock. El contrato `bakata-bba-run-v2` incluye por candidato
+  `bakata-bif-screening-v1`: rúbrica `int06-v1`, cobertura cero, score nulo,
+  componentes sin puntuar, faltantes y elegibilidad falsa. Tanto BIF como BBA
+  validan el gate; BBA lo refleja en contexto y resumen determinista `v2`, y la
+  versión `v1` de entrada permanece aceptada para otros fixtures. Snapshot mayor
+  de 24 horas bloquea el handoff. IDs de corrida por página deterministas.
 - ICO: bloqueado sin experimento aprobado. MKT: bloqueado sin campaña aprobada.
   BAA: bloqueado sin resultados observados y conciliados. No se crean registros
   operativos, métricas ni campañas sintéticas en archivos reales.
 - BIF-09 puede consumir review_bundle como objeto minimizado, sin acceso PHP a
   SQLite ni JSON manual. La vista debe etiquetar modo sintético y antigüedad.
 
-Cinco pruebas de contrato: terminal/replay, presupuesto BBA, frescura,
-vacío, reapertura y adaptador ausente. CI pendiente. La conexión efectiva al
-runtime BBA y los productores observados IC/ICO/MKT/BAA quedan para BIF-08B y
-aceptación conjunta; no habilitar scheduler, red, WooCommerce ni producción.
+Las pruebas de contrato cubren terminal/replay, presupuesto BBA, frescura,
+vacío, reapertura, adaptador ausente y el gate BIF→BBA v2 con mutaciones. La
+aceptación del head actualizado se registra en PR #174. La conexión observada a
+IC/ICO/MKT/BAA sigue pendiente; no habilitar scheduler, red, WooCommerce ni
+producción.
+La pantalla sintética publica este estado como `bakata-bif-view-v2`; PHP conserva
+lectura de `v1`. Este gate evita que una puntuación o elegibilidad inventadas
+entren por BBA, pero no reconcilia texto de salida de agentes ni constituye una
+recomendación comercial.
