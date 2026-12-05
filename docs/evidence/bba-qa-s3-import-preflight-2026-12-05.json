@@ -1,0 +1,94 @@
+{
+  "schema": "bakata-bba-qa-s3-import-preflight-v1",
+  "observed_at_utc": "2026-12-05T21:19:00Z",
+  "authorization_scope": {
+    "aws_account": "765761474007",
+    "region": "us-east-1",
+    "qa_instance": "bakata-qa-2gb",
+    "qa_host_alias": "bakata-qa"
+  },
+  "session_identity": {
+    "account": "765761474007",
+    "role": "AWSReservedSSO_CodexAdmin"
+  },
+  "qa_host_identity": {
+    "hostname": "ip-172-26-4-126",
+    "role_name_from_imds": "AmazonLightsailInstanceRole",
+    "sts_account": "022499043430",
+    "aws_cli_installed": false,
+    "boto3_installed_for_root": false,
+    "authorized_account_match": false
+  },
+  "s3_bucket_read_only_checks_from_authorized_session": {
+    "bucket": "bakata-bba-qa-data-765761474007-us-east-1",
+    "region": "us-east-1",
+    "versioning": "Enabled",
+    "public_access_block_all_enabled": true,
+    "default_encryption": "AES256",
+    "pinned_object_metadata_checked_from_host": false,
+    "pinned_object_version": "dWkurqViwWkjEyhcPqrwTFHk._U7ErYX",
+    "pinned_object_key": "runs/qa/schedule-20261205T132300Z/result.json",
+    "head_object_from_authorized_session": {
+      "content_length": 15541,
+      "content_type": "application/json",
+      "server_side_encryption": "AES256",
+      "result_schema": "bakata-bba-run-result-v1",
+      "input_sha256": "b9417d02382945872e1c49f78a0f6090b0d83354076cda068db466a638ddef3d"
+    },
+    "host_s3_get_object_version_effective_permission": "NOT_TESTED_FAIL_CLOSED_ON_ACCOUNT_MISMATCH"
+  },
+  "qa_dashboard_read_only_status": {
+    "plugin_active": true,
+    "latest_report_run_id": "schedule-20261205T132300Z",
+    "review_state": "pending"
+  },
+  "runtime_read_only_status": {
+    "stack_status": "UPDATE_COMPLETE",
+    "lambda_state": "Active",
+    "lambda_last_update_status": "Successful",
+    "lambda_runtime": "python3.12",
+    "lambda_role": "arn:aws:iam::765761474007:role/bakata-bba-qa-runtime",
+    "runtime_code_sha256": "aaa24986a31ff7629425b4e24668e3b1965487cb64ef4a1abcbb61993ef31137",
+    "lambda_code_sha256_matches_stack": true,
+    "running_state_machine_executions": 0
+  },
+  "bedrock_model_access_read_only_checks": {
+    "method": [
+      "get-foundation-model-availability",
+      "iam simulate-principal-policy for the deployed Lambda role"
+    ],
+    "models": [
+      {
+        "model_id": "openai.gpt-oss-120b-1",
+        "availability": "AVAILABLE",
+        "authorization": "AUTHORIZED",
+        "invoke_model_iam_simulation": "allowed"
+      },
+      {
+        "model_id": "openai.gpt-oss-20b-1",
+        "availability": "AVAILABLE",
+        "authorization": "AUTHORIZED",
+        "invoke_model_iam_simulation": "allowed"
+      },
+      {
+        "model_id": "amazon.nova-2-lite-v1",
+        "availability": "AVAILABLE",
+        "authorization": "AUTHORIZED",
+        "invoke_model_iam_simulation": "allowed_for_configured_inference_profile_and_foundation_model_arns"
+      }
+    ],
+    "bedrock_invocation_started": false
+  },
+  "bedrock_cost_and_schedule": {
+    "cost_explorer_service": "Amazon Bedrock",
+    "cost_explorer_period_start": "2026-12-01",
+    "cost_explorer_period_end_exclusive": "2026-12-06",
+    "cost_explorer_unblended_total_usd": "0.16387021",
+    "cost_attribution": "ACCOUNT_SERVICE_TOTAL_NOT_ATTRIBUTED_TO_THIS_TEST_OR_RUN",
+    "billing_data_may_lag": true,
+    "new_bba_invocation_started": false,
+    "daily_schedule_state": "DISABLED"
+  },
+  "result": "BLOCKED_NO_S3_DOWNLOAD_IMPORT_IAM_CHANGE_OR_BEDROCK_INVOCATION",
+  "reason": "The QA host STS identity is in account 022499043430, while the authorized account and import wrapper require 765761474007. The wrapper identity guard was not bypassed."
+}

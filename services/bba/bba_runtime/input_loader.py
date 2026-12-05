@@ -20,15 +20,21 @@ def _unique_object(pairs):
     return result
 
 
+def scheduled_time_utc(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("invalid-scheduled-time")
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("invalid-scheduled-time") from exc
+    if when.tzinfo is None or when.microsecond:
+        raise ValueError("invalid-scheduled-time")
+    return when.astimezone(timezone.utc)
+
+
 def _scheduled_run_id(value):
-    if isinstance(value, str):
-        try:
-            when = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if when.tzinfo is not None:
-                return "schedule-" + when.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        except ValueError:
-            pass
-    return None
+    when = scheduled_time_utc(value)
+    return "schedule-" + when.strftime("%Y%m%dT%H%M%SZ")
 
 
 def resolve_input_with_provenance(
@@ -36,6 +42,8 @@ def resolve_input_with_provenance(
 ) -> tuple[dict, dict]:
     if not isinstance(event, dict):
         raise ValueError("invalid-run-event")
+    if "scheduled" in event and type(event["scheduled"]) is not bool:
+        raise ValueError("invalid-scheduled-flag")
     raw = event.get("input")
     provenance = {"kind": "inline"}
     if raw is None and isinstance(event.get("input_ref"), str):
@@ -51,10 +59,10 @@ def resolve_input_with_provenance(
                 or not version_id or version_id == "null"):
             raise ValueError("input-object-missing")
         payload = body.read(MAX_INPUT_BYTES + 1)
-        if len(payload) > MAX_INPUT_BYTES:
-            raise ValueError("run-input-too-large")
         if not isinstance(payload, bytes):
             raise ValueError("invalid-input-object")
+        if len(payload) > MAX_INPUT_BYTES:
+            raise ValueError("run-input-too-large")
         provenance = {
             "kind": "s3-versioned",
             "key": key,
@@ -68,11 +76,6 @@ def resolve_input_with_provenance(
         raise ValueError("run-input-too-large")
     if event.get("scheduled") is True:
         run_id = _scheduled_run_id(event.get("scheduled_time"))
-        if run_id is None:
-            clock = now or datetime.now(timezone.utc)
-            if clock.tzinfo is None:
-                raise ValueError("schedule-clock-must-be-aware")
-            run_id = "schedule-" + clock.astimezone(timezone.utc).strftime("%Y%m%dT%H%MZ")
         raw = {**raw, "run_id": run_id}
     if provenance["kind"] == "inline":
         encoded = json.dumps(

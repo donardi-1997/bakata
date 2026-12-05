@@ -27,6 +27,7 @@ from bba_runtime.agent_catalog import (  # noqa: E402
     MODEL_NOVA_2_LITE,
     PIPELINE_ORDER,
     model_assignments,
+    model_fallbacks,
     system_prompt,
 )
 from bba_runtime.bedrock_runtime import AgentRunError, BedrockAgentRunner  # noqa: E402
@@ -151,13 +152,22 @@ def raw_input():
 
 
 def final_message(run_id, agent_id):
+    evidence_ref = "sha256:" + DIGEST_A
     return {
         "run_id": run_id,
         "agent_id": agent_id,
         "status": "recommendation",
         "summary": "Análisis sintético; requiere revisión.",
-        "evidence_refs": ["sha256:" + DIGEST_A],
-        "unknowns": ["fuente real no conectada"],
+        "facts": [{
+            "statement": "El expediente es un fixture sintético.",
+            "evidence_refs": [evidence_ref],
+        }],
+        "hypotheses": [{
+            "statement": "La cobertura real debe validarse.",
+            "evidence_refs": [evidence_ref],
+        }],
+        "evidence_refs": [evidence_ref],
+        "missing_data": ["fuente comercial real no conectada"],
         "recommendation": "No ejecutar hasta validar evidencia real y obtener aprobación humana.",
         "human_approval_required": True,
         "actions_taken": [],
@@ -186,7 +196,19 @@ class FakeClient:
 
     def converse(self, **kwargs):
         self.calls.append(kwargs)
-        return self.responses.pop(0)
+        response_item = self.responses.pop(0)
+        if isinstance(response_item, Exception):
+            raise response_item
+        return response_item
+
+
+class ProviderError(Exception):
+    def __init__(self, code, request_id="failed-request"):
+        super().__init__(code)
+        self.response = {
+            "Error": {"Code": code},
+            "ResponseMetadata": {"RequestId": request_id},
+        }
 
 
 class FakeS3:
@@ -225,8 +247,8 @@ class FakeMemory:
     def recent(self, *, limit):
         return [{"run_id": "old-run", "status": "partial", "summary": "prior synthetic run"}]
 
-    def checkpoint(self, run_id, agent_id, report, usage):
-        self.checkpoints.append((run_id, agent_id, report, usage))
+    def checkpoint(self, run_id, agent_id, report, usage, *, input_digest=None):
+        self.checkpoints.append((run_id, agent_id, report, usage, input_digest))
 
     def finish(self, result):
         self.finished = result
@@ -252,7 +274,7 @@ class AgentCatalogTests(unittest.TestCase):
         self.assertIn("no los traduzcas", prompt)
         self.assertIn("máximo 180 caracteres", prompt)
         self.assertIn("IDs EV- exactos", prompt)
-        self.assertIn("Copia el ID corto", prompt)
+        self.assertIn("copia el ID corto", prompt)
         self.assertIn("submit_agent_report", prompt)
         self.assertIn('"list_shortlisted_candidates","get_candidate_evidence"', prompt)
         self.assertIn("No inventes nombres ni uses alias", prompt)
@@ -276,6 +298,25 @@ class AgentCatalogTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 model_assignments(invalid)
+
+    def test_fallbacks_are_bounded_configurable_and_allowlisted(self):
+        assignments = model_assignments()
+        defaults = model_fallbacks(assignments)
+        self.assertEqual(defaults["director"], [MODEL_GPT_OSS_20B])
+        self.assertEqual(defaults["inventory"], [MODEL_NOVA_2_LITE])
+        self.assertEqual(defaults["creative"], [MODEL_GPT_OSS_20B])
+        self.assertEqual(
+            model_fallbacks(assignments, {"market": [MODEL_NOVA_2_LITE]})["market"],
+            [MODEL_NOVA_2_LITE],
+        )
+        for invalid in (
+            {"market": ["openai.gpt-6-luna"]},
+            {"market": [MODEL_GPT_OSS_120B]},
+            {"market": [MODEL_GPT_OSS_20B, MODEL_NOVA_2_LITE]},
+            {"unknown-agent": [MODEL_GPT_OSS_20B]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                model_fallbacks(assignments, invalid)
 
 
 class BBAContractTests(unittest.TestCase):
@@ -323,6 +364,8 @@ class BBAContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "agent-output-authorization-failed"):
             validate_agent_output(invalid, run_id="bba-fixture-run-001", agent_id="market", known_refs=known)
         invalid = {**valid, "evidence_refs": ["untrusted-ref"]}
+        invalid["facts"] = []
+        invalid["hypotheses"] = []
         with self.assertRaisesRegex(ValueError, "agent-cited-unknown-evidence"):
             validate_agent_output(invalid, run_id="bba-fixture-run-001", agent_id="market", known_refs=known)
 
@@ -636,6 +679,8 @@ class BedrockToolLoopTests(unittest.TestCase):
         alias = next(iter(self.toolbox.evidence_alias_map))
         final = final_message("bba-fixture-run-001", "product_hunter")
         final["evidence_refs"] = [alias]
+        final["facts"][0]["evidence_refs"] = [alias]
+        final["hypotheses"][0]["evidence_refs"] = [alias]
         client = FakeClient([
             response("product_hunter", stop_reason="tool_use", content=[{
                 "toolUse": {
@@ -651,6 +696,10 @@ class BedrockToolLoopTests(unittest.TestCase):
         )
         self.assertEqual(
             report["evidence_refs"],
+            [self.toolbox.evidence_alias_map[alias]],
+        )
+        self.assertEqual(
+            report["facts"][0]["evidence_refs"],
             [self.toolbox.evidence_alias_map[alias]],
         )
         tool_result = json.loads(
@@ -787,6 +836,52 @@ class BedrockToolLoopTests(unittest.TestCase):
         self.assertEqual(error.exception.reason_code, "agent-requested-disallowed-tool")
         self.assertEqual(error.exception.telemetry["tool_call_count"], 0)
 
+    def test_throttling_retries_once_without_counting_a_model_turn(self):
+        sleeps = []
+        client = FakeClient([
+            ProviderError("ThrottlingException", "throttle-request"),
+            response("market", request_id="retried-request"),
+        ])
+        _, usage = BedrockAgentRunner(
+            client,
+            sleep=sleeps.append,
+        ).run("market", self.context, self.toolbox)
+        self.assertEqual(usage["request_count"], 2)
+        self.assertEqual(usage["retry_count"], 1)
+        self.assertEqual(usage["fallback_count"], 0)
+        self.assertEqual(usage["request_ids"], ["throttle-request", "retried-request"])
+        self.assertEqual(len(sleeps), 1)
+
+    def test_authorization_failure_uses_one_allowlisted_fallback(self):
+        client = FakeClient([
+            ProviderError("AccessDeniedException"),
+            response("market", request_id="fallback-request"),
+        ])
+        _, usage = BedrockAgentRunner(client, sleep=lambda _: None).run(
+            "market", self.context, self.toolbox
+        )
+        self.assertEqual(usage["request_count"], 2)
+        self.assertEqual(usage["fallback_count"], 1)
+        self.assertEqual(usage["model_ids"], [MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B])
+        self.assertEqual(
+            [call["modelId"] for call in client.calls],
+            [MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B],
+        )
+
+    def test_ambiguous_timeout_is_not_retried_or_fallen_back(self):
+        class ReadTimeout(Exception):
+            pass
+
+        client = FakeClient([ReadTimeout("response outcome unknown")])
+        with self.assertRaises(AgentRunError) as error:
+            BedrockAgentRunner(client, sleep=lambda _: None).run(
+                "market", self.context, self.toolbox
+            )
+        self.assertEqual(error.exception.telemetry["request_count"], 1)
+        self.assertEqual(error.exception.telemetry["fallback_count"], 0)
+        self.assertTrue(error.exception.telemetry["usage_uncertain"])
+        self.assertEqual(len(client.calls), 1)
+
 
 class MultiAgentOrchestrationTests(unittest.TestCase):
     def test_all_twelve_agents_collaborate_and_checkpoint_without_side_effects(self):
@@ -832,6 +927,77 @@ class MultiAgentOrchestrationTests(unittest.TestCase):
         self.assertEqual(len(reports), 11)
         self.assertEqual(reports[0]["agent_id"], "product_hunter")
 
+    def test_interrupted_run_reuses_checkpoints_and_blocks_uncertain_agent(self):
+        context = normalize_input(raw_input())
+        table = MemoryTests.FakeTable()
+        fixed = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+        first_attempt = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertTrue(first_attempt.claim(context["run_id"], context["input_digest"]))
+        first_report = {
+            **final_message(context["run_id"], "product_hunter"),
+            "runtime_status": "completed",
+        }
+        first_usage = {
+            "agent_id": "product_hunter",
+            "model_id": model_assignments()["product_hunter"],
+            "model_ids": [model_assignments()["product_hunter"]],
+            "status": "completed",
+            "request_count": 1,
+            "tool_call_count": 0,
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "elapsed_ms": 1,
+            "request_ids": ["checkpoint-request"],
+            "fallback_count": 0,
+            "fallback_errors": [],
+            "retry_count": 0,
+            "usage_uncertain": False,
+            "cost_usd": None,
+            "cost_note": "No tariff configured.",
+        }
+        first_attempt.checkpoint(
+            context["run_id"], "product_hunter", first_report, first_usage,
+            input_digest=context["input_digest"],
+        )
+        first_attempt.begin_agent(context["run_id"], "market")
+        first_attempt.interrupt(context["run_id"], "fixture-interruption")
+
+        resumed = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertTrue(resumed.claim(context["run_id"], context["input_digest"]))
+        self.assertTrue(resumed.resumed)
+        self.assertEqual(resumed.attempt_number, 2)
+        self.assertEqual(resumed.recovery_uncertain_agent, "market")
+        client = FakeClient([
+            response(agent_id, request_id="resume-" + agent_id)
+            for agent_id in PIPELINE_ORDER
+            if agent_id not in {"product_hunter", "market"}
+        ])
+
+        result = run_agents(context, client, memory_store=resumed)
+
+        self.assertEqual(len(client.calls), 10)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["blocked_agents"], ["market"])
+        self.assertEqual(result["runtime_trace"]["attempt"], 2)
+        self.assertTrue(result["runtime_trace"]["resumed"])
+        self.assertEqual(
+            result["reports"][0]["summary"],
+            first_report["summary"],
+        )
+        self.assertEqual(result["reports"][1]["missing_data"], ["prior-agent-outcome-uncertain"])
+        self.assertEqual(result["usage"]["request_count"], 11)
+        self.assertEqual(result["persistence_status"], "saved")
+        checkpoint_items = [
+            item for item in table.items if item.get("kind") == "agent-checkpoint"
+        ]
+        self.assertEqual(len(checkpoint_items), 12)
+        run_item = next(item for item in table.items if item.get("kind") == "run-memory")
+        persisted = json.loads(run_item["payload"])
+        self.assertEqual(len(persisted["telemetry"]), 12)
+        self.assertIn("request_ids", persisted["telemetry"][0])
+        self.assertNotIn("prompt", run_item["payload"])
+
 
 class MemoryTests(unittest.TestCase):
     class ConditionalFailure(Exception):
@@ -858,7 +1024,31 @@ class MemoryTests(unittest.TestCase):
             self.items.append(item)
 
         def query(self, **kwargs):
-            return {"Items": self.query_items}
+            values = kwargs.get("ExpressionAttributeValues", {})
+            expression = kwargs.get("KeyConditionExpression", "")
+            if ":sk" in values:
+                matches = [
+                    item for item in self.items
+                    if item["pk"] == values[":pk"] and item["sk"] == values[":sk"]
+                ]
+            elif ":prefix" in values:
+                prefix = values[":prefix"]
+                if prefix == "RUN#" and self.query_items:
+                    matches = list(self.query_items)
+                else:
+                    matches = [
+                        item for item in self.items
+                        if item.get("pk", TENANT_PK) == values[":pk"]
+                        and item.get("sk", "").startswith(prefix)
+                    ]
+                if kwargs.get("ScanIndexForward") is False:
+                    matches.sort(key=lambda item: item.get("sk", ""), reverse=True)
+            else:
+                matches = []
+            limit = kwargs.get("Limit")
+            if isinstance(limit, int):
+                matches = matches[:limit]
+            return {"Items": matches}
 
         def update_item(self, **kwargs):
             self.update_calls.append(kwargs)
@@ -868,18 +1058,45 @@ class MemoryTests(unittest.TestCase):
                 if old["pk"] == key["pk"] and old["sk"] == key["sk"]
             )
             values = kwargs["ExpressionAttributeValues"]
-            item["status"] = values[":status"]
-            if ":expires" in values:
+            expression = kwargs["UpdateExpression"]
+            if key["sk"] == "LOCK#GLOBAL":
+                item["status"] = values[":status"]
                 item["expires_at"] = values[":expires"]
+            elif "#attempt" in expression:
+                item["status"] = values[":running"]
+                item["lease_expires_at"] = values[":lease"]
+                item["attempt"] = item.get("attempt", values[":zero"]) + values[":one"]
+            elif "SET active_agent" in expression:
+                item["active_agent"] = values[":agent"]
+                item["active_agent_started_at"] = values[":started"]
+                item["lease_expires_at"] = values[":lease"]
+            elif ":interrupted" in values:
+                item["status"] = values[":interrupted"]
+                item["lease_expires_at"] = values[":expired"]
+                item["interrupted_at"] = values[":at"]
+                item["error_code"] = values[":error"]
+            elif "finished_at" in expression:
+                item["status"] = values[":status"]
+                item["finished_at"] = values[":finished"]
+                item["lease_expires_at"] = values[":expired"]
+                item.pop("active_agent", None)
+                item.pop("active_agent_started_at", None)
+            elif expression.startswith("REMOVE active_agent"):
+                item.pop("active_agent", None)
+                item.pop("active_agent_started_at", None)
 
     def test_dynamodb_memory_claim_checkpoint_ttl_and_redaction(self):
         table = self.FakeTable()
         fixed = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
         memory = DynamoRunMemory(table, clock=lambda: fixed)
-        self.assertTrue(memory.claim("bba-fixture-run-001"))
-        self.assertFalse(memory.claim("bba-fixture-run-001"))
-        self.assertEqual(memory.claim_failure_reason, "another-bba-run-is-active")
-        output = final_message("bba-fixture-run-001", "market")
+        self.assertTrue(memory.claim("bba-fixture-run-001", DIGEST_A))
+        duplicate = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertFalse(duplicate.claim("bba-fixture-run-001", DIGEST_A))
+        self.assertEqual(duplicate.claim_failure_reason, "another-bba-run-is-active")
+        output = {
+            **final_message("bba-fixture-run-001", "market"),
+            "runtime_status": "completed",
+        }
         usage = {
             "model_id": MODEL_GPT_OSS_120B,
             "input_tokens": 100,
@@ -903,7 +1120,8 @@ class MemoryTests(unittest.TestCase):
         checkpoint = table.items[2]
         self.assertEqual(checkpoint["pk"], TENANT_PK)
         self.assertEqual(checkpoint["expires_at"], int(fixed.timestamp()) + 30 * 86400)
-        self.assertNotIn("actions_taken", checkpoint["payload"])
+        saved_checkpoint = json.loads(checkpoint["payload"])
+        self.assertEqual(saved_checkpoint["report"]["actions_taken"], [])
         self.assertNotIn("prompt", checkpoint["payload"])
         run_lock = next(item for item in table.items if item["sk"] == "LOCK#bba-fixture-run-001")
         self.assertEqual(run_lock["expires_at"], int(fixed.timestamp()) + 30 * 86400)
@@ -914,14 +1132,39 @@ class MemoryTests(unittest.TestCase):
         table = self.FakeTable()
         fixed = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
         memory = DynamoRunMemory(table, clock=lambda: fixed)
-        self.assertTrue(memory.claim("bba-first-run-001"))
-        self.assertFalse(memory.claim("bba-second-run-001"))
+        self.assertTrue(memory.claim("bba-first-run-001", DIGEST_A))
+        self.assertFalse(memory.claim("bba-second-run-001", DIGEST_B))
         self.assertEqual(memory.claim_failure_reason, "another-bba-run-is-active")
         memory._release_global("bba-first-run-001", fixed, "complete")
-        self.assertTrue(memory.claim("bba-second-run-001"))
+        self.assertTrue(memory.claim("bba-second-run-001", DIGEST_B))
         memory._release_global("bba-second-run-001", fixed, "complete")
-        self.assertFalse(memory.claim("bba-first-run-001"))
+        self.assertFalse(memory.claim("bba-first-run-001", DIGEST_A))
         self.assertEqual(memory.claim_failure_reason, "duplicate-run-id")
+
+    def test_duplicate_scheduled_delivery_and_recovery_attempts_are_bounded(self):
+        table = self.FakeTable()
+        fixed = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+        run_id = "schedule-20261205T120000Z"
+        digest = DIGEST_A
+        first = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertTrue(first.claim(run_id, digest))
+        self.assertFalse(first.claim("schedule-20261205T120000Z", digest))
+        self.assertEqual(first.claim_failure_reason, "another-bba-run-is-active")
+        first.interrupt(run_id, "fixture-interruption")
+
+        second = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertTrue(second.claim(run_id, digest))
+        self.assertEqual(second.attempt_number, 2)
+        second.interrupt(run_id, "fixture-interruption")
+
+        third = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertTrue(third.claim(run_id, digest))
+        self.assertEqual(third.attempt_number, 3)
+        third.interrupt(run_id, "fixture-interruption")
+
+        fourth = DynamoRunMemory(table, clock=lambda: fixed)
+        self.assertFalse(fourth.claim(run_id, digest))
+        self.assertEqual(fourth.claim_failure_reason, "recovery-attempt-limit")
 
     def test_recent_memory_converts_dynamodb_decimals_to_json_safe_counts(self):
         table = self.FakeTable()
