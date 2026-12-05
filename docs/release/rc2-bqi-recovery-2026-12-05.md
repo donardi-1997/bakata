@@ -176,7 +176,6 @@ The #151 guard and #152 artifact variants remain fully accessible in archived re
 ## Verification gate
 Run current full Foundation, combined BQI offline/browser/Windows tests, recovery/catalog disposable suites, exact variant parity review and review of current BCI required-step coverage. Only after independent review and authorization can a real QA promotion be proposed. Do not merge on the basis of archived green checks.
 
-
 ## 2026-12-05 — Mercado Pago artifact variant reconciliation
 The two artifact verifier/test paths above now use the stricter #152 implementation rather than the provisional #156 pair, retaining #156's 64 KiB entrypoint cap and foreign-root rejection test. The fixed ZIP SHA and version are unchanged. This restores bounded compressed/expanded size and entry count, casefold duplicate detection, ambiguous path and regular-file checks, encrypted member rejection, file-as-directory detection, CRC, author and WC tested-version metadata, and explicit INTEGRITY_ONLY / installation_authorized=false receipts. Added negative fixtures for foreign root, ambiguous name, colon, oversized entrypoint and duplicate identity. CLI still accepts only one ZIP path; both offline workflows invoke the CLI/test script, not the old Python return type. Current exact-head CI must verify both synthetic and pinned official ZIP before acceptance. No installation, payment approval, QA runtime change, or relaxation of remaining guard/workflow gates.
 
@@ -186,4 +185,17 @@ Retain #156 sandbox approval and provider/checkout gates without expansion. Reco
 
 
 ## Candidate integrity manifest refresh
-CI 47562812018 passed guard fixtures with approval unset/0/1 (556/556/576 checks), then rejected the stale QA Guard source hash. Updated both same-source candidate pins per the existing wrapper contract: old 0b8cd424b4a678497990a11f0d00fd83b89c91f63517f3cf3e7652e1e0afa09f, new 2587aa65d49ba6cfd44ff6dd0ad2b035412e4599bb382a1b7917ae9a2485988e. The prior manifest and guard remain in 3b7c4e71de0c6df41cf1265dac0736c3d39e615b. This is only the draft's candidate file-integrity pin and same-source, approval-off rollback contract; not authorization to overwrite the active QA candidate, not a cross-release rollback proof, and not operational approval. No wrapper/validator changes or bypass. Fresh complete CI and coordinated cross-release backup/rollback rehearsal are required before any live transition.
+
+## Mercado Pago sandbox policy follow-up
+
+The isolated branch `qa/mp-policy-hardening-2026-12-05` started from PR #166
+head `894e91ad3e3190a7f395e38770a1edd75e3af152`; #166 merged at
+`f74608fb621e8c32e558737b72931b4bd387b79a`. It incorporates current
+`origin/main` `57310a34ad6a159584b066abe3c8c732da0cdd2f`, including #170's
+non-executing candidate preparation and #171's strict offline payment-query
+parser/recovery gate, plus the strict batch-shape/hydration tests and integrity
+contract. It hardens the #156 QA Guard rather than re-copying it, narrows
+sandbox egress, requires a versioned policy/mode/test-token selection, and
+records the remaining callback/relay block. #171 does not add a runtime
+endpoint or prove forwarding. This follow-up is not a runtime deployment or
+payment authorization. OC-1 owns review and any eventual merge.

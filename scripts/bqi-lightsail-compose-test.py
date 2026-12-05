@@ -43,7 +43,7 @@ for name in ("compose", "qa_guard", "cart_batch_helper"):
     )
     check(
         manifest["rollback_sha256"][name] == manifest["source_sha256"][name],
-        f"rollback snapshot must preserve the currently approved runtime source: {name}",
+        f"rollback must preserve the candidate's same-source, approval-off contract: {name}",
     )
 
 check("env -i" in script, "Compose must run in an isolated environment")

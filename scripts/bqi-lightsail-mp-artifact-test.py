@@ -12,11 +12,15 @@ spec = importlib.util.spec_from_file_location("artifact",Path(__file__).with_nam
 mp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mp)
 HEADER = b"<?php\n/*\n * Version: 8.11.0\n * Author: Mercado Pago\n * WC tested up to: 11.0.1\n */\n"
+WEBHOOK_SOURCE = b"<?php\nclass WebhookNotification extends AbstractNotification { public function handleSuccessfulRequestInternal($data, $order): void {} }\n"
+ABSTRACT_SOURCE = b"<?php\nabstract class AbstractNotification { public function setResponse(int $status, string $message): void {} }\n"
 
 class ArtifactTests(unittest.TestCase):
     def make(self, path, extra=(), header=HEADER):
         with zipfile.ZipFile(path,"w") as archive:
             archive.writestr(mp.MAIN,header)
+            archive.writestr(mp.WEBHOOK_HANDLER,WEBHOOK_SOURCE)
+            archive.writestr(mp.ABSTRACT_NOTIFICATION,ABSTRACT_SOURCE)
             for name,content in extra:
                 archive.writestr(name,content)
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -27,11 +31,25 @@ class ArtifactTests(unittest.TestCase):
             digest=self.make(path)
             receipt=mp.verify(path,expected=digest)
             self.assertEqual(receipt["result"],"INTEGRITY_ONLY")
-            self.assertEqual(receipt["entries"],1)
+            self.assertEqual(receipt["entries"],3)
             self.assertEqual(mp.PIN,"07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989")
             self.assertFalse(receipt["installation_authorized"])
             with self.assertRaises(ValueError):
                 mp.verify(path)
+
+    def test_native_webhook_reconciliation_contract_is_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"fixture.zip"
+            handler=WEBHOOK_SOURCE.replace(
+                b"handleSuccessfulRequestInternal", b"handleSuccessfulRequest"
+            )
+            with zipfile.ZipFile(path,"w") as archive:
+                archive.writestr(mp.MAIN,HEADER)
+                archive.writestr(mp.WEBHOOK_HANDLER,handler)
+                archive.writestr(mp.ABSTRACT_NOTIFICATION,ABSTRACT_SOURCE)
+            digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError,"native WebhookNotification reconciliation API changed"):
+                mp.verify(path,expected=digest)
 
     def test_negative_structure_and_identity(self):
         with tempfile.TemporaryDirectory() as tmp:

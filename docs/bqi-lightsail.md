@@ -107,10 +107,20 @@ the existing QA instance under the host lock. This guard-only rollout did not
 run first-install bootstrap, migrate data, or alter MariaDB. The runtime
 approval flag defaults to `0`, is injected only into WordPress (not CLI), and
 must be explicitly supplied as `BQI_QA_MP_SANDBOX_APPROVED=1` for an approved
-QA recreation. The guard independently requires the staging environment, exact
-QA site, test-user marker, expected application, and a selected credential.
-Removing the flag fails closed; production-environment behavior is covered by
-offline contracts, not by a production deployment.
+QA recreation. The versioned `bqi-mp-sandbox-v1` policy also requires the exact
+staging site, the fixed policy identifier, `test_user`, the expected application,
+test mode enabled, and a syntactically valid token from the test-token option
+that is not identical to the production-token option. Mercado Pago test tokens
+may also use the `APP_USR-` prefix; the selected option and independent mode
+settings, not the prefix alone, distinguish the sandbox credential.
+Only the reviewed HTTPS Checkout Pro preference and read-only seller/payment/
+merchant-order API paths can egress, with the test bearer token, TLS verification
+and redirects disabled. Checkout is limited to the three QA synthetic SKUs,
+integer quantity 1–3, COP and a 300,000 COP order cap. Approval remains disabled
+by default; this candidate policy is not deployed or an authorization to enable
+payments. Removing the flag or policy identifier fails closed. See
+`docs/mercado-pago-qa-policy-and-relay-2026-12-05.md` for offline contracts and
+the callback/relay block.
 
 ## Gates
 
