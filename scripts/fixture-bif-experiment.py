@@ -4,6 +4,9 @@ Never generates a commercial decision. Independent approved-draft fixture is
 produced by fixture-approved-draft.py and exercises the positive path.
 """
 import hashlib
+import secrets
+import subprocess
+import sys
 import json
 import os
 from contextlib import ExitStack, closing
@@ -23,6 +26,8 @@ from intelligence.research_local_census import LocalCensus
 from intelligence.research_local_history import LocalHistory
 from intelligence.research_local_receipts import LocalReceipts
 from intelligence.storage import encode
+from intelligence.bif_reviews import FixtureReviewLedger
+from intelligence.bif_ci_review import persist_fixture_intent
 from test_research_local_census import raw
 
 if os.environ.get("BAKATA_CI_FIXTURES") != "1":
@@ -67,5 +72,55 @@ with ExitStack() as stack:
     draft = preview["rows"][0]["draft"]
     assert draft is not None and preview["hypothetical_budget_respected"]
     assert preview["rows"][0]["campaign"]["status"] == "scenario-review-ready"
-    print(encode({"preview": preview,
-                  "wrapped_draft": {"plan": draft, "plan_sha256": _digest(draft)}}))
+    envelope = {"preview": preview,
+                "wrapped_draft": {"plan": draft, "plan_sha256": _digest(draft)}}
+    if sys.argv[1:] == []:
+        print(encode(envelope))
+    elif sys.argv[1:] == ["--review-roundtrip"]:
+        reviews = stack.enter_context(closing(FixtureReviewLedger.initialize(root / "reviews.sqlite")))
+        budget = SimulationBudget(2000000, 10000000)
+        head = reviews.preview(ledger, run, ident, (assumption,), budget=budget, now=now)
+        challenge = dict(schema="bakata-bif-ci-challenge-v1", nonce=secrets.token_hex(32),
+                         run_id=run, candidate_id=ident,
+                         preview_digest=head["preview_digest"],
+                         previous_sha256=head["previous_sha256"],
+                         wordpress_user_id=int(os.environ["BAKATA_DRAFT_REVIEWER"]))
+        env = dict(os.environ, BAKATA_CI_BIF_PREVIEW=encode(envelope),
+                   BAKATA_CI_BIF_CHALLENGE=encode(challenge))
+        script = (Path(__file__).resolve().parent / "test-approved-draft-ci.php").read_text()
+        process = subprocess.run(
+            ["docker", "compose", "run", "--rm", "-T", "-e", "BAKATA_CI_FIXTURES=1",
+             "-e", "BAKATA_CI_APPROVED_DRAFT", "-e", "BAKATA_CI_BIF_PREVIEW",
+             "-e", "BAKATA_CI_BIF_CHALLENGE", "cli", "wp", "eval",
+             script.split("\n", 1)[1]],
+            env=env, stdout=subprocess.PIPE, text=True, check=True, timeout=180)
+        prefix = "BAKATA_BIF_CI_INTENT="
+        lines = [line[len(prefix):] for line in process.stdout.splitlines()
+                 if line.startswith(prefix)]
+        if len(lines) != 1 or len(lines[0]) > 8192:
+            raise RuntimeError("Exactly one bounded CI intent required")
+        receipt = json.loads(lines[0])
+        # Exact challenge/preview binding and replay protection. Trusted child
+        # process output only, not an HTTP bearer credential.
+        recorded = persist_fixture_intent(reviews, ledger, run, (assumption,),
+                                          budget=budget, challenge=challenge,
+                                          receipt=receipt, now=int(time.time()))
+        assert recorded["actor_ref"] == "fixture-wp-" + str(challenge["wordpress_user_id"])
+        assert recorded["actor_authenticated"] is False
+        assert recorded["commercial_authorized"] is False
+        with closing(FixtureReviewLedger(root / "reviews.sqlite")) as reopened:
+            assert reopened.history(ident) == [recorded]
+            assert reopened.status(ledger, run, ident, (assumption,), budget=budget,
+                                   now=int(time.time()))["fixture_review_current"]
+            try:
+                persist_fixture_intent(reopened, ledger, run, (assumption,),
+                    budget=budget, challenge=challenge, receipt=receipt, now=int(time.time()))
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("Fixture intent replay accepted")
+            assert len(reopened.history(ident)) == 1
+        print("BIF CI identity intent persisted once; independent Woo draft assertions passed.")
+    else:
+        raise SystemExit("Unsupported fixture mode")
+

@@ -53,6 +53,19 @@ try {
     $capture=static fn(array $v,string $digest,string $id,string $act,string $n)=>
         \Bakata\Core\Intelligence\FunnelReviewIdentity::capture($v,$digest,$id,$act,$n);
     $intent=$capture($preview,$pd,$candidate,$action,$nonce);
+    $challengeRaw=getenv('BAKATA_CI_BIF_CHALLENGE');
+    if (is_string($challengeRaw)&&$challengeRaw!=='') {
+        approved_ck(strlen($challengeRaw)<=8192);
+        $challenge=json_decode($challengeRaw,true,12,JSON_THROW_ON_ERROR);
+        approved_ck($challenge['schema']==='bakata-bif-ci-challenge-v1'
+            && $challenge['run_id']===$preview['run_id']
+            && $challenge['candidate_id']===$candidate
+            && $challenge['preview_digest']===$pd
+            && $challenge['wordpress_user_id']===get_current_user_id()
+            && preg_match('/\A[0-9a-f]{64}\z/D',$challenge['nonce'])===1
+            && preg_match('/\A[0-9a-f]{64}\z/D',$challenge['previous_sha256'])===1);
+        $roundtrip=['schema'=>'bakata-bif-ci-receipt-v1','challenge'=>$challenge,'intent'=>$intent];
+    }
     approved_ck($intent['wordpress_user_id']===$p['reviewer_id']
         && $intent['wordpress_principal_checked']===true && $intent['human_verified']===false
         && $intent['decision_persisted']===false && $intent['commercial_authorized']===false
@@ -91,4 +104,5 @@ try {
     approved_reject(fn()=>$service->create($raw,$digest));
     approved_ck((int)wc_get_product_id_by_sku($product->get_sku())===$id && $counts()===$after);
 } finally { wp_set_current_user($previous); }
+if (isset($roundtrip)) echo 'BAKATA_BIF_CI_INTENT='.json_encode($roundtrip,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES)."\n";
 echo "Ledger-derived approved draft remains inert in isolated WooCommerce.\n";
