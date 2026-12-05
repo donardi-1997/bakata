@@ -49,6 +49,16 @@ class BprQaArtifactTests(unittest.TestCase):
         self.assertFalse(a["deployment_authorized"])
         self.assertEqual(inspect(first, a["artifact_sha256"], self.commit), a)
 
+    def test_actual_checkout_artifact(self):
+        # Retain the exact-commit package check inside the existing BPR suite.
+        root = Path(__file__).resolve().parents[1]
+        commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                check=True, capture_output=True, text=True).stdout.strip()
+        target = self.root / "actual.zip"
+        report = build(root, target, commit)
+        self.assertEqual(report, inspect(target, report["artifact_sha256"], commit))
+        self.assertGreaterEqual(report["files"], len(REQUIRED))
+
     def test_wrong_hash_commit_and_overwrite(self):
         path = self.root / "release.zip"
         result = build(self.repo, path, self.commit)

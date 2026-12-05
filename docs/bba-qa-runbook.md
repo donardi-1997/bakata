@@ -6,6 +6,12 @@ deployment or a commercial action. The QA daily schedule may run report-only
 agent work independently of human review; publishing, price changes, ads and
 other sensitive operations remain gated by explicit human authorization.
 
+The deployed BBA Lambda has no repository checkout or shell, so it cannot run
+the local BCI CLI. OpenCode/Codex/BBA development agents working in a checkout
+use `python scripts/bci.py fast` during edits and require Full CI evidence for
+the reviewed commit SHA before release; the Lambda's own tests and deterministic
+package checks below remain additional BBA-specific gates.
+
 ## Preflight
 
 1. Require a reviewed BBA commit and passing PR checks. Run the BBA unit suite
