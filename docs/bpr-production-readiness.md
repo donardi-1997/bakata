@@ -1,0 +1,166 @@
+# BPR — Production Readiness
+
+**Estado: NO-GO para promoción comercial.** Inventario de solo lectura, release
+gate offline y política de conciliación por entorno implementados. No se cambió
+Lightsail, DNS, WooCommerce runtime, credenciales, backups ni cuentas de
+proveedor. El único cambio de CI es añadir pruebas offline de BPR; no habilita
+despliegues. `dev` no se considera sinónimo de producción.
+
+El usuario autorizó de forma persistente cambios de BPR/BBA en **QA** con
+backup, lock, preflight, wrapper y rollback; los recursos AWS autorizados son
+exclusivos de BBA. No está autorizado modificar producción, Dev, DNS ni PR #156,
+ni ejecutar cobros, anuncios, correo comercial o despachos. El registro
+operativo está en `docs/bba-authorization-2026-12-05.md` del worktree BBA.
+
+## Inventario observado
+
+Consulta de solo lectura del 2026-12-05 en cuenta AWS `765761474007`, región
+`us-east-1`:
+
+| Frontera | Observación | Límite |
+|---|---|---|
+| Lightsail | `bakata-dev-2gb` y `bakata-qa-2gb` aparecen `running`. | Los nombres no demuestran rol, build desplegado ni autorización. Existe contradicción documental sobre si `bakata-dev-2gb` es producción; no se le atribuye ese rol. No se consultaron sus volúmenes, datos ni secretos. |
+| Snapshots | Está disponible `bakata-qa-recovery-20261203-1445z` para `bakata-qa-2gb` y `bakata-dev-pre-upgrade-20261125` para `bakata-dev`. | Un snapshot listado no prueba consistencia, restauración completa, RPO/RTO o correspondencia con el sitio público. No se creó, restauró ni borró snapshot. |
+| DNS/dominios | La API de dominios Lightsail no devolvió dominios. Route 53 solo listó `diaglob.tech` y `adrianguerra.net`. | El propietario/registrador/zona efectiva de `bakata.store`, `www` y `dev` no está identificado por este inventario. No se leyeron records ni se cambió DNS. |
+| S3 | Existe el bucket `bakata-dev-backups-765761474007-us-east-1`; también existe un bucket separado de evidencia de investigación. | Solo se consultaron nombres y fechas de creación; no se listaron prefijos ni objetos. La política y retención conocidas proceden de `docs/infrastructure.md` y deben revalidarse antes de cualquier promoción. |
+| Aplicación | `compose.yaml` fija digests de WordPress y MariaDB para CI. El drill documentado usa WordPress `7.1.5` y WooCommerce `11.3.1`. | No se verificó la versión del sitio público. No inferirla de CI, Dev o QA. |
+| CI/CD | `Foundation checks` corre en PR/main. `deploy_dev` solo puede iniciar en push a `main` protegido y requiere opt-ins y variables de rol/instancia; usa OIDC→SSM y el documento `Bakata-DeployDev`. | Es despliegue condicional a **Dev**, no una ruta QA→producción, no acredita que Dev sea producción y no promueve un artefacto QA inmutable. No se activó. |
+| Backups | `backup-dev.sh` usa el lock compartido, pausa WordPress para el snapshot coherente, verifica checksums y sube el manifiesto al final con SSE-S3. Existe un test de restore sintético de dos proyectos Docker en CI. | La lista de snapshots no sustituye una restauración integral y reciente del objeto remoto. El daemon Docker local no estuvo disponible para repetir el drill durante esta revisión. No se leyó ni restauró ningún backup real. |
+| Servicios de investigación | `bakata-research-foundation` y `bakata-research-image-publisher` figuran en la documentación operativa; son separados del storefront. | No se modificaron. No se considera que infraestructura de investigación sea preparación productiva de la tienda. |
+
+Inventario que debe completar el propietario antes de release: correspondencia
+formal host↔dominio↔entorno, responsable de cada cuenta, plugin/pasarela efectiva
+por entorno, fuente de artefactos, destinos de alertas aprobados y última
+restauración integrada. No inferir estos valores desde nombres históricos.
+
+## Promoción QA → producción
+
+`scripts/bpr_release_gate.py` valida un manifiesto
+`bakata-bpr-promotion-v1`; no despliega ni emite credenciales. Requiere:
+
+1. Commit inmutable de QA y digests SHA-256 de todos los artefactos; los tags
+   mutables (`latest`, ramas, versiones sin digest) se rechazan.
+2. Ejecución CI exitosa sobre el mismo commit y artefactos; SBOM/procedencia
+   verificadas por el proceso de release. Los checks deben referenciar digests,
+   no reconstrucciones posteriores.
+3. Preflight en el destino aprobado: identidad/rol, región, dominio, versión
+   WordPress/WooCommerce, migraciones expand/contract, configuración de entorno,
+   estado de espacio/capacidad, backups y exclusión mutua de release.
+4. Backup previo verificado por hash y restore drill vigente en un destino
+   aislado. Mantener código anterior, config compatible y procedimiento de
+   rollback; no restaurar una base antigua sobre operaciones de pago posteriores
+   sin reconciliación y autorización.
+5. Smoke tests read-only: salud HTTP/TLS, storefront, administración restringida,
+   WooCommerce CRUD/HPOS y rutas de pago no mutantes. Ningún smoke debe enviar
+   pago, email, pedido a proveedor o publicación.
+6. Aprobaciones humanas independientes de Ingeniería, Seguridad/Operaciones y
+   propietario comercial; autorización específica del cambio y ventana. El
+   resultado `eligible-for-human-release-decision` no es una aprobación ni
+   `GO`.
+7. Postflight, monitorización/stop manual y decisión de mantener o rollback.
+   Rollback revierte el artefacto, no borra historial financiero ni deshace
+   pagos; validar salud y conciliar de nuevo por APIs nativas.
+
+Actualmente no existe gate integrado que promueva un mismo artefacto QA→
+producción, ni firma/procedencia conectada al workflow de CD. El script es un
+contrato fail-closed para el manifiesto; la acción de promoción permanece
+intencionalmente fuera de CI y requiere una integración aprobada.
+
+## Política de conciliación de pago por entorno
+
+`ReconciliationPolicy` es una decisión pura antes de cualquier escritura. Su
+configuración se inyecta por entorno y rechaza claves adicionales (incluidos
+campos que pudieran transportar secretos). `production` requiere `mode=live`,
+identidad de vendedor no test y namespace de referencias productivo; QA,
+staging y development requieren `sandbox` y vendedor test. No contiene IDs de
+seller, application, payment o buyer sandbox/producción.
+
+La política exige snapshot WooCommerce explícito (ID, referencia, moneda, total
+en unidades menores, estado/paid), payment canónico autenticado y controles de
+coordinación durable. Antes de devolver elegibilidad compara vendedor/modo,
+importe exacto, moneda COP, referencia derivada, estado, firma autenticada,
+lease y recibo idempotente. Solamente un pago `approved` consistente queda
+`eligible-for-native-woocommerce-reconciliation`; la clase no muta pedidos.
+La integración futura debe usar CRUD WooCommerce compatible con HPOS y el
+reconciliador oficial de la pasarela, nunca SQL directo sobre tablas de pedidos.
+
+Los reintentos son de **lecturas** transitorias, hasta el máximo configurado
+(1–5); rechazo, discrepancia y resultados ambiguos no reintentan. Una respuesta
+ambigua genera alerta para conciliación manual. Las decisiones producen códigos
+de alerta y logs con solo entorno, modo, código y hashes de referencia/evento;
+no guardan cuerpos, nombre/email, token ni credenciales. El adapter real debe
+probar firma del webhook con especificación oficial, consultas canónicas, CAS/
+lease y ledger de recibos antes de integrar esta política.
+
+La política no habilita el endpoint callback, no valida el relay de Mercado Pago
+y no resuelve los bloqueos de BQI. La evidencia de PR #156 no debe tratarse como
+GO de producción. Las siguientes condiciones siguen bloqueando release:
+firma/relay, sanitización de logs, invalidación independiente de credencial,
+bootstrap/restauración y concurrencia E2E. No se harán pagos reales en este
+bloque.
+
+## Runbook comercial (preparación, no ejecutado)
+
+1. **Vinculación comercial:** el propietario elige la cuenta de vendedor
+   productiva y formaliza cuenta/empresa, impuestos, moneda, tarifas y políticas
+   de devolución. La vinculación se realiza en el panel oficial por una persona
+   autorizada. Almacenar credenciales en el mecanismo de secretos del entorno,
+   con rol temporal y rotación; nunca Git, variables de CI visibles, chat o
+   logs. Verificar seller/app/environment mediante API autenticada antes de
+   habilitar checkout.
+2. **Webhooks:** confirmar URL canónica desde el panel oficial; validar firma,
+   timestamp, tolerancia de reloj, ID de evento, HTTPS, protección de replay,
+   consulta canónica, idempotencia y respuesta HTTP documentada. No aceptar
+   relay no atribuido ni abrir endpoint sin autenticación. Medir redelivery y
+   alertas con fixtures; mantener IPN/Basic Auth bloqueados hasta diseño
+   autenticado revisado.
+3. **Primera compra real:** requiere autorización separada por escrito, entorno,
+   responsable, monto/producto, método y ventana. Antes: backup, inventario
+   sintético, retorno/stock, seguridad, soporte y procedimiento de cancelación/
+   reembolso. Después: verificar provider API y Woo CRUD/HPOS, ledger y total
+   exacto; no repetir un pago incierto. No se ha autorizado ni ejecutado aquí.
+4. **Dropi/proveedor:** contrato y cuenta revisados, catálogo/costo/envío/stock
+   vigentes, alcance API y tasa autorizados, método seguro de credenciales,
+   pedidos sintéticos sandbox y cancelación/reintento idempotentes. Sin ello:
+   no consultas reales, compras, fulfillment ni despachos.
+5. **Correo:** proveedor autenticado, SPF/DKIM/DMARC y dominio verificados por
+   su responsable, plantillas aprobadas, opt-in/privacidad/retención, pruebas a
+   buzones controlados y alerta de bounce. No enviar correos comerciales en
+   esta fase.
+6. **Apertura de ventas:** checklist legal/consumidor/impuestos, catálogo y
+   precio aprobados, inventario, pagos/conciliación, devoluciones, despacho,
+   soporte, incident response, monitorización y backup restore pasan. Solo el
+   propietario declara GO comercial mediante aprobación explícita; Dev/QA/CI
+   verdes no bastan.
+
+## Matriz de readiness
+
+| Área | Estado | Gate faltante |
+|---|---|---|
+| Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
+| Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
+| Preflight/lock/rollback | **PARTIAL** | Contrato definido; falta preflight del destino real y rollback de aplicación validado en entorno aislado. |
+| Backup/restore | **PARTIAL** | CI documenta restore sintético; snapshot listing no acredita restauración remota vigente ni RPO/RTO aprobado. |
+| Smoke tests | **PARTIAL** | CI/Dev tiene smoke condicional; falta suite no-mutante en staging aprobado y postflight QA→prod. |
+| Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
+| Seguridad de pagos | **NO-GO** | Callbacks/firma/relay, credencial anterior, logs sanitizados e idempotencia concurrida pendientes según BQI. |
+| CI/CD producción | **NO-GO** | Solo `deploy_dev` condicional; no existe aprobación/provenance/promotion workflow de producción. |
+| Apertura comercial | **NO-GO** | Requiere runbook ejecutado y aprobaciones humanas/comerciales por separado. |
+
+## Matriz de aceptación PASS / FAIL / BLOCKED
+
+| Criterio | Estado | Evidencia / límite |
+|---|---|---|
+| Inventario del alcance observable | **PASS** | Evidencia de solo lectura documentada arriba; producción, DNS y datos reales no fueron inspeccionados. |
+| Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 8/8 pruebas; el gate no despliega. |
+| Política de conciliación por entorno | **PASS** | PHP lint y prueba funcional aislada en el contenedor PHP de QA; sin llamadas de proveedor ni cambios de pedidos. |
+| Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, procedencia firmada ni workflow de promoción aprobado. No se desplegó. |
+| Backup/restore integral de producción | **BLOCKED** | No se verificó un restore remoto reciente con RPO/RTO aprobado; no se restauraron datos reales. |
+| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; firma/relay, recuperación y pruebas concurrentes integrales siguen fuera de este cambio. |
+| Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
+| Vinculación comercial y apertura | **BLOCKED** | Requiere identidad/cuenta, privacidad, proveedor, inventario y aprobación del propietario; no se ejecutaron acciones comerciales. |
+| Cambios prohibidos (producción/Dev/DNS/pagos) | **PASS** | No realizados por BPR. El cambio CI solo agrega tests offline. |
+
+No hay una aprobación de producción implícita en los criterios PASS. El resultado
+global continúa **BLOCKED / NO-GO** hasta resolver cada gate y obtener las
+autorizaciones independientes indicadas.
