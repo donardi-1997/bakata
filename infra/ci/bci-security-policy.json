@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "repository": "donardi-1997/bakata",
+  "mode": "offline-candidate",
+  "environment_subjects": {
+    "qa": "repo:donardi-1997@306037785/bakata@1472601840:environment:qa",
+    "production": "repo:donardi-1997@306037785/bakata@1472601840:environment:production",
+    "research-publish": "repo:donardi-1997@306037785/bakata@1472601840:environment:research-publish"
+  },
+  "audience": "sts.amazonaws.com",
+  "region": "us-east-1",
+  "max_session_seconds": 900,
+  "legacy_privileged_workflows": {
+    "ci.yml": [],
+    "research-image-publish.yml": [
+      "publish"
+    ]
+  },
+  "candidate_rules": {
+    "require_environment_approval": true,
+    "require_protected_main": true,
+    "require_exact_reviewed_sha": true,
+    "require_job_scoped_oidc": true,
+    "require_distinct_roles": true,
+    "require_no_legacy_auto_deploy": true
+  },
+  "notes": "Candidate subject format derived from existing immutable repository-ID trust example; verify actual claims before applying. No AWS policy deployed."
+}

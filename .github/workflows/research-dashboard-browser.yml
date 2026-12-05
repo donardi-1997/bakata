@@ -1,4 +1,7 @@
 name: Research local dashboard browser QA
+concurrency:
+  group: research-dashboard-browser-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
     branches: [main]
@@ -8,6 +11,9 @@ on:
       - 'scripts/fixture-research-dashboard.py'
       - 'qa/research-dashboard.mjs'
       - 'qa/package.json'
+      - 'qa/package-lock.json'
+      - 'scripts/bci_dependencies.py'
+      - '.github/actions/bci-qa-dependencies/action.yml'
       - '.github/workflows/research-dashboard-browser.yml'
   workflow_dispatch:
 permissions:
@@ -20,10 +26,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Install isolated QA browser
-        run: |
-          npm --prefix qa install --ignore-scripts --no-audit --no-fund --package-lock=false
-          qa/node_modules/.bin/playwright install --with-deps chromium
+      - name: Install locked isolated QA browser
+        uses: ./.github/actions/bci-qa-dependencies
       - name: Generate and exercise private synthetic HTML
         env:
           PYTHONPATH: services/intelligence:services/intelligence/tests
