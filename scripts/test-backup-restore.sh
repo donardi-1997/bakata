@@ -43,6 +43,9 @@ git -C "$source_repo" archive --format=tar "$commit" | gzip -n > "$work/applicat
 tar -tzf "$work/application.tar.gz" >/dev/null
 tar -xzf "$work/application.tar.gz" -C "$repo"
 git -C "$repo" init --quiet
+# umask 077 protects the package workspace; restore read/search access on the
+# application tree so container UID 33 can read the bind-mounted source.
+chmod -R a+rX "$repo"
 cat > "$work/.env" <<EOF
 WP_VERSION=$WP_VERSION
 WC_VERSION=$WC_VERSION
@@ -166,6 +169,7 @@ COMPOSE_FILE="$source_compose" COMPOSE_PROJECT_NAME="$source_project" \
 target_root="$work/restore-release"
 mkdir -p "$target_root"
 tar -xzf "$work/application.tar.gz" -C "$target_root"
+chmod -R a+rX "$target_root"
 tar -xzf "$work/host-config.tar.gz" -C "$target_root"
 [[ $(<"$work/git-commit") == "$commit" ]] || {
   echo 'Restored release commit identity mismatch.' >&2
