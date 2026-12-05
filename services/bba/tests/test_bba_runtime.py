@@ -691,16 +691,16 @@ class BedrockToolLoopTests(unittest.TestCase):
             response("director", stop_reason="tool_use", content=[
                 {
                     "toolUse": {
-                        "toolUseId": "director-reports",
-                        "name": "get_agent_reports",
-                        "input": {},
+                        "toolUseId": "director-early-report",
+                        "name": "submit_agent_report",
+                        "input": final,
                     }
                 },
                 {
                     "toolUse": {
-                        "toolUseId": "director-early-report",
-                        "name": "submit_agent_report",
-                        "input": final,
+                        "toolUseId": "director-reports",
+                        "name": "get_agent_reports",
+                        "input": {},
                     }
                 },
             ], request_id="director-mixed-request"),
@@ -721,6 +721,10 @@ class BedrockToolLoopTests(unittest.TestCase):
         self.assertEqual(usage["request_count"], 2)
         self.assertEqual(usage["tool_call_count"], 2)
         tool_results = client.calls[1]["messages"][-1]["content"]
+        self.assertEqual(
+            [item["toolResult"]["toolUseId"] for item in tool_results],
+            ["director-early-report", "director-reports"],
+        )
         by_id = {item["toolResult"]["toolUseId"]: item["toolResult"] for item in tool_results}
         self.assertNotIn("status", by_id["director-reports"])
         self.assertEqual(by_id["director-early-report"]["status"], "error")

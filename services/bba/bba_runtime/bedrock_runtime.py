@@ -214,30 +214,26 @@ class BedrockAgentRunner:
                         for request in evidence_requests
                     )
                     results = []
-                    if evidence_valid:
-                        for request in evidence_requests:
+                    for request in requests:
+                        if request.get("name") == "submit_agent_report":
+                            results.append(self._tool_result(request, {
+                                "error": "report-tool-must-be-requested-alone",
+                                "instruction": "Submit the final report in a separate tool call.",
+                            }, status="error"))
+                        elif evidence_valid:
                             result = toolbox.execute(
                                 request["name"], request["input"],
                                 allowed_tools=agent.allowed_tools,
                             )
                             results.append(self._tool_result(request, result))
-                        evidence_tool_calls += len(evidence_requests)
-                        tool_calls += len(evidence_requests)
-                    else:
-                        results.extend(
-                            self._tool_result(request, {
+                        else:
+                            results.append(self._tool_result(request, {
                                 "error": "tool-request-rejected",
                                 "instruction": "Use only the exact allowlisted read-only tools.",
-                            }, status="error")
-                            for request in evidence_requests
-                        )
-                    results.extend(
-                        self._tool_result(request, {
-                            "error": "report-tool-must-be-requested-alone",
-                            "instruction": "Submit the final report in a separate tool call.",
-                        }, status="error")
-                        for request in report_requests
-                    )
+                            }, status="error"))
+                    if evidence_valid:
+                        evidence_tool_calls += len(evidence_requests)
+                        tool_calls += len(evidence_requests)
                     rejected_tool_batches += 1
                     messages.append(message)
                     messages.append({"role": "user", "content": results})
