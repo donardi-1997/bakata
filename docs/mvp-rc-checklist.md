@@ -1,5 +1,11 @@
 # MVP tienda piloto — Release Candidate GO/NO-GO
 
+> **Aviso de vigencia (2026-12-05):** este archivo conserva un snapshot de la
+> rama `bakata-nightly/rc-mvp`; sus referencias a staging/Dev y a
+> `deploy_dev` no describen el estado actual de `main`. El inventario vigente,
+> los PR, las ejecuciones de CI y los bloqueos del MVP están en
+> [`integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
+
 **Estado:** NO-GO para tráfico público, pedidos reales o producción. Rama de trabajo `bakata-nightly/rc-mvp`; los cambios nuevos no están fusionados. No se usaron credenciales de proveedores, clientes reales, pagos ni campañas. La evidencia local usa un proyecto/volúmenes Docker aislados y datos sintéticos.
 
 > Este checklist es una instantánea histórica, no un runbook vigente. El QA

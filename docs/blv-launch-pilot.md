@@ -1,6 +1,6 @@
 # BLV — primera venta, lanzamiento piloto
 
-Fecha: 2026-12-05. Base inventariada: `fb05d4de73714758aa3bd70a583df9b2747b74c0`; Foundation [47564204821](https://github.com/donardi-1997/bakata/actions/runs/47564204821) SUCCESS. #146/#166 integrados; #169 BIF es independiente del lanzamiento. Este documento supersede estados históricos contradictorios de los checklist solo en los puntos aquí verificados. NO-GO comercial hasta cerrar las puertas siguientes.
+Fecha: 2026-12-05. Baseline actual `main`: `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`; Foundation post-merge [47567418474](https://github.com/donardi-1997/bakata/actions/runs/47567418474) SUCCESS. #146/#166/#171/#173 están integrados como código; #173 añade compatibilidad de unidades del timestamp y evidencia de switch aislado, no una aceptación de pagos ni despliegue activo. #176 (captura coordinada de backup QA) sigue en draft: sus checks offline no significan que se haya tomado o restaurado un backup activo. Este documento supersede estados históricos contradictorios de los checklist solo en los puntos aquí verificados. NO-GO comercial hasta cerrar las puertas siguientes. El inventario de PR/Actions está en [`integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
 
 ## BLV-01: evidencia actual y camino corto
 - AWS inventario de lectura us-east-1: dos Lightsail running; QA y destino público histórico ambos SSM Online. No hay stack bakata-bqi-qa ni documento BQI-QA-Deploy. El workflow manual qa-deploy.yml apunta a ese stack EC2 inexistente; no ejecutarlo, no reutilizar Bakata-DeployDev. BPR promotion continúa plan-only.
@@ -19,6 +19,17 @@ Fecha: 2026-12-05. Base inventariada: `fb05d4de73714758aa3bd70a583df9b2747b74c0`
 | BLV-04 | vendedor legal, RUT/obligaciones facturación y mecanismo DIAN/proveedor según asesor, políticas aprobadas, soporte, garantía y devoluciones | Propietario + asesor |
 | BLV-05 | páginas de producto reales, consentimientos, creatividad, presupuesto y límite de pérdida aprobado, medición verificada | Comercial |
 | BLV-06 | GO explícito, pedido real autorizado y conciliado, factura cuando corresponda, despacho único, atención y alertas, rollback/stop | Propietario + operación |
+
+### Estado del checklist BLV-01–06
+
+| Gate | Estado al baseline `88ab5db` | Pendiente verificable |
+|---|---|---|
+| BLV-01 — backup, rollback y QA→producción | **PARTIAL / NO-GO** | #173 valida un switch entre releases en entorno desechable. Falta backup coordinado y restore validado de forma aislada, transición autorizada del QA activo y destino/producto de producción confirmado. #176 sigue draft; no se realizó captura activa. |
+| BLV-02 — checkout y pagos | **PARTIAL / NO-GO** | Hay evidencia histórica de estados y recuperación; #171/#173 añaden receipt offline y compatibilidad de timestamp. Faltan callback autenticado, correlación canónica, idempotencia/concurrencia, simulador oficial, rotación independiente y aceptación E2E. |
+| BLV-03 — producto, precio, margen y despacho | **BLOCKED** | Aprobación de SKU, costo/stock/precio observados, margen/tarifas y flujo manual de despacho documentados por Comercial. |
+| BLV-04 — entidad, facturación y protección al consumidor | **BLOCKED** | Confirmación de vendedor, obligaciones/RUT, factura/DIAN, garantías, devoluciones, privacidad y soporte con propietario/asesor. |
+| BLV-05 — experiencia y adquisición | **BLOCKED** | Catálogo real y consentimientos; creatividades, presupuesto/pérdida máxima y medición requieren aprobación separada. No lanzar campañas. |
+| BLV-06 — autorización y operación de primer pedido | **BLOCKED** | GO explícito, cobro/pedido de prueba o real autorizado, conciliación, factura, despacho único, atención/alertas y procedimiento de stop/rollback. No se ejecutó ninguna venta. |
 
 Sin porcentajes ficticios. Sin campañas, cobros, envíos, DNS, credenciales nuevas, cambios en AWS o producción. El primer objetivo no es automatizar todo: es vender y entregar de forma segura y rentable. Las autorizaciones técnicas no sustituyen las comerciales.
 

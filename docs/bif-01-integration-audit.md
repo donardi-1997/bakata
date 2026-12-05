@@ -6,7 +6,22 @@ Esta es la auditoría de diseño inicial, no un inventario actualizado de implem
 
 ## Evidencia revisada
 
-Lectura de main mediante GitHub: AGENTS.md, docs/architecture.md, docs/roadmap.md, docs/market-intelligence.md, docs/intelligence-json-migration.md, docs/intelligence-catalog-review.md, docs/operational-publication.md, docs/commercial-center.md, docs/marketing-review-workflow.md, docs/baa-progress.md, docs/bcc-progress.md, scripts/market-weekly.ps1, compose.yaml y compose.profitability.yaml; código de dropify_bridge, market_dropi, market_run, linked_review, jobs, catalog_review_publish y profitability_publish bajo services/intelligence/intelligence/. PR #96, #105, #116, #119, #120, #121, #122, #127 confirmados fusionados; #151 y #156 siguen abiertos en draft. No se verificaron host, cuentas externas, ejecución actual, CI ni capacidad disponible. Los estados documentados históricos no son observaciones actuales.
+Lectura de `main` mediante GitHub al 2026-12-04: AGENTS.md,
+docs/architecture.md, docs/roadmap.md, docs/market-intelligence.md,
+docs/intelligence-json-migration.md, docs/intelligence-catalog-review.md,
+docs/operational-publication.md, docs/commercial-center.md,
+docs/marketing-review-workflow.md, docs/baa-progress.md, docs/bcc-progress.md,
+scripts/market-weekly.ps1, compose.yaml y compose.profitability.yaml; código de
+dropify_bridge, market_dropi, market_run, linked_review, jobs,
+catalog_review_publish y profitability_publish bajo
+services/intelligence/intelligence/. PR #96, #105, #116, #119, #120, #121,
+#122, #127 confirmados fusionados. **Actualización 2026-12-05:** PR #151 y #156
+se cerraron sin merge. El PR #166 recuperó selectivamente evidencia, código y
+pruebas con manifiesto de procedencia, y fue fusionado como código; ver
+[`docs/integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
+La aceptación comercial/operativa de BQI sigue bloqueada. La auditoría original
+no verificó host, cuentas externas, ejecución actual, CI ni capacidad
+disponible; esas frases son snapshots históricos.
 
 ## Matriz de reutilización
 
@@ -46,7 +61,11 @@ BridgeArchive -> índice BIF -> reglas -> market_store/CommercialStore -> econom
 3. BIF-04/05: filtrado determinista y shortlist; investigar únicamente fuentes autorizadas con presupuesto. market_dropi limita a <=1 día; no usar stock/costos stale. MercadoLibre excluida de este piloto; bloqueos HTTP no se eluden. Comparables confirmados por reglas existentes, no por similitud de título.
 4. BIF-06: costos revisados y shipping; usar linked_review/UnitEconomics. Definir score y confianza aparte, sin sustituir rubric existente sin auditoría. CPA máximo de equilibrio no es CPA objetivo. Si no hay costo, mostrar unknown y bloquear propuesta publicitaria. No convertir cero por ausencia en un costo confirmado.
 5. BIF-07/08/09: ledger/orquestador separado, adaptadores y dashboard sin activar timer; no modificar JobQueue fixture-only. Agentes usan referencias y resultados deterministas, sin herramientas comerciales de escritura por defecto.
-6. BIF-10..14: pruebas de borrador inerte, aceptación de integraciones, conciliación, presupuesto y piloto. #151 BQA-08 y #156 Mercado Pago permanecen independientes; no tráfico público, compras ni gasto hasta gates respectivos.
+6. BIF-10..14: pruebas de borrador inerte, aceptación de integraciones,
+   conciliación, presupuesto y piloto. #151 BQA-08 y #156 Mercado Pago son
+   alcances independientes y se cerraron sin merge; parte de su material
+   versionable se recuperó en #166. No habilitar tráfico público, compras ni
+   gasto hasta superar los gates respectivos.
 
 ## Piloto y aceptación
 

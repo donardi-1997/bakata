@@ -1,6 +1,13 @@
 # RC2 / BQI recovery consolidation — 2026-12-05
 
-**DRAFT / NO-GO.** Recovery candidate constructed on current main `088ec56144da760d0dd875a10fcfd4b1eefe02f8`, not a deployment or acceptance. This replaces the stale consolidation approach, not the QA Guard, security or commercial approval gates. No legacy Dev CD, old Foundation CI, third-party MariaDB, derived root WP-CLI build or original RC2/Dev operational configuration is restored. Main remains unchanged.
+**Merged as code only via PR #166** at `f74608fb621e8c32e558737b72931b4bd387b79a`
+(2026-12-05 20:09 UTC); operational and commercial status remains **NO-GO**.
+The recovery candidate was constructed against main
+`088ec56144da760d0dd875a10fcfd4b1eefe02f8`, then synchronized and validated on
+its final head. This is not a deployment or acceptance. It does not relax QA
+Guard, security or commercial approval gates. No legacy Dev CD, old Foundation
+CI, third-party MariaDB, derived root WP-CLI build or original RC2/Dev
+operational configuration is restored.
 
 ## Exact source refs
 - #137: `5ee01aa8ae49821a4c81456e468901cafa52d7e8` — [archive/pr-137-5ee01aa](https://github.com/donardi-1997/bakata/tree/archive/pr-137-5ee01aa)
@@ -113,7 +120,7 @@ Exact blob copies unless explicitly noted:
 - `scripts/bqi-lightsail-cart-guard-test.php` — #156 is the provisional later sandbox candidate, not proven a superset; independently reconcile; #151: `243d8b79da0845f0924f6767a0fe5275a15834d6`, #156: `41b8890ee620505495771afc1d0cc2b614fc7a03`.
 - `scripts/bqi-lightsail-mp-artifact-test.py` — #156 is the provisional later sandbox candidate, not proven a superset; independently reconcile; #152: `8f3f705e8420b6f4236c916cbbeafc3ea5744549`, #156: `287c7dfa56634df6144d2cf8664121be96d814e8`.
 - `scripts/bqi-lightsail-mp-artifact.py` — #156 is the provisional later sandbox candidate, not proven a superset; independently reconcile; #152: `1e620ed627e9a396ded79e4d99c220ea991573fc`, #156: `3ec16d661a10b85c6a5b62cb8461e522f6286bbe`.
-The #151 guard and #152 artifact variants remain fully accessible in archived refs. In particular do not assume passing tests of a provisional variant prove preservation of earlier negative controls. No change to current QA runtime is authorized. Checkout authenticated, callback/relay, failed/pending/cancelled checkout, restore, commercial/legal, and active-service rollback remain blocked or unverified. Historical test results are bound to their source heads and artifacts, not this combined candidate. The source evidence screenshots are existing tracked blobs; do not export or publish them. The #155 accessibility regression overlaps BTH #146's separate harness; coordinate before either merge.
+The #151 guard and #152 artifact variants remain fully accessible in archived refs. In particular do not assume passing tests of a provisional variant prove preservation of earlier negative controls. No change to current QA runtime is authorized. Checkout authenticated, callback/relay, failed/pending/cancelled checkout, restore, commercial/legal, and active-service rollback remain blocked or unverified. Historical test results are bound to their source heads and artifacts, not this combined candidate. The source evidence screenshots are existing tracked blobs; do not export or publish them. The #155 accessibility regression overlaps the BTH #146 harness, now integrated; #146 extracted the shared assertions to `qa/bth/checkout-accessibility-case.mjs` and the standalone `qa/checkout-accessibility.mjs` still invokes them. The prior test logic was refactored, not dropped.
 
 ## Main retained / intentionally deferred
 - `.github/workflows/bqi-qa-validation.yml` — main retained; source archive available for independent review
@@ -169,19 +176,36 @@ The #151 guard and #152 artifact variants remain fully accessible in archived re
 - `scripts/test-bqi-contracts.py` — main retained; source archive available for independent review
 - `scripts/test-dropify-research-worker.sh` — main retained; source archive available for independent review
 - `scripts/test-dropify-wordpress-sandbox.sh` — main retained; source archive available for independent review
-- #156's old Foundation workflow is not restored; review any unique test additions against current BCI manifest before acceptance.
+- #156's old Foundation workflow is not restored; recovered tests run through current BQI workflows and the required Foundation check.
 - #137 legacy Dev unit, IAM example, notifier, mock tests, old workflow and doc changes remain in its archive; no SNS role, topic or subscription change.
 - #148 retired CD is historical only.
 
-## Verification gate
-Run current full Foundation, combined BQI offline/browser/Windows tests, recovery/catalog disposable suites, exact variant parity review and review of current BCI required-step coverage. Only after independent review and authorization can a real QA promotion be proposed. Do not merge on the basis of archived green checks.
+## Post-merge verification and remaining gates
+
+- Final PR head `3aeb1860722e9b1877aef1a6e4a8e04caec778d9`: required `checks`
+  passed; BQI offline infrastructure, Lightsail, browser, recovery/catalog and
+  disposable-runtime validations passed. Serial-control jobs were skipped
+  because this was not a `bci control` run.
+- Post-merge `main` at `f74608fb621e8c32e558737b72931b4bd387b79a`: Foundation
+  run `47563689640` and BQI offline infrastructure run `47563689663` passed.
+- The exact QA Guard manifest mismatch on earlier head `a025bf8` was corrected
+  in `3aeb186`; see the candidate-integrity note below. This validates bytes in
+  the offline candidate, not the active QA runtime.
+- Exact variant review, callback/relay and concurrent recovery acceptance,
+  operational backup/rollback approval, and any live QA promotion remain
+  separate gates. The merge authorized none of them.
+- PR #170 later added offline staging of the consolidated overlay from the
+  exact code commit. It validates source/rollback pins in scratch; it is not a
+  live installer, active-service rollback proof or QA authorization.
+
+Do not infer live acceptance from the merged files or CI results.
 
 ## 2026-12-05 — Mercado Pago artifact variant reconciliation
-The two artifact verifier/test paths above now use the stricter #152 implementation rather than the provisional #156 pair, retaining #156's 64 KiB entrypoint cap and foreign-root rejection test. The fixed ZIP SHA and version are unchanged. This restores bounded compressed/expanded size and entry count, casefold duplicate detection, ambiguous path and regular-file checks, encrypted member rejection, file-as-directory detection, CRC, author and WC tested-version metadata, and explicit INTEGRITY_ONLY / installation_authorized=false receipts. Added negative fixtures for foreign root, ambiguous name, colon, oversized entrypoint and duplicate identity. CLI still accepts only one ZIP path; both offline workflows invoke the CLI/test script, not the old Python return type. Current exact-head CI must verify both synthetic and pinned official ZIP before acceptance. No installation, payment approval, QA runtime change, or relaxation of remaining guard/workflow gates.
+The two artifact verifier/test paths above use the stricter #152 implementation rather than the provisional #156 pair, retaining #156's 64 KiB entrypoint cap and foreign-root rejection test. The fixed ZIP SHA and version are unchanged. This restores bounded compressed/expanded size and entry count, casefold duplicate detection, ambiguous path and regular-file checks, encrypted member rejection, file-as-directory detection, CRC, author and WC tested-version metadata, and explicit INTEGRITY_ONLY / installation_authorized=false receipts. Added negative fixtures for foreign root, ambiguous name, colon, oversized entrypoint and duplicate identity. CLI still accepts only one ZIP path; both offline workflows invoke the CLI/test script, not the old Python return type. The exact final head's BQI/Foundation CI passed in PR #166. No installation, payment approval, QA runtime change, or relaxation of remaining guard/workflow gates.
 
 
 ## QA Guard reconciliation (2026-12-05)
-Retain #156 sandbox approval and provider/checkout gates without expansion. Recovered #151's exact one-key remove payload and JSON-array requirement (associative decoding alone cannot distinguish a numeric-key object). Added negative fixtures for extra/non-string/empty key, object-shaped requests, ambiguous raw locale, duplicate/invalid nonce headers, and lazy session/cart hydration (including pre/post nonce checks, foreign key, wrong product, missing session, load/hydrate exceptions, and invalid nonce before initialization). Current CI in approval unset/0/1 must pass; remaining workflow coverage and live operational approval stay separate. No real payment, checkout or cloud execution.
+Retain #156 sandbox approval and provider/checkout gates without expansion. Recovered #151's exact one-key remove payload and JSON-array requirement (associative decoding alone cannot distinguish a numeric-key object). Added negative fixtures for extra/non-string/empty key, object-shaped requests, ambiguous raw locale, duplicate/invalid nonce headers, and lazy session/cart hydration (including pre/post nonce checks, foreign key, wrong product, missing session, load/hydrate exceptions, and invalid nonce before initialization). These fixtures passed on the final PR #166 head; remaining workflow coverage and live operational approval stay separate. No real payment, checkout or cloud execution was authorized here.
 
 
 ## Candidate integrity manifest refresh
