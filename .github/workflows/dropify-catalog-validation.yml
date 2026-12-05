@@ -1,4 +1,7 @@
 name: Dropify catalog validation
+concurrency:
+  group: dropify-catalog-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
     branches: [main]
@@ -40,9 +43,6 @@ permissions:
 jobs:
   catalog-package:
     # Independent from Foundation checks; manual packaging runs are not canceled.
-    concurrency:
-      group: dropify-catalog-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -76,7 +76,7 @@ jobs:
           python3 scripts/dropify-rollout-rehearsal.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip --candidate-sha256 "$candidate_sha" | tee /tmp/dropify-validation/rollback-rehearsal.json
       - name: Install and test catalog-only package in isolated WordPress and WooCommerce
         run: |
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip -o /tmp/dropify-validation/woocommerce.zip
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o /tmp/dropify-validation/woocommerce.zip
           bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
       - name: Rehearse authenticated local catalog, durable SQLite and coordinator crash
         run: |

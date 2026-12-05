@@ -13,6 +13,7 @@ wp-content/cache/
 wp-content/upgrade/
 wp-content/plugins/*
 !wp-content/plugins/bakata-core/
+!wp-content/plugins/bakata-agent-dashboard/
 wp-content/themes/*
 !wp-content/themes/bakata/
 node_modules/
@@ -28,3 +29,5 @@ vendor/
 # Browser QA: local install and generated reports
 /qa/node_modules/
 /qa/reports/
+/services/bba/dist/
+__pycache__/

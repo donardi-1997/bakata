@@ -1,0 +1,20 @@
+{
+  "schema": "bakata-bba-linux-fixture-tests-v1",
+  "captured_at": "2026-12-05T05:58:23.839440+00:00",
+  "host": "ip-172-26-4-126",
+  "python": "3.12.3",
+  "suite": "services/bba/tests",
+  "tests_run": 25,
+  "passed": 25,
+  "failed": 0,
+  "skipped": 0,
+  "bif_integration_tests": 2,
+  "fixture_generator": "PASS",
+  "generated_run_id": "bba-synthetic-20261205T055515Z",
+  "generated_input_sha256": "d00cfb679518bcc02944b0acb7aa3d293f5f8ecfd37221d6a4068f4154dac4c4",
+  "generated_input_bytes": 2150,
+  "provider_queries": 0,
+  "coverage_verified": false,
+  "commercial_authorized": false,
+  "staging": "temporary /tmp directory outside the QA candidate checkout; removed after test"
+}
