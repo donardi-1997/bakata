@@ -3,7 +3,7 @@ import unittest
 
 from bci_parallel import (
     MANIFEST, NIGHTLY, PR_CANCEL, PR_GROUP, SOURCE, VALIDATION_JOBS,
-    validate, validate_pr_cancellation,
+    validate, validate_pr_cancellation, validate_workflow_digest,
 )
 
 
@@ -28,6 +28,16 @@ class ParallelTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "required validation step missing"):
             validate(changed, self.nightly, self.manifest)
+
+    def test_ci_workflow_digest_rejects_unreviewed_command_changes(self):
+        validate_workflow_digest(self.ci, self.manifest)
+        changed = self.ci.replace(
+            "python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v",
+            "echo 'skip CI contracts'",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "content changed"):
+            validate_workflow_digest(changed, self.manifest)
 
     def test_consumer_fixtures_are_regenerated_in_their_isolated_jobs(self):
         changed = self.ci.replace(

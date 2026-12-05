@@ -1,10 +1,10 @@
 # BCI — Bakatá Continuous Integration
 
 Estado de implementación: PR #160 abierto sobre `main`, sin fusionar ni
-desplegar. El Full CI autoritativo pasó para la implementación en
-`5439f52f349326ea38060301944a424870bf3ec9`; la evidencia está en
+desplegar. Hay dos Full CI autoritativos exitosos en los SHAs que preceden el
+último hardening del contrato; las métricas sanitizadas están en
 [`bci-after-change.json`](bci-after-change.json). El PR conserva `checks` como
-gate obligatorio.
+gate obligatorio y debe tener éxito para el SHA actual antes de integrar.
 
 ## Evidencia y comparación
 
@@ -37,9 +37,14 @@ gate obligatorio.
   en `success`. El elapsed observado fue 242 s (4m02s), cola 0 s; runner time
   agregado 749 s (12m29s) y estimación de 16 minutos redondeados por job. Son
   estimaciones de asignación, no datos de facturación.
-- En ese run, los marcadores BuildKit explícitos registraron un miss de fixture
-  y un hit del scheduler. Un solo run no permite estimar p50/p95 poblacionales
-  ni flakiness; `flaky_rate` queda sin estimar.
+- Segundo Full CI exitoso: run `47549294699`, SHA
+  `91fc6e53e91a5f8af48708d622735f86c4d818fe`, los mismos seis lanes y
+  `checks` en `success`. El elapsed fue 216 s (3m36s), cola 0 s; runner time
+  agregado 750 s (12m30s) y estimación de 16 minutos redondeados por job.
+- Entre ambos runs, los marcadores BuildKit registraron dos misses de fixture y
+  dos hits del scheduler. Muestra n=2: elapsed p50 observado de 229 s y p95 de
+  242 s; son descriptivos, no una tendencia estable. No hubo retries fallidos,
+  pero `flaky_rate` queda sin estimar.
 - Una ejecución fallida nunca cuenta como aceptación ni como medición de
   rendimiento. La muestra final sí es exitosa, pero no es una comparación
   estrictamente equivalente al baseline: `main` añadió después los gates BPR
@@ -57,17 +62,18 @@ timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 | Consolidación inicial | `47543286080` / `88dbf85…` | failure | — | defectos de aislamiento de fixtures |
 | Aislamiento de producto | `47544208723` / `4723e07…` | failure | — | fixture destacado faltante en carrito |
 | Después, Full CI exitoso | `47547668899` / `5439f52…` | success | 242 s | 749 s; 16 min/job estimados |
+| Después, Full CI exitoso | `47549294699` / `91fc6e5…` | success | 216 s | 750 s; 16 min/job estimados |
 
-El elapsed observado bajó de 475 s a 242 s, mientras el runner agregado subió
-de 471 s a 749 s. Es una descripción de las dos ejecuciones, no una afirmación
-causal de ahorro: no son equivalentes por el aumento de cobertura entre ambas.
-Full CI cumplió el objetivo de <5 min; este PR run no alcanzó el objetivo
-orientativo de <3 min. `python scripts/bci.py fast` local pasó sus suites
-Python/estáticas, pero no terminó: falta el ejecutable `node` para
-`qa/header-css-test.mjs`; por ello no se declara medido el objetivo local Fast
-CI <90 s. Cada muestra tiene n=1: sus p50/p95 son el valor único, no una
-tendencia ni una garantía. No integrar hasta que el SHA actual del PR tenga el
-Full CI y el check requerido `checks` exitosos.
+El elapsed bruto del baseline (475 s) supera ambos runs posteriores (242/216 s),
+pero el runner agregado posterior fue mayor (749/750 s frente a 471 s). Es una
+descripción, no una afirmación causal de ahorro: no son equivalentes porque
+`main` incorporó gates BPR y cambió la cobertura. No hay todavía una pareja
+controlada que permita cuantificar mejora/costo. Los dos Full CI posteriores
+cumplieron <5 min; ninguno alcanzó el objetivo orientativo de <3 min. `python
+scripts/bci.py fast` local pasó sus suites Python/estáticas, pero no terminó:
+falta el ejecutable `node` para `qa/header-css-test.mjs`; por ello no se declara
+medido el objetivo local Fast CI <90 s. No integrar hasta que el SHA actual del
+PR tenga Full CI y el check requerido `checks` exitosos.
 
 ## BCI-01/05/06 — Full CI paralelo y gate
 
@@ -88,8 +94,8 @@ transfieren bases, usuarios ni fixtures por `/tmp` entre jobs. El manifiesto
 lista de steps previos y las nuevas pruebas BBA/BIF/BPR de `main`;
 `scripts/bci_parallel.py --check` rechaza omisiones, jobs condicionalmente
 omitidos, dependencias ausentes, gates no estrictos y la reintroducción de CD.
-Esto comprueba inventario y estructura, no equivale a una demostración
-semántica de cada assertion.
+El manifiesto fija también el SHA-256 del workflow completo para que los cambios
+de comandos o dependencias requieran una actualización y revisión explícitas.
 
 `checks` siempre evalúa resultados exactos de todos los jobs obligatorios y
 falla por ausencia, `skipped`, `cancelled` o cualquier resultado distinto de

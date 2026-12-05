@@ -11,7 +11,9 @@ steps plus BBA/BIF/BPR additions made on `main`.
 manifest entry, no conditional skipping, the exact `needs` set, `always()`,
 the strict gate command, non-blocking nightly-only Lighthouse, and that the
 retired legacy Dev CD job is not reintroduced. Unit tests mutate those
-contracts to prove omissions and weakened gates are rejected.
+contracts to prove omissions and weakened gates are rejected. The manifest
+also pins the complete `ci.yml` content digest; altering a command or its
+dependencies requires an explicit manifest update and review.
 
 Fixture dependencies remain in their consumers. The scheduler snapshot and
 WooCommerce runtime fixtures stay in `store_runtime`, including the

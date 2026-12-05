@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate the required parallel CI layout and preserve the legacy test inventory."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -94,6 +95,19 @@ def _needs(job):
     return {item.strip() for item in match.group(1).split(",") if item.strip()}
 
 
+def validate_workflow_digest(ci_text, manifest):
+    if not isinstance(manifest, dict):
+        raise ValueError("invalid required-step manifest")
+    expected = manifest.get("ci_workflow_sha256")
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("required CI workflow digest is missing or invalid")
+    observed = hashlib.sha256(ci_text.encode("utf-8")).hexdigest()
+    if observed != expected:
+        raise ValueError(
+            "CI workflow content changed without an explicit required-step manifest review"
+        )
+
+
 def validate(ci_text, nightly_text, manifest):
     if not isinstance(manifest, dict) or manifest.get("version") != 1:
         raise ValueError("unsupported required-step manifest")
@@ -175,11 +189,10 @@ def main():
             for path in sorted((ROOT / ".github/workflows").glob("*.y*ml"))
         }
         cancellation_count = validate_pr_cancellation(workflow_sources)
-        report = validate(
-            SOURCE.read_text(encoding="utf-8"),
-            NIGHTLY.read_text(encoding="utf-8"),
-            json.loads(MANIFEST.read_text(encoding="utf-8")),
-        )
+        ci_text = SOURCE.read_text(encoding="utf-8")
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        report = validate(ci_text, NIGHTLY.read_text(encoding="utf-8"), manifest)
+        validate_workflow_digest(ci_text, manifest)
         report["pull_request_workflows_with_safe_cancellation"] = cancellation_count
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"BCI CI contract rejected: {exc}", file=sys.stderr)
