@@ -10,6 +10,22 @@
       && element.getClientRects().length > 0;
   }
 
+  function removeDescription(field, id) {
+    if (!id) return;
+
+    if (ownedErrorIds.get(field) === id) {
+      ownedErrorIds.delete(field);
+    }
+
+    const current = (field.getAttribute('aria-describedby') || '').trim();
+    const ids = current.split(/\s+/).filter(Boolean);
+    const next = ids.filter(existingId => existingId !== id).join(' ');
+
+    if (next === current) return;
+    if (next) field.setAttribute('aria-describedby', next);
+    else field.removeAttribute('aria-describedby');
+  }
+
   function syncField(field) {
     const previousId = ownedErrorIds.get(field);
     const errorId = field.getAttribute('aria-errormessage');
@@ -62,7 +78,14 @@
     new MutationObserver(records => {
       for (const record of records) {
         if (record.type === 'attributes') {
-          if (record.target.matches('[aria-errormessage]')) {
+          if (record.attributeName === 'aria-errormessage') {
+            const previousErrorId = record.oldValue;
+            const currentErrorId = record.target.getAttribute('aria-errormessage');
+            if (previousErrorId && previousErrorId !== currentErrorId) {
+              removeDescription(record.target, previousErrorId);
+            }
+            syncField(record.target);
+          } else if (record.target.matches('[aria-errormessage]')) {
             syncField(record.target);
           } else if (['id', 'hidden', 'class', 'style'].includes(record.attributeName)) {
             syncAll();
@@ -75,6 +98,7 @@
       subtree: true,
       childList: true,
       attributes: true,
+      attributeOldValue: true,
       attributeFilter: ['aria-invalid', 'aria-errormessage', 'aria-describedby', 'hidden', 'class', 'style'],
     });
   }
