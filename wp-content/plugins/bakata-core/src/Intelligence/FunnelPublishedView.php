@@ -29,10 +29,19 @@ final class FunnelPublishedView
         foreach ($d['counts'] as $n) self::integer($n,0,1000);
         if (array_sum($d['counts'])!==$d['scanned']||$d['counts']['shortlisted']>$d['budget']||!is_array($d['rows'])||!array_is_list($d['rows'])||count($d['rows'])!==$d['counts']['shortlisted']) throw new \InvalidArgumentException();
         $seen=[];
-        foreach ($d['rows'] as $r) {
-            self::keys($r,['product_ref','title','market_status','action','blockers','min_price_minor','price_minor','contribution_minor','cpa_minor','roas']);
+        foreach ($d['rows'] as $index=>$r) {
+            self::keys($r,['research_rank','product_ref','title','stock_reported','observed_at','selection_reasons','quality_flags','source_digest','page_sha256','market_fixture_digest','cost_digest','market_status','action','blockers','min_price_minor','price_minor','contribution_minor','cpa_minor','roas']);
+            self::integer($r['research_rank'],1,$d['budget']);
+            if ($r['research_rank']!==$index+1) throw new \InvalidArgumentException();
             if (!is_string($r['product_ref'])||!preg_match('/\Abif-[0-9a-f]{32}\z/D',$r['product_ref'])||isset($seen[$r['product_ref']])) throw new \InvalidArgumentException();
             $seen[$r['product_ref']]=true;
+            self::integer($r['stock_reported'],1,1000000);
+            self::integer($r['observed_at'],1,$d['as_of']);
+            foreach (['source_digest','page_sha256'] as $k) if (!is_string($r[$k])||!preg_match('/\A[0-9a-f]{64}\z/D',$r[$k])) throw new \InvalidArgumentException();
+            foreach (['market_fixture_digest','cost_digest'] as $k) if ($r[$k]!==null&&(!is_string($r[$k])||!preg_match('/\A[0-9a-f]{64}\z/D',$r[$k]))) throw new \InvalidArgumentException();
+            if (!is_array($r['selection_reasons'])||!array_is_list($r['selection_reasons'])||$r['selection_reasons']!==['research-budget-selected']||!is_array($r['quality_flags'])||!array_is_list($r['quality_flags'])||count($r['quality_flags'])>20) throw new \InvalidArgumentException();
+            foreach (array_merge($r['selection_reasons'],$r['quality_flags']) as $reason) if (!is_string($reason)||!preg_match('/\A[a-z0-9-]{1,96}\z/D',$reason)) throw new \InvalidArgumentException();
+            if (count(array_unique($r['quality_flags']))!==count($r['quality_flags'])) throw new \InvalidArgumentException();
             if (!is_string($r['title'])||trim($r['title'])===''||strlen($r['title'])>1200||preg_match('/[\x00-\x1f]/',$r['title'])||$r['action']!=='hold'||!in_array($r['market_status'],['ok','empty','blocked','error','missing'],true)) throw new \InvalidArgumentException();
             if (!is_array($r['blockers'])||!array_is_list($r['blockers'])||count($r['blockers'])>20||!in_array('synthetic-evidence',$r['blockers'],true)) throw new \InvalidArgumentException();
             foreach ($r['blockers'] as $b) if (!is_string($b)||!preg_match('/\A[a-z0-9-]{1,96}\z/D',$b)) throw new \InvalidArgumentException();

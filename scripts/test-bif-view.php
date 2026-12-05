@@ -11,6 +11,17 @@ foreach (['commercial_authorized'=>true,'mode'=>'observed','scanned'=>999] as $k
     try { View::decode(json_encode($bad),$now); throw new RuntimeException('Mutation accepted'); }
     catch (InvalidArgumentException $e) {}
 }
+foreach ([
+    static function (array &$row): void { $row['research_rank']=0; },
+    static function (array &$row): void { $row['selection_reasons']=['commercial-winner']; },
+    static function (array &$row): void { $row['page_sha256']='not-a-digest'; },
+    static function (array &$row): void { $row['stock_reported']=0; },
+    static function (array &$row): void { $row['observed_at']=$row['observed_at']+1; },
+] as $mutate) {
+    $bad=$input; $mutate($bad['rows'][0]);
+    try { View::decode(json_encode($bad),$now); throw new RuntimeException('Evidence mutation accepted'); }
+    catch (InvalidArgumentException $e) {}
+}
 try { View::decode($raw,$now+901); throw new RuntimeException('Stale accepted'); }
 catch (OutOfRangeException $e) {}
 $path=tempnam(sys_get_temp_dir(),'bif-test-');
