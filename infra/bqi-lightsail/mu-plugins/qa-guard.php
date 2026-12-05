@@ -22,6 +22,50 @@ function bqi_qa_mp_sandbox_enabled() {
     return is_string($token) && $token !== '';
 }
 
+function bqi_qa_synthetic_cart_is_valid($cart) {
+    if (!is_object($cart)
+        || !is_a($cart, 'WC_Cart')
+        || !method_exists($cart, 'get_cart')) {
+        return false;
+    }
+
+    $items = $cart->get_cart();
+    if (!is_array($items) || !$items) {
+        return false;
+    }
+
+    foreach ($items as $item) {
+        $product = is_array($item) ? ($item['data'] ?? null) : null;
+        $quantity = is_array($item) ? ($item['quantity'] ?? null) : null;
+        if (!is_object($product)
+            || !method_exists($product, 'get_sku')
+            || !in_array($product->get_sku(), [
+                'QA-SYN-001', 'QA-SYN-002', 'QA-SYN-003',
+            ], true)
+            || !is_numeric($quantity)
+            || (float) $quantity <= 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function bqi_qa_sandbox_checkout_is_allowed($data) {
+    if (!bqi_qa_mp_sandbox_enabled()
+        || !is_array($data)
+        || ($data['payment_method'] ?? null) !== 'woo-mercado-pago-basic'
+        || !function_exists('get_woocommerce_currency')
+        || get_woocommerce_currency() !== 'COP'
+        || !function_exists('WC')) {
+        return false;
+    }
+
+    $woo = WC();
+    return is_object($woo)
+        && bqi_qa_synthetic_cart_is_valid($woo->cart ?? null);
+}
+
 function bqi_qa_json_has_duplicate_object_keys($json) {
     if (!is_string($json)) {
         return true;
@@ -299,7 +343,9 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
         && method_exists($order, 'get_payment_method')
         && $order->get_payment_method() === 'woo-mercado-pago-basic'
         && method_exists($order, 'get_items')
-        && method_exists($order, 'get_total');
+        && method_exists($order, 'get_total')
+        && method_exists($order, 'get_currency')
+        && $order->get_currency() === 'COP';
 
     $items = $valid ? $order->get_items() : [];
     if (!is_array($items) || !$items || (float) $order->get_total() <= 0) {
@@ -329,7 +375,14 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
 }, PHP_INT_MAX);
 
 add_action('woocommerce_after_checkout_validation', static function ($data, $errors) {
-    $errors->add('qa_no_checkout', 'Order submission disabled in QA until sandbox approval.');
+    if (bqi_qa_sandbox_checkout_is_allowed($data)) {
+        return;
+    }
+
+    $errors->add(
+        'qa_no_checkout',
+        'Only an explicitly approved Mercado Pago sandbox checkout with synthetic QA products is allowed.'
+    );
 }, PHP_INT_MAX, 2);
 
 add_filter('rest_pre_dispatch', static function ($result, $server, $request) {

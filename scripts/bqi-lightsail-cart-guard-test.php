@@ -4,6 +4,7 @@ define('ABSPATH', __DIR__);
 
 $hooks = [];
 $environment = 'staging';
+$currency = 'COP';
 $options = [
     'siteurl' => 'https://qa.bakata.store',
     '_test_user_v1' => '1',
@@ -29,6 +30,10 @@ function wp_get_environment_type() {
 function get_option($name, $default = false) {
     global $options;
     return array_key_exists($name, $options) ? $options[$name] : $default;
+}
+function get_woocommerce_currency() {
+    global $currency;
+    return $currency;
 }
 function __return_false() {
     return false;
@@ -123,6 +128,7 @@ class FixtureOrder {
         return array_map(static fn($sku) => new FixtureOrderItem($sku), $this->skus);
     }
     public function get_total() { return $this->total; }
+    public function get_currency() { return 'COP'; }
 }
 class_alias(
     FixtureRouteException::class,
@@ -254,9 +260,58 @@ if ($sandboxApproved) {
     $environment = 'staging';
 }
 
+$checkoutData = ['payment_method' => 'woo-mercado-pago-basic'];
 $checkoutErrors = new CheckoutErrors();
-$hooks['woocommerce_after_checkout_validation']([], $checkoutErrors);
-check($checkoutErrors->codes === ['qa_no_checkout'], 'Classic checkout guard missing.');
+if ($sandboxApproved) {
+    $woo = (object) [
+        'cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1,
+            ],
+        ]),
+    ];
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $checkoutErrors);
+    check($checkoutErrors->codes === [], 'Approved synthetic Mercado Pago checkout was blocked.');
+
+    foreach ([
+        [['payment_method' => 'dropi'], $woo, 'COP', 'other gateway'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([
+            'real-cart-key' => [
+                'data' => new FixtureProduct('REAL-SKU'),
+                'quantity' => 1,
+            ],
+        ])], 'COP', 'non-synthetic product'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([])], 'COP', 'empty cart'],
+        [$checkoutData, $woo, 'USD', 'wrong currency'],
+    ] as [$invalidData, $invalidWoo, $invalidCurrency, $label]) {
+        $woo = $invalidWoo;
+        $currency = $invalidCurrency;
+        $errors = new CheckoutErrors();
+        $hooks['woocommerce_after_checkout_validation']($invalidData, $errors);
+        check($errors->codes === ['qa_no_checkout'], "Checkout guard allowed $label.");
+    }
+
+    $woo = (object) [
+        'cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1,
+            ],
+        ]),
+    ];
+    $currency = 'COP';
+    $environment = 'production';
+    $errors = new CheckoutErrors();
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $errors);
+    check($errors->codes === ['qa_no_checkout'], 'Production checkout permission activated.');
+    $environment = 'staging';
+} else {
+    $hooks['woocommerce_after_checkout_validation']($checkoutData, $checkoutErrors);
+    check($checkoutErrors->codes === ['qa_no_checkout'], 'Checkout passed without explicit sandbox approval.');
+}
+$woo = null;
+$currency = 'COP';
 check($hooks['pre_option_blog_public']() === '0', 'Noindex guard missing.');
 $checkoutOutput = '';
 ob_start();
