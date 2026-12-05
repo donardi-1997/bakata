@@ -217,6 +217,27 @@ $report = [
 $raw = json_encode($report, JSON_THROW_ON_ERROR);
 $parsed = Dashboard::validateReport($raw);
 ensure($parsed === $report, 'Valid twelve-agent report should pass contract validation.');
+$legacyReport = $report;
+foreach ($legacyReport['reports'] as &$legacyRow) {
+    unset($legacyRow['facts'], $legacyRow['hypotheses'], $legacyRow['missing_data']);
+    $legacyRow['unknowns'] = [
+        'Legacy unknown one.',
+        'Legacy unknown two.',
+        'Legacy unknown three.',
+        'Legacy unknown four.',
+        'Legacy unknown five.',
+    ];
+}
+unset($legacyRow);
+ensure(
+    is_array(Dashboard::validateReport(json_encode($legacyReport, JSON_THROW_ON_ERROR))),
+    'A legacy report with five unknowns must remain importable.'
+);
+$legacyReport['reports'][0]['unknowns'] = array_fill(0, 21, 'Legacy unknown.');
+ensure(
+    Dashboard::validateReport(json_encode($legacyReport, JSON_THROW_ON_ERROR)) === null,
+    'Legacy reports exceeding the historical 20-unknown limit must fail closed.'
+);
 ensure(Dashboard::storeReport($parsed), 'Validated report should be stored with autoload disabled.');
 ensure(get_option(Dashboard::REPORT_OPTION) === $report, 'Stored report projection mismatch.');
 ensure(get_option(Dashboard::REVIEW_OPTION)['state'] === 'pending', 'Import must require a new human review.');

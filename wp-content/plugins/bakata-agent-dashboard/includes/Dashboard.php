@@ -156,8 +156,14 @@ final class Dashboard
             ) {
                 return null;
             }
-            $missingData = $row['missing_data'] ?? $row['unknowns'] ?? null;
-            if (!is_array($missingData) || !array_is_list($missingData) || count($missingData) > 4) {
+            $usesLegacyUnknowns = !array_key_exists('missing_data', $row);
+            $missingData = $usesLegacyUnknowns ? ($row['unknowns'] ?? null) : $row['missing_data'];
+            $missingDataLimit = $usesLegacyUnknowns ? 20 : 4;
+            if (
+                !is_array($missingData)
+                || !array_is_list($missingData)
+                || count($missingData) > $missingDataLimit
+            ) {
                 return null;
             }
             $facts = $row['facts'] ?? [];
