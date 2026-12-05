@@ -99,6 +99,15 @@ lease y recibo idempotente. Solamente un pago `approved` consistente queda
 La integración futura debe usar CRUD WooCommerce compatible con HPOS y el
 reconciliador oficial de la pasarela, nunca SQL directo sobre tablas de pedidos.
 
+`MercadoPagoWebhookSignature` implementa únicamente la verificación local del
+manifiesto documentado `x-signature` (HMAC-SHA256), incluyendo `data.id`
+normalizado, `x-request-id`, tolerancia de timestamp y comparación en tiempo
+constante. El test usa secretos e IDs sintéticos y cubre alteraciones, replay,
+campos duplicados e inválidos. No es un endpoint ni confirma que el callback
+provenga del relay configurado; el adaptador todavía debe vincular la firma con
+la petición recibida, consultar el pago canónico, reclamar recibos de forma
+atómica y probar concurrencia/redelivery.
+
 Los reintentos son de **lecturas** transitorias, hasta el máximo configurado
 (1–5); rechazo, discrepancia y resultados ambiguos no reintentan. Una respuesta
 ambigua genera alerta para conciliación manual. Las decisiones producen códigos
@@ -107,12 +116,12 @@ no guardan cuerpos, nombre/email, token ni credenciales. El adapter real debe
 probar firma del webhook con especificación oficial, consultas canónicas, CAS/
 lease y ledger de recibos antes de integrar esta política.
 
-La política no habilita el endpoint callback, no valida el relay de Mercado Pago
-y no resuelve los bloqueos de BQI. La evidencia de PR #156 no debe tratarse como
-GO de producción. Las siguientes condiciones siguen bloqueando release:
-firma/relay, sanitización de logs, invalidación independiente de credencial,
-bootstrap/restauración y concurrencia E2E. No se harán pagos reales en este
-bloque.
+La política y el verificador de firma no habilitan el endpoint callback, no
+validan el relay de Mercado Pago ni resuelven los bloqueos de BQI. La evidencia
+de PR #156 no debe tratarse como GO de producción. Siguen bloqueando release:
+integración firma/relay, sanitización integral de logs, invalidación
+independiente de credencial, bootstrap/restauración y concurrencia E2E. No se
+harán pagos reales en este bloque.
 
 ## Runbook comercial (preparación, no ejecutado)
 
@@ -158,7 +167,7 @@ bloque.
 | Backup/restore | **PARTIAL** | El contrato ejecuta backup dentro de la transacción; CI documenta restore sintético, pero falta restauración remota vigente y RPO/RTO aprobado. |
 | Smoke tests | **PARTIAL** | El manifiesto exige evidencia no-mutante y el runner la vuelve a ejecutar; falta smoke post-deploy en destino aprobado. |
 | Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
-| Seguridad de pagos | **NO-GO** | Callbacks/firma/relay, credencial anterior, logs sanitizados e idempotencia concurrida pendientes según BQI. |
+| Seguridad de pagos | **NO-GO** | Hay políticas y verificación HMAC aisladas con fixtures; siguen pendientes callback/relay real, credencial anterior, logs sanitizados e idempotencia concurrida según BQI. |
 | CI/CD producción | **NO-GO** | Existe workflow_dispatch plan-only; no tiene target, adapter, credenciales ni promoción real. Falta procedencia firmada y aprobación del destino. |
 | Apertura comercial | **NO-GO** | Requiere runbook ejecutado y aprobaciones humanas/comerciales por separado. |
 
@@ -171,9 +180,10 @@ bloque.
 | Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
 | Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS** | PHP lint y prueba funcional aislada en el contenedor PHP de QA; sin llamadas de proveedor ni cambios de pedidos. |
+| Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |
 | Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, adapter real ni procedencia firmada. El workflow genera el packet/plan y no despliega. |
 | Backup/restore integral de producción | **BLOCKED** | No se verificó un restore remoto reciente con RPO/RTO aprobado; no se restauraron datos reales. |
-| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; firma/relay, recuperación y pruebas concurrentes integrales siguen fuera de este cambio. |
+| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; el verificador aislado no integra el relay, recuperación ni pruebas concurrentes integrales. |
 | Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
 | Vinculación comercial y apertura | **BLOCKED** | Requiere identidad/cuenta, privacidad, proveedor, inventario y aprobación del propietario; no se ejecutaron acciones comerciales. |
 | Cambios prohibidos (producción/Dev/DNS/pagos) | **PASS** | No realizados por BPR. El cambio CI solo agrega tests offline. |
