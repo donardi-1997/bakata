@@ -62,3 +62,34 @@ captura real de proveedores, pagos, ads, cron ni Bedrock adicional.
 ## CD-02A — artefacto de código propio
 
 `scripts/bpr_qa_artifact.py` genera un ZIP determinista sin sobrescritura a partir de blobs Git del SHA completo. Incluye únicamente tema bakata y plugins bakata-core y bakata-agent-dashboard; no empaqueta .env, base, uploads, plugins de terceros, MU plugins ni configuración de host. Verifica límites, rutas, archivos regulares, colisiones, digest del ZIP y manifiesto canónico por archivo. El verificador necesita SHA y digest de una fuente confiable; no autentica por sí solo CI ni autoriza despliegue. Foundation reutiliza la suite test_bpr*.py y genera/verifica el paquete contra el checkout de CI; no lo instala, publica ni promueve. El siguiente gate es compatibilidad con los mounts reales de QA, preservación de overlays y backup/rollback activo. Artefacto de código propio, no release completo de imágenes, WordPress, dependencias, servicios Python o infraestructura BBA. No usar para sustituir el candidate ni instalar en producción.
+
+## CD-02B.1 — preflight de montaje y preservación de QA
+
+SSM d00a0b40-ac88-454c-9645-4513ddd45e00, Success: candidate 6f4768d,
+9 entradas locales, HTTPS 401. WP monta en lectura desde candidate el tema,
+bakata-core y MU plugins; el dashboard BBA no tiene bind independiente.
+WP y MariaDB tienen volúmenes separados. Existen cambios de Compose, QA Guard,
+validación, ajustes de carrito y recuperación de Mercado Pago (incluida
+PreferenceRecovery.php no versionada en el checkout QA); no sustituir el árbol.
+PR #156 contiene parte de esta recuperación pero sigue draft y con blockers;
+no fusionarlo ni copiar sus secretos/configuración por esta fase.
+El lock histórico bakata-lightsail-qa.lock existe con modo 0644; revisar
+propiedad, uso y coordinación antes de un instalador real.
+
+`scripts/bpr_qa_preflight.py` verifica solo en el host QA fijo, con artefacto
+CD-02A y digest esperado, metadatos Git (porcelain -z, categorías y hash),
+montajes exactos de WP/DB, volúmenes separados y challenge Basic Auth.
+Rechaza cambios locales, montajes inesperados, faltantes o incorrectos; no
+imprime nombres de cambios ni datos/secretos. El doble muestreo detecta
+cambios de metadatos, no cambios de contenido que conservan el mismo status.
+No adquiere lock ni certifica snapshot consistente, autenticación de CI,
+aislamiento de red o estado de pagos. Siempre devuelve BLOCKED/exit 2,
+incluyendo con layout limpio: backup/rollback y adaptador no atestados.
+No se ejecuta como installer ni contra producción. Seis tests offline en
+suite existente test_bpr*.py. La inspección SSM fue real; el nuevo código
+todavía no se ejecutó sobre QA con un artefacto.
+
+Siguiente: reconciliar los overlays mediante una revisión versionada y
+preservar una copia privada de los cambios de QA; decidir montaje de los tres
+componentes sin reemplazar volúmenes/configuración, validar lock y backup
+operativo y probar rollback en un candidato desechable antes de activar CD.
