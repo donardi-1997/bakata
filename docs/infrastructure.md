@@ -1,50 +1,78 @@
-# Infraestructura de desarrollo — referencia histórica
+# Infraestructura legacy de Dev — archivo, no runbook activo
 
-> **Transición a QA + producción (2026-12-05).** El inventario Lightsail y la resolución IPv4 observada desde QA (SSM 83a6117c-0dea-4960-8236-cf9182fe2fbd, Success) vinculan bakata.store, www.bakata.store y dev.bakata.store a la IP 98.86.5.107 de bakata-dev-2gb; qa.bakata.store a 34.197.184.42 de bakata-qa-2gb. El nodo histórico Dev es destino del tráfico público: tratarlo como producción, no como laboratorio. No aplicar los procedimientos Dev de este documento ni invocar Bakata-DeployDev. Se retira el job automático deploy_dev de Foundation checks; los roles/documentos históricos no se eliminan en este cambio. Ver docs/qa-production-promotion.md para la nueva política. Los procedimientos de abajo se conservan como historial, no como autorización.
+> **Transición a QA + producción (2026-12-05).** `bakata-dev-2gb` conserva un nombre histórico y debe tratarse como producción por la asociación owner-approved con los dominios públicos. El único QA documentado es `bakata-qa-2gb`. No ejecutar reconstrucción/hardening Dev ni `Bakata-DeployDev`; el job `deploy_dev` se retiró de `ci.yml`, pero el rol OIDC y documento SSM siguen existiendo. No se ha verificado el estado real del host, wrappers instalados ni backup timer. Las instrucciones inferiores se conservan solo para auditoría histórica; no autorizan operaciones. Política y runbook vigentes: [`qa-production-promotion.md`](qa-production-promotion.md) y [`qa-production-release-runbook.md`](qa-production-release-runbook.md).
 
-Lightsail `bakata-dev-2gb` (us-east-1a, Ubuntu 24.04, 2 GB RAM), IP estática 98.86.5.107. Spaceship resuelve dev.bakata.store; no modificar el dominio de producción. Nginx TLS termina HTTPS; WordPress solo escucha en 127.0.0.1:8080; MariaDB no publica puertos. Docker y Nginx arrancan automáticamente, SWAP 2 GiB con swappiness 10. SSM híbrido permite administración saliente HTTPS.
+La topología descrita a continuación pertenece al Lightsail legacy de nombre `bakata-dev-2gb` (us-east-1a, Ubuntu 24.04, 2 GB RAM, IP observada `98.86.5.107`). No tomar estas versiones, URL o settings como un inventario actual; sólo lectura autorizada puede verificar runtime y seguridad.
 
-## Reconstrucción (Ubuntu limpio)
-1. Actualizar Ubuntu, instalar Docker Engine + Compose, Git, Nginx, Certbot, apache2-utils, UFW. Crear SWAP persistente. Registrar SSM con rol limitado y activación de un uso. No guardar código de activación.
-2. Clonar repositorio como ubuntu en /home/ubuntu/bakata, crear .env con secretos locales, chmod 600, configurar WP_URL=https://dev.bakata.store. Ejecutar bootstrap. Conservar volúmenes.
-3. DNS A dev hacia IP estática; firewall AWS 22/80/443 únicamente. Crear /var/www/letsencrypt, instalar infra/nginx/bakata-acme.conf como sitio temporal bakata-dev, habilitarlo, validar nginx -t y recargar. Emitir certificado con certbot certonly --webroot -w /var/www/letsencrypt -d dev.bakata.store.
-4. Crear /etc/nginx/.htpasswd-bakata con htpasswd -cB; root:www-data, 640. Usar contraseña distinta de WordPress.
-5. Con una sesión SSH y SSM de respaldo, ejecutar sudo bash scripts/apply-host-hardening.sh; revisar salida y probar nueva conexión SSH. El script presupone Ubuntu y el subdominio de desarrollo, no sirve para producción. UFW permite 22/80/443; no publicar otros puertos Docker porque Docker puede eludir UFW.
-6. Ejecutar sudo bash scripts/harden-wordpress.sh. Validar curl HTTP 301, HTTPS 401 sin credenciales, 200 con credenciales, certbot renew --dry-run. Verificar home/siteurl, y acceso admin. No cambiar URL de una instalación existente sin comprobar ambos valores.
+## Reconstrucción histórica (archivada; NO ejecutar)
 
-## Despliegue
-El script scripts/deploy-dev.sh está diseñado para instalarse como /usr/local/sbin/bakata-deploy-dev (root:root, 0755) desde un commit revisado. Recibe SHA exacto, exige main limpio, fast-forward, bloqueo de concurrencia, verifica servicios y preserva volúmenes. No aplica hardening de host automáticamente ni ejecuta bootstrap sobre una base existente. No incluye rollback automático: un cambio puede incluir migraciones irreversibles; respaldar antes de cambios de datos. Un fallo requiere inspección y corrección. El despliegue de código de main mediante Docker equivale a confiar en sus contribuidores con privilegios de host. Proteger main y revisar cambios antes de habilitar CD automático.
+El procedimiento de 2026-11 describía Ubuntu 24.04, Docker/Compose, Nginx y
+TLS, Basic Auth, UFW, SSM híbrido, swap y configuración WordPress para un host
+que entonces se llamaba Dev. La descripción no ha sido contrastada con el host
+actual, y ese recurso ahora debe tratarse como producción. No reutilizar estos
+pasos, scripts de hardening, dominios ni valores de configuración. Se conservan
+en el historial Git de este documento; no son receta de recuperación.
+
+## Despliegue Dev antiguo (retirado; NO invocar)
+`scripts/deploy-dev.sh` conserva el cuerpo histórico para auditoría, pero ahora
+termina inmediatamente con código 78 y no ejecuta comandos de despliegue. No lo
+instalar ni reutilizar; el wrapper que pudiera existir en un host no se
+inspeccionó ni cambió. La promoción presente solo está descrita en el
+[runbook QA→producción](qa-production-release-runbook.md) y sigue bloqueada.
 
 ## Secretos y operaciones
-No versionar .env, htpasswd, certificados, claves privadas, dumps, activaciones SSM, archivos wp-config.php ni datos de clientes. El backup local de hardening está en /root/bakata-hardening-20261126-043900/ (contiene configuraciones sensibles, no es backup completo). Mantener SSH por clave hasta verificar un acceso alternativo. Pendiente: protección contra abuso, restricciones SSH según origen, backups externos con prueba de restauración, escaneo de imágenes y alertas. No confundir noindex con control de acceso.
+No versionar `.env`, htpasswd, certificados, claves privadas, dumps,
+activaciones SSM, `wp-config.php` ni datos de clientes. El estado de SSH,
+firewall, hardening, ficheros root-only y alertas del host no se inspeccionó en
+esta auditoría; los hallazgos históricos no deben interpretarse como inventario
+actual. No confundir `noindex` con control de acceso.
 
-## CD mediante OIDC (deshabilitado por defecto)
-Se usa el proveedor GitHub OIDC existente con audiencia sts.amazonaws.com. El documento SSM Bakata-DeployDev v1, versionado en infra/ssm, llama al wrapper instalado como root y solo acepta un SHA hexadecimal. Se ejecuta en el nodo de desarrollo. El pipeline deploy_dev depende del éxito de checks y solo se ejecuta en push a main con BAKATA_CD_ENABLED=true; no se ejecuta en pull requests. No registra la salida remota en logs públicos.
+## CD Dev mediante OIDC (job retirado; autoridad IAM residual)
+La documentación histórica describe GitHub OIDC con audiencia `sts.amazonaws.com`, el documento SSM `Bakata-DeployDev` y un wrapper root. La consulta read-only actual confirmó que el rol y el documento siguen activos; `ci.yml` no solicita OIDC ni contiene `deploy_dev`. No configurar variables ni ejecutar el documento. La revocación/contención del rol es una decisión de IAM/seguridad separada y no se hizo aquí.
 
-Antes de habilitar: proteger main (checks requeridos, sin force push ni borrado; definir política de revisión), revisar permisos de escritura y confirmar el subject OIDC real. El repositorio fue creado después de julio de 2026 y el ejemplo usa IDs inmutables. Revisar el ejemplo de confianza y sustituir AWS_ACCOUNT_ID; en el ejemplo de permisos sustituir también MANAGED_INSTANCE_ID. Crear rol dedicado con permiso SendCommand restringido al documento y al nodo, y GetCommandInvocation de solo lectura (AWS no ofrece recurso específico para esa acción). No conceder AWS-RunShellScript ni permisos IAM. El acceso a resultados puede incluir otros comandos de la región; no imprimir secretos en Run Command. Las plantillas son ejemplos, no roles desplegados.
+Los ejemplos IAM restantes no son configuración aprobada para QA/producción. No crear ni reutilizar roles desde estos ejemplos. El subject histórico solo fija el repositorio y `refs/heads/main`, no un workflow o environment. El acceso histórico a `GetCommandInvocation` es `Resource: *` dentro de `us-east-1`; revisar antes de cualquier uso futuro.
 
-Configurar variables de repositorio BAKATA_DEPLOY_ROLE_ARN y BAKATA_MANAGED_INSTANCE_ID; activar BAKATA_CD_ENABLED únicamente tras completar estos controles y una prueba. El wrapper instalado no se actualiza automáticamente: revisar, validar sintaxis y reinstalar manualmente cambios a scripts/deploy-dev.sh. No guardar claves AWS permanentes.
+No configurar `BAKATA_DEPLOY_ROLE_ARN`, `BAKATA_MANAGED_INSTANCE_ID` ni `BAKATA_CD_ENABLED` para recuperar el flujo Dev retirado. La presencia de un wrapper instalado no lo convierte en un runbook autorizado.
 
-## Respaldo local de desarrollo
-Instalar `scripts/backup-dev.sh` como `/usr/local/sbin/bakata-backup-dev` y `scripts/consistent-compose-snapshot.sh` como `/usr/local/sbin/bakata-consistent-compose-snapshot`, ambos root:root 0755; el segundo es invocado por el primero y debe instalarse desde el mismo commit revisado. Instalar `infra/systemd/bakata-backup.{service,timer}` en `/etc/systemd/system/` (0644). Ejecutar `systemctl daemon-reload`; `systemctl start bakata-backup.service`; verificar `journalctl -u bakata-backup.service` y `systemctl enable --now bakata-backup.timer`. El timer ejecuta diariamente a las 03:00 Colombia (UTC 08:00), con hasta cinco minutos de dispersión y retención de siete días. Usa el mismo bloqueo que el despliegue. Solo root puede leer `/var/backups/bakata`; contiene datos y secretos en texto recuperable dentro de archivos comprimidos. No copiar a Git ni publicar. Los backups contienen SQL transaccional, archivos de WordPress, configuraciones seleccionadas y SHA del repositorio. No contienen la clave privada TLS (reemitir el certificado). No son imágenes del servidor.
+## Respaldo local legacy (destino y schedule no revalidados)
 
-El capturador pone WordPress en maintenance mode, detiene el único contenedor web (drenando solicitudes por hasta 30 s), toma dump y tar mientras el escritor está parado, quita el sentinel temporal y reinicia/verifica WordPress aun si la captura falla. Así alinea archivos y BD frente a escrituras por el contenedor web. Excluye los mounts de solo lectura `wp-content/themes/bakata` y `wp-content/plugins/bakata-core`; restaure el SHA anotado en `git-commit` antes de levantar WordPress. **No** coordina workers externos, cron/CLI de terceros, escritura directa a MariaDB/volúmenes, ni tablas no transaccionales; antes de habilitarlos, añadir su quiesce/consistencia al procedimiento. La validación de checksums no demuestra restaurabilidad. Ejecutar `BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh` para un ensayo automatizado de datos sintéticos: crea dos proyectos Docker con credenciales aleatorias, comprueba un pedido WooCommerce pending y un archivo de uploads tras restaurar, registra tiempos observados y elimina solo esos dos proyectos/volúmenes.
+El código versionado describe una captura coherente de DB/files bajo lock y un
+timer diario, pero no se confirmó que los wrappers o timer estén instalados,
+qué host usarían ni que sigan siendo seguros/compatibles. **No instalar,
+habilitar, iniciar ni reemplazar** estos componentes desde esta guía. La
+consulta actual solo verificó controles de bucket; no listó objetos ni probó
+backup ni restore remoto.
 
-El ensayo en Docker es evidencia técnica local, no medición de Lightsail/AWS ni de un backup externo. El objetivo diario conserva un RPO nominal de hasta 24 h más dispersión/ejecución, condicionado a que la copia local y la carga S3 terminen; no hay alarma externa confirmada. RTO no garantizado: el ensayo sintético da una medición local puntual; falta simulacro desde copia remota en una instancia aislada con configuración y versiones equivalentes, y acuerdo de objetivos operativos. No sobreescribir la tienda activa sin respaldo previo y plan de recuperación.
+El código histórico de captura pausa WordPress y vuelca DB/files bajo un lock,
+pero sus supuestos de consistencia y ubicación no se verificaron. No ejecutar
+ni reinstalar el wrapper root en un host activo por referencia a este
+documento. `BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh`
+es una prueba sintética local separada; no es un backup/restore del host.
 
-## Disaster recovery: almacenamiento externo
-Bucket privado S3 en us-east-1, bloqueo total de acceso público, propiedad del bucket, TLS obligatorio, cifrado SSE-S3 AES-256, versionado habilitado. Prefijo dev/; expiración de versiones actuales a 30 días, no actuales a 7 días y multipart incompletos a 1 día. El rol híbrido de SSM tiene PutObject/AbortMultipartUpload solo en ese prefijo, sin GetObject, DeleteObject ni administración de S3. No usar claves estáticas. Instalar python3-boto3 desde Ubuntu y scripts/upload-backup.py como /usr/local/sbin/bakata-upload-backup (root:root 0755); actualizar el ejecutable root-only de backup desde el commit revisado. El timer existente conserva el horario. El manifiesto SHA256SUMS se sube al final y señala una copia completa; verificar todas las sumas tras descargar. Las cargas parciales no son recuperables. El límite actual es 5 GiB por archivo; migrar a multipart antes de alcanzarlo. La copia local se conserva aunque falle S3; revisar el estado del servicio/journal. S3 versionado sin Object Lock no es inmutable ante un administrador autorizado. No hay réplica multirregional. El cifrado es del lado del servidor, no de extremo a extremo.
+El ensayo en Docker es evidencia técnica local, no medición de Lightsail/AWS ni
+de un backup externo. No hay RPO/RTO aprobados ni alerta externa confirmada; el
+timer y su ejecución deben verificarse por separado con autorización. No
+restaurar sobre la tienda activa.
 
-### Runbook de recuperación
-1. Identificar el prefijo de backup con manifiesto y versiones correctas; usar una identidad de recuperación autorizada, no ampliar permanentemente el rol de escritura. Descargar a directorio privado (0700), comprobar sha256sum -c SHA256SUMS. Nunca imprimir archivos de credenciales o datos personales.
-2. Recrear Ubuntu, Docker y configuración mediante el runbook de infraestructura. Recuperar el commit de git-commit y versiones de imágenes anotadas en image-ids; conservar o conseguir imágenes compatibles. Los IDs son locales: para recuperación completa registrar también digests de registro o preservar las imágenes fuera del host.
-3. Restaurar SQL en una MariaDB aislada y archivos WordPress en un volumen nuevo, no en la tienda activa. Comprobar core is-installed, plugins activos, tema y consultas de datos. Validar administración y flujos comerciales sin conexiones a proveedores ni pagos.
-4. En una recuperación real, restaurar secretos con acceso restringido, reemitir TLS, rotar credenciales si hubo compromiso, probar el sitio con DNS temporal y solo después conmutar DNS o IP. No sobreescribir volúmenes activos.
-RPO objetivo diario: hasta 24 h más dispersión/tiempo de ejecución, condicionado a respaldos exitosos. RTO no garantizado; medir en simulacro integral. La copia SQL y la de archivos no son atómicas; antes de producción se requiere una estrategia consistente para cargas y pedidos. No hay alerta externa de fallo todavía.
+## Disaster recovery: almacenamiento externo (inventario actual, no runbook)
+
+La lectura AWS del 2026-12-05 confirmó versionado, cifrado SSE-S3/AES256,
+bloqueo público completo y ciclo de vida `dev/` (30 días actuales, 7 días no
+actuales, abort multipart a 1 día) para
+`bakata-dev-backups-765761474007-us-east-1`. No se listaron objetos, policy
+completa, claves, ni versiones; tampoco se confirmó el rol efectivo de escritura,
+integridad de un backup, Object Lock, replicación ni capacidad de restore.
+Nombre/prefijo `dev/` no prueba el entorno respaldado.
+
+Las instrucciones antiguas de descarga, recreación de host, restauración,
+recuperación de secretos o cambio DNS se retiraron de este documento porque el
+destino y los datos son sensibles. No ejecutar operaciones de recuperación con
+esta evidencia. La ruta segura y sus gates pendientes se describen en el
+[runbook actual QA→producción](qa-production-release-runbook.md).
 
 ## Política de ejecuciones CI/CD
 
-Foundation checks se ejecuta en pull requests cuyo destino es main y en cada push a main; no en pushes de ramas de trabajo sin PR. El job checks conserva su nombre y todas sus pruebas, y usa un grupo de concurrencia por PR para cancelar ejecuciones obsoletas del mismo PR. Las validaciones de main tienen grupos independientes por run_id, sin cancelación. El job deploy_dev mantiene íntegros sus requisitos de CI, rama protegida, OIDC y su bloqueo de despliegue sin cancelación de un despliegue activo. No se cambia la configuración de protección de ramas.
+Foundation checks se ejecuta en pull requests cuyo destino es main y en cada push a main; no en pushes de ramas de trabajo sin PR. El job `checks` conserva su nombre y cobertura; los jobs de validación de PR cancelan sólo ejecuciones obsoletas del mismo PR. No existe job CD en `ci.yml`; BPR produce un plan-only independiente y BQI mantiene una propuesta infra no activada. No se cambia la configuración de protección de ramas desde este documento.
 
 Dropify catalog validation mantiene los filtros de rutas y ejecución manual existentes, limita PR a main y cancela únicamente validaciones obsoletas de su propio PR. No comparte grupos con Foundation checks ni cancela ejecuciones manuales. Ningún filtro de rutas se aplica a Foundation checks. GitHub puede mostrar ejecuciones canceladas y la validación de PR no reemplaza la validación del commit integrado en main. Si se modifica un archivo de workflow, revisar los checks requeridos antes de cambiar reglas de protección; no eliminar checks para permitir una fusión.
 
@@ -54,4 +82,4 @@ Para cambios relacionados, crear un único árbol/commit coherente y actualizar 
 
 `compose.yaml` fija MariaDB, WordPress Apache y WP-CLI por digest OCI. El digest WordPress contiene core 7.1.5 (verificado con `wp core version`); Bootstrap instala/verifica WooCommerce 11.3.1 y falla cerrado ante versiones distintas. CI fija PHP CLI por digest y Node 22.23.5 mediante `setup-node` inmutable; `qa/package-lock.json` bloquea Playwright, axe-core, Lighthouse y sus dependencias transitivas. Antes de actualizar estos pins, probar bootstrap limpio y upgrade, revisar changelog/CVEs, fijar el digest nuevo y registrar evidencia del rollback. Los tags de imágenes no se usan para el runtime base de la tienda.
 
-Esta matriz hace reproducible desarrollo y CI, pero no crea staging ni producción. `COMPOSE_PROJECT_NAME` separa redes/volúmenes locales, no reemplaza hosts, cuentas, secretos, backups ni permisos de AWS separados. El único SSM desplegable sigue siendo `Bakata-DeployDev`; no hay target ni workflow de staging/producción configurado. No reutilizar variables o rol de desarrollo para crear esos entornos.
+Esta matriz reproduce CI/local, no QA/producción. `COMPOSE_PROJECT_NAME` separa redes/volúmenes locales; no reemplaza hosts, cuentas, secretos, backups ni IAM aislados. No hay adapter de promoción QA→producción activo. No reutilizar el rol/documento Dev ni crear infraestructura para completar una rehearsal.

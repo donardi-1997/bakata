@@ -53,4 +53,4 @@ No se confirmó bug P0/P1 reproducible de permisos, checkout, catálogo o webhoo
 
 ## Resultado
 
-La corrección SEO y su regresión están en esta rama/PR. Los gates P1 externos permanecen abiertos; conservar **NO-GO**. `checks: pass` en `46876989147` validó el primer commit de documentación; la ejecución del SHA con la corrección (`4df5bcd`, además de `f7a3ab8`) debe quedar verde antes de integrar. `deploy_dev` debe permanecer `skipping`. El PR de auditoría no se fusionó. Esta auditoría no constituye aprobación comercial.
+La corrección SEO y su regresión están en esta rama/PR. Los gates P1 externos permanecen abiertos; conservar **NO-GO**. `checks: pass` en `46876989147` validó el primer commit de documentación; la ejecución del SHA con la corrección (`4df5bcd`, además de `f7a3ab8`) debía quedar verde antes de integrar. En ese momento `deploy_dev` quedó `skipped`; desde la transición del 2026-12-05 el job fue retirado de `ci.yml` y ya no existe un deploy automático a QA/producción. El PR de auditoría no se fusionó. Esta auditoría no constituye aprobación comercial.

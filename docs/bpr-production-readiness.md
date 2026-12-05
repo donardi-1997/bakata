@@ -1,43 +1,75 @@
 # BPR — Production Readiness
 
-**Estado: NO-GO para promoción comercial.** Inventario de solo lectura, release
-gate offline y política de conciliación por entorno implementados. No se cambió
-la aplicación activa de Lightsail, DNS, WooCommerce runtime, credenciales,
-backups operativos ni cuentas de proveedor. Se ejecutó una rehearsal acotada en
-QA: paquete PHP inmutable, staging/pointer temporal, lock, backup del pointer,
-rollback inyectado, pruebas PHP en el contenedor y smoke HTTPS read-only. No
-instala el paquete en el candidate. Además, se restauró un fixture completo en
-una pareja Compose desechable desde un artefacto ligado al commit, incluyendo
-MariaDB, WordPress/WooCommerce, configuración sintética y código. Esta segunda
-prueba no usa el backup del sitio activo ni equivale a recuperación productiva.
-`dev` no se considera sinónimo de producción.
+**Estado: NO-GO para despliegue real y promoción comercial.** El release gate y
+la política de conciliación son offline. Existe una rehearsal acotada del
+pointer en scratch y una restauración completa sintética en Compose aislado; no
+son despliegue activo, rollback del host ni restauración real. Este trabajo
+mantiene el inventario en solo lectura: no cambia código/configuración en
+Lightsail, DNS, base de datos, credenciales, backups reales o proveedor; tampoco
+reinicia/recrea los servicios QA activos. Para el procedimiento seguro vigente,
+consulte [`qa-production-release-runbook.md`](qa-production-release-runbook.md).
 
-El usuario autorizó de forma persistente cambios de BPR/BBA en **QA** con
-backup, lock, preflight, wrapper y rollback; los recursos AWS autorizados son
-exclusivos de BBA. No está autorizado modificar producción, Dev, DNS ni PR #156,
-ni ejecutar cobros, anuncios, correo comercial o despachos. El registro
-operativo está en `docs/bba-authorization-2026-12-05.md` del worktree BBA.
+La política aprobada es **QA y producción; no hay Dev operativo**. El nombre
+`bakata-dev-2gb` es histórico y se clasifica como producción por la asociación
+documentada con los dominios públicos y decisión del propietario; no se debe
+inferir ambiente desde el nombre de un recurso. La identidad efectiva del
+build/servicios que corren en los hosts no se ha comprobado.
 
 ## Inventario observado
 
-Consulta de solo lectura del 2026-12-05 en cuenta AWS `765761474007`, región
-`us-east-1`:
+Consulta AWS de solo lectura del 2026-12-05 en `us-east-1`:
 
 | Frontera | Observación | Límite |
 |---|---|---|
-| Lightsail | `bakata-dev-2gb` y `bakata-qa-2gb` aparecen `running`. | Los nombres no demuestran rol, build desplegado ni autorización. Existe contradicción documental sobre si `bakata-dev-2gb` es producción; no se le atribuye ese rol. No se consultaron sus volúmenes, datos ni secretos. |
-| Snapshots | Está disponible `bakata-qa-recovery-20261203-1445z` para `bakata-qa-2gb` y `bakata-dev-pre-upgrade-20261125` para `bakata-dev`. | Un snapshot listado no prueba consistencia, restauración completa, RPO/RTO o correspondencia con el sitio público. No se creó, restauró ni borró snapshot. |
-| DNS/dominios | La API de dominios Lightsail no devolvió dominios. Route 53 solo listó `diaglob.tech` y `adrianguerra.net`. | El propietario/registrador/zona efectiva de `bakata.store`, `www` y `dev` no está identificado por este inventario. No se leyeron records ni se cambió DNS. |
-| S3 | Existe el bucket `bakata-dev-backups-765761474007-us-east-1`; también existe un bucket separado de evidencia de investigación. | Solo se consultaron nombres y fechas de creación; no se listaron prefijos ni objetos. La política y retención conocidas proceden de `docs/infrastructure.md` y deben revalidarse antes de cualquier promoción. |
+| Lightsail | `bakata-dev-2gb` y `bakata-qa-2gb` están `running`, ambos bundle `small_3_0`; IPs observadas `98.86.5.107` y `34.197.184.42`. La política owner-approved clasifica el primero como producción histórica y el segundo como QA. BLV-01 documenta sin revalidación por este trabajo candidate `6f4768d`, nueve entradas locales, WordPress/MariaDB running y HTTPS 401. | AWS no demuestra rol de aplicación, build, dominio/rutas, servicios o autorización. No se consultaron volúmenes, datos, secretos ni logs del host. No tocar candidate; OC-2 controla pruebas. |
+| Snapshots | Disponibles: `bakata-qa-recovery-20261203-1445z` (60 GiB) y `bakata-dev-pre-upgrade-20261125` (40 GiB). | Listado y tamaño no prueban consistencia, restore, RPO/RTO ni que el snapshot del host con nombre Dev sea un backup válido de producción. No se creó, restauró ni borró snapshot. |
+| DNS/dominios | La API de dominios Lightsail no devolvió dominios. Route 53 listó `diaglob.tech` y `adrianguerra.net`; la resolución IPv4 de Bakatá está documentada desde una observación anterior. | El registrador/zona y configuración HTTP/TLS efectiva de `bakata.store`, `www` y `qa` no se validaron ahora. No se leyeron/cambiaron records. |
+| S3 | `bakata-dev-backups-765761474007-us-east-1`: versionado, SSE-S3 y bloqueo público completos; retención `dev/` 30 días actuales/7 no actuales; métrica StandardStorage 738,488,655 bytes al 2026-12-04. | No se listaron objetos, claves ni versiones ni se verificó checksum/restauración de backup alguno. El nombre/prefijo Dev no prueba el ambiente al que corresponde. |
+| BQI EC2 | `describe-stacks` devuelve `bakata-bqi-qa` inexistente. Los workflows/stack BQI EC2 del repositorio no son el QA Lightsail que está running. | No se provisionó ni ejecutó la propuesta BQI. |
+| Costos agregados | Cost Explorer (UnblendedCost, 2026-11) reporta Lightsail USD 5.1414, S3 USD 0.0059, Secrets Manager USD 1.2001, SSM USD 0.3280 y Route 53 USD 1.0365, además de otros servicios. | Cargos de cuenta, no atribución por recurso. No es presupuesto completo ni autorización para crear, parar o borrar recursos. |
 | Aplicación | `compose.yaml` fija digests de WordPress y MariaDB para CI. El drill documentado usa WordPress `7.1.5` y WooCommerce `11.3.1`. | No se verificó la versión del sitio público. No inferirla de CI, Dev o QA. |
-| CI/CD | `Foundation checks` corre en PR/main. `deploy_dev` solo puede iniciar en push a `main` protegido y requiere opt-ins y variables de rol/instancia; usa OIDC→SSM y el documento `Bakata-DeployDev`. | Es despliegue condicional a **Dev**, no una ruta QA→producción, no acredita que Dev sea producción y no promueve un artefacto QA inmutable. No se activó. |
+| CI/CD | `ci.yml` actual no tiene job de despliegue ni permiso OIDC. `.github/workflows/bpr-promotion.yml` sólo produce plan manual y bloqueado. | No existe deploy QA/producción en BPR ni promoción real del digest validado. |
+| IAM/CD histórico | `BakataGitHubDeployDevRole` y `Bakata-DeployDev` permanecen en AWS; role trust OIDC a `main`, policy de `SendCommand` limitada al documento/managed instance antiguos y `GetCommandInvocation` con `Resource: *` en `us-east-1`; SSM document `Active`, v1. | No hay job CI que lo invoque, pero la autoridad potencial persiste. No se modificó/revocó IAM ni se invocó SSM. Requiere decisión y revisión owner/security separadas. |
 | Backups | `backup-dev.sh` usa el lock compartido, pausa WordPress para el snapshot coherente, verifica checksums y sube el manifiesto al final con SSE-S3. Se ensayó un restore completo sintético en QA con proyectos Compose separados, base, archivos, configuración y release ligado a commit; ver evidencia. | La lista de snapshots no sustituye una restauración integral del objeto remoto ni esta restauración sintética acredita recovery del sitio activo. No se leyó ni restauró ningún backup con datos reales. |
 | Servicios de investigación | `bakata-research-foundation` y `bakata-research-image-publisher` figuran en la documentación operativa; son separados del storefront. | No se modificaron. No se considera que infraestructura de investigación sea preparación productiva de la tienda. |
 
-Inventario que debe completar el propietario antes de release: correspondencia
-formal host↔dominio↔entorno, responsable de cada cuenta, plugin/pasarela efectiva
-por entorno, fuente de artefactos, destinos de alertas aprobados y última
-restauración integrada. No inferir estos valores desde nombres históricos.
+Inventario pendiente antes de cualquier release: correspondencia comprobada
+host↔dominio↔servicios, build activo, plugins/pasarela por entorno, owner de
+backups, identidad/health de DB, destino de alertas y última restauración desde
+backup remoto. No inferir esos hechos de nombres, snapshots o pruebas sintéticas.
+
+## Incorporación de #164 y dependencias
+
+La punta auditada de `origin/main` contiene #164 (`dd9e8c8`), su corrección
+posterior #165 (`a303841`), #166 (`f74608f`), #170 (`42eafb2`), #171
+(`57310a3`) y #173 (`88ab5db`). Las comprobaciones de ancestría pasaron. El
+árbol incluye `MercadoPagoWebhookReceipt`, `ReceiptLedger` y
+`PreferenceRecovery` con fixtures; #173 también admite timestamps firmados
+canónicos en segundos o milisegundos dentro de la ventana acotada. Las suites
+BPR son requeridas en `ci.yml`.
+`stage_consolidated` de #170 liga el overlay a blobs del mismo commit, compara
+cinco pins de código/configuración y tres pins de rollback, conserva
+código/overlay por separado y falla ante conflicto con el artifact. #171
+añadió el gate de aprobación de QA y regresiones del recovery de pago. El
+paquete BPR de esta rama incorpora `PreferenceRecovery.php` y
+`test-mp-preference-recovery.php` al lint/smoke aislado para la siguiente
+rehearsal; esta extensión local aún no se ha ejecutado en el host QA. La prueba
+de firma del paquete se toma del mismo commit y cubre ahora ambos formatos de
+timestamp. Esto confirma incorporación e integridad de dependencias del
+código, no instalación/migración de mounts ni estado actual del servicio QA.
+
+El JSON de rehearsal BPR versionado abajo conserva el digest anterior a la
+inclusión del recibo. El estado inicial de esta tarea reporta una ejecución
+posterior de lint PHP y contratos de política/firma/recibo, pero sin digest/run
+exactos; no se actualiza el registro antiguo ni se confunde con la evidencia
+nueva. #173 agregó
+[`blv-disposable-release-switch-2026-12-05.json`](evidence/blv-disposable-release-switch-2026-12-05.json):
+un cambio anterior→candidato→rollback→candidato entre commits `42eafb28` y
+`57310a34` en WordPress desechable, con hashes de ZIP/overlay, pedido sintético
+pendiente y estado del QA activo sin cambios. Son evidencias distintas. El
+switch no acredita backup/restore del sitio activo, integrity attestation
+externa del ZIP, el smoke de recibos del estado inicial ni un despliegue real.
+No se repite en QA activo sin coordinación de OC-2.
 
 ## Promoción QA → producción
 
@@ -58,10 +90,11 @@ artefacto/evidencia del paquete y produce un plan sanitizado. El contrato incluy
    y su contenido se verifica. La evidencia QA de smoke debe ser `mutating=false`
    y estar ligada al conjunto exacto de digests. Los archivos de evidencia deben
    estar en el packet y sus bytes coincidir con el SHA-256 declarado.
-5. El ejecutor, cuando sea aprobado, debe adquirir un lock, repetir preflight,
-   crear/verificar el backup actual y su checksum, desplegar los mismos
-   artefactos, ejecutar solo smoke no mutante y hacer rollback al artefacto
-   anterior si falla el deploy/smoke.
+5. El contrato offline del ejecutor requiere lock, seis checks explícitos de
+   preflight, backup con SHA-256 y restore verificado, smoke no mutante con
+   checks de WordPress/WooCommerce/MariaDB/Bakatá Core/seguridad y rollback
+   verificado del digest previo. Si rollback es ambiguo, omite la liberación
+   explícita del lock; la persistencia depende del adapter y sigue sin probarse.
    Nunca restaurar una base antigua sobre operaciones de pago posteriores sin
    reconciliación y autorización.
 6. Aprobaciones humanas independientes de Ingeniería, Seguridad/Operaciones y
@@ -82,25 +115,29 @@ deploy, smoke no mutante y rollback; no se conectan a una tienda.
 
 `scripts/bpr_qa_rehearsal.py package` genera un ZIP determinista y
 no-sobrescribible leyendo blobs del commit Git declarado (no del working tree).
-El allowlist incluye las pruebas BPR y las clases requeridas por la prueba de
-recibo Mercado Pago (`MercadoPagoWebhookReceipt` y `ReceiptLedger`).
+El allowlist incluye las pruebas BPR y las clases requeridas por política,
+recibo Mercado Pago (`MercadoPagoWebhookReceipt`/`ReceiptLedger`) y recuperación
+de preferencia aprobada (`PreferenceRecovery`).
 `run` está fijado a `ip-172-26-4-126`, `/opt/bakata-qa/candidate`, el contenedor
 QA y `https://qa.bakata.store/`; rechaza otros destinos. Bajo un lock root-only,
 verifica hash, crea un workspace privado fuera de `candidate`, prueba rollback
 tras un fallo inyectado y luego el mismo artifact con smoke exitoso. El smoke
 comprueba el challenge Basic Auth y ejecuta lint más los tests de política,
-firma y recibo desde `/tmp` del contenedor QA. Mide el fingerprint Git de
+firma/recibo y recovery de preferencia desde `/tmp` del contenedor QA. Mide el fingerprint Git de
 `candidate` antes y después y lo exige idéntico. La rehearsal respalda/restaura **solo un pointer
 efímero dentro del sandbox**; no reemplaza archivos activos, no restaura
 WordPress/MariaDB y no prueba el adapter productivo. Evidencia:
 `docs/evidence/bpr-qa-promotion-rehearsal-2026-12-05.json`.
 
-Esa evidencia fue generada con el artifact del commit
+El JSON registrado fue generado con el artifact del commit
 `70eb19f8c5c0af5320f9e12f0cb3c607615a09eb`, antes de incluir la primitiva de
-recibos en el paquete. Prueba el rollback/promoción del pointer y el smoke del
-artifact anterior, pero **no valida el paquete actual de recibos**. Hace falta
-repetir únicamente esta rehearsal aislada cuando vuelva el acceso SSH QA; no se
-repite el backup/restore integral ya aprobado.
+recibos. Prueba el rollback/promoción del pointer y el smoke de ese artifact,
+pero **no es la evidencia de la rehearsal posterior del paquete actual**. El
+estado inicial de esta tarea reporta una rehearsal posterior que incluyó lint,
+firma, recibo y política; su digest/commit/run no está registrado en este JSON.
+No se sobrescribe la evidencia histórica ni se presenta como despliegue/restore
+activo. La ejecución actual no se repite contra el QA activo sin coordinación
+con OC-2.
 
 ## Restauración integral sintética en QA
 
@@ -119,7 +156,8 @@ antes/después. El destino se reconstruye desde el paquete y se comprueban
 WooCommerce CRUD, pedido/opciones, plugins, tema, uploads y HTTP interno 200.
 El código instalado se monta desde el archivo del commit y no del candidate.
 
-La ejecución real en QA está registrada en
+La ejecución aislada, iniciada desde el host QA pero usando solo proyectos
+Compose desechables, está registrada en
 `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`, ligada a commit
 `2650ed1a3577c574e0225125b78bc645824fd5cd`. Resultado observado: snapshot
 18.270 s, RTO aislado hasta smoke 39.709 s y cero pérdida observada de las
@@ -146,8 +184,9 @@ instale un adaptador de despliegue revisado, cada plan de esta versión incluye
 `ReconciliationPolicy` es una decisión pura antes de cualquier escritura. Su
 configuración se inyecta por entorno y rechaza claves adicionales (incluidos
 campos que pudieran transportar secretos). `production` requiere `mode=live`,
-identidad de vendedor no test y namespace de referencias productivo; QA,
-staging y development requieren `sandbox` y vendedor test. No contiene IDs de
+identidad de vendedor no test y namespace de referencias productivo; QA y
+staging requieren `sandbox` y vendedor test. La biblioteca aún acepta
+`development` por compatibilidad, pero no es un destino operativo. No contiene IDs de
 seller, application, payment o buyer sandbox/producción.
 
 La política exige snapshot WooCommerce explícito (ID, referencia, moneda, total
@@ -236,41 +275,43 @@ harán pagos reales en este bloque.
 6. **Apertura de ventas:** checklist legal/consumidor/impuestos, catálogo y
    precio aprobados, inventario, pagos/conciliación, devoluciones, despacho,
    soporte, incident response, monitorización y backup restore pasan. Solo el
-   propietario declara GO comercial mediante aprobación explícita; Dev/QA/CI
+   propietario declara GO comercial mediante aprobación explícita; QA/CI
    verdes no bastan.
 
 ## Matriz de readiness
 
 | Área | Estado | Gate faltante |
 |---|---|---|
-| Inventario de entornos | **BLOCKED** | Resolver la función autorizada de `bakata-dev-2gb`, QA, dominio y propietarios sin inferirla del nombre. |
-| Artefacto inmutable | **PARTIAL** | Contrato SHA/digest implementado; falta build/procedencia firmada y promoción conectada al mismo artefacto. |
-| Preflight/lock/rollback | **PASS — sandbox QA; promoción de aplicación PARTIAL** | En QA se adquirió lock root-only, se verificó el target fingerprint y se probó rollback de un pointer efímero. También se restauró el artefacto exacto en un Compose destination desechable. No se desplegó/revirtió el contenedor activo ni se tocó `candidate`. |
-| Backup/restore | **PASS — completo sintético aislado; sitio activo BLOCKED** | Restore real de DB, archivos, Compose/config sintética y artifact ligado a commit; SHA-256, `mariadb-check`, smoke WooCommerce/HTTP, cleanup y mediciones observadas en evidencia. Sin backup remoto/real, TLS/Basic Auth, RPO/RTO objetivo ni restore del sitio activo. |
-| Smoke tests | **PASS — sandbox QA; post-deploy BLOCKED** | HTTPS read-only devolvió 401 con `WWW-Authenticate: Basic`; PHP 8.3.37 de QA ejecutó lint de 4 archivos y los dos contratos PHP desde `/tmp`. Ningún smoke se ejecutó después de un despliegue de aplicación. |
+| Inventario de entornos | **PARTIAL** | AWS ve dos Lightsail running y la política clasifica QA/producción; falta inspección autorizada de build/servicios activos, configuración y propietario de backups. |
+| Artefacto inmutable | **PARTIAL** | ZIP first-party determinista, commit y hashes por archivo; #170 verifica staging del overlay y #173 registra ZIP/overlay de dos releases exactos. Falta provenance autenticada, publicación/retención segura y entrega automatizada del mismo digest QA→producción. |
+| Preflight/lock/rollback | **PASS — fixtures y switch desechable; aplicación activa NO-GO** | BPR prueba lock/rollback del pointer aislado; #173 prueba con el lock de ciclo de vida un switch de WordPress desechable y rollback exacto del release anterior. El contrato offline exige seis gates de target y salud del rollback. Ninguno desplegó/revirtió WordPress activo ni candidate. El preflight QA read-only siempre bloquea instalación. |
+| Backup/restore | **PASS — restore sintético aislado; servicio activo BLOCKED** | DB, files, config sintética e imágenes con SHA; `mariadb-check`, CRUD WooCommerce, uploads y HTTP; evidencia observada. El adapter deberá declarar backup fresco y `restore_status=pass`. No restauró desde S3/backup remoto ni servicio activo. No hay RPO/RTO aprobados. |
+| Smoke tests | **PASS reportado / evidencia incompleta; post-deploy BLOCKED** | El estado inicial reporta lint y política/firma/recibo sobre artifact QA ligado a commit y smoke HTTPS read-only; el JSON versionado corresponde a artifact anterior sin recibo. Esta rama amplía el próximo paquete para lint/test de `PreferenceRecovery`, aún sin ejecutar contra QA. #173 endurece el contrato de timestamp y sus fixtures CI. El contrato futuro requiere checks no mutantes separados para WP, Woo, MariaDB, Core y seguridad. No se ejecutó tras despliegue de aplicación. |
 | Conciliación configurable | **PARTIAL** | Política y fixtures offline; no está integrada con pasarela/webhook, persistencia de lease ni Woo CRUD. |
 | Seguridad de pagos | **NO-GO** | Hay políticas y verificación HMAC aisladas con fixtures; siguen pendientes callback/relay real, credencial anterior, logs sanitizados e idempotencia concurrida según BQI. |
-| CI/CD producción | **NO-GO** | Existe workflow_dispatch plan-only; no tiene target, adapter, credenciales ni promoción real. Falta procedencia firmada y aprobación del destino. |
+| CI/CD producción | **NO-GO** | Workflow BPR plan-only; sin artifact handoff/provenance autenticada, target preflight, adapter, Environment/rol de producción o ejecución. |
+| OIDC y privilegios mínimos | **NO-GO / remediación pendiente** | `BakataGitHubDeployDevRole` y `Bakata-DeployDev` siguen activos aunque `ci.yml` ya no los invoca. Revisión/revocación/contención requiere aprobación AWS separada. |
 | Apertura comercial | **NO-GO** | Requiere runbook ejecutado y aprobaciones humanas/comerciales por separado. |
 
 ## Matriz de aceptación PASS / FAIL / BLOCKED
 
 | Criterio | Estado | Evidencia / límite |
 |---|---|---|
-| Inventario del alcance observable | **PASS** | Evidencia de solo lectura documentada arriba; producción, DNS y datos reales no fueron inspeccionados. |
-| Gate de manifiesto inmutable | **PASS** | `python -B scripts/test_bpr_release_gate.py`: 10/10 pruebas; el gate no despliega. |
-| Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | 10 pruebas adicionales verifican SHA-256 de artefactos/evidencias, artefacto previo de rollback, preflight/restore ligados al target, smoke ligado al artifact-set, orden de fases y rollback al fallar smoke. No acredita un destino productivo real. |
-| Artifact reproducible y transacción ensayada en QA | **PASS — sandbox acotado** | CI `47526475063` pasó en `70eb19f`. Artifact SHA `bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504` se transfirió byte por byte; dos smoke runs PHP en QA pasaron, el rollback inyectado restauró el pointer exacto y el intento exitoso conservó el SHA. Fingerprint de candidate idéntico antes/después; no se instaló el artifact en WordPress. Ver evidencia JSON. |
+| Inventario del alcance observable | **PASS — solo lectura** | AWS CLI confirmó estado/nombre de Lightsail, snapshots, controles S3, tamaño métrico agregado, ausencia de stack BQI EC2 y costos agregados; no se inspeccionaron aplicación/DNS/data real. |
+| Gate de manifiesto inmutable | **PASS** | Las pruebas de `scripts/test_bpr_release_gate.py` rechazan cambios/tags y ligan evidencia al destino; el gate no despliega. |
+| Packet manual: bytes, preflight, backup/restore, rollback y smoke read-only | **PASS — fixture** | Pruebas verifican SHA-256 de artefactos/evidencias, staging privado, gates de preflight, backup restaurable, smoke por componente ligado al artifact-set, pérdida de conexión/fallos y retención del lock si rollback no se verifica. No acredita un destino productivo real. |
+| Artifact reproducible y switch ensayado | **PASS — disposable; trazabilidad BPR parcial** | Artifact SHA `bdf8142670d660f930b8902254ddde1bdc36fee6f3ad1273f1a15b32923e1504`, commit `70eb19f`: smoke PHP histórico y rollback del pointer aislado. Además, evidencia #173 registra los artifacts `dd5163…57c3`/`48b022…0400`, overlays `bdb209…7367`/`c89b74…64a6` y switch desechable entre `42eafb28` y `57310a34` (42.16 s); candidate/containers activos sin cambio. Ninguna es deploy o restore del servicio activo. La rehearsal posterior de recibos del estado inicial sigue sin JSON con digest/run exactos; el switch #173 no la sustituye. |
 | Restauración completa sintética en QA | **PASS — destino desechable, no servicio activo** | Rehearsal QA commit `2650ed1a3577c574e0225125b78bc645824fd5cd`; artefacto aplicación, DB, files, config sintética e imágenes con 6 SHA-256 verificados; `mariadb-check` origen/destino; WooCommerce pendiente/options, plugins/tema/uploads y HTTP `200 OK`. RTO observado `39.709 s`, snapshot `18.270 s`, cero pérdida de las últimas mutaciones sintéticas. El fix de permisos `b923012` pasó el CI completo `47542561062`. Candidate fingerprint sin cambio, 9 dirty entries preservadas y contenedores activos idénticos; Compose/volúmenes/workspace limpiados, worktree temporal pendiente de retirar. Ver `docs/evidence/bpr-full-backup-restore-qa-2026-12-05.json`. |
+| Incorporación #166/#170/#171/#173 | **PASS — CI de main y switch desechable acotado** | #166 merge `f74608f`; #170 merge `42eafb2`, CI `47564984197`; #171 merge `57310a3`; #173 merge `88ab5db`, CI `47566962581` exitoso y evidencia SSM `d33e9b7d-30ea-49cc-812d-5598fe46ed76`. El switch entre releases solo usó recursos Docker desechables; no modificó el QA activo ni acredita deploy/restore activo. |
 | Workflow manual deshabilitado por defecto | **PASS — plan-only** | `workflow_dispatch` solo en `main`, permisos `contents: read`, sin OIDC/secretos/destino; ejecución predeterminada `false` y siempre bloqueada en esta build. |
 | Política de conciliación por entorno | **PASS — policy fixture** | PHP lint y prueba funcional en el contenedor QA para el commit `46793c0`; incluye correlación determinista namespaced por entorno/modo/seller/evento, ausencia de correlación para IDs inválidos y redacción del seller. Sin llamada de proveedor, callback ni cambios de pedidos. |
 | Verificación HMAC Mercado Pago | **PASS — aislado** | Test de contrato para el manifiesto documentado, freshness, alteración de `data.id`/`x-request-id`, duplicados y fallos sanitizados; secretos sintéticos, sin callback ni request real. |
-| Promoción ejecutable QA→producción | **BLOCKED** | No hay identidad de producción/destino, adapter real ni procedencia firmada. El workflow genera el packet/plan y no despliega. |
+| Promoción ejecutable QA→producción | **BLOCKED** | No hay handoff autenticado del mismo artifact, destino/preflight de producción, adapter real ni workflow de ejecución. El plan no despliega. |
 | Backup/restore y rollback del servicio activo | **BLOCKED** | QA solo restauró un fixture sintético en un Compose aislado. No se validaron backup remoto íntegro, configuración TLS/Basic Auth, despliegue/rollback del container activo, datos reales, ni objetivos RPO/RTO aprobados. |
-| Callback autenticado, concurrencia y recuperación BQI | **BLOCKED** | PR #156 permanece OPEN/DRAFT; el verificador aislado no integra el relay, recuperación ni pruebas concurrentes integrales. |
+| Callback autenticado, concurrencia y recuperación de pagos | **BLOCKED** | El código BPR no instala endpoint/worker ni integra relay, consulta canónica, recuperación durable o pruebas concurrentes end-to-end. |
 | Secretos y redacción integral de logs | **BLOCKED** | Política local no serializa secretos; falta verificar rotación/invalidación y redacción en el flujo real BQI. |
 | Vinculación comercial y apertura | **BLOCKED** | Requiere identidad/cuenta, privacidad, proveedor, inventario y aprobación del propietario; no se ejecutaron acciones comerciales. |
-| Cambios prohibidos (producción/Dev/DNS/pagos) | **PASS** | No realizados por BPR. El cambio CI solo agrega tests offline. |
+| Cambios prohibidos (producción/QA activo/DNS/pagos) | **PASS** | No se modificaron servicios, candidate, datos, DNS, pagos ni recursos AWS. |
 
 No hay una aprobación de producción implícita en los criterios PASS. El resultado
 global continúa **BLOCKED / NO-GO** hasta resolver cada gate y obtener las
