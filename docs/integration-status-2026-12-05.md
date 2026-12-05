@@ -1,7 +1,8 @@
 # Integration status and MVP blockers
 
-**Snapshot:** 2026-12-05 22:14 UTC, after natural Foundation/BQI offline runs
-completed for #178 head `972a3a3` and current-head validation of #172.
+**Snapshot:** 2026-12-05 22:28 UTC, after natural Foundation/BQI offline runs
+completed for #178 head `05d328a` and current-head validation of #172, plus the
+latest #180 exact-head BCI run.
 `main` remains at the post-#173 baseline. Recheck GitHub before each
 integration decision; this record is not authority to operate AWS, active QA,
 production, DNS or commercial systems.
@@ -93,22 +94,24 @@ changes to active QA, production, DNS, payments, products or supplier operations
   this coordinator. No deployment occurred; retain the draft until its author
   declares it ready and independent review is complete. OC1 flagged that an
   unverified rollback retains the adapter lock but still deletes rollback
-  artifacts; follow-up #180 addresses retention, but its Windows cleanup
-  behavior remains under review (see below and
-  [follow-up note](https://github.com/donardi-1997/bakata/pull/175#issuecomment-7446119157)).
+  artifacts; follow-up #180 addresses retention and the Windows cleanup finding
+  with exact-head CI and a native Windows regression (see below and
+  [latest follow-up](https://github.com/donardi-1997/bakata/pull/180#issuecomment-7446750758)).
 - [#180 — BPR retain staging on ambiguous rollback](https://github.com/donardi-1997/bakata/pull/180) is **OPEN / DRAFT**, head
-  `1b48dcf`, stacked on #175 head `7b46bea`. It retains read-only deploy and
+  `89e2bbe`, stacked on #175 head `7b46bea`. It retains read-only deploy and
   rollback artifacts and exposes a basename-only reconciliation reference
-  when rollback fails or cannot be verified; normal paths still clean staging.
-  Full CI/BCI dispatch `47572846455` passed six parallel lanes and `checks` on
-  the exact SHA (177 s); serial-control was skipped. OC1 reproduced a Windows
-  cleanup defect: `shutil.rmtree` raises `PermissionError`/`WinError 5` for
-  staged artifacts chmod'ed `0o400`. On a successful deploy this can mask the
-  return after the target has changed; verified rollback can likewise surface
-  a cleanup error. See
-  [review note](https://github.com/donardi-1997/bakata/pull/180#issuecomment-7446118787).
-  Keep the finding open pending Windows-aware cleanup and regression coverage;
-  this PR remains dependent on #175 and cannot be integrated alone.
+  when rollback fails or cannot be verified; ordinary staging cleanup retries
+  owner-write only for paths within the stage and never chmods symlinks. The
+  Windows `shutil.rmtree`/read-only (`0o400`) finding is addressed at the
+  helper/test level: exact-head Windows/Python 3.10 targeted tests passed 2/2,
+  including native read-only unlink; the Linux/Python 3.12 BPR suite reported
+  23 passed and one Windows-only skip. Exact-head BCI Full CI `47576720780`
+  passed in 236 s with `checks` and all six parallel lanes; serial-control was
+  skipped. Previous head `2e79c57` also passed Full CI `47576097767` (228 s),
+  but does not substitute for the exact current head. The broader transaction
+  tests reject Windows as an unsupported execution platform; this evidence
+  covers cleanup only, not a Windows promotion transaction. #180 remains
+  draft and dependent on #175; neither can be integrated separately.
 - [#176 — BLV-01 coordinated QA backup gate](https://github.com/donardi-1997/bakata/pull/176) is **OPEN / DRAFT**, head
   `5d0b151`, based on `88ab5db`; merge state **CLEAN**. Foundation and
   required `checks` passed in `47567945420` (216 s); serial-control jobs were
@@ -136,12 +139,12 @@ changes to active QA, production, DNS, payments, products or supplier operations
   (225 s); serial-control was skipped. This remains an offline gate change,
   not a real backup/restore. It depends on #176 and cannot be integrated alone.
 - [#178 — OC1 coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) is **OPEN / DRAFT**, head
-  `972a3a3`, based on `88ab5db`. Natural Foundation `47575378673` passed in
-  212 s: required `checks` and all six parallel lanes passed; serial-control
-  jobs were skipped. BQI offline run `47575378661` passed in 45 s, including
-  Windows profile cleanup (offline 41 s). The prior head `db8af85` also passed
-  Foundation and BQI offline (`47574851216`, 223 s; `47574851228`, 79 s);
-  earlier heads `4341e9b`, `5d93fb9`, `e5b8ed1` and `39083d6` passed their
+  `05d328a`, based on `88ab5db`. Natural Foundation `47576152978` passed in
+  223 s: required `checks` and all six parallel lanes passed; serial-control
+  jobs were skipped. BQI offline run `47576152916` passed in 63 s (offline
+  60 s; Windows profile cleanup 46 s). The prior head `972a3a3` also passed
+  Foundation/BQI offline (`47575378673`, 212 s; `47575378661`, 45 s); earlier
+  heads `db8af85`, `4341e9b`, `5d93fb9`, `e5b8ed1` and `39083d6` passed their
   natural runs as well. The PR is documentation-only, does not deploy, and
   overlaps agent-owned BQI/BIF/BPR/BBA documentation; resolve those overlaps
   before any future integration.
@@ -246,6 +249,10 @@ for timing; one sample per SHA is not a flakiness or percentile estimate.
 | [47574851228](https://github.com/donardi-1997/bakata/actions/runs/47574851228) | `db8af85`, #178 BQI offline + Windows cleanup | success | 79 s |
 | [47575378673](https://github.com/donardi-1997/bakata/actions/runs/47575378673) | `972a3a3`, #178 current Foundation | success; `checks` + six parallel lanes; serial skipped | 212 s |
 | [47575378661](https://github.com/donardi-1997/bakata/actions/runs/47575378661) | `972a3a3`, #178 BQI offline + Windows cleanup | success | 45 s |
+| [47576097767](https://github.com/donardi-1997/bakata/actions/runs/47576097767) | `2e79c57`, #180 BCI Full CI dispatch | success; six parallel lanes + `checks`; serial skipped | 228 s |
+| [47576152978](https://github.com/donardi-1997/bakata/actions/runs/47576152978) | `05d328a`, #178 current Foundation | success; `checks` + six parallel lanes; serial skipped | 223 s |
+| [47576152916](https://github.com/donardi-1997/bakata/actions/runs/47576152916) | `05d328a`, #178 BQI offline + Windows cleanup | success | 63 s |
+| [47576720780](https://github.com/donardi-1997/bakata/actions/runs/47576720780) | `89e2bbe`, #180 BCI Full CI dispatch | success; six parallel lanes + `checks`; serial skipped | 236 s |
 
 `python scripts/bci.py fast` on local `fb05d4d` ran 76 BCI tests, dependency and
 security inventories, the 69-step workflow/coverage check and design checks
@@ -272,14 +279,14 @@ provenance and E2E authorization outstanding. PR #174's current head
 (`08e4c15`) has successful Foundation and BCI dispatch; PR #177's code head
 (`a44608a`) and newer documentation head (`2072fec`) passed Foundation. PR
 #179's exact head passed BCI dispatch but is stacked on draft #176. PR #180's
-exact head passed BCI Full CI, but the Windows read-only cleanup finding
-remains open and it is stacked on #175; no newer head or author response to
-the Windows finding was present at this snapshot. All nine open PRs remain
+current exact head `89e2bbe` passed BCI Full CI and targeted native Windows
+cleanup tests; the read-only cleanup finding is addressed at code/test level,
+but #180 remains draft and stacked on draft #175. All nine open PRs remain
 drafts; no author has declared these PRs ready for integration. Coordinator
-draft #178 passed natural Foundation/offline checks on `972a3a3`; no serial
-`bci control` run was dispatched. Earlier #178 heads `db8af85`, `4341e9b`,
-`5d93fb9`, `e5b8ed1` and `39083d6` also passed their natural runs; these are
-distinct SHA validations, not redundant manual dispatches.
+draft #178 passed natural Foundation/offline checks on `05d328a`; no serial
+`bci control` run was dispatched. Earlier #178 heads `972a3a3`, `db8af85`,
+`4341e9b`, `5d93fb9`, `e5b8ed1` and `39083d6` also passed their natural runs;
+these are distinct SHA validations, not redundant manual dispatches.
 
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
@@ -308,8 +315,9 @@ of statistical stability.
   false. Promotion remains blocked without an approved production destination,
   adapter, signed provenance and separate human approvals. #175/#176/#180 have
   promising offline checks but remain drafts; #180's Windows read-only staging
-  cleanup finding is open. #179 remains stacked on #176. Live capture/promotion
-  has not occurred.
+  cleanup defect is addressed in code/tests, but no active promotion or durable
+  lease is proven. #179 remains stacked on #176. Live capture/promotion has not
+  occurred.
 - **BIF:** #157 is integrated, but inputs remain synthetic. PR #169 remains
   draft and behind `main`; #174's bridge reader is a research intake, not BIF
   observed-mode integration. Its page digest/approval pairing needs correction.
