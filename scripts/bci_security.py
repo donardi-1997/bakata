@@ -10,6 +10,15 @@ PIN = re.compile(r"[0-9a-f]{40}")
 PRIVILEGED = re.compile(r"^\s+([A-Za-z0-9_-]+):\s*write\s*(?:#.*)?$")
 USE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
 TOP_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+LEGACY_PRIVILEGED_WORKFLOWS = {"ci.yml": [], "research-image-publish.yml": ["publish"]}
+CANDIDATE_OIDC_WORKFLOWS = {
+    "qa-backup.yml": ["backup"],
+    "qa-deploy.yml": ["deploy"],
+    "qa-destroy.yml": ["destroy"],
+    "qa-provision.yml": ["provision"],
+    "qa-start.yml": ["start"],
+    "qa-stop.yml": ["stop"],
+}
 
 
 def inspect_workflow(name, source, allowed):
@@ -59,8 +68,10 @@ def validate_policy(policy):
         raise ValueError("unexpected scope")
     if policy.get("mode") != "offline-candidate" or policy.get("max_session_seconds") != 900:
         raise ValueError("unexpected activation/session configuration")
-    if policy.get("legacy_privileged_workflows") != {"ci.yml": [], "research-image-publish.yml": ["publish"]}:
+    if policy.get("legacy_privileged_workflows") != LEGACY_PRIVILEGED_WORKFLOWS:
         raise ValueError("unexpected privilege exception")
+    if policy.get("candidate_oidc_workflows") != CANDIDATE_OIDC_WORKFLOWS:
+        raise ValueError("unexpected candidate OIDC workflow grant")
     rules = policy.get("candidate_rules")
     required = {"require_environment_approval", "require_protected_main", "require_exact_reviewed_sha",
                 "require_job_scoped_oidc", "require_distinct_roles", "require_no_legacy_auto_deploy"}
@@ -72,7 +83,10 @@ def main():
     try:
         policy = json.loads((ROOT / "infra/ci/bci-security-policy.json").read_text())
         validate_policy(policy)
-        allowed = policy["legacy_privileged_workflows"]
+        allowed = {
+            **policy["legacy_privileged_workflows"],
+            **policy["candidate_oidc_workflows"],
+        }
         paths = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
         paths += sorted((ROOT / ".github/actions").glob("**/action.y*ml"))
         if not paths:

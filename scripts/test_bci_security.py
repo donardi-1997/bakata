@@ -5,7 +5,10 @@ import unittest
 from bci_security import ROOT, inspect_workflow, validate_policy
 
 POLICY = json.loads((ROOT / "infra/ci/bci-security-policy.json").read_text())
-ALLOWED = POLICY["legacy_privileged_workflows"]
+ALLOWED = {
+    **POLICY["legacy_privileged_workflows"],
+    **POLICY["candidate_oidc_workflows"],
+}
 
 
 class SecurityTest(unittest.TestCase):
@@ -16,6 +19,7 @@ class SecurityTest(unittest.TestCase):
         for key, value in (("audience", "*"), ("mode", "active"),
                            ("max_session_seconds", 3600), ("environment_subjects", {"qa": "*"}),
                            ("legacy_privileged_workflows", {"other.yml": ["any"]}),
+                           ("candidate_oidc_workflows", {"qa-backup.yml": ["deploy"]}),
                            ("candidate_rules", {})):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate_policy({**POLICY, key: value})
@@ -39,6 +43,17 @@ class SecurityTest(unittest.TestCase):
         self.assertTrue(inspect_workflow("ci.yml", source.replace("deploy_dev", "checks"), ALLOWED))
         self.assertFalse(inspect_workflow("research-image-publish.yml", "permissions:\n  id-token: write", ALLOWED))
         self.assertTrue(inspect_workflow("research-image-publish.yml", "permissions:\n  contents: write", ALLOWED))
+
+    def test_candidate_oidc_grants_are_exact_and_job_scoped(self):
+        for name, jobs in POLICY["candidate_oidc_workflows"].items():
+            job = jobs[0]
+            allowed = f"jobs:\n  {job}:\n    permissions:\n      id-token: write"
+            wrong_job = "jobs:\n  unexpected:\n    permissions:\n      id-token: write"
+            workflow_scope = "permissions:\n  id-token: write"
+            with self.subTest(name=name):
+                self.assertFalse(inspect_workflow(name, allowed, ALLOWED))
+                self.assertTrue(inspect_workflow(name, wrong_job, ALLOWED))
+                self.assertTrue(inspect_workflow(name, workflow_scope, ALLOWED))
 
 
 if __name__ == "__main__":
