@@ -310,6 +310,31 @@ def _validate_private_staging_root(packet_root: Path, stage_parent: Path) -> Pat
     return resolved
 
 
+def _cleanup_private_stage(stage: Path) -> None:
+    """Remove disposable staging, adding owner write only after unlink fails."""
+    root = os.path.normcase(os.path.abspath(os.fspath(stage)))
+
+    def repair_and_retry(function, path, error):
+        original_error = error[1]
+        candidate = os.path.normcase(os.path.abspath(os.fspath(path)))
+        try:
+            if os.path.commonpath((root, candidate)) != root:
+                raise original_error
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                # Never chmod through a link, even during cleanup.
+                raise original_error
+            mode = stat.S_IMODE(info.st_mode) | stat.S_IWUSR
+            if stat.S_ISDIR(info.st_mode):
+                mode |= stat.S_IXUSR
+            os.chmod(path, mode)
+            function(path)
+        except (OSError, ValueError):
+            raise original_error
+
+    shutil.rmtree(stage, onerror=repair_and_retry)
+
+
 def execute_transaction(
     manifest: dict,
     packet_root: Path,
@@ -443,7 +468,7 @@ def execute_transaction(
     finally:
         try:
             if stage is not None and not retain_stage:
-                shutil.rmtree(stage)
+                _cleanup_private_stage(stage)
         finally:
             if release_lock:
                 try:
