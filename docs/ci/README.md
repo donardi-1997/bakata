@@ -1,10 +1,11 @@
 # BCI — Bakatá Continuous Integration
 
-Estado de implementación: PR #160 abierto sobre `main`, sin fusionar ni
-desplegar. Hay dos Full CI autoritativos exitosos en los SHAs que preceden el
-último hardening del contrato; las métricas sanitizadas están en
-[`bci-after-change.json`](bci-after-change.json). El PR conserva `checks` como
-gate obligatorio y debe tener éxito para el SHA actual antes de integrar.
+La implementación BCI principal se integró mediante PR #160 el 2026-12-05 a
+las 18:03:46Z (merge commit `1e784e39`), acción realizada por `donardi-1997`,
+no por este trabajo. Esta rama de seguimiento añade el control serial opcional,
+su comparador y evidencia; no despliega ni altera la protección de rama.
+`checks` sigue siendo el único gate obligatorio de Full CI y debe pasar para
+el SHA exacto que se integre.
 
 ## Evidencia y comparación
 
@@ -67,13 +68,56 @@ timestamps por job ni caché. No confundirlo con runner-minutes facturados.
 El elapsed bruto del baseline (475 s) supera ambos runs posteriores (242/216 s),
 pero el runner agregado posterior fue mayor (749/750 s frente a 471 s). Es una
 descripción, no una afirmación causal de ahorro: no son equivalentes porque
-`main` incorporó gates BPR y cambió la cobertura. No hay todavía una pareja
-controlada que permita cuantificar mejora/costo. Los dos Full CI posteriores
-cumplieron <5 min; ninguno alcanzó el objetivo orientativo de <3 min. `python
-scripts/bci.py fast` local pasó sus suites Python/estáticas, pero no terminó:
-falta el ejecutable `node` para `qa/header-css-test.mjs`; por ello no se declara
-medido el objetivo local Fast CI <90 s. No integrar hasta que el SHA actual del
-PR tenga Full CI y el check requerido `checks` exitosos.
+`main` incorporó gates BPR y cambió la cobertura.
+
+La comparación preliminar en el run `47554101595`, SHA
+`ed0be5730e67a7789280a7b10701820c990dd87c`, completó ambas fases y sus gates
+con éxito, intento 1 y cola 0 s. La fase paralela tardó 201 s (3m21s), con
+741 runner-seconds (12.35 min; 14 minutos/job redondeados). El replay serial
+tardó 730 s (12m10s), con 712 runner-seconds (11.87 min; también 14
+minutos/job redondeados). Son 529 s de diferencia en elapsed y 29 runner-seconds
+menos en el replay, sin ahorro en la estimación por job. Ambos resultados
+incluyen los mismos seis lanes en el SHA del control; `checks` y el gate serial
+también pasaron. Evidencia sanitizada: [`bci-controlled-run-47554101595.json`](bci-controlled-run-47554101595.json).
+
+Esta primera pareja usó el inventario de 67 steps de ese SHA. `main` añadió
+después dos contratos offline (BAO y AWS), por lo que no se debe atribuirle
+tiempos de la cobertura actual de 69 steps. Además, el replay ocurrió después
+del paralelo y pudo aprovechar cachés compartidas: los marcadores BuildKit
+fueron fixture miss 1/scheduler hit 1 en ambas fases, pero no miden todas las
+cachés. Esta pareja sirve como historial de la cobertura de 67 steps, no de la
+cobertura actual.
+
+La pareja controlada actual está en el run
+[`47556839494`](https://github.com/donardi-1997/bakata/actions/runs/47556839494),
+SHA `ab5765d41a2db7eb9adf01b240400892ffde6912`, intento 1. Los seis lanes
+paralelos, `checks`, los seis lanes seriales y `serial_control_gate` terminaron
+con éxito. Ambos modos incluyen los 69 steps requeridos y el `checks`
+obligatorio; cola observada: 0 s. Evidencia sanitizada:
+[`bci-controlled-run-47556839494.json`](bci-controlled-run-47556839494.json).
+
+| Fase | Elapsed hasta el gate | Runner observado | Estimación redondeada por job |
+|---|---:|---:|---:|
+| Paralela + `checks` | 225 s (3m45s) | 735 s (12.25 min) | 14 min |
+| Serial + `serial_control_gate` | 757 s (12m37s) | 738 s (12.30 min) | 16 min |
+
+El replay tardó 532 s más en elapsed (3.36×); el runner agregado difirió solo
+3 s a favor del paralelo. Estas cifras no son facturación: la estimación
+redondeada por job fue 14 vs. 16 min. Marcadores BuildKit en cada fase:
+fixture miss 1, scheduler hit 1. El replay ocurre después del paralelo y puede
+aprovechar cachés compartidas; los marcadores no miden todas las cachés.
+Muestra n=1: no se estiman flakiness ni p50/p95 poblacionales, y no se atribuye
+causalidad.
+
+El Full CI de 69 steps cumplió el objetivo <5 min; no alcanzó el objetivo
+orientativo <3 min. `python scripts/bci.py fast` pasó localmente en Windows en
+2.18 s con Node 22.23.5; incluyó 76 tests BCI, inventario de seguridad y
+Compose config. Es una muestra única, no p50/p95. También pasó `actionlint`
+1.7.12 local. Los 47 tests BPR pasaron en Linux/Python 3.12. El arranque local
+aislado de WordPress/MariaDB llegó a healthy y `/wp-login.php` respondió HTTP
+200; se retiró únicamente el proyecto y los volúmenes temporales de prueba. No
+se tocaron los otros proyectos Docker. Full CI y `checks` deben seguir pasando
+en el SHA final del PR.
 
 ## BCI-01/05/06 — Full CI paralelo y gate
 
@@ -102,6 +146,14 @@ falla por ausencia, `skipped`, `cancelled` o cualquier resultado distinto de
 `success`. El `deploy_dev` histórico fue retirado de `main` porque el nodo
 heredado sirve tráfico público; este workflow no reintroduce CD ni permisos
 OIDC. No se cambió la protección de rama ni se aprovisionó AWS.
+
+El mismo `ci.yml` incluye seis jobs `serial_*` y el gate
+`serial_control_gate`, activables solo por dispatch manual con el prefijo
+reservado `serial-control-`. El primer replay depende del `checks` paralelo y
+los siguientes forman una cadena; el gate requerido sigue siendo siempre el
+paralelo. Los artefactos del replay tienen nombres separados para evitar
+colisiones. El contrato valida igualdad de steps/comandos, configuración de
+runner y dependencias (normaliza únicamente el prefijo de esos artefactos).
 
 El restore drill continúa requerido en Full CI. Lighthouse permanece
 diagnóstico no bloqueante, separado en el workflow nocturno. El test de
@@ -160,6 +212,7 @@ la configuración efectiva de AWS/IAM ni provenance.
 | `python scripts/bci.py affected` | Plan modular asesor; Full CI ante ambigüedad/ámbito compartido. |
 | `python scripts/bci.py affected --plan-only` | Muestra el plan sin despachar CI. |
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo del ref actual. |
+| `python scripts/bci.py control` | Medición manual: Full CI obligatorio y luego replay serial de los mismos seis lanes. |
 | `python scripts/bci.py nightly` | Despacha suite extendida y Lighthouse diagnóstico en `main`. |
 
 El CLI liga cada despacho a un `bci_request_id` visible en el run-name para
@@ -187,6 +240,27 @@ por separado; no reemplaza la factura, que depende de plan, SO, mínimos y
 uso incluido. Sin timestamps/intentos suficientes el valor queda `null`, no
 se inventa un cero. No afirmar reducción con run fallido o con muestras
 incomparables.
+
+Para el par contenido en una ejecución de `control`, recolectar su run ID con
+`bci_collect_metrics.py` y resumir fases con
+`python scripts/bci_compare_control.py <run-sanitizado.json>`. El comparador
+verifica SHA, éxito de los 14 jobs, cadena serial no solapada y ausencia de
+reintentos; mide cada fase desde el primer lane hasta su gate e informa runner
+seconds/minutes y marcadores de caché por grupo.
+
+Para un control serial sobre la misma revisión, `python scripts/bci.py control
+--ref <branch>` despacha el `ci.yml` ya registrado con un identificador reservado
+`serial-control-*`. Primero completa los seis lanes paralelos y el `checks`
+obligatorio; solo entonces ejecuta los seis lanes seriales en runners/jobs
+aislados y encadenados uno por uno. El contrato `scripts/bci_parallel.py
+--check` exige que los steps/comandos y su configuración de runner/timeout
+coincidan con el lane paralelo, salvo el prefijo separado de los artefactos.
+`serial_control_gate` usa el mismo
+gate fail-closed, pero nunca puede satisfacer el check requerido `checks`.
+Registrar duración de ambas fases, cola, marcadores de caché y fallos: el replay
+serial empieza después de la fase paralela y puede aprovechar cachés ya
+calentadas, por lo que elapsed/runner-seconds no prueban por sí solos mejora
+causal ni ahorro facturado.
 
 ## BCI-11 — Alternativas de runner
 

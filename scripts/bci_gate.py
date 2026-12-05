@@ -8,6 +8,7 @@ EXPECTED = frozenset({
     "offline_contracts", "backup_restore", "store_runtime",
     "browser_admin", "browser_catalog", "browser_commerce",
 })
+SERIAL_EXPECTED = frozenset("serial_" + job for job in EXPECTED)
 
 
 def evaluate(needs, expected=EXPECTED):
@@ -18,16 +19,22 @@ def evaluate(needs, expected=EXPECTED):
 
 
 def main():
+    serial_control = sys.argv[1:] == ["--serial-control"]
+    if sys.argv[1:] not in ([], ["--serial-control"]):
+        print("BCI gate: unsupported option", file=sys.stderr)
+        return 2
     try:
         needs = json.loads(os.environ["BCI_NEEDS_JSON"])
     except (KeyError, ValueError, TypeError):
         print("BCI gate: missing or invalid needs JSON", file=sys.stderr)
         return 1
-    if not evaluate(needs):
+    expected = SERIAL_EXPECTED if serial_control else EXPECTED
+    if not evaluate(needs, expected=expected):
         # Do not print untrusted job outputs or payloads.
         print("BCI gate: missing, unexpected, skipped, failed or cancelled job", file=sys.stderr)
         return 1
-    print("BCI gate: all six required full-CI jobs succeeded")
+    label = "serial-control" if serial_control else "required full-CI"
+    print(f"BCI gate: all six {label} jobs succeeded")
     return 0
 
 
