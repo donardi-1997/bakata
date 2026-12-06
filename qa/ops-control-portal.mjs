@@ -25,6 +25,10 @@ try{
   };
   const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
+  // A synthetic document performs navigation, so each subsequent request
+  // is independently intercepted; do not rely on mocked HTTP redirect chains.
+  const navigate=(route,target)=>route.fulfill({status:200,contentType:"text/html; charset=utf-8",
+    body:"<!doctype html><title>OAuth fixture</title><script>location.replace("+JSON.stringify(target)+")</script>"});
   await context.route("**/*",async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin===origin&&u.pathname==="/"&&req.method()==="GET")return route.fulfill({status:200,contentType:"text/html; charset=utf-8",headers:{"content-security-policy":csp,"cache-control":"no-store","referrer-policy":"no-referrer"},body:html});
@@ -39,7 +43,7 @@ try{
       challenge=u.searchParams.get("code_challenge");
       assert.match(challenge,/^[A-Za-z0-9_-]{43}$/);
       const state=u.searchParams.get("state");assert.match(state,/^[A-Za-z0-9_-]{43}$/);
-      return route.fulfill({status:302,headers:{location:origin+"/?code=fixture-code&state="+encodeURIComponent(state)}});
+      return navigate(route,origin+"/?code=fixture-code&state="+encodeURIComponent(state));
     }
     if(u.href===auth+"/oauth2/token"&&req.method()==="POST"){
       exchangeCount++;
@@ -61,14 +65,23 @@ try{
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
-      return route.fulfill({status:302,headers:{location:origin+"/"}});
+      return navigate(route,origin+"/");
     }
     unexpected.push(req.method()+" "+u.origin+u.pathname);
     return route.abort();
   });
   const page=await context.newPage();
   page.on("pageerror",e=>errors.push(e.message));
-  const waitStatus=text=>page.getByRole("status").filter({hasText:text}).waitFor();
+  const waitStatus=async text=>{
+    try{await page.getByRole("status").filter({hasText:text}).waitFor({timeout:12000});}
+    catch(error){
+      console.error("Fixture diagnostics",JSON.stringify({origin:new URL(page.url()).origin,
+        status:await page.locator("#status").textContent({timeout:1000}).catch(()=>null),
+        exchangeCount,overviewCount,logoutCount,unexpected,errors}));
+      await page.screenshot({path:new URL("failure.png",reports).pathname}).catch(()=>{});
+      throw error;
+    }
+  };
   const signIn=async()=>{await page.getByRole("button",{name:"Iniciar sesión"}).click();await waitStatus("Inventario actualizado.");};
   const cards=page.locator("#environments article");
   const storage=async()=>page.evaluate(()=>({session:Object.keys(sessionStorage),local:Object.keys(localStorage),url:location.search}));

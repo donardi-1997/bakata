@@ -81,3 +81,9 @@ con otros Lambda y requiere una prueba de carga pequeña antes de activar.
 El paquete de main se publica solo después de los jobs offline y browser;
 Foundation del mismo SHA se verifica por separado antes de aprovisionar.
 No se pide aumento de cuota ni se crean recursos en este PR.
+
+La primera prueba browser falló esperando el retorno OAuth simulado; se
+sustituyen las redirecciones HTTP interceptadas por navegación explícita
+desde un documento fixture y se añaden contadores de diagnóstico y captura
+de fallo. No se modifican los gates reales de autenticación. Se exige
+confirmación del nuevo head antes de fusionar.
