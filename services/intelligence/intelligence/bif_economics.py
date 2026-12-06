@@ -7,9 +7,7 @@ import re
 from .bif_market import research, _digest
 from .research_receipts import timestamp
 from .scoring import MAX_MINOR, UnitEconomics, RUBRIC_VERSION
-
-COST_FIELDS = ("supplier_cost_minor", "shipping_minor", "fixed_fee_minor",
-               "return_reserve_minor", "other_cost_minor", "variable_deduction_bps")
+from .economics_contract import COST_FIELDS
 
 
 @dataclass(frozen=True, slots=True)

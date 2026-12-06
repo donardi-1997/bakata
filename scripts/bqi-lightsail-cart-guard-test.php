@@ -5,12 +5,24 @@ define('ABSPATH', __DIR__);
 $hooks = [];
 $environment = 'staging';
 $currency = 'COP';
+$fixtureTestToken = 'APP_USR-3898725550-test-fixture-token-0123456789';
+putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1');
+putenv('BQI_QA_MP_WEBHOOK_APPROVED=1');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=fixture-secret-for-offline-tests-only-0123456789');
+putenv('BQI_QA_MP_REFUND_APPROVED=0');
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=0');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=0');
 $options = [
     'siteurl' => 'https://qa.bakata.store',
     '_test_user_v1' => '1',
     '_mp_client_id' => '6096362535288103',
-    'checkbox_checkout_test_mode' => 'no',
-    '_mp_access_token_prod' => 'fixture-access-token',
+    'checkbox_checkout_test_mode' => 'yes',
+    '_mp_access_token_test' => $fixtureTestToken,
+    '_mp_access_token_prod' => 'APP_USR-production-fixture-token',
 ];
 $assertions = 0;
 $action_count = ['woocommerce_load_cart_from_session' => 1];
@@ -32,6 +44,14 @@ function wp_get_environment_type() {
 function get_option($name, $default = false) {
     global $options;
     return array_key_exists($name, $options) ? $options[$name] : $default;
+}
+function add_option($name, $value, $deprecated = '', $autoload = 'yes') {
+    global $options;
+    if (array_key_exists($name, $options)) {
+        return false;
+    }
+    $options[$name] = $value;
+    return true;
 }
 function get_woocommerce_currency() {
     global $currency;
@@ -115,9 +135,10 @@ class FixtureRouteException extends RuntimeException {
 }
 class WC_Cart {
     public $cart_context = '';
-    public function __construct(private $items = []) {}
+    public function __construct(private $items = [], private $total = 100) {}
     public function get_cart_contents() { return $this->items; }
     public function get_cart() { return $this->items; }
+    public function get_total($context = 'view') { return $this->total; }
 }
 class HydrationCart extends WC_Cart {
     public $hydrated = false;
@@ -142,20 +163,22 @@ class FixtureProduct {
     public function get_sku() { return $this->sku; }
 }
 class FixtureOrderItem {
-    public function __construct(private $sku) {}
+    public function __construct(private $sku, private $quantity = 1) {}
     public function get_product() { return new FixtureProduct($this->sku); }
+    public function get_quantity() { return $this->quantity; }
 }
 class FixtureOrder {
     public function __construct(
         private $method = 'woo-mercado-pago-basic',
         private $skus = ['QA-SYN-001'],
-        private $total = 100
+        private $total = 100,
+        private $quantity = 1
     ) {}
     public function get_payment_method() { return $this->method; }
     public function get_items() {
-        return array_map(static fn($sku) => new FixtureOrderItem($sku), $this->skus);
+        return array_map(fn($sku) => new FixtureOrderItem($sku, $this->quantity), $this->skus);
     }
-    public function get_total() { return $this->total; }
+    public function get_total($context = 'view') { return $this->total; }
     public function get_currency() { return 'COP'; }
 }
 class_alias(
@@ -225,27 +248,322 @@ function make_batch_request($operations = null, $options = []) {
     );
 }
 
-$sandboxApproved = getenv('BQI_QA_MP_SANDBOX_APPROVED') === '1';
+$sandboxApproved = getenv('BQI_QA_MP_SANDBOX_APPROVED') === '1'
+    && getenv('BQI_QA_MP_SANDBOX_POLICY_ID') === 'bqi-mp-sandbox-v1';
 check(
-    bqi_qa_mp_sandbox_enabled() === $sandboxApproved,
+    bqi_qa_mp_sandbox_enabled() === true && $sandboxApproved,
     'Sandbox approval gate did not match the test mode.'
 );
+check(bqi_qa_mp_webhook_enabled(), 'Separate signed-webhook approval did not enable.');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=short');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate accepted a short secret.');
+putenv('BQI_QA_MP_WEBHOOK_SECRET=fixture-secret-for-offline-tests-only-0123456789');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=wrong-policy');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate accepted the wrong policy identifier.');
+putenv('BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1');
 
-// The egress allowlist is exact and always requires TLS verification/no redirects.
+// The provider egress allowlist is exact, test-token-bound, TLS verified and
+// redirect-free. The SDK relies on WordPress's sslverify=true default.
 $http = $hooks['pre_http_request'];
 $sentinel = new stdClass();
-$safeArgs = ['redirection' => 0, 'sslverify' => true];
+$safeArgs = [
+    'method' => 'GET',
+    'headers' => ['Authorization' => 'Bearer ' . $fixtureTestToken],
+    'redirection' => 0,
+];
 check($http($sentinel, $safeArgs, 'https://api.mercadopago.com/users/me') === $sentinel, 'Approved provider HTTPS was blocked.');
+check(
+    $http(
+        $sentinel,
+        array_merge($safeArgs, ['method' => 'POST']),
+        'https://api.mercadopago.com/v1/asgard/preferences'
+    ) === $sentinel,
+    'Native Checkout Pro preference creation was blocked.'
+);
+foreach ([
+    ['GET', 'https://api.mercadopago.com/merchant_orders/123456'],
+    ['GET', 'https://api.mercadopago.com/v1/payments/123456'],
+    ['GET', 'https://api.mercadopago.com/merchant_orders/search?preference_id=qa_pref_123'],
+] as [$method, $url]) {
+    check(
+        $http($sentinel, array_merge($safeArgs, ['method' => $method]), $url) === $sentinel,
+        "Reviewed read-only provider request was blocked: $url"
+    );
+}
+
+// Native refunds are denied by default and require a short-lived, exact ID,
+// amount, test-bearer, body, and header allowlist.
+$refundPaymentId = '123456789998';
+$refundUrl = 'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/'
+    . $refundPaymentId . '/refund';
+$refundBody = json_encode([
+    'amount' => 25000,
+    'metadata' => [
+        'origin' => 'painel_woocommerce',
+        'reason' => 'BQI QA sandbox refund test',
+    ],
+], JSON_THROW_ON_ERROR);
+$refundArgs = [
+    'method' => 'POST',
+    'headers' => [
+        'Authorization' => 'Bearer ' . $fixtureTestToken,
+        'Content-Type' => 'application/json',
+        'x-platform-id' => 'test-platform',
+        'x-product-id' => 'test-product',
+        'x-idempotency-key' => str_repeat('a', 64),
+    ],
+    'body' => $refundBody,
+    'timeout' => 30,
+    'redirection' => 0,
+    'reject_unsafe_urls' => true,
+    'user-agent' => 'platform:v1-whitelabel,type:mp_sdk',
+    'data_format' => 'body',
+    'blocking' => true,
+    'cookies' => [],
+    'stream' => false,
+];
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Native refund egress was allowed by default'
+);
+
+$refundExpiresAt = (string) (time() + 3600);
+putenv('BQI_QA_MP_REFUND_APPROVED=1');
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=100000');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . $refundExpiresAt);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) === $sentinel,
+    'Explicitly approved bounded native sandbox refund was blocked'
+);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) === $sentinel,
+    'Byte-identical refund replay with the same provider idempotency key was blocked'
+);
+check(
+    is_string(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, false))
+        && preg_match('/\A[a-f0-9]{64}\z/D', get_option('_bqi_qa_mp_refund_' . $refundPaymentId, '')) === 1
+        && !str_contains(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, ''), $fixtureTestToken)
+        && !str_contains(get_option('_bqi_qa_mp_refund_' . $refundPaymentId, ''), $refundBody),
+    'Refund reservation stores only a non-secret request digest'
+);
+$changedRefundKey = $refundArgs;
+$changedRefundKey['headers']['x-idempotency-key'] = str_repeat('b', 64);
+check(
+    $http($sentinel, $changedRefundKey, $refundUrl) instanceof WP_Error,
+    'A changed refund request was allowed for a reserved payment ID'
+);
+$secondRefundId = '123456789997';
+$secondRefundUrl = 'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/'
+    . $secondRefundId . '/refund';
+check(
+    $http($sentinel, $refundArgs, $secondRefundUrl) === $sentinel,
+    'Second explicitly allowlisted payment ID was blocked'
+);
+$refundDenials = [
+    [
+        array_merge($refundArgs, ['body' => '{"amount":100001,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'over-cap refund amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1.5,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'fractional COP refund amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"amount":2,"metadata":{"origin":"painel_woocommerce"}}']),
+        $refundUrl,
+        'duplicate JSON amount',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"other"}}']),
+        $refundUrl,
+        'non-native refund origin',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"painel_woocommerce","reason":"customer data"}}']),
+        $refundUrl,
+        'unapproved free-text refund reason',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['Content-Type' => 'text/plain'])]),
+        $refundUrl,
+        'non-JSON refund content type',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['Authorization' => 'Bearer APP_USR-production-fixture-token'])]),
+        $refundUrl,
+        'production bearer token',
+    ],
+    [
+        array_merge($refundArgs, ['body' => '{"amount":1,"metadata":{"origin":"painel_woocommerce"},"extra":true}']),
+        $refundUrl,
+        'extra refund body field',
+    ],
+    [
+        $refundArgs,
+        'https://api.mercadopago.com/ppcore/prod/transaction/v1/payments/123456789996/refund',
+        'payment ID not explicitly allowlisted',
+    ],
+    [
+        $refundArgs,
+        $refundUrl . '?redirect=1',
+        'refund query string',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['X-Unreviewed' => 'value'])]),
+        $refundUrl,
+        'unreviewed refund header',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['X-Idempotency-Key' => str_repeat('b', 64)])]),
+        $refundUrl,
+        'duplicate refund idempotency header',
+    ],
+    [
+        array_merge($refundArgs, ['headers' => array_merge($refundArgs['headers'], ['authorization' => 'Bearer ' . $fixtureTestToken])]),
+        $refundUrl,
+        'duplicate refund authorization header',
+    ],
+    [
+        array_merge($refundArgs, ['redirection' => 1]),
+        $refundUrl,
+        'refund redirect',
+    ],
+    [
+        array_merge($refundArgs, ['sslverify' => false]),
+        $refundUrl,
+        'unverified refund TLS',
+    ],
+    [
+        array_merge($refundArgs, ['timeout' => 120]),
+        $refundUrl,
+        'unbounded native timeout',
+    ],
+    [
+        array_merge($refundArgs, ['reject_unsafe_urls' => false]),
+        $refundUrl,
+        'unsafe URL validation disabled',
+    ],
+    [
+        array_merge($refundArgs, ['user-agent' => 'unreviewed']),
+        $refundUrl,
+        'unreviewed native client identity',
+    ],
+    [
+        array_merge($refundArgs, ['cookies' => ['wordpress_logged_in' => 'fixture']]),
+        $refundUrl,
+        'cookies attached to provider refund',
+    ],
+    [
+        array_merge($refundArgs, ['stream' => true]),
+        $refundUrl,
+        'streamed provider refund',
+    ],
+];
+foreach ($refundDenials as [$args, $url, $description]) {
+    check(
+        $http($sentinel, $args, $url) instanceof WP_Error,
+        'Unsafe native refund request was allowed: ' . $description
+    );
+}
+putenv('BQI_QA_MP_REFUND_POLICY_ID=wrong-policy');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with an unrecognized policy ID'
+);
+putenv('BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1');
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',' . $refundPaymentId);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with duplicate payment IDs'
+);
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997,123456789996');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed with more than two payment IDs'
+);
+putenv('BQI_QA_MP_REFUND_PAYMENT_IDS=' . $refundPaymentId . ',123456789997');
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=300001');
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund policy accepted a per-request cap above the checkout ceiling'
+);
+putenv('BQI_QA_MP_REFUND_MAX_AMOUNT=100000');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . (string) (time() + 14401));
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed beyond the four-hour maximum window'
+);
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . (string) (time() - 1));
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed after policy expiry'
+);
+putenv('BQI_QA_MP_REFUND_APPROVED=0');
+putenv('BQI_QA_MP_REFUND_EXPIRES_AT=' . $refundExpiresAt);
+check(
+    $http($sentinel, $refundArgs, $refundUrl) instanceof WP_Error,
+    'Refund egress was allowed after refund approval was revoked'
+);
+
 foreach ([
     'http://api.mercadopago.com/users/me',
     'https://api.mercadopago.com.evil.invalid/users/me',
     'https://example.invalid/',
     'https://user@api.mercadopago.com/users/me',
+    'https://api.mercadopago.com:444/users/me',
+    'https://api.mercadopago.com/v1/asgard/preferences?redirect=1',
+    'https://api.mercadopago.com/v1/payments/123/refunds',
+    'https://api.mercadopago.com/v1/asgard/payments',
+    'https://api.mercadopago.com/v1/payments/123?query=1',
 ] as $url) {
-    check($http($sentinel, $safeArgs, $url) instanceof WP_Error, "Unexpected outbound URL allowance: $url");
+    $method = str_contains($url, '/v1/asgard/preferences') ? 'POST' : 'GET';
+    check(
+        $http($sentinel, array_merge($safeArgs, ['method' => $method]), $url) instanceof WP_Error,
+        "Unexpected outbound URL allowance: $url"
+    );
 }
-check($http($sentinel, ['redirection' => 1, 'sslverify' => true], 'https://api.mercadopago.com/users/me') instanceof WP_Error, 'Redirecting provider request was allowed.');
-check($http($sentinel, ['redirection' => 0, 'sslverify' => false], 'https://api.mercadopago.com/users/me') instanceof WP_Error, 'Unverified provider TLS was allowed.');
+check(
+    $http($sentinel, array_merge($safeArgs, ['redirection' => 1]), 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Redirecting provider request was allowed.'
+);
+check(
+    $http($sentinel, array_merge($safeArgs, ['sslverify' => false]), 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Unverified provider TLS was allowed.'
+);
+check(
+    $http($sentinel, array_merge($safeArgs, ['headers' => ['Authorization' => 'Bearer APP_USR-production-fixture-token']]), 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Production authorization was allowed to egress.'
+);
+check(
+    $http($sentinel, array_merge($safeArgs, ['headers' => []]), 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Unauthenticated provider request was allowed.'
+);
+check(
+    $http($sentinel, array_merge($safeArgs, [
+        'headers' => [
+            'Authorization' => 'Bearer ' . $fixtureTestToken,
+            'authorization' => 'Bearer ' . $fixtureTestToken,
+        ],
+    ]), 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Ambiguous duplicate authorization was allowed.'
+);
+putenv('BQI_QA_MP_SANDBOX_APPROVED=0');
+check(
+    $http($sentinel, $safeArgs, 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Provider egress was allowed without explicit runtime approval.'
+);
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook remained enabled after checkout approval was revoked.');
+putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=wrong-policy');
+check(
+    $http($sentinel, $safeArgs, 'https://api.mercadopago.com/users/me') instanceof WP_Error,
+    'Provider egress was allowed with an unrecognized policy ID.'
+);
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1');
 check($hooks['pre_wp_mail']() === false, 'Mail guard missing.');
 
 // The payment gate fails closed on environment, site, seller marker, app, and selected credential.
@@ -263,9 +581,25 @@ $options = $savedOptions;
 $options['_mp_client_id'] = 'wrong-app';
 check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed for another app.');
 $options = $savedOptions;
-$options['_mp_access_token_prod'] = '';
-check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the selected credential.');
+$options['checkbox_checkout_test_mode'] = 'no';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed when test mode was disabled.');
 $options = $savedOptions;
+$options['_mp_access_token_test'] = 'APP_USR-production-fixture-token';
+check(!bqi_qa_mp_sandbox_enabled(), 'Production credential collision passed as a test token.');
+$options = $savedOptions;
+$options['_mp_access_token_test'] = '';
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the test credential.');
+$options = $savedOptions;
+$options['_mp_access_token_prod'] = $fixtureTestToken;
+check(!bqi_qa_mp_sandbox_enabled(), 'Production and sandbox credential collision was allowed.');
+$options = $savedOptions;
+putenv('BQI_QA_MP_SANDBOX_APPROVED=0');
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed without the runtime approval flag.');
+check(!bqi_qa_mp_webhook_enabled(), 'Webhook gate passed without the runtime approval flag.');
+putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=wrong-policy');
+check(!bqi_qa_mp_sandbox_enabled(), 'Sandbox gate passed with the wrong policy identifier.');
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1');
 $environment = $savedEnvironment;
 
 $gateways = [
@@ -312,6 +646,24 @@ if ($sandboxApproved) {
         ])], 'COP', 'non-synthetic product'],
         [$checkoutData, (object) ['cart' => new WC_Cart([])], 'COP', 'empty cart'],
         [$checkoutData, $woo, 'USD', 'wrong currency'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 4,
+            ],
+        ])], 'COP', 'quantity above policy limit'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1.5,
+            ],
+        ])], 'COP', 'fractional quantity'],
+        [$checkoutData, (object) ['cart' => new WC_Cart([
+            'synthetic-cart-key' => [
+                'data' => new FixtureProduct('QA-SYN-001'),
+                'quantity' => 1,
+            ],
+        ], 300001)], 'COP', 'order total above policy limit'],
     ] as [$invalidData, $invalidWoo, $invalidCurrency, $label]) {
         $woo = $invalidWoo;
         $currency = $invalidCurrency;
@@ -358,6 +710,20 @@ if ($sandboxApproved) {
     }
     check($rejectedOrder, 'Non-synthetic sandbox order was not rejected.');
 
+    foreach ([
+        [new FixtureOrder('woo-mercado-pago-basic', ['QA-SYN-001'], 300001), 'total over policy limit'],
+        [new FixtureOrder('woo-mercado-pago-basic', ['QA-SYN-001'], 100, 4), 'quantity over policy limit'],
+        [new FixtureOrder('woo-mercado-pago-basic', ['QA-SYN-001'], 100, 1.5), 'fractional order quantity'],
+    ] as [$invalidOrder, $label]) {
+        $invalidOrderRejected = false;
+        try {
+            $orderHook($invalidOrder);
+        } catch (FixtureRouteException $error) {
+            $invalidOrderRejected = $error->getCode() === 403;
+        }
+        check($invalidOrderRejected, "Order hook allowed $label.");
+    }
+
     $environment = 'production';
     $productionOrderRejected = false;
     try {
@@ -398,6 +764,7 @@ $routes = [
     '/wc/store/v1/cart/update-item/extra',
     '/wc/store/v1/cart/update-item/',
     '/wc/store/v1/cart/UPDATE-ITEM',
+    '/bakata/v1/mercadopago/payment',
 ];
 $count = 0;
 foreach (['staging', 'production', 'development', 'local'] as $env) {
@@ -421,9 +788,15 @@ foreach (['staging', 'production', 'development', 'local'] as $env) {
                     '/wc/store/v1/cart/update-item',
                     '/wc/store/v1/cart/remove-item',
                 ], true);
+            $webhookAllowed = $env === 'staging'
+                && $method === 'POST'
+                && $sandboxApproved
+                && $route === '/bakata/v1/mercadopago/payment'
+                && bqi_qa_mp_webhook_enabled();
             $expected = in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)
                 || $writeAllowed
-                || $cartAllowed;
+                || $cartAllowed
+                || $webhookAllowed;
             $result = $rest($sentinel, null, $request);
             check(
                 $expected
@@ -435,6 +808,32 @@ foreach (['staging', 'production', 'development', 'local'] as $env) {
         }
     }
 }
+
+$policyId = getenv('BQI_QA_MP_SANDBOX_POLICY_ID');
+putenv('BQI_QA_MP_SANDBOX_APPROVED=0');
+check(
+    $hooks['woocommerce_available_payment_gateways']($gateways) === [],
+    'Payment gateways remained available without explicit sandbox approval.'
+);
+$disabledCheckout = new CheckoutErrors();
+$hooks['woocommerce_after_checkout_validation'](
+    ['payment_method' => 'woo-mercado-pago-basic'],
+    $disabledCheckout
+);
+check($disabledCheckout->codes === ['qa_no_checkout'], 'Checkout passed without runtime sandbox approval.');
+check(
+    is_guard_error($rest($sentinel, null, new Request('POST', '/wc/store/v1/cart/add-item'))),
+    'REST cart write passed without runtime sandbox approval.'
+);
+$disabledOrderRejected = false;
+try {
+    $hooks['woocommerce_store_api_checkout_order_processed'](new FixtureOrder());
+} catch (FixtureRouteException $error) {
+    $disabledOrderRejected = $error->getCode() === 403;
+}
+check($disabledOrderRejected, 'Synthetic order passed without runtime sandbox approval.');
+putenv('BQI_QA_MP_SANDBOX_APPROVED=1');
+putenv('BQI_QA_MP_SANDBOX_POLICY_ID=' . $policyId);
 
 $environment = 'staging';
 $validUpdate = make_batch_request([make_batch_operation()]);

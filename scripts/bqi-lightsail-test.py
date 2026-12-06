@@ -15,6 +15,7 @@ assert guard.validate(cfg, root, fixtures)["runtime"] == "NO-GO"
 mutations = [
     lambda x: x.update(name="bakata"),
     lambda x: x["services"]["wordpress"].update(ports=[{"published":"8080"}]),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_SANDBOX_POLICY_ID="unversioned"),
     lambda x: x["networks"]["qa_private"].update(internal=False),
     lambda x: x["networks"]["qa_egress"].update(name="bakata-unapproved-egress"),
     lambda x: x["networks"]["qa_egress"].update(internal=True),
@@ -30,6 +31,9 @@ mutations = [
     lambda x: x["services"]["wordpress"]["volumes"].append({"type":"bind","source":"/etc","target":"/host","read_only":True}),
     lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_SANDBOX_APPROVED="1"),
     lambda x: x["services"]["cli"]["environment"].update(BQI_QA_MP_SANDBOX_APPROVED="1"),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_REFUND_APPROVED="1"),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_REFUND_PAYMENT_IDS="123456789001"),
+    lambda x: x["services"]["wordpress"]["environment"].update(BQI_QA_MP_REFUND_MAX_AMOUNT="1000"),
     lambda x: x["services"]["wordpress"]["environment"].update(WORDPRESS_CONFIG_EXTRA=x["services"]["wordpress"]["environment"]["WORDPRESS_CONFIG_EXTRA"].replace("staging", "production")),
 ]
 for mutate in mutations:

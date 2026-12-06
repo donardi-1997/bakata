@@ -8,6 +8,7 @@ import re
 
 from intelligence.campaign_economics import report as campaign_report
 from intelligence.experiment_portfolio import report as portfolio_report
+from intelligence.bif_screening import validate_screening
 
 MAX_RUN_BYTES = 128 * 1024
 MAX_CANDIDATES = 20
@@ -18,17 +19,19 @@ BIF_FILTER_KEYS = {
     "offset", "limit", "evaluated", "counts", "shortlist", "coverage_verified",
     "scope", "commercial_authorized", "provider_queries",
 }
-CANDIDATE_KEYS = {
+CANDIDATE_KEYS_V1 = {
     "candidate_id", "portfolio_ref", "title", "source_digest", "page_sha256",
     "quality_flags", "stock_reported", "score_bps", "score_ref",
     "supplier_ref", "category_ref", "campaign", "evidence_domains",
 }
+CANDIDATE_KEYS_V2 = CANDIDATE_KEYS_V1 | {"screening"}
 DOMAIN_NAMES = ("market", "supplier", "fulfillment", "customer_policy")
 DOMAIN_KEYS = {"status", "refs", "facts"}
 DOMAIN_STATES = {"missing", "synthetic"}
 OUTPUT_KEYS = {
-    "run_id", "agent_id", "status", "summary", "evidence_refs",
-    "unknowns", "recommendation", "human_approval_required", "actions_taken",
+    "run_id", "agent_id", "status", "summary", "facts", "hypotheses",
+    "evidence_refs", "missing_data", "recommendation",
+    "human_approval_required", "actions_taken",
 }
 
 
@@ -101,13 +104,14 @@ def _economics(campaign):
 
 def deterministic_decision_summary(context: dict) -> dict:
     """Project only deterministic BIF/IC facts for the result and review panel."""
+    screening_contract = context.get("schema") == "bakata-bba-context-v2"
     candidates = []
     for candidate in context["candidates"]:
         economics = context["economics"][candidate["candidate_id"]]
         evidence_refs = set(candidate["evidence_refs"])
         for domain in candidate["evidence_domains"].values():
             evidence_refs.update("sha256:" + digest for digest in domain["refs"])
-        candidates.append({
+        row = {
             "candidate_id": candidate["candidate_id"],
             "title": candidate["title"],
             "evidence_refs": sorted(evidence_refs),
@@ -118,10 +122,14 @@ def deterministic_decision_summary(context: dict) -> dict:
                 "spend_authorized": False,
                 "woo_mutation": False,
             },
-        })
+        }
+        if "screening" in candidate:
+            row["screening"] = candidate["screening"]
+        candidates.append(row)
     portfolio = context["portfolio"]
     return {
-        "schema": "bakata-bba-deterministic-decision-v1",
+        "schema": "bakata-bba-deterministic-decision-v2"
+        if screening_contract else "bakata-bba-deterministic-decision-v1",
         "mode": "synthetic",
         "input_digest": context["input_digest"],
         "coverage_verified": False,
@@ -147,8 +155,9 @@ def normalize_input(raw):
     _exact_object(raw, {
         "schema", "run_id", "bif_filter", "candidates", "policy_ref", "portfolio_policy",
     }, "invalid-run-input")
-    if raw["schema"] != "bakata-bba-run-v1":
+    if raw["schema"] not in {"bakata-bba-run-v1", "bakata-bba-run-v2"}:
         raise ValueError("unsupported-run-schema")
+    screening_contract = raw["schema"] == "bakata-bba-run-v2"
     run_id = _reference(raw["run_id"], "invalid-run-id")
 
     bif = raw["bif_filter"]
@@ -176,7 +185,8 @@ def normalize_input(raw):
         raise ValueError("invalid-candidates")
     by_id = {}
     for candidate in candidates:
-        _exact_object(candidate, CANDIDATE_KEYS, "invalid-candidate")
+        _exact_object(candidate, CANDIDATE_KEYS_V2 if screening_contract
+                      else CANDIDATE_KEYS_V1, "invalid-candidate")
         ident = _reference(candidate["candidate_id"], "invalid-candidate-id")
         if ident in by_id:
             raise ValueError("duplicate-candidate-id")
@@ -203,6 +213,12 @@ def normalize_input(raw):
             raise ValueError("invalid-score")
         else:
             _reference(score_ref, "invalid-score-reference")
+        screening = None
+        if screening_contract:
+            screening = validate_screening(candidate["screening"], candidate_id=ident)
+            if (screening["product_ref"] != candidate["portfolio_ref"]
+                    or score is not None):
+                raise ValueError("bif-screening-conflicts-with-candidate-input")
         _reference(candidate["supplier_ref"], "invalid-supplier-reference")
         _reference(candidate["category_ref"], "invalid-category-reference")
 
@@ -224,8 +240,15 @@ def normalize_input(raw):
                 raise ValueError("invalid-domain-facts")
             if domain["status"] == "missing" and (refs or facts):
                 raise ValueError("missing-evidence-has-facts")
+            if screening_contract and (
+                    domain["status"] != "missing" or refs or facts):
+                raise ValueError("bif-screening-conflicts-with-domain-evidence")
             normalized_domains[name] = domain
-        by_id[ident] = {**candidate, "evidence_domains": normalized_domains}
+        by_id[ident] = {
+            **candidate,
+            **({"screening": screening} if screening is not None else {}),
+            "evidence_domains": normalized_domains,
+        }
 
     if set(shortlist) != set(by_id):
         raise ValueError("candidate-page-does-not-match-shortlist")
@@ -293,21 +316,27 @@ def normalize_input(raw):
             "evidence_validated": result["evidence_validated"],
         }
 
-    candidates_for_agents = [{
-        "candidate_id": row["candidate_id"],
-        "portfolio_ref": row["portfolio_ref"],
-        "title": row["title"],
-        "quality_flags": row["quality_flags"],
-        "stock_reported": row["stock_reported"],
-        "score_bps": row["score_bps"],
-        "evidence_refs": [
-            "sha256:" + row["source_digest"],
-            "sha256:" + row["page_sha256"],
-        ],
-        "evidence_domains": row["evidence_domains"],
-    } for row in (by_id[ident] for ident in shortlist)]
+    candidates_for_agents = []
+    for row in (by_id[ident] for ident in shortlist):
+        agent_candidate = {
+            "candidate_id": row["candidate_id"],
+            "portfolio_ref": row["portfolio_ref"],
+            "title": row["title"],
+            "quality_flags": row["quality_flags"],
+            "stock_reported": row["stock_reported"],
+            "score_bps": row["score_bps"],
+            "evidence_refs": [
+                "sha256:" + row["source_digest"],
+                "sha256:" + row["page_sha256"],
+            ],
+            "evidence_domains": row["evidence_domains"],
+        }
+        if "screening" in row:
+            agent_candidate["screening"] = row["screening"]
+        candidates_for_agents.append(agent_candidate)
     return {
-        "schema": "bakata-bba-context-v1",
+        "schema": "bakata-bba-context-v2"
+        if screening_contract else "bakata-bba-context-v1",
         "run_id": run_id,
         "mode": "synthetic",
         "bif_filter": bif,
@@ -331,18 +360,49 @@ def validate_agent_output(data, *, run_id, agent_id, known_refs):
             or data["human_approval_required"] is not True
             or data["actions_taken"] != []):
         raise ValueError("agent-output-authorization-failed")
-    for key, limit in (("summary", 800), ("recommendation", 1200)):
-        if not isinstance(data[key], str) or len(data[key]) > limit:
+    for key, limit in (("summary", 180), ("recommendation", 220)):
+        if (
+            not isinstance(data[key], str)
+            or not data[key]
+            or len(data[key]) > limit
+            or re.search(r"[\x00-\x1f\x7f]", data[key])
+        ):
             raise ValueError("invalid-agent-output-text")
-    for key in ("evidence_refs", "unknowns"):
-        if not isinstance(data[key], list) or len(data[key]) > 20:
-            raise ValueError("invalid-agent-output-list")
-        if any(not isinstance(value, str) or len(value) > 160 for value in data[key]):
-            raise ValueError("invalid-agent-output-list-item")
-    if not set(data["evidence_refs"]).issubset(known_refs):
-        raise ValueError("agent-cited-unknown-evidence")
-    if len(set(data["evidence_refs"])) != len(data["evidence_refs"]):
+    if not isinstance(data["evidence_refs"], list) or len(data["evidence_refs"]) > 3:
+        raise ValueError("invalid-agent-output-list")
+    if not isinstance(data["missing_data"], list) or len(data["missing_data"]) > 4:
+        raise ValueError("invalid-agent-output-list")
+    if any(not isinstance(value, str) or not value or len(value) > 160
+           for value in data["missing_data"]):
+        raise ValueError("invalid-agent-output-list-item")
+    if any(not isinstance(ref, str) or len(ref) > 128 for ref in data["evidence_refs"]):
+        raise ValueError("invalid-agent-output-list-item")
+    cited_refs = set(data["evidence_refs"])
+    if len(cited_refs) != len(data["evidence_refs"]):
         raise ValueError("duplicate-agent-evidence")
-    if len(set(data["unknowns"])) != len(data["unknowns"]):
-        raise ValueError("duplicate-agent-unknown")
+    for key in ("facts", "hypotheses"):
+        if not isinstance(data[key], list) or len(data[key]) > 4:
+            raise ValueError("invalid-agent-output-list")
+        for claim in data[key]:
+            _exact_object(claim, {"statement", "evidence_refs"}, "invalid-agent-claim")
+            claim_refs = claim["evidence_refs"]
+            if (
+                not isinstance(claim["statement"], str)
+                or not claim["statement"]
+                or len(claim["statement"]) > 160
+                or re.search(r"[\x00-\x1f\x7f]", claim["statement"])
+                or not isinstance(claim_refs, list)
+                or not 1 <= len(claim_refs) <= 3
+                or any(not isinstance(ref, str) or len(ref) > 128 for ref in claim_refs)
+            ):
+                raise ValueError("invalid-agent-claim")
+            if (
+                len(set(claim_refs)) != len(claim_refs)
+                or not set(claim_refs).issubset(cited_refs)
+            ):
+                raise ValueError("invalid-agent-claim")
+    if not cited_refs.issubset(known_refs):
+        raise ValueError("agent-cited-unknown-evidence")
+    if len(set(data["missing_data"])) != len(data["missing_data"]):
+        raise ValueError("duplicate-agent-missing-data")
     return data

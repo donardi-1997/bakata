@@ -32,6 +32,7 @@ def project(report: dict) -> dict:
     for c in ranked[:60]:
         econ = c["economics"]
         median = (econ["scenarios"] or {}).get("median")
+        dropi = c.get("dropi") or {}
         listings = sorted(c["listings"], key=lambda l: (l["price_minor"] is None, l["price_minor"] or 0))
         candidates.append({
             "id": c["id"], "name": c["name"][:300], "status": status_code(c), "competition": c["competition"],
@@ -47,6 +48,13 @@ def project(report: dict) -> dict:
             if (c.get("dropi") or {}).get("status") == "fresh" else None,
             "dropi_stock": (c.get("dropi") or {}).get("simple_stock")
             if (c.get("dropi") or {}).get("status") == "fresh" else None,
+            "dropi_capture_at": c.get("supplier_captured_at") or dropi.get("captured_at"),
+            "dropi_capture_sha256": c.get("supplier_page_sha256"),
+            "dropi_approval_ref": c.get("supplier_approval_ref"),
+            "dropi_sku": c.get("supplier_sku") or dropi.get("sku") or None,
+            "dropi_type": c.get("supplier_type"),
+            "dropi_stock_reported": c.get("supplier_stock_reported")
+            if "supplier_stock_reported" in c else dropi.get("simple_stock"),
             "market_to_base_ratio": c.get("market_to_base_ratio"),
             "listings": [{"source": l["source"], "state": l["state"], "price_minor": l["price_minor"],
                           "available": l["available"], "seller": (l["seller"] or None) and l["seller"][:120],

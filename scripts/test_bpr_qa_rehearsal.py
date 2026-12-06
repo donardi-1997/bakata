@@ -72,9 +72,17 @@ class BprQaRehearsalTests(unittest.TestCase):
             self.assertTrue(
                 {
                     "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+                    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceiver.php",
+                    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookRuntime.php",
+                    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorkQueue.php",
+                    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorker.php",
+                    "wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php",
                     "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php",
+                    "scripts/test-mp-preference-recovery.php",
+                    "scripts/test-mp-webhook-runtime.php",
                 }.issubset(package)
             )
+            self.assertNotIn("scripts/test-mp-webhook-queue-ci.php", package)
 
     def test_package_rejects_overwrite_and_changed_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:

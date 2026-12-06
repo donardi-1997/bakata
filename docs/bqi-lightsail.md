@@ -1,5 +1,22 @@
 # BQI Lightsail — selected QA architecture
 
+**Current integration status (2026-12-05):** the selected BQI source, tests and
+recovery evidence were merged as repository code through PR #166 at
+`f74608f`. This did not deploy the candidate or authorize changes to the active
+QA service. `main` CI is validation-only; no production, DNS or payment action
+is authorized by this document. BQI payment/restore acceptance remains
+**NO-GO**; see the current
+[`integration inventory`](integration-status-2026-12-05.md).
+Payment follow-up #171 was later merged as repository code. It adds an
+offline-tested receipt boundary and an explicit sandbox-approval gate to the
+existing recovery worker, but no callback endpoint; no runtime was deployed.
+Draft PR #172 is included only in the local RC candidate: its latest head
+`ce6a2a8` passed Foundation and BQI offline checks. It adds a separate,
+default-off sandbox refund gate with explicit payment IDs, amount limit and
+expiry. The source PR remains draft; no refund/provider request or QA change
+was performed, and token provenance plus callback/E2E acceptance remain
+blocked.
+
 Owner selected Lightsail instead of EC2. Existing QA host bakata-qa-2gb,
 us-east-1a, 2 GiB RAM, 2 GiB swap, 60 GB disk, fixed IPv4 34.197.184.42,
 SSM mi-0a10430256ad6f22d and independent BakataQaSSMRole. Base USD 12/month
@@ -8,11 +25,12 @@ HTTP 301 and unauthenticated HTTPS 401. The initial offline-candidate snapshot
 had no application containers; the pre-existing QA runtime is tracked
 separately below and was not replaced by this candidate.
 
-This directory is a **candidate**, not an activation. The EC2 BQI workflows
-are historical alternative designs; do not dispatch them for this host.
-No CloudFormation, EC2, new OIDC role or extra infrastructure required by
-this offline validation. Do not merge RC2 into main merely to test QA:
-main currently auto-deploys to the existing Lightsail store.
+The repository content is a **recovery candidate**, not an activation. The EC2
+BQI workflows are historical alternative designs; do not dispatch them for this
+host. No CloudFormation, EC2, new OIDC role or extra infrastructure was required
+by the offline validation. The historical `deploy_dev` job was removed from
+`main` in #163; code merges now trigger CI validation, not an automatic
+Lightsail deployment. QA operations remain separately authorized and gated.
 
 ## Existing QA sandbox egress
 
@@ -107,10 +125,20 @@ the existing QA instance under the host lock. This guard-only rollout did not
 run first-install bootstrap, migrate data, or alter MariaDB. The runtime
 approval flag defaults to `0`, is injected only into WordPress (not CLI), and
 must be explicitly supplied as `BQI_QA_MP_SANDBOX_APPROVED=1` for an approved
-QA recreation. The guard independently requires the staging environment, exact
-QA site, test-user marker, expected application, and a selected credential.
-Removing the flag fails closed; production-environment behavior is covered by
-offline contracts, not by a production deployment.
+QA recreation. The versioned `bqi-mp-sandbox-v1` policy also requires the exact
+staging site, the fixed policy identifier, `test_user`, the expected application,
+test mode enabled, and a syntactically valid token from the test-token option
+that is not identical to the production-token option. Mercado Pago test tokens
+may also use the `APP_USR-` prefix; the selected option and independent mode
+settings, not the prefix alone, distinguish the sandbox credential.
+Only the reviewed HTTPS Checkout Pro preference and read-only seller/payment/
+merchant-order API paths can egress, with the test bearer token, TLS verification
+and redirects disabled. Checkout is limited to the three QA synthetic SKUs,
+integer quantity 1–3, COP and a 300,000 COP order cap. Approval remains disabled
+by default; this candidate policy is not deployed or an authorization to enable
+payments. Removing the flag or policy identifier fails closed. See
+`docs/mercado-pago-qa-policy-and-relay-2026-12-05.md` for offline contracts and
+the callback/relay block.
 
 ## Gates
 

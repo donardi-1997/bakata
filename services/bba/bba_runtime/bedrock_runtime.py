@@ -15,6 +15,7 @@ from .agent_catalog import (
     MODEL_GPT_OSS_20B,
     REASONING_EFFORT,
     model_assignments,
+    model_fallbacks,
     system_prompt,
 )
 from .contracts import validate_agent_output
@@ -25,6 +26,35 @@ from .tools import (
     evidence_aliases,
     tool_result_json,
 )
+
+SAFE_RETRYABLE_PROVIDER_ERRORS = frozenset({
+    "ThrottlingException",
+    "ServiceUnavailableException",
+    "ModelNotReadyException",
+})
+SAFE_FALLBACK_PROVIDER_ERRORS = SAFE_RETRYABLE_PROVIDER_ERRORS | frozenset({
+    "AccessDeniedException",
+    "ResourceNotFoundException",
+})
+MAX_SAFE_PROVIDER_RETRIES = 1
+RETRY_BACKOFF_SECONDS = 0.2
+
+
+def _provider_error_code(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return None
+    code = response.get("Error", {}).get("Code")
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", code) else None
+
+
+def _exception_request_id(exc: Exception) -> str | None:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return None
+    metadata = response.get("ResponseMetadata", {})
+    request_id = metadata.get("RequestId") if isinstance(metadata, dict) else None
+    return request_id if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id) else None
 
 
 class AgentRunError(RuntimeError):
@@ -61,8 +91,10 @@ def _empty_report(run_id: str, agent_id: str, status: str, reason: str) -> dict:
         "agent_id": agent_id,
         "status": "blocked",
         "summary": reason[:800],
+        "facts": [],
+        "hypotheses": [],
         "evidence_refs": [],
-        "unknowns": [reason[:160]],
+        "missing_data": [reason[:160]],
         "recommendation": "Sin recomendación: la ejecución quedó bloqueada.",
         "human_approval_required": True,
         "actions_taken": [],
@@ -79,18 +111,50 @@ def _parse_report(text: str, *, run_id: str, agent_id: str, known_refs: set[str]
     return value
 
 
+def _normalize_report_refs(report: dict, alias_map: dict[str, str]) -> dict:
+    normalized = dict(report)
+    normalized["evidence_refs"] = [
+        alias_map.get(reference, reference) for reference in report["evidence_refs"]
+    ]
+    for key in ("facts", "hypotheses"):
+        normalized[key] = [
+            {
+                **claim,
+                "evidence_refs": [
+                    alias_map.get(reference, reference)
+                    for reference in claim["evidence_refs"]
+                ],
+            }
+            for claim in report[key]
+        ]
+    return normalized
+
+
 class BedrockAgentRunner:
     """Run one role with a strict tool allowlist and at most two tool round-trips."""
 
-    def __init__(self, client, *, assignments: dict[str, str] | None = None):
+    def __init__(
+        self,
+        client,
+        *,
+        assignments: dict[str, str] | None = None,
+        fallbacks: dict[str, list[str]] | None = None,
+        sleep=None,
+    ):
         self.client = client
         self.assignments = model_assignments(assignments)
+        self.fallbacks = model_fallbacks(self.assignments, fallbacks)
+        self._sleep = sleep or time.sleep
 
     def run(self, agent_id: str, context: dict, toolbox: ReadOnlyToolbox) -> tuple[dict, dict]:
         if agent_id not in AGENT_BY_ID:
             raise ValueError("Unknown BBA agent.")
         agent = AGENT_BY_ID[agent_id]
         model_id = self.assignments[agent_id]
+        agent_fallbacks = self.fallbacks[agent_id]
+        fallback_index = 0
+        model_ids = [model_id]
+        fallback_errors = []
         messages = [{
             "role": "user",
             "content": [{
@@ -106,9 +170,6 @@ class BedrockAgentRunner:
         alias_map = evidence_aliases(context)
         known_refs = set(context["known_evidence_refs"]) | set(alias_map)
         tool_config = bedrock_tool_config(agent.allowed_tools)
-        report_tool = agent_report_tool_config(
-            strict=model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
-        )["tools"][0]
         usage_total = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
         tool_calls = 0
         evidence_tool_calls = 0
@@ -116,54 +177,90 @@ class BedrockAgentRunner:
         request_ids = []
         request_count = 0
         response_count = 0
+        retry_count = 0
+        total_retry_count = 0
+        uncertain_failure = False
         started = time.monotonic()
 
         try:
-            for turn in range(MAX_MODEL_TURNS):
+            turn = 0
+            while turn < MAX_MODEL_TURNS:
+                if request_count >= MAX_MODEL_TURNS:
+                    raise ValueError("agent-request-budget-exhausted")
+                turn_index = turn
                 request_count += 1
-                response = self.client.converse(
-                    modelId=model_id,
-                    system=[{"text": system_prompt(agent, context["run_id"])}],
-                    messages=messages,
-                    inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS},
-                    toolConfig=(
-                        {**tool_config, "toolChoice": {"any": {}}}
-                        if turn == 0 else
-                        {
-                            "tools": tool_config["tools"] + [report_tool],
-                            "toolChoice": {"any": {}},
-                        }
-                        if turn == 1 else
-                        {
-                            "tools": [report_tool],
-                            "toolChoice": {"tool": {"name": "submit_agent_report"}},
-                        }
-                    ),
-                    **(
-                        {"additionalModelRequestFields": {"reasoning_effort": REASONING_EFFORT}}
-                        if model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
-                        else {}
-                    ),
+                report_tool = agent_report_tool_config(
+                    strict=model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
+                )["tools"][0]
+                request_tool_config = (
+                    {**tool_config, "toolChoice": {"any": {}}}
+                    if turn_index == 0 else
+                    {
+                        "tools": tool_config["tools"] + [report_tool],
+                        "toolChoice": {"any": {}},
+                    }
+                    if turn_index == 1 else
+                    {
+                        "tools": [report_tool],
+                        "toolChoice": {"tool": {"name": "submit_agent_report"}},
+                    }
                 )
-                response_count += 1
+                try:
+                    response = self.client.converse(
+                        modelId=model_id,
+                        system=[{"text": system_prompt(agent, context["run_id"])}],
+                        messages=messages,
+                        inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS},
+                        toolConfig=request_tool_config,
+                        **(
+                            {"additionalModelRequestFields": {"reasoning_effort": REASONING_EFFORT}}
+                            if model_id in {MODEL_GPT_OSS_120B, MODEL_GPT_OSS_20B}
+                            else {}
+                        ),
+                    )
+                except Exception as exc:
+                    code = _provider_error_code(exc)
+                    failed_request_id = _exception_request_id(exc)
+                    if failed_request_id:
+                        request_ids.append(failed_request_id)
+                    if code in SAFE_RETRYABLE_PROVIDER_ERRORS:
+                        if retry_count < MAX_SAFE_PROVIDER_RETRIES and request_count < MAX_MODEL_TURNS:
+                            retry_count += 1
+                            total_retry_count += 1
+                            self._sleep(RETRY_BACKOFF_SECONDS * retry_count)
+                            continue
+                    if (
+                        code in SAFE_FALLBACK_PROVIDER_ERRORS
+                        and fallback_index < len(agent_fallbacks)
+                        and request_count < MAX_MODEL_TURNS
+                    ):
+                        fallback_errors.append(code)
+                        model_id = agent_fallbacks[fallback_index]
+                        model_ids.append(model_id)
+                        fallback_index += 1
+                        retry_count = 0
+                        continue
+                    if code not in SAFE_FALLBACK_PROVIDER_ERRORS:
+                        uncertain_failure = True
+                    raise
                 turn_usage = _usage(response)
+                response_count += 1
                 for key in usage_total:
                     usage_total[key] += turn_usage[key]
                 request_id = response.get("ResponseMetadata", {}).get("RequestId")
-                if isinstance(request_id, str) and request_id:
+                if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id):
                     request_ids.append(request_id)
                 stop_reason = response.get("stopReason")
                 message = response.get("output", {}).get("message")
                 if not isinstance(message, dict) or not isinstance(message.get("content"), list):
                     raise ValueError("bedrock-response-invalid")
+                turn += 1
                 if stop_reason != "tool_use":
                     report = _parse_report(
                         _text_output(message), run_id=context["run_id"],
                         agent_id=agent_id, known_refs=known_refs,
                     )
-                    report["evidence_refs"] = [
-                        alias_map.get(ref, ref) for ref in report["evidence_refs"]
-                    ]
+                    report = _normalize_report_refs(report, alias_map)
                     report["runtime_status"] = "completed"
                     break
 
@@ -184,7 +281,7 @@ class BedrockAgentRunner:
                         for request in requests
                     ):
                         raise ValueError("agent-tool-call-invalid")
-                    if len(requests) == 1 and turn > 0:
+                    if len(requests) == 1 and turn_index > 0:
                         tool_calls += 1
                         if tool_calls > MAX_TOTAL_TOOL_CALLS:
                             raise ValueError("agent-tool-call-limit")
@@ -194,13 +291,11 @@ class BedrockAgentRunner:
                             agent_id=agent_id,
                             known_refs=known_refs,
                         )
-                        report["evidence_refs"] = [
-                            alias_map.get(ref, ref) for ref in report["evidence_refs"]
-                        ]
+                        report = _normalize_report_refs(report, alias_map)
                         report["runtime_status"] = "completed"
                         break
 
-                    if rejected_tool_batches >= 1 or turn + 1 >= MAX_MODEL_TURNS:
+                    if rejected_tool_batches >= 1 or turn_index + 1 >= MAX_MODEL_TURNS:
                         raise ValueError("agent-report-tool-batch-invalid")
                     evidence_requests = [
                         request for request in requests
@@ -238,7 +333,7 @@ class BedrockAgentRunner:
                     messages.append(message)
                     messages.append({"role": "user", "content": results})
                     continue
-                if turn + 1 >= MAX_MODEL_TURNS:
+                if turn_index + 1 >= MAX_MODEL_TURNS:
                     raise ValueError("agent-report-tool-required")
                 if evidence_tool_calls + len(requests) > MAX_TOOL_CALLS:
                     raise ValueError("agent-tool-call-limit")
@@ -280,34 +375,44 @@ class BedrockAgentRunner:
             else:
                 raise ValueError("agent-model-turn-limit")
         except Exception as exc:
-            code = (
+            code = _provider_error_code(exc) or (
                 exc.reason_code if isinstance(exc, AgentRunError)
-                else getattr(exc, "response", {}).get("Error", {}).get("Code")
-                if isinstance(getattr(exc, "response", None), dict)
                 else str(exc) if isinstance(exc, ValueError)
                 else "agent-execution-failed"
             )
             if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", code):
                 code = "agent-execution-failed"
+            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
             error_telemetry = {
                 "agent_id": agent_id,
                 "model_id": model_id,
+                "model_ids": model_ids,
                 "status": "blocked",
                 "request_count": request_count,
                 "tool_call_count": tool_calls,
                 "input_tokens": usage_total["inputTokens"],
                 "output_tokens": usage_total["outputTokens"],
                 "total_tokens": usage_total["totalTokens"],
-                "usage_uncertain": request_count > response_count,
+                "elapsed_ms": elapsed_ms,
                 "request_ids": request_ids,
+                "fallback_count": len(model_ids) - 1,
+                "fallback_errors": fallback_errors,
+                "retry_count": total_retry_count,
+                "usage_uncertain": uncertain_failure,
+                "error_code": code,
+                "cost_note": "Tarifa no fijada; conciliar con la factura de Bedrock.",
                 "cost_usd": None,
             }
-            raise AgentRunError("bedrock-" + code if code[:1].isupper() else code, error_telemetry) from None
+            raise AgentRunError(
+                "bedrock-" + code if _provider_error_code(exc) else code,
+                error_telemetry,
+            ) from None
 
         elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
         telemetry = {
             "agent_id": agent_id,
             "model_id": model_id,
+            "model_ids": model_ids,
             "status": "completed",
             "request_count": request_count,
             "tool_call_count": tool_calls,
@@ -316,6 +421,10 @@ class BedrockAgentRunner:
             "total_tokens": usage_total["totalTokens"],
             "elapsed_ms": elapsed_ms,
             "request_ids": request_ids,
+            "fallback_count": len(model_ids) - 1,
+            "fallback_errors": fallback_errors,
+            "retry_count": total_retry_count,
+            "usage_uncertain": uncertain_failure,
             "cost_usd": None,
             "cost_note": "Tarifa no fijada en el runtime; conciliar con la factura de Bedrock.",
         }

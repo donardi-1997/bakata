@@ -44,9 +44,25 @@ class BifViewTests(unittest.TestCase):
             project(self.ledger, self.run, now=NOW)
         self.complete()
         result = project(self.ledger, self.run, now=NOW)
+        screening = result["rows"][0]["screening"]
+        self.assertEqual(result["schema"], "bakata-bif-view-v2")
         self.assertEqual(result["counts"]["shortlisted"], 1)
         self.assertEqual(result["rows"][0]["title"], "Botella fixture")
+        self.assertEqual(result["rows"][0]["research_rank"], 1)
+        self.assertEqual(result["rows"][0]["selection_reasons"], ["research-budget-selected"])
+        self.assertEqual(result["rows"][0]["source_digest"], hashlib.sha256(b"fixture").hexdigest())
+        self.assertEqual(result["rows"][0]["page_sha256"], hashlib.sha256(b"fixture").hexdigest())
+        self.assertEqual(result["rows"][0]["quality_flags"],
+                         ["currency-unverified", "acquisition-cost-unknown"])
+        self.assertIsNone(result["rows"][0]["market_fixture_digest"])
+        self.assertIsNone(result["rows"][0]["cost_digest"])
         self.assertIsNone(result["rows"][0]["price_minor"])
+        self.assertEqual(screening["status"], "insufficient-evidence")
+        self.assertEqual(screening["rubric_version"], "int06-v1")
+        self.assertIsNone(screening["score_bps"])
+        self.assertFalse(screening["eligible_for_test"])
+        self.assertEqual(screening["product_ref"], result["rows"][0]["product_ref"])
+        self.assertNotIn("candidate_id", screening)
         self.assertFalse(result["commercial_authorized"])
         self.assertNotIn("candidate_id", result["rows"][0])
 
@@ -60,6 +76,18 @@ class BifViewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish(self.ledger, self.run, self.view, now=NOW+86401)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_legacy_projection_upgrades_without_rollback(self):
+        self.complete()
+        legacy = project(self.ledger, self.run, now=NOW)
+        legacy["schema"] = "bakata-bif-view-v1"
+        legacy["rows"][0].pop("screening")
+        path = self.view / "funnel.json"
+        path.write_text(json.dumps(legacy, separators=(",", ":")))
+        path.chmod(0o640)
+        upgraded = publish(self.ledger, self.run, self.view, now=NOW)
+        self.assertEqual(upgraded["schema"], "bakata-bif-view-v2")
+        self.assertEqual(json.loads(path.read_text())["schema"], "bakata-bif-view-v2")
 
     def test_unsafe_view_directory(self):
         self.complete()

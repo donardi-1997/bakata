@@ -1,5 +1,10 @@
 # Roadmap
 
+> **Estado de integración (2026-12-05):** los registros por fecha que siguen
+> son snapshots históricos; sus estados de PR, ramas y CI no describen el
+> estado actual. Para `main`, PR abiertos, Actions y bloqueos vigentes, consulte
+> [`integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
+
 ## Sprint 01 — Foundation
 - [x] Repositorio y documentación inicial.
 - [x] Compose, script de instalación, tema y plugin base.

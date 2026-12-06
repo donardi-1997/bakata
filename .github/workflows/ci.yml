@@ -99,6 +99,8 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-reconciliation-policy.php
       - name: BPR Mercado Pago webhook signature contract
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-mercadopago-signature.php
+      - name: Mercado Pago signed inbox and worker - offline payment/refund contracts
+        run: docker run --rm --network none -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-mp-webhook-runtime.php
       - name: Supplier foundation — isolated contract and preview tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php
       - name: Analytics foundation — offline event and privacy gate tests
@@ -425,6 +427,12 @@ jobs:
         run: |
           php -l scripts/test-webhook-ledger-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-webhook-ledger-ci.php)"
+      - name: Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-mp-webhook-queue-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
@@ -794,6 +802,8 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-reconciliation-policy.php
       - name: BPR Mercado Pago webhook signature contract
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-bpr-mercadopago-signature.php
+      - name: Mercado Pago signed inbox and worker - offline payment/refund contracts
+        run: docker run --rm --network none -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-mp-webhook-runtime.php
       - name: Supplier foundation — isolated contract and preview tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php
       - name: Analytics foundation — offline event and privacy gate tests
@@ -1124,6 +1134,12 @@ jobs:
         run: |
           php -l scripts/test-webhook-ledger-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-webhook-ledger-ci.php)"
+      - name: Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-mp-webhook-queue-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
