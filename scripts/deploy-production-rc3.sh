@@ -14,6 +14,25 @@ state=/var/lib/bakata-production-release
 backupbase=/var/backups/bakata
 # Private backup umask must never leak into web-readable Git checkout files.
 g() { (umask 022; runuser -u ubuntu -- git -C "$repo" "$@"); }
+durable_sync() {
+  python3 - "$@" <<'PY'
+import os
+import sys
+
+for item in sys.argv[1:]:
+    kind, separator, path = item.partition(":")
+    if not separator or not path or kind not in {"d", "f"}:
+        raise SystemExit("invalid durable-sync path")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    if kind == "d":
+        flags |= os.O_DIRECTORY
+    descriptor = os.open(path, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+PY
+}
 cd "$repo"
 [[ -f /run/lock/bakata-deploy.lock && ! -L /run/lock/bakata-deploy.lock ]]
 [[ $(stat -c %u /run/lock/bakata-deploy.lock) == 0 ]]
@@ -62,10 +81,12 @@ echo PREFLIGHT_PASS
 [[ $mode == --execute ]] || exit 0
 # Explicit one-shot execution with a durable marker. No automatic retry.
 install -d -m 700 -o root -g root "$state"
+durable_sync "d:$state" d:/var/lib
 [[ ! -e "$state/in-progress" && ! -L "$state/in-progress" ]]
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 backup=$(mktemp -d "$backupbase/release-rc3-$stamp.XXXXXXXX")
 printf '%s\n' "$previous" "$target" "$backup" > "$state/in-progress"
+durable_sync "f:$state/in-progress" "d:$state"
 # Any incomplete rollback retains the marker and backup for reconciliation.
 smoke() {
   local expected=$1

@@ -171,7 +171,9 @@ el lock y antes de Docker, backup o consultas live. No borrarlo ni lanzar otra
 reversión; escalar para conciliación autorizada. Las pruebas fixture BPR
 ejercitan checksum corrupto, staging con permisos amplios, preflight/config
 fallida, backup no restaurable, smoke incompleto, pérdida de conexión durante
-deploy/smoke y rollback fallido; no usan backend real.
+deploy/smoke y rollback fallido; no usan backend real. RC3 sincroniza con
+`fsync` el directorio de estado y el archivo/entrada del latch antes del primer
+`docker compose stop`; si esa sincronización falla, no inicia el cambio.
 
 El contrato conserva el directorio staging privado si rollback falla o sus
 checks no se pueden verificar. `PromotionError.reconciliation_ref` expone solo

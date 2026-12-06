@@ -11,12 +11,16 @@ retiene por sí solo ese lock. En una conciliación futura, los consumidores del
 lock compartido deben bloquearse si existe cualquier entrada en
 `/var/lib/bakata-production-release/in-progress`: `backup-dev.sh`,
 `consistent-compose-snapshot.sh`, `dropify-dev-preflight.py` y este adaptador
-RC3. Solo el adaptador puede renombrarlo a un estado terminal tras smoke
+RC3. El adaptador fuerza a disco el directorio de estado, el archivo y su
+entrada antes de detener WordPress; un error de `fsync` aborta antes del cambio
+destructivo. Solo el adaptador puede renombrarlo a un estado terminal tras smoke
 verificado de rollback o éxito; los fallos ambiguos lo conservan. No se
 considera resuelto por HTTP 200. Las copias root-owned instaladas en
 `/usr/local/sbin` son externas al checkout Git; antes de dar por efectiva esta
 protección, el operador debe actualizarlas de forma coordinada y verificar sus
-hashes. Este cambio de código no realizó esa instalación ni consultó producción.
+hashes. Los fixtures sintéticos de GitHub Actions siguen tomando un lock aislado
+por run/attempt; las variables de fixture no omiten la exclusión mutua. Este
+cambio de código no realizó esa instalación ni consultó producción.
 
 Usar primero `--preflight`, y solo con aprobación del propietario y código del adapter verificado `--execute`, en el host fijado. No ejecutar desde una rama mutable o como script descargado sin verificar. No extender a otros commits sin revisar evidencia, esquema y compatibilidad. BPR genérico sigue bloqueado hasta completar su adaptador y cadena de release.
 
