@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import secrets
+import signal
 import tempfile
 import time
 
@@ -15,10 +16,6 @@ from research_live_pki import packages
 from intelligence.research_live_staged_recovery import load_intent, recover_staged
 from unittest.mock import patch
 from intelligence.research_live_staged_boot import boot_and_doctor
-
-
-class SimulatedInterruption(BaseException):
-    pass
 
 
 def rehearse(worker_image,database_image,proxy_image,*,interrupt=False):
@@ -49,16 +46,22 @@ def rehearse(worker_image,database_image,proxy_image,*,interrupt=False):
                 plan=StagedPlan(run,until,worker_image,database_image,proxy_image,root,pki/"client")
                 docker=StageDocker(plan)
                 if interrupt:
-                    # Bypass the ordinary Exception rollback at the exact
-                    # pre-publication boundary; not a real process kill.
-                    try:
-                        with patch("intelligence.research_live_staging.persist_binding",
-                                   side_effect=SimulatedInterruption()):
-                            stage(state,plan,docker)
-                    except SimulatedInterruption:
-                        pass
-                    else:
-                        raise RuntimeError("Interruption injection missed")
+                    # Real child SIGKILL at a quiescent pre-publication boundary.
+                    # Parent retains the exclusive lock; no concurrent creator.
+                    pid=os.fork()
+                    if pid==0:
+                        def interrupt_publication(*args):
+                            os.kill(os.getpid(),signal.SIGKILL)
+                        try:
+                            with patch("intelligence.research_live_staging.persist_binding",
+                                       side_effect=interrupt_publication):
+                                stage(state,plan,StageDocker(plan))
+                        except BaseException:
+                            os._exit(2)
+                        os._exit(3)
+                    _,status=os.waitpid(pid,0)
+                    if not os.WIFSIGNALED(status) or os.WTERMSIG(status)!=signal.SIGKILL:
+                        raise RuntimeError("SIGKILL injection missed")
                     if load_binding(state) is not None:
                         raise RuntimeError("Unexpected published binding")
                     saved_plan,review=load_intent(state)
@@ -70,7 +73,7 @@ def rehearse(worker_image,database_image,proxy_image,*,interrupt=False):
                             raise RuntimeError("Orphan recovery result mismatch")
                     if pw.exists() or pki.exists() or ledger.status()["state"]!="ready":
                         raise RuntimeError("Orphan recovery evidence mismatch")
-                    print("Pre-manifest interruption: exact Docker resource reconciliation and repeated cleanup PASS",flush=True)
+                    print("Pre-manifest SIGKILL: exact Docker resource reconciliation and repeated cleanup PASS",flush=True)
                     return
                 binding=stage(state,plan,docker)
                 try:
