@@ -384,3 +384,21 @@ conservan como snapshots históricos.
   --plan-only` clasificó las cuatro rutas como documentación y recomendó la
   suite advisory `offline_contracts`. `git diff --check` pasó. No se despachó
   Full CI ni se integraron estos cambios.
+
+## Regresión de visibilidad para borrador BIF (2026-12-06)
+
+- Rama `test/approved-draft-storefront-invisibility-2026-12-06`, commit de
+  código `9f8397a` (más este registro): extiende la fixture desechable de
+  borrador aprobado para verificar, mediante GET anónimo y solo a loopback,
+  que el producto siga oculto en detalle/permalink y ausente de la colección
+  Store API de su categoría. Se cubre la frontera borrador→escaparate sin
+  publicar, agregar al carrito, crear pedidos, cobrar ni llamar proveedores.
+- `python scripts/bci.py fast` pasó (76 tests y Compose); también pasó
+  `py_compile` de la fixture y `git diff --check`. El host Windows no tiene
+  daemon Docker ni PHP; no se ejecutó el runtime WooCommerce. Un intento de
+  generar la fixture Python completa en Windows se detuvo por su dependencia
+  Linux-only `fcntl`; no es un resultado de CI. `affected --plan-only` clasifica
+  los cambios como compartidos y exige Full CI de seis lanes antes de integrar.
+- No se despachó Full CI desde este host ni se integró el cambio. Falta la
+  evidencia remota para el SHA final; mantenerlo sin merge hasta comprobar que
+  la suite desechable de WooCommerce ejecuta las lecturas públicas y pasa.
