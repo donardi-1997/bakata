@@ -152,6 +152,9 @@ def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotoni
             except Exception:
                 reason = "observation-failed"
                 break
+            if clock()>=until or monotonic()>=limit:
+                reason = "deadline"
+                break
             if code is not None:
                 reason = "completed" if code==0 else "coordinator-failed"
                 break
