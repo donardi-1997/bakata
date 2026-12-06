@@ -1,0 +1,93 @@
+"""Dedicated live proxy candidate, separate from the synthetic entrypoint.
+
+No startup on import. The deployment must mount a reviewed ledger read-only,
+use a dedicated private network, mTLS PKI per run and an independent watchdog.
+No AWS deployment or provider call is performed by tests.
+"""
+import asyncio
+from contextlib import closing
+import ipaddress
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+
+from .research_proxy import PilotProxy, HEADER_LIMIT, close
+from .research_proxy_auth import authenticated_handler, server_context
+
+
+class ReservationAdmission:
+    """One tunnel per authoritative reserved page; never retry a used attempt."""
+    def __init__(self, ledger, run, until, *, clock=time.time):
+        if not re.fullmatch(r"pilot-[A-Za-z0-9_-]{1,58}",run) or type(until) is not int or not clock()<until<=clock()+1800:
+            raise ValueError("Bounded live proxy scope required")
+        self.path=Path(ledger)
+        self.run,self.until,self.clock=run,until,clock
+        self.used=set()
+        self.pages=set()
+
+    def admit(self):
+        now=int(self.clock())
+        if now>=self.until or len(self.pages)>=3 or self.path.is_symlink() or not self.path.is_file():
+            return False
+        try:
+            with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+                db.execute("PRAGMA query_only=ON")
+                if (db.execute("PRAGMA application_id").fetchone()[0],db.execute("PRAGMA user_version").fetchone()[0])!=(0x424B4C50,1):
+                    return False
+                rows=db.execute("""SELECT p.run,p.until,p.state,p.next_page,p.last,
+                       r.state,r.attempt,r.reserved_at
+                    FROM pilot p JOIN pages r ON r.page=p.next_page WHERE p.slot=1""").fetchall()
+            if len(rows)!=1:
+                return False
+            run,until,state,page,last,receipt,attempt,at=rows[0]
+            if (run!=self.run or until!=self.until or state!="reserved" or receipt!="reserved"
+                or type(page) is not int or type(last) is not int or not 1<=page<=last<=3
+                or not isinstance(attempt,str) or not re.fullmatch(r"[0-9a-f]{32}",attempt)
+                or type(at) is not int or not 0<=now-at<=45 or attempt in self.used or page in self.pages
+                or page!=len(self.pages)+1):
+                return False
+            self.used.add(attempt)
+            self.pages.add(page)
+            return True
+        except Exception:
+            return False
+
+
+class ReservedProxy:
+    def __init__(self,admission,relay):
+        self.admission,self.relay=admission,relay
+
+    async def handle(self,reader,writer):
+        if not self.admission.admit():
+            await close(writer)
+            return
+        await self.relay.handle(reader,writer)
+
+
+async def main():
+    # Separate, explicit live candidate; never select via fixture flags.
+    if os.environ.get("BAKATA_RESEARCH_LIVE_PROXY")!="1" or "BAKATA_RESEARCH_PROXY_FIXTURE" in os.environ or "BAKATA_RESEARCH_FIXTURE" in os.environ:
+        raise ValueError("Live proxy disabled")
+    run=os.environ["BAKATA_PILOT_RUN"]
+    until=int(os.environ["BAKATA_PILOT_UNTIL"])
+    bind=ipaddress.IPv4Address(os.environ["BAKATA_LIVE_PROXY_BIND"])
+    if not any(bind in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+        raise ValueError("Dedicated private bind required")
+    admission=ReservationAdmission("/run/bakata-pilot/ledger.sqlite",run,until)
+    pki=Path("/run/bakata-proxy-server")
+    ctx=server_context(cert=str(pki/"server.pem"),key=str(pki/"server.key"),ca=str(pki/"ca.pem"))
+    pin=(pki/"client-sha256").read_text().strip()
+    relay=PilotProxy(until=until)
+    handler=authenticated_handler(ReservedProxy(admission,relay),pin)
+    async with await asyncio.start_server(handler,str(bind),8443,ssl=ctx,
+            ssl_handshake_timeout=3,ssl_shutdown_timeout=1,limit=HEADER_LIMIT,backlog=2):
+        await asyncio.sleep(max(0,until-time.time()))
+
+
+if __name__=="__main__":
+    try:
+        asyncio.run(main())
+    except Exception:
+        raise SystemExit("Live catalog proxy blocked or uncertain") from None

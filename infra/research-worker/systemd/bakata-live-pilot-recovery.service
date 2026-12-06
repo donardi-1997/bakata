@@ -1,0 +1,37 @@
+# Candidate only: install and enable after deployment review.
+# Boot recovery, not a pilot launcher. No restart of a capture.
+[Unit]
+Description=Bakata live research pilot interrupted-run recovery
+Requires=docker.service
+After=docker.service local-fs.target
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/current.json
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-intent.json
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-claim
+StartLimitIntervalSec=300
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m intelligence.research_live_recovery
+TimeoutStartSec=180
+TimeoutStopSec=10
+KillMode=control-group
+Restart=no
+RemainAfterExit=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bakata-research/live-pilot
+RestrictAddressFamilies=AF_UNIX
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
