@@ -1,0 +1,68 @@
+{
+  "schema": "bakata-bba-qa-boto3-root-preflight-v1",
+  "observed_at_utc": "2026-12-06T09:53:07Z",
+  "authorization_scope": {
+    "aws_account": "765761474007",
+    "region": "us-east-1",
+    "managed_instance_id": "mi-0a10430256ad6f22d"
+  },
+  "ssm": {
+    "document": "AWS-RunShellScript",
+    "command_id": "8919056d-0515-421e-b956-444a435a3105",
+    "status": "Success",
+    "exit_code": 0,
+    "executed_as": "root",
+    "boto3_version": "1.34.46",
+    "caller_account": "765761474007",
+    "caller_role": "BakataQaSSMRole"
+  },
+  "iam_simulation": {
+    "action": "s3:GetObjectVersion",
+    "resource": "arn:aws:s3:::bakata-bba-qa-data-765761474007-us-east-1/runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json",
+    "version_id": "vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf",
+    "decision": "implicitDeny",
+    "version_condition_simulated": true
+  },
+  "policy_input_simulation": {
+    "mode": "simulated_policy_input_not_attached",
+    "exact_key_and_version_decision": "allowed",
+    "same_key_wrong_version_decision": "implicitDeny",
+    "action": "s3:GetObjectVersion",
+    "resource": "arn:aws:s3:::bakata-bba-qa-data-765761474007-us-east-1/runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json",
+    "expected_version_id": "vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf",
+    "template_sha256": "664a92c0d9199c4774358bd1a3ac320fa6fca134e71d91b3342ec079c3cf721a",
+    "resolved_policy_document_sha256": "76361337e8f87bca7b4e6b3daaa8cb05503dac587cca12ecd0285a3966ec48e8"
+  },
+  "grant_preflight": {
+    "observed_at_utc": "2026-12-06T10:23:22Z",
+    "cloudformation_stack": "bakata-bba-qa-report-read",
+    "stack_status": "absent",
+    "role_inline_policy_name_checked": "BbaQaPinnedReportRead",
+    "role_inline_policy_name_present": false,
+    "role_inline_policy_names": [
+      "BakataQaManagedNodeCoreRestricted"
+    ],
+    "aws_calls_were_read_only": true
+  },
+  "selected_import_test": {
+    "source_evidence": "docs/evidence/bba-live-acceptance-12-agents-2026-12-05.json",
+    "run_id": "bba-synthetic-full-v3-20261205T053000Z",
+    "result_version_id": "vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf",
+    "result_sha256": "9a182a8eed74501344e446ac88df33785779a223f2055315243d434f270666aa",
+    "completed_agents": 12,
+    "fixture_only": true,
+    "commercial_authorized": false,
+    "execution_enabled": false,
+    "actions_taken": [],
+    "already_completed": true,
+    "new_inference_authorized_or_started": false
+  },
+  "side_effects": {
+    "s3_head_or_get": false,
+    "s3_body_read": false,
+    "iam_change": false,
+    "qa_mutation": false,
+    "bedrock_invocation": false
+  },
+  "next_gate": "Use the reviewed JSON CloudFormation template with the selected completed synthetic run and its exact result VersionId; grant only s3:GetObjectVersion on that object version, then remove the temporary stack after success, failure, rollback, or abandonment."
+}

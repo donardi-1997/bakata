@@ -1,0 +1,74 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Temporary, single-version BBA QA report read access for the existing QA SSM role.",
+  "Parameters": {
+    "RunId": {
+      "Type": "String",
+      "MinLength": 1,
+      "MaxLength": 128,
+      "AllowedPattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "Description": "Exact BBA QA run whose result may be imported."
+    },
+    "ResultVersionId": {
+      "Type": "String",
+      "MinLength": 1,
+      "MaxLength": 256,
+      "AllowedPattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+      "Description": "Exact S3 VersionId accepted by the import wrapper."
+    }
+  },
+  "Conditions": {
+    "InAuthorizedQaAccount": {
+      "Fn::Equals": [
+        {
+          "Ref": "AWS::AccountId"
+        },
+        "765761474007"
+      ]
+    }
+  },
+  "Resources": {
+    "BbaQaPinnedReportReadPolicy": {
+      "Type": "AWS::IAM::Policy",
+      "Condition": "InAuthorizedQaAccount",
+      "Properties": {
+        "PolicyName": "BbaQaPinnedReportRead",
+        "Roles": [
+          "BakataQaSSMRole"
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "ReadOnlyOnePinnedBbaQaReportVersion",
+              "Effect": "Allow",
+              "Action": "s3:GetObjectVersion",
+              "Resource": {
+                "Fn::Sub": "arn:${AWS::Partition}:s3:::bakata-bba-qa-data-765761474007-us-east-1/runs/qa/${RunId}/result.json"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "s3:VersionId": {
+                    "Ref": "ResultVersionId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "AuthorizedAccountMatch": {
+      "Description": "Must be true before treating the permission as installed.",
+      "Value": {
+        "Fn::If": [
+          "InAuthorizedQaAccount",
+          "true",
+          "false"
+        ]
+      }
+    }
+  }
+}

@@ -31,7 +31,7 @@ note was posted to OC-5's PR #174 discussion
 | Real BIF adapter path with fixture | **PASS** | Linux run passed 25/25 BBA tests including both BIF adapter integration cases; BIF fixture generator produced a normalized synthetic input. See `docs/evidence/bba-linux-fixture-tests-2026-12-05.json` and `docs/evidence/bba-bif-linux-fixture-2026-12-05.json`. |
 | Bounded retry/fallback and checkpoint recovery implementation | **PASS — local deterministic tests** | The current branch tests explicit throttling retry, allowlisted fallback, no retry/fallback on ambiguous timeout, duplicate schedule claims, same-digest resume, checkpoint reuse, uncertain in-flight agent blocking and a three-attempt ceiling. `python services/bba/tests/test_bba_runtime.py`: 38 passed, 2 Linux-only BIF integration tests skipped in this Windows environment. Not deployed or proven against a live interrupted AWS invocation. |
 | Evidence-separated report contract | **PASS — Python and local PHP-container tests** | Current runtime requires cited `facts` and cited `hypotheses` separately from `missing_data`; evidence aliases are normalized to SHA-256 before persistence. Dashboard preserves legacy `unknowns` up to the prior limit of 20 while the new `missing_data` contract remains bounded to 4; PHP fixtures accept five legacy unknowns and reject 21. BBA runtime tests pass. `php:8.3-cli` container passed Dashboard PHP lint and `scripts/test-bba-dashboard.php`; PHP is not installed on the Windows host. Full CI remains required before merge. |
-| Version-pinned S3 → QA dashboard import path | **BLOCKED — AWS CLI absent; registered host role has no S3 read grant** | Identity tracing confirms the SSH target is the `bakata-qa-2gb` Lightsail instance in authorized account `765761474007` (same public IP and private address). Its SSM hybrid managed-node registration is `mi-0a10430256ad6f22d`, assigned `BakataQaSSMRole`. Direct IMDSv2 credentials resolve to `AmazonLightsailInstanceRole` in `022499043430`; separately, the root shared-credentials file resolves by STS to `BakataQaSSMRole` in `765761474007`. The host has no AWS CLI, so `import-s3` would stop at its CLI prerequisite and its account guard has not been exercised. IAM simulation for `s3:GetObjectVersion` on the pinned result key with `BakataQaSSMRole` returns `implicitDeny`. Do not alter the account guard or infer S3 access from the IMDS role. No host S3 request/body download, import, IAM change or QA mutation occurred. The additional controlled-run object was uploaded/read from the authorized workstation; it was not imported. The dashboard's prior report remains `pending`. See `docs/evidence/bba-qa-identity-investigation-2026-12-05.json`, the preflight snapshot and `docs/evidence/bba-qa-controlled-run-2026-12-05.json`. |
+| Version-pinned S3 → QA dashboard import path | **BLOCKED — importer candidate is unmerged; exact-version S3 grant not deployed** | Read-only SSM confirmed `boto3 1.34.46` under root and STS identity `BakataQaSSMRole` in account `765761474007`; simulation of the attached role for the selected completed synthetic run and exact `s3:VersionId` remains `implicitDeny`. A separate `PolicyInputList` simulation of the candidate policy returned `allowed` for the exact key/version and `implicitDeny` for a different version; it was not attached. PR #203 proposes the boto3 importer and a separately deployable CloudFormation policy scoped to one exact object key and one version; neither is deployed. The selected report `bba-synthetic-full-v3-20261205T053000Z` completed 12/12 agents with `commercial_authorized=false`, `execution_enabled=false`, and no actions taken. No S3 HEAD/GET/body read, import, IAM change or QA mutation occurred. Do not alter the identity guard or infer S3 access from IMDS. See `docs/evidence/bba-qa-boto3-root-preflight-2026-12-06.json`, `docs/evidence/bba-qa-identity-investigation-2026-12-05.json` and `docs/evidence/bba-live-acceptance-12-agents-2026-12-05.json`. |
 | Automatic BIF → BBA ingestion | **BLOCKED — no observed BIF publisher or agreed observed-data contract** | The current adapter accepts only synthetic `bakata-bif-filter-v1` pages (`provider_queries=0`, `commercial_authorized=false`, `coverage_verified=false`); the BBA Lambda consumes an explicitly supplied `input_ref` from S3. No BIF-to-BBA S3/event publisher is implemented, and the requested observed products/costs/demand/competition/scoring/evidence-quality contract is not agreed. Coordination request posted to OC-5 on PR #169 (`issuecomment-7445526351`). Do not substitute a new manual JSON handoff or claim commercial usefulness from synthetic fixtures. |
 | Controlled Bedrock QA run, cumulative inference ceiling USD 10 | **BLOCKED — authorized one-off returned PARTIAL; no rerun** | The prior user instruction authorized one synthetic manual test after identity validation, with a USD 10 budget ceiling and bounded calls/tokens/retries; this was that single test, not Scheduler delivery. Step Functions returned `SUCCEEDED`, but BBA returned `partial`: 11/12 agents, 26 requests, 74,766 input and 2,671 output tokens, 21 tool calls; `inventory` had `bedrock-ValidationException`, `usage_uncertain=true`, and no checkpoint. Do not retry the uncertain call; no further run is authorized. The modeled USD `3.663785` envelope is not a billing hard limit; exact charge is unknown and Cost Explorer's USD `0.16387021` is account/service-wide for 2026-12-05, not attributable to this run. The deployed Lambda package hash differs from the current worktree package, so this does not accept the PR runtime. Schedule remained `DISABLED`; zero executions remained running afterward. See `docs/evidence/bba-qa-controlled-run-2026-12-05.json`. |
 | CI validation of this branch | **PASS — Foundation CI for SHA `254ffb8`** | Foundation run `47576549824` passed all six required lanes (`offline_contracts`, `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`, `browser_commerce`) and the `checks` gate. `bci fast` passed 76 Python tests and static checks but remained incomplete because native Windows `node.exe` is absent; equivalent Node 24 tests and Compose checks passed separately. This evidence/matrix update requires CI for its new SHA; Full CI remains the integration gate. |
@@ -65,6 +65,42 @@ The recurring schedule is disabled pending automated-delivery and operational
 gates. Its earlier enabled period did not produce verifiable automatic-delivery
 evidence; manual and one-time runs are not counted as such.
 
+## Addendum — post-merge status (2026-12-06)
+
+- PR #203 is merged as `65534a26664b7fbbbbd192bb554d0c7052464206`.
+  Full CI `47638255038` passed for the exact reviewed head `7bd0234`; the
+  post-merge `Foundation checks` also passed for `65534a2`. The boto3 importer
+  and exact-version IAM template are now in `main`, but neither is deployed.
+  Read-only SSM `16b0b9f4-db9a-460c-9c73-ff9cbda7b80a` found the old wrapper
+  still installed (SHA-256
+  `fca67b1c06cffed885b7c657df6192ee35d1d830f7b9bdc62424f8e8ae1e4d83`),
+  the candidate wrapper path absent or a symlink, and nine local entries in the
+  QA candidate checkout. The selected 12/12 synthetic report is already
+  imported with pending human review; it must not be reimported as commercial
+  evidence. The exact S3 grant remains absent; no S3 read or QA mutation occurred.
+- PRs #169 and #174 merged as `4cb27a7` and `9dff668`. Owner comments
+  [#174 contract decision](https://github.com/donardi-1997/bakata/pull/174#issuecomment-7447777118)
+  and [#177 consumer commitment](https://github.com/donardi-1997/bakata/pull/177#issuecomment-7447783336)
+  define/assume `bakata-bif-observed-page-v1`, but do not establish that the
+  OC-5 producer exists, an authorized writer is available, or that source/page/
+  batch digests and receipt links are verified. The current adapter and Lambda
+  remain synthetic-only; no observed artifact was captured or delivered.
+- PR #177 remains OPEN/DRAFT/DIRTY with no checks for its current head
+  `c0508ae`. Full CI `47587858737` is scoped to `f8ffa18`, not the current head.
+  The local offline validator candidate `92395f3` is a separate partial line:
+  56 BBA tests passed (2 Linux-only skips), but it is not integrated and has no
+  Full CI. It validates digest formats and page-local limits only; it does not
+  authenticate receipts, bind digests to source bytes, pin an S3 version or
+  prove cross-page continuity. Do not open it as a parallel source contract or
+  treat it as the #177 consumer.
+- Defense-in-depth branch `fix/bba-synthetic-context-only-2026-12-06` adds a
+  `run_agents` guard rejecting non-synthetic context before model/tool setup.
+  Its 51 BBA tests passed with 2 Linux-only skips and `bci fast` passed; the
+  impact plan requires Full CI. It is still uncommitted/unmerged.
+- Current read-only AWS state check found the daily schedule `DISABLED` and
+  zero running Step Functions executions. No schedule, IAM or runtime changes
+  were made in this review.
+
 ## QA dashboard deployment
 
 The BBA-only wrapper deployed plugin archive SHA-256
@@ -84,3 +120,59 @@ matches the exact versioned S3 result. Postflight preserved the same dirty QA
 candidate, left review `pending`, rendered the dashboard for an authorized user,
 and made only a read-only WooCommerce sample query. See
 `docs/evidence/bba-scheduled-acceptance-2026-12-05.json`.
+
+## Addendum — read-only preflight (2026-12-06)
+
+- Foundation checks run `47629075009` passed for `main` SHA
+  `3a0289c13fb7f814a66f030be7b1f4bf488e953c`. This is evidence for that
+  `main` commit only; it does not validate this addendum, new changes, or PR
+  #177. PR #177 remains draft and dirty, with no checks on its current head;
+  do not integrate it.
+- Separately, PR #201 remains draft and **BEHIND**. Its `Foundation checks`
+  PR run `47629271354` succeeded for exact head SHA
+  `95f5397b15eeb9de4b6f19cca5879055cf0cbe4a`; all six required lanes and
+  `checks` passed. This result is scoped to that SHA and does not change the
+  status of PR #177 or validate later changes.
+- The operator identity was general SSO `AdministratorAccess`/`CodexAdmin`.
+  No IAM changes were made. A read-only remote SSM preflight confirmed the
+  expected QA hostname, remote STS identity in the authorized account as
+  `BakataQaSSMRole`, Python 3.12 and boto3 availability, absence of AWS CLI,
+  an active BBA wrapper, and the prior report still `pending`. The preflight
+  did not change QA.
+- The existing IAM simulation continues to allow runtime `bedrock:InvokeModel`
+  for GPT-OSS 120B, GPT-OSS 20B and Nova 2 Lite. For
+  `BakataQaSSMRole`, `s3:GetObjectVersion` remains `implicitDeny`. No Bedrock
+  inference, S3 object-body read, import, or QA mutation occurred in this
+  session.
+- Local candidate `f50eb34` removes the wrapper's AWS CLI dependency by using
+  boto3 with the fixed QA bucket/key and requested `VersionId`; its 10 mocked
+  infrastructure tests pass. It is not deployed and has not been run against
+  AWS. This does not resolve the role's `s3:GetObjectVersion` denial or
+  authorize an IAM change.
+- Inference and commerce-operation spend in this session: USD 0. SSM and
+  GitHub Actions costs were not reconciled. The previously noted Amazon
+  Bedrock account-wide historical total remains account-wide and is not
+  attributed to this session or a BBA run.
+
+## Addendum — root boto3 preflight and single-version access design (2026-12-06)
+
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó en la
+  instancia QA que `root` puede importar `boto3 1.34.46` y obtiene identidad
+  `BakataQaSSMRole` en la cuenta autorizada `765761474007`.
+- La simulación IAM, con el contexto `s3:VersionId` exacto, continúa en
+  `implicitDeny` para `s3:GetObjectVersion` sobre el reporte sintético completo
+  `runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json`. El reporte
+  existente completó 12/12 agentes, requiere aprobación humana, tiene
+  `commercial_authorized=false` y `actions_taken=[]`; no se repetirá la
+  inferencia. No se hizo HEAD/GET, lectura del body, cambio IAM ni mutación QA.
+- Una simulación separada con la política candidata, sin adjuntarla al rol,
+  permitió la clave y versión exactas (`allowed`) y negó otra versión
+  (`implicitDeny`). El permiso sigue sin estar desplegado.
+- El candidato `infra/bba/qa-dashboard-import-access.json` propone permiso
+  temporal condicionado a la cuenta, clave exacta del `run_id` y
+  `s3:VersionId` exacto; solo `s3:GetObjectVersion`. Requiere change set,
+  simulación positiva/negativa y borrar la pila tras importar. No está
+  desplegado. Evidencia en
+  `docs/evidence/bba-qa-boto3-root-preflight-2026-12-06.json`.
+- Costo de inferencia/proveedor/operación comercial en esta revisión: USD 0.
+  SSM y GitHub Actions no están reconciliados.

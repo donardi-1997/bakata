@@ -99,93 +99,223 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   GitHub Actions no está disponible; el Full CI exacto de estas correcciones
   aún debe despacharse.
 
-## Addendum — estado posterior al merge de #199
+## Addendum — regresión COD y candidato de importación BBA (2026-12-06)
 
-- `main` está en `bda09b302069b8da80a70d1bab0b8d76e93588fa`; #199 se integró
-  desde `bff63aff7a91eda3f5484eeff9baf3601b301f91`. Full CI exacto
-  `47613777641` aprobó ese head y el workflow de `main` `47614284566`
-  aprobó el merge. Esto integra código; no autoriza release ni operación.
-- PR draft #200 (`0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`) verifica el
-  contenido real del tar de backup QA contra el inventario, rechaza cruces de
-  dispositivo/rutas absolutas e incluye regresiones. `test_bpr_*.py` Linux:
-  91 aprobadas, 1 skip específico de Windows; `test_bpr_qa_backup_gate.py`:
-  15 aprobadas. Full CI `47618247878` concluyó `success` para el SHA exacto
-  `0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`. No se capturó ni restauró un
-  backup activo; mantener el PR draft hasta evidencia de recuperación real.
-- PR draft #201 (commit de código `e5c90c9`, rama
-  `autonomous/mp-webhook-compose-2026-12-06`)
-  versiona el webhook solo en WordPress, apagado por defecto y sin secreto en
-  el Compose inicial. El ciclo de vida exige `deploy --enable-webhook` para
-  activarlo, no persiste la aprobación, oculta el secreto cuando está apagado
-  y apaga aprobación/secreto en rollback. Actualiza hashes del manifiesto y
-  conserva el hash exacto de Compose previo para rollback.
-- En #201: `bci fast` aprobó (76 pruebas); contrato BQI de ciclo de vida,
-  configuración Compose default-off y 26 mutaciones negativas aprobaron.
-  Validación operativa sintética y compatibilidad de Compose anterior para
-  rollback aprobaron; 7 mutaciones adicionales fueron rechazadas. Pruebas PHP
-  offline de firma, runtime, preview (33 checks) y cart guard (671 contratos)
-  aprobaron. El test que requiere WP-CLI no se ejecutó fuera de su fixture de
-  WordPress y queda para CI. La validación informa `runtime=NO-GO`.
-- `affected --plan-only` clasifica ambos cambios como `shared`; antes de
-  integrar se requiere Full CI para el SHA exacto final, incluido este addendum.
-  Ambos PR siguen draft. No se activó callback, sandbox,
-  checkout, Mercado Pago, QA ni producción; no hubo pedidos, cargos,
-  reembolsos ni llamadas AWS/proveedor.
-- Pendientes externos sin resolver: aceptación escrita de QA/OC-1, revisión de
-  compatibilidad efectiva Mercado Pago 8.11.0 con WooCommerce 11.3.1/HPOS/Blocks,
-  verificación de `notification_url` y Webhook firmado, y evidencia de
-  restauración de backup en host activo. BBA sigue bloqueado por identidad/
-  permiso `GetObjectVersion`; BIF no dispone aún de fuentes autorizadas para
-  costes, demanda y resultados financieros reales.
-- Gasto AWS/Bedrock/proveedor: USD 0. El repositorio es público; el costo o
-  cuota incremental exactos de GitHub Actions no están disponibles en el
-  checkout. No se publica producto ni se autoriza primera venta.
+- COD: la rama `test/cod-processing-regression` añade únicamente comentarios y
+  fixtures sintéticos; no cambia la política ni crea actividad comercial. La
+  revisión independiente no encontró un defecto funcional. Las regresiones
+  comprueban que `processing`/COD sin fecha pagada no produce confirmación ni
+  evento y que el preview lo rechaza; una ampliación compara estado, método,
+  fecha pagada, total, reembolsos y líneas antes/después. `bci fast` pasó
+  (76 pruebas); PHP lint pasó con la imagen fijada del repositorio.
+- El plan afectado para COD requiere Full CI (`offline_contracts`,
+  `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`,
+  `browser_commerce`). El head publicado `659edd89cde727d9e2c9e694d4dad7311ccab18a`
+  incluye la prueba inicial `ab936d3` y los snapshots reforzados. Full CI
+  `47633391290` pasó para ese SHA exacto. El PR #202 está abierto; sus checks
+  específicos de PR seguían en curso al corte. No se ha integrado ni operado.
+- BBA: `f50eb34` cambia el importador local de AWS CLI a boto3, conservando
+  bucket/clave fijos, `ExpectedBucketOwner`, `VersionId` en HEAD/GET y límite
+  de cuerpo. Pasaron 10 pruebas mockeadas de infraestructura, la suite BBA
+  completa (48 pasaron, 2 omitidas por requerir Linux), `bash -n`, `--help` y
+  `bci fast` (76 pruebas). Full CI `47633626419` pasó para el head exacto
+  `1e0de0c9a300d03d5d1730e7102ae00cc2f0aeb6`. `bci affected --plan-only`
+  clasificó el cambio como `shared`/Full CI. Aún no hay PR ni despliegue.
+- La reauditoría independiente no encontró ampliación de permisos ni defecto
+  en el pinning, pero confirma que el rol `BakataQaSSMRole` sigue en
+  `implicitDeny` para `s3:GetObjectVersion`. El wrapper desplegado sigue siendo
+  el anterior; el candidato no está desplegado. La evidencia del 05-12 registra
+  ausencia de boto3 para root; el preflight SSM del 06-12 observó Python 3.12 y
+  boto3 en su entorno probado, pero no invocó el wrapper, así que la paridad
+  `sudo`/root no está demostrada. No se leyó el cuerpo S3, no se importó ningún
+  reporte, no se cambió IAM y QA permanece sin mutación.
+- El helper BIF observado `929e3fd` se mantiene offline-only: 47 pruebas BBA
+  pasaron, 2 de integración Linux se omitieron en Windows y `bci fast` pasó;
+  no verifica al productor, no está cableado a Lambda y no habilita Bedrock.
+- Costo incremental de Bedrock, proveedor y comercio en este tramo: USD 0.
+  SSM y GitHub Actions siguen sin reconciliarse. No se ejecutaron pedidos,
+  cobros, publicaciones ni despachos; no se consultaron datos de
+  clientes/proveedores.
 
-## Addendum — estado de #201 y latch de recuperación RC3
+## Addendum — root boto3 preflight y grant de versión única (2026-12-06)
 
-- El fix BPR de #201 en `291aa19416d864c24dc2f0df91302bda11f9d862` acepta el
-  digest anterior de Compose únicamente cuando coincide exactamente con el
-  pin aprobado; hashes arbitrarios o malformados siguen rechazados. Full CI
-  `47619686729` concluyó `success` para ese SHA exacto: seis lanes paralelos y
-  `checks` aprobaron. Es evidencia de CI, no autorización de release.
-- #201 permanece draft y sin activación de webhook, sandbox, QA o producción.
-  Continúan pendientes la decisión OC-1, compatibilidad efectiva del gateway,
-  verificación de callback/firma y evidencia de restauración integral activa.
-- Revisión de #183 confirmó una brecha: el proceso RC3 libera `flock` al salir
-  aunque retenga `state/in-progress`; backup y Dropify podían seguir porque no
-  consultaban ese latch. En el worktree `bakata-rc3-marker-latch` se añadieron
-  guardas bajo lock para RC3, backup, snapshots directos y preflight Dropify;
-  el marker nunca se borra automáticamente y los fallos de recuperación lo
-  conservan. El snapshot requiere/valida el lock apropiado, incluso en el caller
-  aislado BQI QA; una identidad QA solo se acepta con rutas/entorno canónicos.
-- El cierre de #183 quedó en `a5d7d6a4626d7f1e095fc7aef0ac24cbf9ca5464`,
-  publicado en la rama `chatgpt/prod-manual-rc3-release`. `bci fast`, las
-  pruebas focales BPR/Dropify, sintaxis LF normalizada y `affected --plan-only`
-  pasaron; Full CI `47626946252` concluyó `success` para ese SHA exacto
-  (seis lanes y `checks`). La revisión estática independiente no halló P1/P2.
-- El drill de restore ahora rechaza Windows/MSYS/Cygwin antes de Docker y
-  credenciales: Git Bash no aplicaba ACL privada `0700`; se limita a Linux con
-  Docker local y lock canónico. El PR #183 sigue draft y `BEHIND` de `main`
-  (`bda09b3` al consultar); no rebasar ni integrar conforme al gate vigente.
-  En el último sondeo sus lanes, `checks` y pruebas de recuperación pasaban,
-  pero `catalog-package` seguía pendiente. No se instalaron scripts en
-  `/usr/local/sbin` ni se operaron hosts.
-- #201 recibió el registro de compatibilidad MP en `f1a5b723633647d99c16fb3fb35cba2987299527`; Full CI `47626481657` fue `success` para ese SHA exacto. Sigue draft y sin activar webhook ni checkout: la matriz WC 11.3.1/HPOS/Blocks y firma efectiva permanecen en HOLD.
-- PR #200 (`0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`) tiene Full CI `47618247878` y checks requeridos verdes para el SHA exacto; auditoría estática independiente pendiente al momento de este registro. Sigue draft hasta resolver la evidencia operativa de restore activo; no se capturó ningún backup activo.
-- No se consultó AWS ni se operó Dev, QA o producción; gasto AWS/Bedrock/AgentCore/proveedor USD 0. El costo incremental de GitHub Actions no está disponible en el checkout.
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó en la
+  instancia QA que `root` importa `boto3 1.34.46` y obtiene identidad
+  `BakataQaSSMRole` en la cuenta autorizada `765761474007`.
+- La simulación IAM, con el contexto `s3:VersionId` exacto, sigue en
+  `implicitDeny` para `s3:GetObjectVersion` sobre
+  `runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json`. El reporte
+  existente completó 12/12 agentes, exige aprobación humana,
+  `commercial_authorized=false` y `actions_taken=[]`; no se repetirá Bedrock.
+  No se hizo HEAD/GET, lectura del body, cambio IAM ni mutación QA.
+- El candidato `infra/bba/qa-dashboard-import-access.json` propone un grant
+  temporal por clave y `s3:VersionId` exactos, solo `s3:GetObjectVersion`.
+  Requiere change set revisado, simulación positiva/negativa y borrar la pila
+  después de importar; no está desplegado. PR #203 sigue abierto.
+- Gasto incremental Bedrock/proveedor/comercio: USD 0. El comando SSM y GitHub
+  Actions no están reconciliados.
 
-## Addendum - verificación pública de Mercado Pago WooCommerce 8.11.0
+## Corte posterior a #203 — 2026-12-06T10:31Z
 
-- Fuentes oficiales revisadas el 2026-12-06: [plugin y changelog de WordPress.org](https://wordpress.org/plugins/woocommerce-mercadopago/), [paquete 8.11.0](https://plugins.svn.wordpress.org/woocommerce-mercadopago/tags/8.11.0/woocommerce-mercadopago.php), [release de Mercado Pago](https://github.com/mercadopago/cart-woocommerce/releases/tag/v8.11.0) y [WooCommerce 11.3.1](https://developer.woocommerce.com/2026/11/19/woocommerce-11-3-1/).
-- 8.11.0 declara compatibilidad HPOS y Checkout Blocks, pero su encabezado solo indica `WC tested up to: 11.0.1`; no hay evidencia oficial de prueba para la combinación exacta WooCommerce 11.3.1 + HPOS + Blocks. No se infiere incompatibilidad, pero el gate QA permanece HOLD.
-- La `notification_url` que envía el plugin puede prevalecer sobre la URL global de la integración. El código público distingue IPN para Basic/Checkout Pro y Webhooks para otros flujos. Mercado Pago documenta firma `x-signature` para Webhooks y ausencia de firma validable para IPN; en la ruta de Webhook 8.11.0 consultada no se encontró verificación visible de esa firma. Esto se registra como falta de evidencia para el requisito de callback firmado, no como vulnerabilidad confirmada.
-- Próximo gate comercial: prueba únicamente en sandbox QA de la matriz exacta, inspeccionar la URL efectiva enviada, verificar rechazo de firma inválida antes de mutar pedidos y comprobar reintentos idempotentes. No crear cobros/pedidos reales ni activar checkout; requiere además los gates OC-1/aceptación QA previos.
-- Gasto AWS/Bedrock/AgentCore/proveedor: USD 0; no se accedió a cuentas ni se operó la tienda.
+Esta sección supersede los estados de PR anteriores; los bloques previos se
+conservan como snapshots históricos.
 
-## Addendum - integración BLV y preflight AWS, 2026-12-06
+### Integración BBA / control
 
-- PR #200 se integró como commit de merge `3a0289c13fb7f814a66f030be7b1f4bf488e953c`. Su head probado `22c086de138832e6f7c8647ac4f925df9ca02655` y el merge tienen el mismo tree `c22cd715b27d06ec0acaa76c3a36cf30a8780d3b`. Full CI `47628516895` y checks del PR pasaron para el head exacto; el workflow `Foundation checks` del push a `main` (`47629075009`) seguía en curso al registrar esto.
-- La auditoría halló y cerró el caso de bind mount con `st_dev` igual, comparando `mnt_id` por descriptor y fallando cerrado sin `/proc/self/fdinfo`; 18 pruebas focales pasaron. El merge solo integra tooling: no se capturó/restauró backup activo, no se desplegó nada y el gate operativo BLV continúa.
-- #183 permanece draft y detrás de `main`; no rebasar ni integrar. #201 permanece draft/HOLD comercial: Full CI `47626481657` aprobó el SHA `f1a5b723633647d99c16fb3fb35cba2987299527`, pero no prueba compatibilidad del gateway ni firma efectiva.
-- Preflight AWS de solo lectura: una consulta STS confirmó que hay una identidad assumed-role disponible; no se registraron ARN/cuenta y no se ejecutaron llamadas IAM, Bedrock, AgentCore, S3, deployments ni cambios. No usar la identidad general para aprovisionar; falta confirmar y definir el rol específico de BBA con permisos mínimos.
-- Gasto AWS/Bedrock/AgentCore/proveedor: USD 0. El coste de GitHub Actions no está disponible; ningún pago ni pedido real se creó.
+- PR #203 se integró por merge commit `65534a26664b7fbbbbd192bb554d0c7052464206`
+  el 2026-12-06 a las 10:29 UTC. Full CI autoritativo `47638255038` pasó con
+  `checks` y los seis lanes para el SHA revisado exacto
+  `7bd02342d45fe6171a20b06d0e82c7d2655e7c48`. `bci fast` local pasó (76 pruebas)
+  y `affected --plan-only` clasificó el cambio como compartido/Full CI;
+  la suite BBA pasó 50 pruebas, con 2 integraciones Linux omitidas en Windows.
+  JSON, `bash -n`, `--help` y `aws cloudformation validate-template` pasaron.
+  El `Foundation checks` del merge SHA `65534a2` estaba `in_progress` en el
+  corte (run `47638668935`).
+- #199 y #202 ya estaban integrados; el segundo quedó en `3233dcb` y su Full CI
+  `47634742613` pasó para `d29f28c743ece9dd15da7f5b6494628ff886f605`. La base
+  de PR #203 incluía #202.
+- El importador candidato usa boto3 bajo root, exige la cuenta y el ARN asumido
+  `BakataQaSSMRole`, fija bucket/clave/VersionId y limita el body. El JSON CFN
+  solo adjunta `s3:GetObjectVersion` al rol QA, por cuenta, clave y versión
+  exactas; las pruebas fijan principal, sentencia, parámetros y patrones sin
+  `/` ni comodines. La plantilla pasó validación CFN.
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó
+  `boto3 1.34.46` bajo root y la identidad QA esperada. El rol instalado todavía
+  devuelve `implicitDeny` para el objeto elegido. La simulación no adjunta la
+  política candidata y permite la versión exacta (`allowed`), pero niega otra
+  (`implicitDeny`); SHA-256 del documento resuelto
+  `76361337e8f87bca7b4e6b3daaa8cb05503dac587cca12ecd0285a3966ec48e8`.
+  El stack de acceso y ese nombre de política estaban ausentes.
+- **No se desplegó** el wrapper ni la pila IAM; no hubo HEAD/GET, lectura de
+  body S3, importación ni mutación QA. El reporte que se considera es el
+  artefacto ya existente, fixture-only, 12/12 agentes,
+  `commercial_authorized=false`, `execution_enabled=false` y sin acciones; no
+  se repitió Bedrock. La UI BBA lo etiqueta sintético y limita “revisado” a una
+  decisión humana, sin autorización comercial.
+
+### Estado del embudo y PRs abiertos
+
+- La aceptación de pagos permanece **NO-GO**: Mercado Pago 8.11.0 declara
+  WooCommerce hasta 11.0.1 frente a 11.3.1; falta prueba runtime del
+  reconciliador, Blocks/HPOS, callback/firma y verificar el
+  `notification_url`/relay. Se trabaja una prueba offline; no se habilitó
+  gateway ni se crearon pagos.
+- Dropify #182 sigue draft/behind. CI anterior pasó, pero el offset de
+  `startData` y la compatibilidad con la versión instalada siguen sin confirmar
+  por el proveedor. Una búsqueda pública devolvió material de terceros, no
+  evidencia autoritativa; no se llamó la API ni se hizo consulta de catálogo.
+- #177 continúa draft con conflicto (`DIRTY`) y sin checks actuales; su
+  integración BIF→BBA observada todavía no tiene contrato de productor aprobado.
+  #201 y #183 son drafts/behind; #185 draft/behind. No se activó producción,
+  checkout, fulfillment ni Dropi. La auditoría independiente de #177 sigue en
+  curso.
+- La entrega manual RC3 en producción que registra PR #183 no fue ejecutada en
+  este tramo. La consulta de solo lectura de SSM
+  `984622c7-22a7-4877-a50f-9f6697b226d0` devolvió `Success`, código 0; no se
+  lanzó comando nuevo ni se modificó producción.
+
+### Costos y efectos
+
+- Cost Explorer para 2026-12-05 devolvió costos `UnblendedCost` agregados a
+  toda la cuenta, suma **USD 1.1793992666** (incluye Bedrock USD 0.18186326,
+  SSM USD 0.052 y otros servicios). No puede atribuirse a esta sesión ni al
+  piloto BBA. La consulta del 2026-12-06 no devolvió aún datos: no se interpreta
+  como USD 0. Los costos de GitHub Actions y los cargos del día siguen sin
+  reconciliarse con el límite incremental de USD 50.
+- En este tramo no hubo inferencias Bedrock, consultas a proveedores, pedidos,
+  cobros, publicaciones ni despachos; tampoco se consultaron datos de clientes.
+
+## Corte de seguimiento — 2026-12-06T10:39Z
+
+- El Full CI del registro anterior terminó exitosamente: run `47639100908`,
+  SHA exacto `167a0e33f7c806f56f566684ba3801f29d1504c0`. También terminó
+  exitosamente el `Foundation checks` del merge `65534a2`, run `47638668935`.
+- Preflight SSM de solo lectura en QA, comando
+  `16b0b9f4-db9a-460c-9c73-ff9cbda7b80a`: hostname e identidad esperados
+  (`BakataQaSSMRole`) confirmados. El wrapper actualmente instalado en
+  `/opt/bakata-qa/bba/scripts/bba-qa-deploy.sh` tiene SHA-256
+  `fca67b1c06cffed885b7c657df6192ee35d1d830f7b9bdc62424f8e8ae1e4d83`,
+  modo `750`, propietario/grupo root y 28,865 bytes. No se leyó su contenido.
+  El wrapper bajo `/opt/bakata-qa/candidate/scripts` está ausente o es symlink;
+  el checkout candidate está en `6f4768dbb7b7136e374341c9caf03c71d11a57f8`
+  y reporta 9 entradas modificadas/no rastreadas (sin mostrar sus rutas).
+  Esto confirma que no hay candidato limpio listo para sustituir el wrapper.
+  No se modificaron archivos, permisos ni servicios remotos.
+- #201 permanece draft/dirty y basado en un head 12 commits detrás del `main`
+  de ese corte. El worktree paralelo contiene una propuesta sin commit para
+  probar offline el reconciliador WooCommerce con el ZIP 8.11.0 fijado por
+  SHA-256 `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989`.
+  El contrato bloquea HTTP/correo, conserva plugin y gateway inactivos, usa
+  pedidos/productos sintéticos de la tienda desechable y compara snapshots
+  completos para rechazos. Aun si pasa, no certifica compatibilidad HPOS ni
+  Blocks, ni revierte el NO-GO comercial; falta revisar, actualizar la base y
+  validar el SHA final con Full CI.
+- La auditoría de #177 se realizó inicialmente contra `3233dcb` y encontró
+  conflictos manuales en seis superficies BIF/BBA; esa lista no es todavía un
+  diagnóstico sobre el merge `65534a2`. El auditor confirmó que no encontró
+  productor versionado para `bakata-bif-observed-page-v1` en aquella base,
+  que el schedule versionado de BBA seguía `DISABLED` y que los controles
+  efectivos son fail-closed, `execution_enabled=false` y `actions_taken=[]`.
+  Se prepara una validación nueva, aislada y offline contra el main actualizado.
+- Una primera invocación de preflight terminó antes de ejecutar los chequeos
+  porque `set -o pipefail` no está soportado por el `/bin/sh` remoto; se corrigió
+  a sintaxis POSIX y el segundo comando terminó con código 0. Ninguna de las
+  dos invocaciones desplegó o mutó recursos.
+- Sin importación BBA, IAM adjunto, lectura S3, inferencias, consultas a
+  proveedores, cambios de QA, pedidos ni cobros. Los costos incrementales
+  siguen sin atribución; no se informa un total de sesión ni se afirma gasto
+  cero.
+
+## Corte posterior a #204 — 2026-12-06T11:00Z
+
+- PR #204 se integró como `00200c607ce060eef0366fd36f877ead6ff29fde`.
+  Full CI `47639688161` pasó para el SHA exacto de PR
+  `a8c3e03dd8a2a8ce180f143a3a1bd02df7654fb5`; el `Foundation checks`
+  post-merge `47640218795` también pasó para `00200c6`.
+- PR #169 y #174 se fusionaron a las 00:24Z como `4cb27a7` y `9dff668`.
+  El comentario owner de #174
+  (`issuecomment-7447777118`) fija la propuesta de esquema
+  `bakata-bif-observed-page-v1`; #177 registra la decisión del consumidor
+  OC-3 (`issuecomment-7447783336`). Es una decisión de contrato/diseño, no
+  evidencia de que OC-5 haya publicado el productor, de que exista identidad
+  autorizada de escritura ni de que hashes/recibos/continuidad se estén
+  verificando. No se capturó ni transportó información observada.
+- #177 sigue OPEN/DRAFT/DIRTY y sin checks para su head actual `c0508ae`.
+  Full CI `47587858737` pasó para `f8ffa18`, no para ese head. La auditoría
+  inicial contra `3233dcb` encontró seis conflictos; no se rebasó la rama.
+  El candidato local `92395f3` comparte esquema/fixture, pero es una línea
+  paralela y no incorpora la ruta S3/Lambda de #177. Sus 56 pruebas BBA
+  pasaron (2 skips Linux-only) y `bci fast` pasó con Node en PATH; no tiene
+  Full CI y queda fuera de `main`: el helper no autentica recibos, vincula
+  digests con bytes ni valida continuidad entre páginas. No sustituye a #177.
+- Como defensa independiente, una rama local añade una guardia al orquestador:
+  `run_agents` rechaza `mode != synthetic` antes de resolver modelos o crear
+  herramientas. Su prueba verifica cero llamadas a cliente, resolutores, runner
+  y toolbox. 51 pruebas BBA pasaron con 2 skips; `bci fast`, `py_compile` y
+  `diff --check` pasaron; `affected --plan-only` exige Full CI. Aún sin commit,
+  PR ni Full CI.
+- La consulta AWS de solo lectura confirmó `bakata-bba-qa-daily=DISABLED` y
+  cero ejecuciones Step Functions `RUNNING`. El wrapper desplegado conserva el
+  hash registrado en el corte 10:39Z; el wrapper candidato sigue ausente en
+  `/opt/bakata-qa/candidate/scripts`, y el checkout QA conserva nueve entradas
+  locales. No se sustituyó el wrapper ni se adjuntó el grant IAM. El reporte
+  completo existente ya está en el panel; no se repitió ni reimportó.
+- La revisión de fuentes oficiales confirma NO-GO Dropify: los sitios públicos
+  de Dropi no definen `startData`/offset, orden ni condición terminal. La ficha
+  oficial de WordPress lista Dropify 4.7.3, “Tested up to 6.8.13” y no declara
+  WooCommerce probado; no certifica WP 7.1.5/WC 11.3.1. Los siete casos del
+  flag `--zero-based-offset` en #182 son aritmética local y el workflow actual
+  no ejecuta ese modo. #182 permanece draft/behind; no se consultó API ni
+  catálogo. Referencias y detalle en
+  `docs/intelligence-dropify-source-contract.md`.
+- El test offline propuesto para Mercado Pago 8.11.0 pasó una correlación
+  sintética válida y 12 rechazos con snapshots sin cambios; plugin/gateway
+  inactivos, cero HTTP/correo. La rama de origen estaba 12 commits detrás y
+  su trabajo sin commit no es evidencia integrable. Se está revisando y
+  trasladando a un worktree limpio basado en `00200c6`; todavía faltan Full CI
+  del SHA final y gates Blocks/HPOS/callback antes de cualquier aceptación
+  comercial. No se creó pago.
+- Sin despliegues, importación, cambios IAM, S3, Bedrock, consultas a proveedor,
+  publicación, pedidos, cobros ni acceso a datos de clientes en este corte.
+  Costos de GitHub Actions/AWS siguen sin atribución completa; no se afirma
+  gasto incremental cero ni reconciliación del límite de USD 50.
