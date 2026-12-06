@@ -11,9 +11,24 @@ from intelligence.research_proxy_auth import authenticated_handler,server_contex
 from intelligence.research_live_proxy import ReservationAdmission,ReservedProxy
 
 
+def require_closed_routes():
+    with open("/proc/net/route") as f:
+        if any(len(row)>1 and row[1]=="00000000" for row in
+               (line.split() for line in f)):
+            raise ValueError("Unexpected IPv4 default route")
+    try:
+        with open("/proc/net/ipv6_route") as f:
+            if any(len(row)>=10 and row[0]=="0"*32 and row[1]=="00" and row[9]!="lo"
+                   for row in (line.split() for line in f)):
+                raise ValueError("Unexpected IPv6 default route")
+    except FileNotFoundError:
+        pass
+
+
 async def main():
     if os.environ.get("BAKATA_CI_LIVE_PROXY_LAB")!="1":
         raise ValueError("Synthetic lab required")
+    require_closed_routes()
     until=int(os.environ["BAKATA_PILOT_UNTIL"])
     private=ipaddress.IPv4Address(os.environ["BAKATA_CI_PRIVATE_IP"])
     upstream=ipaddress.IPv4Address(os.environ["BAKATA_CI_UPSTREAM_IP"])
