@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 from .observed_market import validate
-from .market_matching import tokens
+from .market_matching import normalize, tokens, match, PROBABLE
 from .market_sources import SOURCES, BLOCKED
 
 REGION = "us-east-1"
@@ -16,12 +16,40 @@ TOOL = "web-search.v1"
 MAX_RESULTS = 3
 # Include related blocked domains as well as the exact registered hosts.
 EXCLUDED = tuple(sorted({s.host.removeprefix("www.") for s in SOURCES if s.status == BLOCKED}
-                        | {"mercadolibre.com.co", "olimpica.com", "exito.com"}))
+                        | {"mercadolibre.com.co", "olimpica.com", "exito.com", "apify.com"}))
 
 
 def _excluded(host):
     return any(host == h or host.endswith("." + h) for h in EXCLUDED)
 
+
+# Exact alias for the pilot's ambiguous label, based on the operator-entered
+# comparable title. Search hypothesis only, not a supplier attribute or match.
+ALIASES = {"limpia vaso": "cepillo limpia vasos con ventosa"}
+PRODUCT_PATH = re.compile(r"/(?:product|products|producto|productos|p|item)/[^/]+|/p/?$", re.I)
+CATEGORY_PATH = re.compile(r"/(?:category|categories|categoria|categorias|collections|retail|search|busca|scraper|scrapers)(?:/|$)", re.I)
+LOCAL_HOSTS = frozenset(s.host for s in SOURCES if s.status != BLOCKED)
+
+def plan_query(title):
+    name = normalize(title)
+    candidate = ALIASES.get(name, name)
+    # Unlike matching tokens, retain measurements (e.g. 500 ml) for retrieval.
+    words = candidate.split()[:16]
+    if not words or not tokens(candidate):
+        raise ValueError("empty product query")
+    return (" ".join(words) + " precio Colombia COP")[:200], candidate, name in ALIASES
+
+def relevant(title, host, path, candidate, alias):
+    if not (host.endswith(".co") or host in LOCAL_HOSTS):
+        return False
+    if CATEGORY_PATH.search(path) or not PRODUCT_PATH.search(path):
+        return False
+    if alias:
+        # Defining characteristics must all appear in the result title.
+        words = set(tokens(title))
+        return ("cepillo" in words and "ventosa" in words
+                and bool(words & {"vaso","vasos","copa","copas"}))
+    return match(candidate, title).state == PROBABLE
 
 def discover(snapshot, *, now, invoke, enabled=False):
     """Perform at most one search with an injected, authorized SDK operation.
@@ -34,10 +62,7 @@ def discover(snapshot, *, now, invoke, enabled=False):
     if enabled is not True:
         raise ValueError("pilot disabled")
     row = validate(snapshot, now)
-    words = tokens(row["title"])[:8]
-    if not words:
-        raise ValueError("empty product query")
-    query = (" ".join(words) + " precio Colombia COP")[:200]
+    query, candidate, alias = plan_query(row["title"])
     result = invoke(webSearchId=TOOL, searchQuery=query, maxResults=MAX_RESULTS,
                     filters={"domainFilter": {"exclude": list(EXCLUDED)}})
     if type(result) is not dict or type(result.get("results")) is not list or len(result["results"]) > MAX_RESULTS:
@@ -64,7 +89,7 @@ def discover(snapshot, *, now, invoke, enabled=False):
         if not isinstance(title, str) or len(title) > 600:
             continue
         title = " ".join(title.split())
-        if not title:
+        if not title or not relevant(title, p.hostname, p.path, candidate, alias):
             continue
         # Do not copy snippets, prices or raw responses to the projection.
         refs.append({"title": title, "url": url, "equivalence": "unreviewed",
@@ -73,6 +98,7 @@ def discover(snapshot, *, now, invoke, enabled=False):
             "request_id": snapshot["request_id"],
             "observation_digest": snapshot["observation_digest"],
             "searched_at": now, "provider": "aws-agentcore-web-search",
+            "quality_gate": "product-reference-v2",
             "references": refs, "returned_count": len(result["results"]),
             "coverage_verified": False, "commercial_authorized": False,
             "persistence_authorized": False, "demand": None}
