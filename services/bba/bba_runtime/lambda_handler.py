@@ -9,8 +9,9 @@ import time
 import boto3
 from botocore.config import Config
 
+from .agent_catalog import model_assignments, model_fallbacks
 from .contracts import normalize_input
-from .input_loader import resolve_input_with_provenance
+from .input_loader import resolve_input_with_provenance, scheduled_time_utc
 from .memory import DynamoRunMemory
 from .orchestrator import run_agents
 
@@ -45,9 +46,35 @@ def handler(event, context):
     if not re.fullmatch(r"bakata-bba-[a-z0-9-]{1,40}", table_name):
         raise RuntimeError("memory-table-not-configured")
 
+    assignment_text = os.environ.get("BAKATA_BBA_MODEL_ASSIGNMENTS", "")
+    assignments = json.loads(assignment_text) if assignment_text else None
+    resolved_assignments = model_assignments(assignments)
+    fallback_text = os.environ.get("BAKATA_BBA_MODEL_FALLBACKS", "")
+    fallbacks = json.loads(fallback_text) if fallback_text else None
+    model_fallbacks(resolved_assignments, fallbacks)
+    scheduled = event.get("scheduled") is True
+    scheduled_time = (
+        scheduled_time_utc(event.get("scheduled_time")).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if scheduled else None
+    )
+    invocation_id = getattr(context, "aws_request_id", None)
+    runtime_trace = {
+        "trigger_kind": "scheduled" if scheduled else "manual",
+        "scheduled_time": scheduled_time,
+        "invocation_id": invocation_id,
+    }
+    client = boto3.client(
+        "bedrock-runtime",
+        region_name=region,
+        config=Config(
+            connect_timeout=5,
+            read_timeout=30,
+            retries={"mode": "standard", "total_max_attempts": 1},
+        ),
+    )
     dynamodb = boto3.resource("dynamodb", region_name=region)
     memory = DynamoRunMemory(dynamodb.Table(table_name))
-    if not memory.claim(normalized["run_id"]):
+    if not memory.claim(normalized["run_id"], normalized["input_digest"]):
         reason_code = memory.claim_failure_reason or "run-claim-failed"
         return {
             "schema": "bakata-bba-run-result-v1",
@@ -70,22 +97,28 @@ def handler(event, context):
             "commercial_authorized": False,
             "actions_taken": [],
         }
-    client = boto3.client(
-        "bedrock-runtime",
-        region_name=region,
-        config=Config(
-            connect_timeout=5,
-            read_timeout=30,
-            retries={"mode": "standard", "total_max_attempts": 1},
-        ),
-    )
-    assignment_text = os.environ.get("BAKATA_BBA_MODEL_ASSIGNMENTS", "")
-    assignments = None
-    if assignment_text:
-        assignments = json.loads(assignment_text)
-    result = run_agents(
-        normalized, client, assignments=assignments, memory_store=memory
-    )
+    try:
+        result = run_agents(
+            normalized,
+            client,
+            assignments=assignments,
+            fallbacks=fallbacks,
+            memory_store=memory,
+            runtime_trace=runtime_trace,
+        )
+    except Exception as exc:
+        code = getattr(exc, "reason_code", None)
+        response = getattr(exc, "response", None)
+        if not isinstance(code, str) and isinstance(response, dict):
+            code = response.get("Error", {}).get("Code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", code):
+            code = "runtime-interrupted"
+        try:
+            memory.interrupt(normalized["run_id"], code)
+        except Exception:
+            # The in-flight-agent marker and expiring lease remain the recovery boundary.
+            pass
+        raise
     result["source_snapshot"] = input_provenance
     result_key = "runs/qa/" + normalized["run_id"] + "/result.json"
     try:
@@ -121,12 +154,20 @@ def handler(event, context):
                     {"Name": "ToolCalls", "Unit": "Count"},
                     {"Name": "InputTokens", "Unit": "Count"},
                     {"Name": "OutputTokens", "Unit": "Count"},
+                    {"Name": "ElapsedMs", "Unit": "Milliseconds"},
+                    {"Name": "AgentErrors", "Unit": "Count"},
+                    {"Name": "Fallbacks", "Unit": "Count"},
+                    {"Name": "UsageUncertainAgents", "Unit": "Count"},
                 ],
             }],
         },
         "Environment": "qa",
         "event": "bba-run-finished",
         "run_id": result["run_id"],
+        "input_digest": result["input_digest"],
+        "invocation_id": invocation_id,
+        "trigger_kind": result["runtime_trace"]["trigger_kind"],
+        "scheduled_time": result["runtime_trace"]["scheduled_time"],
         "status": result["status"],
         "mode": result["mode"],
         "completed_agent_count": result["completed_agent_count"],
@@ -137,6 +178,10 @@ def handler(event, context):
         "ToolCalls": result["usage"]["tool_call_count"],
         "InputTokens": result["usage"]["input_tokens"],
         "OutputTokens": result["usage"]["output_tokens"],
+        "ElapsedMs": result["runtime_trace"]["elapsed_ms"],
+        "AgentErrors": result["runtime_trace"]["error_count"],
+        "Fallbacks": result["runtime_trace"]["fallback_count"],
+        "UsageUncertainAgents": result["runtime_trace"]["uncertain_agent_count"],
         "usage": result["usage"],
     }, sort_keys=True, separators=(",", ":")))
     return result

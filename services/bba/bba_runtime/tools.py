@@ -139,15 +139,40 @@ def agent_report_tool_config(*, strict: bool) -> dict:
             "agent_id": {"type": "string", "description": "Exact machine identifier for this role."},
             "status": {"type": "string", "enum": ["recommendation", "blocked"]},
             "summary": {"type": "string", "description": "Short factual summary, at most 180 characters."},
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "statement": {"type": "string"},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["statement", "evidence_refs"],
+                    "additionalProperties": False,
+                },
+            },
+            "hypotheses": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "statement": {"type": "string"},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["statement", "evidence_refs"],
+                    "additionalProperties": False,
+                },
+            },
             "evidence_refs": {"type": "array", "items": {"type": "string"}},
-            "unknowns": {"type": "array", "items": {"type": "string"}},
+            "missing_data": {"type": "array", "items": {"type": "string"}},
             "recommendation": {"type": "string", "description": "Human-review-only next step, at most 220 characters."},
             "human_approval_required": {"type": "boolean"},
             "actions_taken": {"type": "array", "items": {"type": "string"}},
         },
         "required": [
-            "run_id", "agent_id", "status", "summary", "evidence_refs",
-            "unknowns", "recommendation", "human_approval_required", "actions_taken",
+            "run_id", "agent_id", "status", "summary", "facts", "hypotheses",
+            "evidence_refs", "missing_data", "recommendation",
+            "human_approval_required", "actions_taken",
         ],
         "additionalProperties": False,
     }
@@ -205,7 +230,7 @@ class ReadOnlyToolbox:
         ]
 
     def _candidate_projection(self, candidate: dict) -> dict:
-        return {
+        result = {
             "candidate_id": candidate["candidate_id"],
             "portfolio_ref": candidate["portfolio_ref"],
             "title": candidate["title"],
@@ -227,6 +252,9 @@ class ReadOnlyToolbox:
             },
             "citation_guide": self._citation_guide(candidate),
         }
+        if "screening" in candidate:
+            result["screening"] = candidate["screening"]
+        return result
 
     def _with_citation_guide(self, result: dict, candidate: dict) -> dict:
         return {**result, "citation_guide": self._citation_guide(candidate)}
@@ -239,11 +267,8 @@ class ReadOnlyToolbox:
             raise ValueError("Tool arguments do not match the declared schema.")
 
         if name == "list_shortlisted_candidates":
-            return {
-                "scope": "candidate-page",
-                "coverage_verified": False,
-                "commercial_authorized": False,
-                "candidates": [{
+            candidates = [{
+                **{
                     "candidate_id": item["candidate_id"],
                     "title": item["title"],
                     "quality_flags": item["quality_flags"],
@@ -253,7 +278,14 @@ class ReadOnlyToolbox:
                     "citation_guide": self._citation_guide(
                         item, refs=item["evidence_refs"]
                     ),
-                } for item in self.context["candidates"]],
+                },
+                **({"screening": item["screening"]} if "screening" in item else {}),
+            } for item in self.context["candidates"]]
+            return {
+                "scope": "candidate-page",
+                "coverage_verified": False,
+                "commercial_authorized": False,
+                "candidates": candidates,
             }
         if name == "get_policy_limits":
             return {
@@ -269,11 +301,25 @@ class ReadOnlyToolbox:
                     "agent_id": agent_id,
                     "status": report["status"],
                     "summary": report["summary"][:240],
+                    "facts": [{
+                        **claim,
+                        "evidence_refs": [
+                            self.ref_alias_map.get(ref, ref)
+                            for ref in claim["evidence_refs"]
+                        ],
+                    } for claim in report["facts"][:4]],
+                    "hypotheses": [{
+                        **claim,
+                        "evidence_refs": [
+                            self.ref_alias_map.get(ref, ref)
+                            for ref in claim["evidence_refs"]
+                        ],
+                    } for claim in report["hypotheses"][:4]],
                     "evidence_refs": [
                         self.ref_alias_map.get(ref, ref)
                         for ref in report["evidence_refs"][:8]
                     ],
-                    "unknowns": report["unknowns"][:8],
+                    "missing_data": report["missing_data"][:4],
                 } for agent_id, report in list(self.reports.items())[-11:]],
                 "citation_guide": self._citation_guide_for_refs(
                     ref

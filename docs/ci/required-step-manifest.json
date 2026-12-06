@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "50cf6ffee72b112f026c0f5a0c653b8c568108eb94905aa58f0885ec36ef7b2a",
+  "ci_workflow_sha256": "955e76327457b3b4f0eca367640bad35bc5fa00a6e26d0885de3f80abc89dc5a",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -34,6 +34,7 @@
     "BPR immutable QA-to-production release gate",
     "BPR environment-aware payment reconciliation policy",
     "BPR Mercado Pago webhook signature contract",
+    "Mercado Pago signed inbox and worker - offline payment/refund contracts",
     "Bootstrap local store",
     "Backup consistency and isolated restore drill",
     "Smoke test",
@@ -68,6 +69,7 @@
     "Order preview — isolated WooCommerce CRUD tests",
     "Experiment sales — isolated WooCommerce read-only export",
     "Webhook receipts — isolated MariaDB uniqueness tests",
+    "Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests",
     "Dropify offline tools — syntax and quarantine callbacks",
     "Dropify credential vault — authenticated encryption",
     "Dropify reservation — concurrent isolated MariaDB claimants"
@@ -75,5 +77,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures and the BSS offline preflight/proposal tests are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, and the disposable MariaDB inbox test are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }

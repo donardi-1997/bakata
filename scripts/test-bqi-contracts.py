@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import sys
 from unittest import mock
 
@@ -191,8 +192,29 @@ def validate_compose(compose: str) -> None:
 
 
 def validate_nginx(config: str) -> None:
-    require('auth_basic "Bakata QA (private)";' in config and "auth_basic off;" not in config
-            and "auth_basic_user_file" in config, "HTTPS site requires private authentication")
+    route = re.search(
+        r"location = /wp-json/bakata/v1/mercadopago/payment\s*\{(?P<body>.*?)\n\s*\}",
+        config,
+        re.S,
+    )
+    require(
+        'auth_basic "Bakata QA (private)";' in config
+        and "auth_basic_user_file" in config
+        and route is not None
+        and config.count("auth_basic off;") == 1
+        and "auth_basic off;" in route.group("body"),
+        "HTTPS requires global Basic Auth and only the exact signed-ingress exception",
+    )
+    route_body = route.group("body") if route is not None else ""
+    require(
+        "client_max_body_size 16k;" in route_body
+        and "if ($request_method != POST) { return 405; }" in route_body
+        and "limit_req zone=bqi_per_ip" in route_body
+        and "limit_conn bqi_conn_per_ip" in route_body
+        and 'proxy_set_header Authorization "";' in route_body
+        and "Do not install this location" in config,
+        "signed-ingress candidate must remain exact, bounded and uninstalled pending approval",
+    )
     require("X-Robots-Tag" in config and "noindex" in config, "QA site must be noindex")
     require("proxy_set_header Authorization \"\"" in config, "Basic Auth credential must not reach WordPress")
     require("return 404" in config, "sandbox webhooks must remain disabled by default")
@@ -390,6 +412,14 @@ def test_negative_mutations() -> None:
     for label, mutation in (
         ("removed auth", lambda s: s.replace("auth_basic \"Bakata QA (private)\";", "auth_basic off;")),
         ("open webhook route", lambda s: s.replace("return 404;", "proxy_pass http://127.0.0.1:8080;")),
+        ("widen signed ingress", lambda s: s.replace(
+            "location = /wp-json/bakata/v1/mercadopago/payment",
+            "location ^~ /wp-json/bakata/v1/mercadopago",
+        )),
+        ("remove ingress rate limit", lambda s: s.replace(
+            "limit_req zone=bqi_per_ip burst=30 nodelay;",
+            "limit_req zone=unbounded;",
+        )),
     ):
         try:
             validate_nginx(mutation(HTTPS))

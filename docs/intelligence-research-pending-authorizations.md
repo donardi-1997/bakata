@@ -1,12 +1,21 @@
 # Autorizaciones pendientes del responsable
 
-Estas decisiones no son rutinarias: tienen efectos externos o costos. Nada de lo siguiente se ha ejecutado.
+Este registro conserva el estado pendiente histórico previo a la transición de
+2026-12-05. El punto A sobre `deploy_dev` ya no es una autorización vigente:
+`ci.yml` no contiene el job y el script versionado `scripts/deploy-dev.sh`
+ahora se niega a ejecutar. El rol/documento IAM/SSM históricos sí permanecen;
+no invocarlos ni reactivarlos. Véase [`qa-production-promotion.md`](qa-production-promotion.md)
+para el estado actual. Los puntos B/C siguen sujetos a sus propias
+autorizaciones y no se ejecutaron por este cambio.
 
-## A. Fusión del PR #83 en `main` (activa `deploy_dev`)
+## A. Histórico — fusión del PR #83 en `main` (CD Dev retirado)
 
-- `ci.yml` ejecuta `deploy_dev` tras un push a `main` protegido con `BAKATA_CD_ENABLED=true`: comando SSM `Bakata-DeployDev` sobre la instancia de desarrollo. Las fusiones #79–#82 lo dispararon con éxito.
-- Requiere: confirmación explícita de aceptar ese despliegue de desarrollo, checks del PR en verde y revisión del diff (65+ archivos, incluye cambios de tema WooCommerce).
-- Alternativa sin despliegue: desactivar temporalmente `BAKATA_CD_ENABLED` (también es una decisión del responsable).
+- En la fecha del registro, `ci.yml` podía ejecutar `deploy_dev` con
+  `BAKATA_CD_ENABLED=true`; las fusiones #79–#82 lo activaron. Esa ruta se retiró
+  de `main` y no debe volver a habilitarse.
+- No configurar `BAKATA_CD_ENABLED` ni usar `Bakata-DeployDev`. El script actual
+  de este checkout falla cerrado; el wrapper instalado y el IAM remoto no se
+  inspeccionaron/alteraron.
 
 ## B. Ensayo AWS fixture de INT-18H.3c.2d (genera costos)
 

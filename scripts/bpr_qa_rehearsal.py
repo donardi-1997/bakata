@@ -35,10 +35,18 @@ SMOKE_FILES = (
     "wp-content/plugins/bakata-core/src/Payments/ReconciliationPolicy.php",
     "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
     "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceiver.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookRuntime.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorkQueue.php",
+    "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookWorker.php",
+    "wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php",
     "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php",
     "scripts/test-bpr-reconciliation-policy.php",
     "scripts/test-bpr-mercadopago-signature.php",
+    "scripts/test-mp-preference-recovery.php",
+    "scripts/test-mp-webhook-runtime.php",
 )
+# The MariaDB queue integration test writes fixtures and is reserved for disposable CI.
 PACKAGE_FILES = SMOKE_FILES
 COMMIT_MEMBER = "BPR_SOURCE_COMMIT"
 PACKAGE_MEMBERS = frozenset((*PACKAGE_FILES, COMMIT_MEMBER))
@@ -431,6 +439,28 @@ def _php_smoke(release_dir: Path, run_id: str, artifact_sha256: str) -> dict:
                 f"{container_path}/scripts/test-bpr-mercadopago-signature.php",
             ]
         )
+        _run(
+            [
+                "docker",
+                "exec",
+                "--user",
+                "33:33",
+                QA_CONTAINER,
+                "php",
+                f"{container_path}/scripts/test-mp-preference-recovery.php",
+            ]
+        )
+        _run(
+            [
+                "docker",
+                "exec",
+                "--user",
+                "33:33",
+                QA_CONTAINER,
+                "php",
+                f"{container_path}/scripts/test-mp-webhook-runtime.php",
+            ]
+        )
         if sha256_file(release_dir.parent.parent / "artifacts" / f"{artifact_sha256}.zip") != artifact_sha256:
             raise RehearsalError("staged-artifact-digest-mismatch")
         return {
@@ -438,6 +468,8 @@ def _php_smoke(release_dir: Path, run_id: str, artifact_sha256: str) -> dict:
             "reconciliation_policy": "passed",
             "mercado_pago_signature": "passed",
             "mercado_pago_receipt": "passed",
+            "preference_recovery": "passed",
+            "mercado_pago_webhook_runtime": "passed",
             "artifact_sha256_verified": True,
         }
     finally:

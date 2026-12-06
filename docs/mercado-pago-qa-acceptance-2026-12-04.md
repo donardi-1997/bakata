@@ -1116,3 +1116,32 @@ parcial se mantienen como evidencia histórica. La eliminación secuencial y su
 reintento son seguros, pero la prueba de concurrencia no generó solicitudes
 observables y sigue bloqueada. El checkout de #24 no está aprobado. Se conserva
 Basic Auth y el PR #156 permanece draft; no declarar E2E completo ni fusionar.
+
+## Addendum 13: endurecimiento de política y diseño offline del relay — 2026-12-05
+
+- El seguimiento aislado `qa/mp-policy-hardening-2026-12-05` partió del head de
+  PR #166, fusionado en `f74608fb`; integra `origin/main` `57310a34` (incluidos
+  #170 y #171). #171 aporta parsing estricto offline de notificaciones y gate
+  de recuperación, pero no un endpoint/relay ni evidencia E2E. No modifica el
+  runtime ni repite operaciones de pago/reembolso.
+- Se documentó en
+  `docs/mercado-pago-qa-policy-and-relay-2026-12-05.md` la causa exacta del
+  403 REST, la política `bqi-mp-sandbox-v1`, la matriz histórica PASS /
+  BLOCKED y el procedimiento reproducible offline/sandbox autorizado.
+- El guard ahora requiere modo de pruebas explícito y el token de la opción
+  `_mp_access_token_test`, ligado a la app/sitio/test-user y distinto del token
+  de producción. Mercado Pago también usa prefijo `APP_USR` en credenciales de
+  prueba, así que el prefijo no se considera una prueba del entorno. El egress
+  limita método, ruta, query, host, bearer, TLS y redirects a las operaciones
+  Checkout Pro revisadas.
+- Se reutilizó el verificador puro de firma oficial HMAC y el ledger de receipt
+  existentes con sus pruebas offline. No existe endpoint de relay, forwarding
+  ni callback habilitado: Basic Auth y
+  los bloqueos Nginx siguen intactos. Identidad y autenticación del relay,
+  consulta canónica, reintentos y replay durable siguen **BLOCKED**.
+- No se ejecutaron pagos, reembolsos, solicitudes al proveedor, despliegues ni
+  cambios en la instancia QA. Los resultados históricos de #17–#24 conservan
+  el alcance y los límites descritos arriba; no constituyen E2E de esta rama.
+- Estado general: **NO-GO / E2E BLOCKED** hasta completar suites offline,
+  revisión de OC-1 y autorización independiente para las verificaciones que
+  requieren runtime/callback.

@@ -91,10 +91,25 @@ final class MarketPanel
             echo self::cell($m===null?'Desconocido':MarketSnapshot::money($m['min']).' · '.MarketSnapshot::money($m['median']).' · '.MarketSnapshot::money($m['max']).' (n='.$m['n'].')');
             echo '<td>'.AdminCharts::badge(MarketSnapshot::COMPETITION[$c['competition']],self::COMPETITION_TONES[$c['competition']])
                 .'<br>'.esc_html($c['matched'].' listados · '.$c['sources_with_match'].' fuentes').'</td>';
-            echo self::cell($c['dropi_status']!=='fresh'?MarketSnapshot::DROPI[$c['dropi_status']]:
+            $dropiSummary=$c['dropi_status']!=='fresh'?MarketSnapshot::DROPI[$c['dropi_status']]:
                 MarketSnapshot::money($c['dropi_base_price_minor']).' · stock '.($c['dropi_stock']===null?'desconocido':(string)$c['dropi_stock'])
                 .' · '.($c['market_to_base_ratio']===null?'múltiplo desconocido':str_replace('.',',',$c['market_to_base_ratio']).'x')
-                .' (precio base no es costo revisado)');
+                .' (precio base no es costo revisado)';
+            echo '<td><strong>'.esc_html($dropiSummary).'</strong>';
+            if ($c['dropi_capture_at']!==null) {
+                echo '<details><summary>Ver evidencia de captura del proveedor</summary><p>Captura UTC: '
+                    .esc_html($c['dropi_capture_at']).' · SKU: '.esc_html($c['dropi_sku']??'desconocido')
+                    .' · tipo: '.esc_html($c['dropi_type']??'desconocido')
+                    .' · stock reportado: '.esc_html($c['dropi_stock_reported']===null?'desconocido':(string)$c['dropi_stock_reported']).'</p>';
+                if ($c['dropi_approval_ref']!==null) {
+                    echo '<p>Referencia de aprobación: <code>'.esc_html($c['dropi_approval_ref']).'</code></p>';
+                }
+                if ($c['dropi_capture_sha256']!==null) {
+                    echo '<p>SHA-256 de página: <code>'.esc_html($c['dropi_capture_sha256']).'</code></p>';
+                }
+                echo '</details>';
+            }
+            echo '</td>';
             echo self::cell(MarketSnapshot::money($c['min_viable_price_minor']));
             echo self::cell($c['margin_pct']===null?'Desconocido':str_replace('.',',',$c['margin_pct']).'%');
             echo self::cell(MarketSnapshot::money($c['max_cpa_minor']));
