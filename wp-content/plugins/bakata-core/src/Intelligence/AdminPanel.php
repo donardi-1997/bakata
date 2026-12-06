@@ -8,7 +8,7 @@ final class AdminPanel
     public const CAPABILITY = 'manage_options';
     public const SLUG = 'bakata-intelligence';
     /** Admin pages that load the Intelligence stylesheet. */
-    public const PAGES = ['bakata-intelligence', 'bakata-catalog-review', 'bakata-alert-dashboard',
+    public const PAGES = ['bakata-intelligence', 'bakata-visible-catalog', 'bakata-catalog-review', 'bakata-alert-dashboard',
         'bakata-commercial-center', 'bakata-operational-center', 'bakata-marketing-center',
         'bakata-marketing-portfolio', 'bakata-market', 'bakata-analytics', 'bakata-funnel'];
 
@@ -104,6 +104,7 @@ final class AdminPanel
     private static function overview(): void
     {
         $views = [
+            'bakata-visible-catalog' => ['Catálogo Dropi', 'Guardar productos visibles, actualizar observaciones de precio y stock, consultar historial.', null],
             'bakata-market' => ['Radar de mercado', 'Precios públicos, competencia y economía por candidato.', MarketPublishedView::class],
             'bakata-catalog-review' => ['Revisión de catálogo', 'Captura Dropi y expediente de rentabilidad.', CatalogReviewPublishedView::class],
             'bakata-alert-dashboard' => ['Radar comercial', 'Alertas de precio y stock archivadas.', AlertDashboardPublishedView::class],

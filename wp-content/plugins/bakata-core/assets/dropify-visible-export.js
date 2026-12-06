@@ -89,7 +89,46 @@
         status.textContent='Exportación bloqueada: '+error.message;
       }
     });
-    box.append(button,status);
+    box.append(button);
+    const config=window.bakataVisibleCatalog;
+    if (config && typeof config.url==='string' && typeof config.nonce==='string') {
+      const endpoint=new URL(config.url,location.href);
+      const panel=new URL(config.panel,location.href);
+      if(endpoint.origin===location.origin && panel.origin===location.origin) {
+        const save=document.createElement('button');
+        save.type='button';
+        save.className='button button-primary';
+        save.style.marginLeft='8px';
+        save.textContent='Guardar / actualizar precios y stock visibles';
+        const open=document.createElement('a');
+        open.className='button';
+        open.style.marginLeft='8px';
+        open.href=panel.href;
+        open.textContent='Ver catálogo guardado';
+        let pending=null;
+        save.addEventListener('click',async()=>{
+          save.disabled=true;
+          try {
+            // Reuse exact capture after an uncertain transport outcome.
+            if (!pending) pending=JSON.stringify(collect());
+            if (new Blob([pending]).size>262144) throw Error('Captura superior a 256 KiB.');
+            const body=new URLSearchParams({action:'bakata_visible_catalog_save',nonce:config.nonce,payload:pending});
+            const response=await fetch(endpoint.href,{method:'POST',credentials:'same-origin',redirect:'error',body});
+            const result=await response.json();
+            if(!response.ok || result.success!==true) {
+              if(response.status>=400 && response.status<500) pending=null;
+              throw Error('No se confirmó el guardado. Revisa permisos, datos o capacidad.');
+            }
+            pending=null;
+            status.textContent='Guardado confirmado: '+result.data.inserted+' observaciones nuevas, '+result.data.replayed+' ya existentes.';
+          } catch(error) {
+            status.textContent='Guardado no confirmado: '+error.message;
+          } finally { save.disabled=false; }
+        });
+        box.append(save,open);
+      }
+    }
+    box.append(status);
     table.before(box);
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',mount,{once:true});
