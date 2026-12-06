@@ -265,3 +265,57 @@ conservan como snapshots históricos.
   proveedores, cambios de QA, pedidos ni cobros. Los costos incrementales
   siguen sin atribución; no se informa un total de sesión ni se afirma gasto
   cero.
+
+## Corte posterior a #204 — 2026-12-06T11:00Z
+
+- PR #204 se integró como `00200c607ce060eef0366fd36f877ead6ff29fde`.
+  Full CI `47639688161` pasó para el SHA exacto de PR
+  `a8c3e03dd8a2a8ce180f143a3a1bd02df7654fb5`; el `Foundation checks`
+  post-merge `47640218795` también pasó para `00200c6`.
+- PR #169 y #174 se fusionaron a las 00:24Z como `4cb27a7` y `9dff668`.
+  El comentario owner de #174
+  (`issuecomment-7447777118`) fija la propuesta de esquema
+  `bakata-bif-observed-page-v1`; #177 registra la decisión del consumidor
+  OC-3 (`issuecomment-7447783336`). Es una decisión de contrato/diseño, no
+  evidencia de que OC-5 haya publicado el productor, de que exista identidad
+  autorizada de escritura ni de que hashes/recibos/continuidad se estén
+  verificando. No se capturó ni transportó información observada.
+- #177 sigue OPEN/DRAFT/DIRTY y sin checks para su head actual `c0508ae`.
+  Full CI `47587858737` pasó para `f8ffa18`, no para ese head. La auditoría
+  inicial contra `3233dcb` encontró seis conflictos; no se rebasó la rama.
+  El candidato local `92395f3` comparte esquema/fixture, pero es una línea
+  paralela y no incorpora la ruta S3/Lambda de #177. Sus 56 pruebas BBA
+  pasaron (2 skips Linux-only) y `bci fast` pasó con Node en PATH; no tiene
+  Full CI y queda fuera de `main`: el helper no autentica recibos, vincula
+  digests con bytes ni valida continuidad entre páginas. No sustituye a #177.
+- Como defensa independiente, una rama local añade una guardia al orquestador:
+  `run_agents` rechaza `mode != synthetic` antes de resolver modelos o crear
+  herramientas. Su prueba verifica cero llamadas a cliente, resolutores, runner
+  y toolbox. 51 pruebas BBA pasaron con 2 skips; `bci fast`, `py_compile` y
+  `diff --check` pasaron; `affected --plan-only` exige Full CI. Aún sin commit,
+  PR ni Full CI.
+- La consulta AWS de solo lectura confirmó `bakata-bba-qa-daily=DISABLED` y
+  cero ejecuciones Step Functions `RUNNING`. El wrapper desplegado conserva el
+  hash registrado en el corte 10:39Z; el wrapper candidato sigue ausente en
+  `/opt/bakata-qa/candidate/scripts`, y el checkout QA conserva nueve entradas
+  locales. No se sustituyó el wrapper ni se adjuntó el grant IAM. El reporte
+  completo existente ya está en el panel; no se repitió ni reimportó.
+- La revisión de fuentes oficiales confirma NO-GO Dropify: los sitios públicos
+  de Dropi no definen `startData`/offset, orden ni condición terminal. La ficha
+  oficial de WordPress lista Dropify 4.7.3, “Tested up to 6.8.13” y no declara
+  WooCommerce probado; no certifica WP 7.1.5/WC 11.3.1. Los siete casos del
+  flag `--zero-based-offset` en #182 son aritmética local y el workflow actual
+  no ejecuta ese modo. #182 permanece draft/behind; no se consultó API ni
+  catálogo. Referencias y detalle en
+  `docs/intelligence-dropify-source-contract.md`.
+- El test offline propuesto para Mercado Pago 8.11.0 pasó una correlación
+  sintética válida y 12 rechazos con snapshots sin cambios; plugin/gateway
+  inactivos, cero HTTP/correo. La rama de origen estaba 12 commits detrás y
+  su trabajo sin commit no es evidencia integrable. Se está revisando y
+  trasladando a un worktree limpio basado en `00200c6`; todavía faltan Full CI
+  del SHA final y gates Blocks/HPOS/callback antes de cualquier aceptación
+  comercial. No se creó pago.
+- Sin despliegues, importación, cambios IAM, S3, Bedrock, consultas a proveedor,
+  publicación, pedidos, cobros ni acceso a datos de clientes en este corte.
+  Costos de GitHub Actions/AWS siguen sin atribución completa; no se afirma
+  gasto incremental cero ni reconciliación del límite de USD 50.
