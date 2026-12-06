@@ -11,7 +11,9 @@ import struct
 import time
 
 NAME="bakata/research/dropify/intelligence"
-REQUEST="bakata-dropi-credential-request-v1"
+REQUEST="bakata-dropi-credential-request-v2"
+STORE_ID="1"
+STORE_NAME=r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?"
 RESPONSE="bakata-dropi-credential-response-v1"
 MAX_FRAME=4096
 
@@ -31,10 +33,10 @@ def decode(frame):
     d=json.loads(frame,object_pairs_hook=unique)
     if not isinstance(d,dict) or d.get("schema")!=REQUEST:
         raise ValueError("Invalid request")
-    store=d.get("store_id")
-    if not isinstance(store,str) or not re.fullmatch(r"[1-9][0-9]{0,9}",store):
+    store=d.get("store_name")
+    if not isinstance(store,str) or not re.fullmatch(STORE_NAME,store):
         raise ValueError("Invalid store")
-    keys={"schema","op","store_id"}
+    keys={"schema","op","store_name"}
     if d.get("op")=="status" and set(d)==keys:
         return d
     if (d.get("op")!="save" or set(d)!=keys|{"token","replace","request_id"}
@@ -68,7 +70,7 @@ class Broker:
                 or m.get("DeletedDate") is not None or m.get("RotationEnabled",False) is not False):
             raise ValueError("Secret identity mismatch")
         description=m.get("Description","")
-        match=re.fullmatch(r"Bakata Intelligence store ([1-9][0-9]{0,9})",description)
+        match=re.fullmatch(r"Bakata Intelligence store 1 name ("+STORE_NAME+r")",description)
         stages=m.get("VersionIdsToStages")
         if match is None or not isinstance(stages,dict):
             raise ValueError("Secret metadata mismatch")
@@ -81,7 +83,7 @@ class Broker:
         # Decode again at the public boundary is unnecessary: server always calls decode.
         try:
             meta=self.metadata()
-            store=d["store_id"]
+            store=d["store_name"]
             if meta is not None and meta[1]!=store:
                 return "store-mismatch"
             if d["op"]=="status":
@@ -90,10 +92,10 @@ class Broker:
                 return "exists"
             if not meta and d["replace"]:
                 return "missing"
-            envelope=json.dumps({"schema":"bakata-dropify-research-secret-v1","store_id":store,"token":d["token"]},
+            envelope=json.dumps({"schema":"bakata-dropify-research-secret-v1","store_id":STORE_ID,"token":d["token"]},
                                 separators=(",",":"),ensure_ascii=True)
             if meta is None:
-                result=self.client.create_secret(Name=NAME,Description="Bakata Intelligence store "+store,
+                result=self.client.create_secret(Name=NAME,Description="Bakata Intelligence store "+STORE_ID+" name "+store,
                     ClientRequestToken=d["request_id"],SecretString=envelope)
             else:
                 result=self.client.put_secret_value(SecretId=meta[0],ClientRequestToken=d["request_id"],
