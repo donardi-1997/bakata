@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 import time
 import unittest
 
-from intelligence.research_live_launcher import RuntimeBinding
+from intelligence.research_live_launcher import RuntimeBinding, WORKER_TMPFS
 from intelligence.research_live_staging import StagedPlan, StageDocker
 from intelligence.research_live_staged_boot import worker_args, _check_worker, boot_and_doctor
 
@@ -27,6 +27,9 @@ class BootTests(unittest.TestCase):
             self.assertIn("container:"+self.binding.database,args)
             self.assertIn("--pull=never",args)
             self.assertNotIn("--publish",args)
+            self.assertEqual(args[args.index("--memory")+1],"320m")
+            self.assertEqual(args[args.index("--memory-swap")+1],"320m")
+            self.assertEqual(args[args.index("--ipc")+1],"private")
             self.assertFalse(any("TOKEN" in v or "BAKATA_PILOT_STORE" in v for v in args))
         for mode in ("page","shell",""):
             with self.assertRaises(ValueError):
@@ -46,7 +49,9 @@ class BootTests(unittest.TestCase):
             "HostConfig":{"NetworkMode":"container:"+self.binding.database,
                 "ReadonlyRootfs":True,"Privileged":False,"CapAdd":None,"CapDrop":["ALL"],
                 "PortBindings":{},"PublishAllPorts":False,"LogConfig":{"Type":"none"},
-                "RestartPolicy":{"Name":"no"}},
+                "RestartPolicy":{"Name":"no"}, "Memory":320*1024*1024,
+                "MemorySwap":320*1024*1024,"NanoCpus":750000000,"PidsLimit":64,
+                "IpcMode":"private","Tmpfs":dict(WORKER_TMPFS),"SecurityOpt":["no-new-privileges"]},
             "Mounts":[{"Type":"bind","Source":str(self.binding.root/"db-password"),
                 "Destination":"/run/bakata-private/db-password","RW":False}]}
 
@@ -69,6 +74,11 @@ class BootTests(unittest.TestCase):
         obj["HostConfig"]["NetworkMode"]="host"
         with self.assertRaises(ValueError):
             _check_worker(obj,self.binding,self.plan,"doctor",self.attempt)
+
+    def test_compact_resource_drift(self):
+        for key,value in (("Memory",0),("MemorySwap",-1),("IpcMode","host"),("Tmpfs",{}),("SecurityOpt",[])):
+            obj=self.worker();obj["HostConfig"][key]=value
+            with self.assertRaises(ValueError):_check_worker(obj,self.binding,self.plan,"doctor",self.attempt)
 
     def test_missing_manifest_blocks_before_docker(self):
         command=Mock()
