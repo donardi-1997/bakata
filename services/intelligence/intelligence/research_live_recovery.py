@@ -182,6 +182,14 @@ def main():
             raise ValueError("Recovery lock metadata mismatch")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         binding=load_binding(STATE)
+        # Local import avoids a circular dependency with the staged provisioner.
+        from .research_live_staged_recovery import load_intent, recover_staged
+        from .research_live_staging import StageDocker
+        intent=load_intent(STATE)
+        if intent is not None:
+            plan,review=intent
+            print(json.dumps(recover_staged(plan,review,binding,StageDocker(plan)),sort_keys=True))
+            return
         if binding is None:
             print('{"state":"no-manifest"}')
             return
