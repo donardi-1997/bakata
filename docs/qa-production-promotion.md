@@ -222,8 +222,39 @@ explícita. El lock transitorio se libera, pues la autoridad durable es el
 journal, no el descriptor `flock`.
 
 La suite usa únicamente adapters/targets fixture. No existe instalación del
-journal, almacenamiento compartido, adapter Docker/SSM, reconciliador de host,
-provenance autenticada ni ejecución QA/producción. El workflow permanece
-plan-only; cualquier wrapper, store persistente, almacenamiento de evidencia u
-operación QA requiere revisión de OC-1 y coordinación/ventana de OC-2. No usar
-esta integración como autorización de despliegue.
+journal, almacenamiento compartido, adapter Docker/SSM, reconciliador de host
+ni ejecución QA/producción. En el estado CD-02B.5 tampoco había provenance
+autenticada; la propuesta CD-02B.6 de esta rama añade solo el handoff CI
+run-bound, pendiente de integrar y ejecutar en `main`. El workflow de promoción
+permanece plan-only; cualquier wrapper, store persistente, almacenamiento de
+evidencia u operación QA requiere revisión de OC-1 y coordinación/ventana de
+OC-2. No usar esta integración como autorización de despliegue.
+
+## CD-02B.6 — publisher y verificador automático de artifact (propuesto)
+
+`.github/workflows/bpr-release-artifact.yml` acepta en `main` un SHA ya
+integrado, exige que el commit sea ancestro de `main` y busca el run `ci.yml`
+más reciente para ese SHA, consultando los jobs de su intento exacto. Solo
+publica si concluyeron `offline_contracts`,
+`backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`,
+`browser_commerce` y `checks` con `success`. Construye el ZIP una vez desde Git
+blobs y sube `bakata-release.zip` junto a provenance generada por el workflow,
+atada a repository/workflow/run/attempt/source SHA y hashes del ZIP/manifiesto.
+
+`.github/workflows/bpr-release-handoff.yml` escucha el `workflow_run` y valida
+vía API autenticada identidad, branch, evento, jobs del intento y artifact ID
+del publisher. Su checkout queda fijado al SHA del evento; el receipt registra
+también run/attempt/commit del verificador. Descarga bytes del run exacto,
+comprueba provenance, revalida el CI asociado, verifica SHA/manifest del ZIP y
+publica el mismo ZIP con un receipt sanitizado.
+No hay traslado manual de JSON o ZIP. Los permisos son `actions:read` y
+`contents:read`; el handoff no usa OIDC ni tiene autoridad de despliegue.
+El verificador elimina `Authorization` en redirects cross-origin y solo admite
+HTTPS.
+
+Estado: fixture-only y **sin ejecución en `main`**; los artifacts expiran a los
+7 días. La asociación se autentica consultando GitHub API y la descarga del
+artifact inmutable del run; no es attestación criptográfica SLSA/Sigstore. Aún
+falta ejecutar el flujo integrado, conservar artifacts con política/costo
+aprobados y crear un consumidor QA protegido con approval OC-2 y adapters
+aislados. `ci.yml` no se modifica y el plan/promoción existente sigue bloqueado.

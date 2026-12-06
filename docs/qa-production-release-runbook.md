@@ -46,10 +46,28 @@ python3 scripts/bpr_qa_artifact.py verify \
 El ZIP contiene tema `bakata`, `bakata-core` y `bakata-agent-dashboard`; no
 incluye WordPress/WooCommerce, plugins terceros, MU plugins, DB, uploads ni
 configuración de host. El manifiesto verifica commit y hashes de archivos, pero
-no autentica el run CI. `ci.yml` prueba su builder/verificador, pero aún no
-publica un artifact de release autenticado para reutilizarlo después en QA y
-producción. Por eso estos comandos son verificación offline, **no generan una
-release autorizada**.
+por sí solo no autentica el run CI. Los comandos locales siguen siendo
+verificación offline, **no generan una release autorizada**.
+
+Los workflows BPR dedicados
+`.github/workflows/bpr-release-artifact.yml` y
+`.github/workflows/bpr-release-handoff.yml` implementan un publisher manual por
+SHA y un verificador automático `workflow_run`. El publisher solo acepta un
+commit ancestro de `main`, consulta el run CI más reciente de ese SHA y exige
+éxito de las seis lanes y `checks`; construye el ZIP una vez desde Git blobs y
+sube ZIP+provenance en un artifact ligado a run/attempt. Al completarse, el
+verificador obtiene el artifact por ID desde la API autenticada de GitHub,
+vuelve a validar identidad del run/CI y hashes, y publica el mismo ZIP junto a
+un receipt sanitizado. No requiere copiar archivos ni JSON entre workflows y
+solo necesita permisos `actions:read`/`contents:read`; no tiene OIDC ni acceso
+de despliegue.
+
+Esta cadena autentica la asociación run→artifact mediante la API de GitHub y
+HTTPS; **no es una attestación criptográfica SLSA/Sigstore**. Los artifacts
+tienen retención de 7 días, aún no se ha ejecutado el flujo después de integrar
+los workflows, y no existe consumidor QA/producción ni adapter live. El
+workflow existente `bpr-promotion.yml` sigue plan-only; ningún resultado de este
+handoff autoriza instalación.
 
 `scripts/bpr_qa_preflight.py` es un verificador read-only amarrado a la ruta,
 host y contenedores QA actuales. Recoge metadata Git, mounts, volúmenes y
@@ -114,10 +132,13 @@ candidate se preservan.
    inventory de imagen/commit anterior, restore de ese backup en Compose nuevo
    aislado y health funcional. No tratar un snapshot S3 existente o `sha256sum`
    como prueba de restore.
-4. Obtener artifact y procedencia autenticados de CI, guardar el SHA-256 del ZIP,
-   y volver a calcularlo después de cada transferencia/staging. No copiar un
-   JSON o archivo a mano como sustituto de la evidencia autenticada. El proceso
-   actual no automatiza este handoff y el gate queda bloqueado.
+4. Después de integrar y ejecutar los workflows BPR, iniciar el publisher con
+   el SHA completo; confirmar publisher, `workflow_run` verificador y receipt
+   con identidad de ambos runs/attempts y los mismos digests. Ambos workflows
+   deben pasar y el artifact debe seguir vigente. El handoff descarga/revalida
+   automáticamente los bytes; no
+   copiar ZIP ni JSON manualmente. Esta capacidad nueva no instala en QA ni
+   sustituye sus gates de aprobación, backup o smoke.
 5. Separar los overlays exclusivos de QA del artifact promovible. Rechazar
    conflicto de bytes; no sobrescribir candidate ni ignorar entradas locales.
 
@@ -214,36 +235,30 @@ preflight/backup/restore/rollback y smoke ligado al destino:
 4. Ante fallo, ejecutar únicamente el rollback de aplicación autorizado,
    comprobar servicio y conciliar pagos; detener ante estado incierto.
 
-## Automatización pendiente (sin traslado manual de JSON)
+## Automatización y límites
 
-La automatización segura prevista debe reemplazar el packet JSON comprometido
-por una cadena de artifacts ligada a runs autenticados:
+Implementado en código BPR dedicado (sin modificar `.github/workflows/ci.yml`):
 
-1. Un workflow BPR de release recibe un SHA completo; valida que ese commit
-   corresponde a `main`, consulta la conclusión de **todos** los checks
-   requeridos para ese SHA y construye el ZIP una sola vez desde Git blobs.
-2. El mismo workflow genera el manifiesto/hashes, atesta la procedencia del
-   build con identidad GitHub Actions y publica ZIP+manifiesto como un artifact
-   inmutable/retentivo. Nunca acepta un archivo de evidencia reescrito por el
-   operador como provenance.
-3. Un flujo QA protegido consume por `workflow_run_id` y nombre, verifica la
-   attestation y el digest descargado, y adjunta evidence sanitizada del
-   preflight, backup/restore, smoke y rollback a ese digest. Aprobación de OC-2
-   y adapter QA dedicado preceden cualquier instalación.
-4. Producción consume la referencia de artifact QA (no commit, rama, tag ni
-   ZIP reconstruido), vuelve a verificar attestation/digest y aplica gates
-   humanos/Environment `production`, target preflight y transacción con rol/
-   documento exclusivos.
-5. Cada workflow escribe directamente su evidencia versionada o artifact
-   firmado y registra `run_id`, `attempt`, `source_sha`, `artifact_sha256` y
-   `target_ref_sha256`; ningún operador transcribe JSON entre runs.
+1. `bpr-release-artifact.yml` recibe un SHA completo en `main`, confirma que es
+   ancestro de `main`, selecciona el run `ci.yml` más reciente para ese SHA y
+   exige las seis lanes y el aggregate `checks` en éxito.
+2. Genera el ZIP determinista desde Git blobs una vez, conserva su SHA-256 y el
+   hash del manifiesto, y publica ZIP+provenance bajo nombre único por SHA,
+   `run_id` y `run_attempt`.
+3. `bpr-release-handoff.yml` arranca por `workflow_run`, verifica identidad y
+   éxito del publisher, descarga el artifact exacto por API, recalcula hashes,
+   valida manifiesto y CI, y sube el mismo ZIP con receipt automático. No
+   transfiere archivos/JSON manualmente.
 
-**No está implementado hoy:** no se ha añadido publicador/attestor BPR, handoff
-de artifacts CI→QA→producción, adapter activo ni OIDC de ambiente. El workflow
-actual exige `packet_path` comprometido y es plan-only. Mantenerlo bloqueado
-hasta coordinar cualquier workflow compartido con OC-1 y obtener aprobación
-específica de los owners de QA/producción; esta propuesta no habilita recursos
-ni despliegues.
+**Todavía pendiente antes de ejecutar o promover:** Full CI y revisión de OC-1
+para el SHA que integre estos workflows; ejecución controlada de publisher y
+verificador en `main`; retención permanente aprobada y attestación
+criptográfica independiente; workflow QA consumidor con Environment protegido,
+aprobación OC-2 y adapter aislado de preflight/backup/restore/deploy/smoke/
+rollback; y luego consumidor de producción del mismo artifact QA con approvals
+comerciales y rol/target propios. La retención actual es solo 7 días. El
+workflow `bpr-promotion.yml` continúa exigiendo packet comprometido y siempre
+plan-only. No se habilita infraestructura ni despliegue con este cambio.
 
 **Readiness a la fecha:** construcción/hash first-party **PASS offline**;
 incorporación #164/#165 **PASS en main**; rehearsal del pointer **PASS aislado
