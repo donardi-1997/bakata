@@ -46,4 +46,12 @@ ob_start();P::render();$html=ob_get_clean();
 ck(str_contains($html,'Publicación privada no habilitada.'));
 ck(!str_contains($html,'Resultado del experimento'));
 
+$paid=P::paidSummary($d['variants']);
+ck($paid['ad_spend_minor']===$d['totals']['ad_spend_minor']);
+ck($paid['retained_orders']===array_sum(array_column($d['variants'],'retained_orders')));
+ck($paid['retained_revenue_minor']===array_sum(array_column($d['variants'],'retained_revenue_minor')));
+ck(P::paidSummary([])===['ad_spend_minor'=>0,'placed_orders'=>0,'retained_orders'=>0,'retained_revenue_minor'=>0]);
+ck(P::filterVariants($d['variants'],'missing','')===[]);
+ck(P::filterVariants($d['variants'],'','')===$d['variants']);
+ck(P::reviewTone('suspend-review')==='error'&&P::reviewTone('invalid')==='muted');
 echo "Marketing center contract passed\n";

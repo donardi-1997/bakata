@@ -45,4 +45,7 @@ try{P::render();throw new RuntimeException('Subscriber allowed');}catch(LogicExc
 $GLOBALS['allowed']=true;putenv('BAKATA_MARKETING_PORTFOLIO_AUTO=0');
 ob_start();P::render();$html=ob_get_clean();
 ck(str_contains($html,'Publicación del portafolio no habilitada.'));
+ck(P::filterExperiments($d['experiments'],'','')===$d['experiments']);
+ck(P::filterExperiments($d['experiments'],'missing','')===[]);
+ck(P::filterExperiments($d['experiments'],$d['experiments'][0]['platform'],$d['experiments'][0]['recommendation'])===$d['experiments']);
 echo "Marketing portfolio contract passed\n";

@@ -33,6 +33,25 @@ final class ObservedResearchAttempt
         if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $row;
     }
+    /** Bounded read-only lookup; a reserved attempt is not proof of live execution. */
+    public static function pageAttempts(array $requests): array {
+        if (count($requests)>20) throw new \InvalidArgumentException('Page size');
+        if (!$requests) return [];
+        $ids=array_values(array_unique($requests));
+        foreach ($ids as $id) self::hex($id);
+        global $wpdb;
+        $t=self::table();
+        if (!self::exists($t)) return [];
+        $placeholders=implode(',',array_fill(0,count($ids),'%s'));
+        $rows=$wpdb->get_results($wpdb->prepare("SELECT request_id,state,started_at,finished_at,returned_count,reference_count FROM $t WHERE request_id IN ($placeholders)",...$ids),ARRAY_A);
+        if (!is_array($rows)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
+        $out=[];
+        foreach ($rows as $row) {
+            if (!in_array($row['request_id'],$ids,true)||!in_array($row['state'],['reserved','completed','uncertain'],true)) throw new \RuntimeException('Unknown attempt');
+            $out[$row['request_id']]=$row;
+        }
+        return $out;
+    }
     public static function claim(string $identity,string $request,int $now): array {
         self::cli();self::hex($identity);self::hex($request);
         global $wpdb;

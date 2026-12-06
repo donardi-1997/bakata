@@ -317,6 +317,9 @@ ensure(
         && str_contains($html, 'Los informes pendientes no bloquean nuevas ejecuciones.'),
     'The panel must display prior decisions and every still-pending report.'
 );
+ensure(str_contains($html,'Monitor de agentes')&&str_contains($html,'Costo AWS')&&str_contains($html,'Sin conciliar')&&str_contains($html,'Estado registrado por agente'),'Monitor must display historical usage without invented cost.');
+ensure(Dashboard::historySummary($history)===['total'=>2,'pending'=>1,'reviewed'=>1,'rejected'=>0,'completed'=>2,'partial'=>0,'blocked'=>0],'Review summary must count imported records.');
+ensure(count(Dashboard::filterHistory($history,'reviewed','completed'))===1&&Dashboard::filterHistory($history,'rejected','')===[],'History filters must be exact.');
 unset($options[Dashboard::HISTORY_OPTION]);
 $migratedHistory = Dashboard::reportHistory();
 ensure(

@@ -48,6 +48,21 @@ check(C::badge($evil,'error')==='<span class="bk-badge bk-tone-error">&lt;script
 check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>'),'header');
 check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::money(90000)==='$900','money');
 
+// Navigation uses fixed slugs, one current page and escaped URL attributes.
+$nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
+check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');
+check(substr_count($nav,'<a ')===11,'all registered workspace pages');
+check(str_contains($nav,'page=bakata-funnel&amp;x=&quot;test&quot;'),'navigation URL escaping');
+check(C::navigation('unknown',static fn(string $slug):string=>$slug)==='','unknown page has no navigation');
+xml($nav);
+
+// Review queues are links, not action buttons; hostile attributes and text are escaped.
+$queues=C::queueLinks('Colas',[['label'=>$evil,'value'=>0,'url'=>'/wp-admin/admin.php?page=x&k="test"','tone'=>'bad']]);
+check(str_contains($queues,'bk-tone-primary') && str_contains($queues,'&lt;script&gt;'),'queue text and tone');
+check(str_contains($queues,'&amp;k=&quot;test&quot;') && !str_contains($queues,'<script>'),'queue URL escape');
+check(str_contains($queues,'>0</strong>') && !str_contains($queues,'<form'),'queue zero and read-only links');
+xml($queues);
+
 // Unique ids across charts on one page.
 preg_match_all('/id="(bk-[a-z]+-\d+)-t"/',$ranges.$flow.$donut,$m);
 check(count($m[1])===count(array_unique($m[1])),'unique chart ids');
