@@ -12,7 +12,8 @@ wp=bakata-wordpress-1
 db=bakata-db-1
 state=/var/lib/bakata-production-release
 backupbase=/var/backups/bakata
-g() { runuser -u ubuntu -- git -C "$repo" "$@"; }
+# Private backup umask must never leak into web-readable Git checkout files.
+g() { (umask 022; runuser -u ubuntu -- git -C "$repo" "$@"); }
 cd "$repo"
 [[ -f /run/lock/bakata-deploy.lock && ! -L /run/lock/bakata-deploy.lock ]]
 [[ $(stat -c %u /run/lock/bakata-deploy.lock) == 0 ]]
@@ -52,6 +53,11 @@ chmod 755 "$stage"
 sha256sum "${fonts[@]}" > "$stage/font-checksums"
 g archive "$target" wp-content/plugins/bakata-core wp-content/themes/bakata | tar -x -C "$stage"
 docker run --rm --pull=never --network none --read-only --memory=256m --cpus=0.5 --pids-limit=64 --cap-drop ALL --security-opt no-new-privileges --user 33:33 --mount "type=bind,src=$stage,dst=/src,readonly" --entrypoint sh 5514072bf6fa -ec 'find /src -name "*.php" -exec php -l {} + >/dev/null'
+# Verify readability through the same numeric UID and mount mechanism as WordPress.
+app_readable() {
+  docker run --rm --pull=never --network none --read-only --memory=128m --cpus=0.5 --pids-limit=32 --cap-drop ALL --security-opt no-new-privileges --user 33:33 --mount "type=bind,src=$repo/wp-content/plugins/bakata-core,dst=/core,readonly" --mount "type=bind,src=$repo/wp-content/themes/bakata,dst=/theme,readonly" --entrypoint sh 5514072bf6fa -ec 'test -r /core/bakata-core.php; test -r /theme/functions.php; test -z "$(find /core /theme -type f ! -readable -print -quit)"; test -z "$(find /core /theme -type d ! -executable -print -quit)"'
+}
+app_readable
 echo PREFLIGHT_PASS
 [[ $mode == --execute ]] || exit 0
 # Explicit one-shot execution with a durable marker. No automatic retry.
@@ -67,12 +73,20 @@ smoke() {
   g diff --quiet && g diff --cached --quiet || return 1
   sha256sum -c "$stage/font-checksums" >/dev/null || return 1
   [[ $(docker inspect --format '{{.State.Health.Status}}' "$db") == healthy ]] || return 1
-  docker compose run --rm --no-deps -T --pull never cli wp core is-installed >/dev/null 2>&1 || return 1
-  docker compose run --rm --no-deps -T --pull never cli wp plugin is-active woocommerce >/dev/null 2>&1 || return 1
-  docker compose run --rm --no-deps -T --pull never cli wp plugin is-active bakata-core >/dev/null 2>&1 || return 1
-  docker compose run --rm --no-deps -T --pull never cli wp theme is-active bakata >/dev/null 2>&1 || return 1
-  docker compose run --rm --no-deps -T --pull never cli wp eval 'if (wp_parse_url(home_url(),PHP_URL_HOST)!=="bakata.store" || !class_exists("WooCommerce")) { exit(1); } if (class_exists("Bakata\\Core\\Payments\\MercadoPagoWebhookRuntime") && \Bakata\Core\Payments\MercadoPagoWebhookRuntime::enabled()) { exit(1); }' >/dev/null 2>&1 || return 1
-  [[ $(http) == 200 ]] || return 1
+  app_readable || { echo SMOKE_READABILITY_FAILED; return 1; }
+  local check
+  for check in 'core is-installed' 'plugin is-active woocommerce' 'plugin is-active bakata-core' 'theme is-active bakata'; do
+    docker compose run --rm --no-deps -T --pull never cli wp $check >"$backup/smoke-private.log" 2>&1 || { echo "SMOKE_FAILED $check"; return 1; }
+    echo "PASS $check"
+  done
+  docker compose run --rm --no-deps -T --pull never cli wp eval 'if (wp_parse_url(home_url(),PHP_URL_HOST)!=="bakata.store" || !class_exists("WooCommerce") || !class_exists("Bakata\\Core\\Intelligence\\AdminPanel")) { exit(1); } if (class_exists("Bakata\\Core\\Payments\\MercadoPagoWebhookRuntime") && \Bakata\Core\Payments\MercadoPagoWebhookRuntime::enabled()) { exit(1); }' >"$backup/smoke-private.log" 2>&1 || { echo SMOKE_SITE_IDENTITY_FAILED; return 1; }
+  local i
+  for i in 1 2 3 4 5; do
+    if [[ $(http) == 200 ]]; then echo HTTP_SMOKE_PASS; return 0; fi
+    sleep 2
+  done
+  echo HTTP_SMOKE_FAILED
+  return 1
 }
 rollback() {
   local rc=$?
@@ -117,8 +131,11 @@ tar -tzf "$backup/local-fonts.tar.gz" >/dev/null
 echo BACKUP_VERIFIED
 g merge --ff-only --no-overwrite-ignore "$target" >/dev/null
 [[ $(g rev-parse HEAD) == "$target" ]]
+app_readable || { echo CHECKOUT_READABILITY_FAILED; exit 1; }
+echo CHECKOUT_READABILITY_PASS
 docker compose config --quiet
-docker compose up -d --no-deps --pull never --wait --wait-timeout 90 wordpress >/dev/null 2>&1
+docker compose up -d --no-deps --pull never --wait --wait-timeout 90 wordpress >"$backup/compose-private.log" 2>&1 || { echo COMPOSE_UP_FAILED; exit 1; }
+echo COMPOSE_UP_PASS
 smoke "$target"
 echo "PRODUCTION_RC3_PASS $target"
 printf '%s\n' "$target" > "$state/last-success"
