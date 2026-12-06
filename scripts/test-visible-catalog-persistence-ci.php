@@ -128,3 +128,12 @@ $ck($request::current($new['identity'],$new['observed_at'],$new['digest'])===nul
 $ck(count($market::entries($latest['identity']))===1);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Research intent save, replay, stale/digest/held rejection and no commercial writes PASS\n";
+
+$ck($request::snapshot($target['identity'],$now+5)===null);
+$ck($request::request($new['identity'],$new['observed_at'],$new['digest'],1,$now+5)==='saved');
+$snapshot=$request::snapshot($new['identity'],$now+5);
+$ck($snapshot!==null && $snapshot['schema']==='bakata-local-research-snapshot-v1' && $snapshot['commercial_authorized']===false && $snapshot['dispatch_authorized']===false);
+$ck($snapshot['observation_digest']===hash('sha256',$snapshot['payload']) && $snapshot['requested_at']===$now+5);
+$ck(!isset($snapshot['operator_id']));
+$ck($request::snapshot($new['identity'],$now+86410)===null);
+echo "Local research snapshot latest-only and no dispatch PASS\n";
