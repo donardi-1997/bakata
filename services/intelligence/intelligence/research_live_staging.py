@@ -95,9 +95,9 @@ def container_args(plan,role,private):
 def _intent(state,plan):
     """Persist the scope before creating resources; never replace it."""
     path=state/"staged-intent.json"
-    record={"schema":"bakata-synthetic-staged-v1","run":plan.run,"until":plan.until,
+    record={"schema":"bakata-synthetic-staged-v2","run":plan.run,"until":plan.until,
             "worker_image":plan.worker_image,"database_image":plan.database_image,
-            "proxy_image":plan.proxy_image,"root":str(plan.root)}
+            "proxy_image":plan.proxy_image,"root":str(plan.root),"client_pki":str(plan.client_pki)}
     raw=json.dumps(record,sort_keys=True,separators=(",",":")).encode()
     fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"wb") as f:
@@ -167,6 +167,13 @@ class StageDocker:
         return ident
 
     def remove_network(self,ident,role):
+        if not ID.fullmatch(ident):
+            raise ValueError("Full network ID required")
+        found=self.call(["network","ls","--no-trunc","--quiet","--filter","id="+ident])
+        if not found:
+            return
+        if found!=ident:
+            raise ValueError("Ambiguous network identity")
         self.verify("network",ident,role)
         obj=self.inspect("network",ident)
         if obj["Containers"]:
