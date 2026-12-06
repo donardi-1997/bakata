@@ -78,12 +78,35 @@ rt(($retryResult['retryable']??false)===true&&wc_get_order($order->get_id())->ge
 $nonCodOrder=wc_create_order();$nonCodOrder->set_payment_method('bacs');$nonCodOrder->set_status('pending');$nonCodOrder->save();
 $nonCodResult=$liveActions->confirmCod($nonCodOrder->get_id(),(int)$orderContact['id'],'runtime-order-noncod:'.$suffix);
 rt(($nonCodResult['reason']??'')==='payment_method_not_cod'&&wc_get_order($nonCodOrder->get_id())->get_status()==='pending','non-COD Woo order remains pending');
+$processingOrderSnapshot=static function($stored): array {
+    $items=[];
+    foreach($stored->get_items('line_item') as $itemId=>$item) {
+        $items[(int)$itemId]=[
+            'product_id'=>(int)$item->get_product_id(),
+            'variation_id'=>(int)$item->get_variation_id(),
+            'quantity'=>(float)$item->get_quantity(),
+            'subtotal'=>(string)$item->get_subtotal(),
+            'total'=>(string)$item->get_total(),
+        ];
+    }
+    $paidAt=$stored->get_date_paid();
+    return [
+        'status'=>$stored->get_status(),
+        'payment_method'=>$stored->get_payment_method(),
+        'date_paid'=>$paidAt?$paidAt->getTimestamp():null,
+        'total'=>(string)$stored->get_total(),
+        'transaction_id'=>$stored->get_transaction_id(),
+        'total_refunded'=>(string)$stored->get_total_refunded(),
+        'items'=>$items,
+    ];
+};
 $unpaidProcessingCod=wc_create_order();$unpaidProcessingCod->set_total('45900');$unpaidProcessingCod->set_payment_method('cod');$unpaidProcessingCod->set_status('processing');$unpaidProcessingCod->set_date_paid(null);$unpaidProcessingCod->save();
+$unpaidProcessingBefore=$processingOrderSnapshot(wc_get_order($unpaidProcessingCod->get_id()));
 $unpaidProcessingDedupe='runtime-order-processing-cod:'.$suffix;
 $unpaidProcessingResult=$liveActions->confirmCod($unpaidProcessingCod->get_id(),(int)$orderContact['id'],$unpaidProcessingDedupe);
 $unpaidProcessingStored=wc_get_order($unpaidProcessingCod->get_id());
 rt(($unpaidProcessingResult['ok']??false)===false&&($unpaidProcessingResult['reason']??'')==='status_not_confirmable'
-    &&$unpaidProcessingStored->get_status()==='processing'&&$unpaidProcessingStored->get_date_paid()===null
+    &&$processingOrderSnapshot($unpaidProcessingStored)===$unpaidProcessingBefore
     &&$store->orderEventByDedupeKey($unpaidProcessingDedupe)===null,
     'BCC does not confirm processing COD as paid before cash collection');
 $nonCodOrder->delete(true);
