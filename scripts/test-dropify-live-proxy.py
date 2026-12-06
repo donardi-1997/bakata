@@ -143,9 +143,19 @@ def main():
                 print(result,flush=True)
                 # Separate run and ledger: no reuse of the previous reservation.
                 call(["rm","-fv",client,proxy])
-                rehearse_capture(call=call,output=output,repo=ROOT,tag=tag,net=net,outnet=outnet,
-                    private_ip=private_ip,upstream_ip=upstream_ip,worker_image=image_id,
-                    database_image=database_id,proxy_image=proxy_id,trust=trust)
+                try:
+                    rehearse_capture(call=call,output=output,repo=ROOT,tag=tag,net=net,outnet=outnet,
+                        private_ip=private_ip,upstream_ip=upstream_ip,worker_image=image_id,
+                        database_image=database_id,proxy_image=proxy_id,trust=trust)
+                finally:
+                    # Print only fixed accepted-offset markers; never dump
+                    # upstream logs, header values or request bodies.
+                    logs=output(["logs",origin])
+                    observed=[int(m) for m in re.findall(
+                        r"^Synthetic POST accepted: offset=(0|10|20)$",logs,re.MULTILINE)]
+                    print("Synthetic upstream accepted offsets: "+str(observed),flush=True)
+                if observed!=[0,10,20]:
+                    raise ValueError("Exact upstream request count or order mismatch")
     finally:
         call(["rm","-fv",client,proxy,origin],check=False)
         call(["network","rm",net,outnet],check=False)
