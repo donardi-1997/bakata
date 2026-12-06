@@ -685,6 +685,33 @@ final class Store
             'kind' => $kind, 'detail' => $detail === [] ? null : self::json($detail), 'created_at' => $this->now()], true) > 0;
     }
 
+    public function hasOrderEvent(string $dedupeKey, int $orderId, string $kind, ?int $contactId = null): bool
+    {
+        $sql = 'SELECT id FROM ' . $this->t('order_events') . ' WHERE dedupe_key=? AND order_id=? AND kind=? AND ';
+        $params = [mb_substr($dedupeKey, 0, 191), $orderId, mb_substr($kind, 0, 32)];
+        if ($contactId === null) {
+            $sql .= 'contact_id IS NULL';
+        } else {
+            $sql .= 'contact_id=?';
+            $params[] = $contactId;
+        }
+        return $this->db->one($sql . ' LIMIT 1', $params) !== null;
+    }
+
+    /** Release only a known failed, unchanged-order claim so the same request can be retried. */
+    public function forgetOrderEvent(string $dedupeKey, int $orderId, string $kind, ?int $contactId = null): bool
+    {
+        $sql = 'DELETE FROM ' . $this->t('order_events') . ' WHERE dedupe_key=? AND order_id=? AND kind=? AND ';
+        $params = [mb_substr($dedupeKey, 0, 191), $orderId, mb_substr($kind, 0, 32)];
+        if ($contactId === null) {
+            $sql .= 'contact_id IS NULL';
+        } else {
+            $sql .= 'contact_id=?';
+            $params[] = $contactId;
+        }
+        return $this->db->exec($sql, $params) === 1;
+    }
+
     /** @return list<array<string,mixed>> */
     public function orderEvents(int $orderId): array
     {

@@ -70,7 +70,8 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
         plan = verify_plan(snapshot, planner(snapshot, now), now=now)
         candidate = plan["candidate"]
         query = candidate + " precio Colombia COP"
-        alias = False
+        # Grounded search may change the phrase, never the product identity or relevance gate.
+        _, _, alias = plan_query(row["title"])
         strategy = "grounded-choice-v1"
     result = invoke(webSearchId=TOOL, searchQuery=query, maxResults=MAX_RESULTS,
                     filters={"domainFilter": {"exclude": list(EXCLUDED)}})
@@ -98,7 +99,7 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
         if not isinstance(title, str) or len(title) > 600:
             continue
         title = " ".join(title.split())
-        if not title or not relevant(title, p.hostname, p.path, candidate, alias):
+        if not title or not relevant(title, p.hostname, p.path, row["title"], alias):
             continue
         # Do not copy snippets, prices or raw responses to the projection.
         refs.append({"title": title, "url": url, "equivalence": "unreviewed",

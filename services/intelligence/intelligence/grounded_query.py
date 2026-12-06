@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 from .observed_market import validate, unique, canonical, digest
-from .market_matching import normalize, tokens, measures, _conflict
+from .market_matching import normalize, tokens, measures, match, PROBABLE, _conflict
 
 MODEL = "openai.gpt-oss-20b-1:0"
 MAX_REFS = 3
@@ -25,6 +25,15 @@ SYSTEM = (
     "Ante ambigüedad elige 0. No inventes información. "
     "Devuelve solo un objeto JSON con la clave selected y un entero válido."
 )
+
+def relevant_reference(original, candidate):
+    """Keep a query expansion tied to the catalog item's product type."""
+    words = set(tokens(candidate))
+    if normalize(original) == "limpia vaso":
+        # Specific, conservative operator-approved search hypothesis for pilot 324.
+        return ("cepillo" in words and "ventosa" in words
+                and bool(words & {"vaso","vasos","copa","copas"}))
+    return match(original, candidate).state == PROBABLE
 
 def phrase(value):
     if (not isinstance(value, str) or len(value) > 600
@@ -56,6 +65,8 @@ def options_for(snapshot, references, *, now):
         candidate = phrase(ref["title"])
         if not preserves_measures(options[0],candidate):
             continue
+        if not relevant_reference(options[0],candidate):
+            continue
         if candidate not in options:
             options.append(candidate)
     return options
@@ -82,7 +93,8 @@ def verify_plan(snapshot, plan, *, now):
             or options[0]!=phrase(row["title"])
             or type(idx) is not int or not 0<=idx<len(options)
             or plan["candidate"]!=options[idx]
-            or any(not preserves_measures(options[0],v) for v in options)):
+            or any(not preserves_measures(options[0],v) for v in options)
+            or any(not relevant_reference(options[0],v) for v in options[1:])):
         raise ValueError("invalid choice")
     # Internal trusted planner output; not a signature or provenance attestation.
     return plan

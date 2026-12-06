@@ -16,12 +16,20 @@ final class WooOrderGateway implements OrderGateway
     {
         if(!function_exists('wc_get_order')) return null; $o=wc_get_order($orderId); if(!$o) return null;
         return ['id'=>$o->get_id(),'status'=>$o->get_status(),'total_minor'=>(int)round((float)$o->get_total()*100),
-            'currency'=>$o->get_currency(),'billing_phone'=>Phone::normalize((string)$o->get_billing_phone()),'billing_email'=>$o->get_billing_email(),
+            'currency'=>$o->get_currency(),'payment_method'=>$o->get_payment_method(),
+            'billing_phone'=>Phone::normalize((string)$o->get_billing_phone()),'billing_email'=>$o->get_billing_email(),
             'shipping'=>['first_name'=>$o->get_shipping_first_name(),'last_name'=>$o->get_shipping_last_name(),'address_1'=>$o->get_shipping_address_1(),'city'=>$o->get_shipping_city(),'state'=>$o->get_shipping_state(),'postcode'=>$o->get_shipping_postcode()],
             'tracking'=>$o->get_meta('_tracking_number',true)];
     }
     public function addNote(int $orderId,string $note): bool { if(!function_exists('wc_get_order'))return false;$o=wc_get_order($orderId);if(!$o)return false;$o->add_order_note(mb_substr($note,0,500));return true; }
-    public function requestStatus(int $orderId,string $status): bool { if(!in_array($status,['pending','on-hold','cancelled'],true))return false;if(!function_exists('wc_get_order'))return false;$o=wc_get_order($orderId);if(!$o)return false;$o->update_status($status,'BCC authorized request');return true; }
+    public function requestStatus(int $orderId,string $status): bool
+    {
+        // Processing can trigger fulfillment while a COD order is still unpaid.
+        // Keep that transition closed until collection/fulfillment semantics are approved.
+        if(!in_array($status,['pending','on-hold','cancelled'],true)||!function_exists('wc_get_order'))return false;
+        $o=wc_get_order($orderId);if(!$o)return false;
+        return $o->update_status($status,'BCC authorized request')!==false;
+    }
 }
 
 final class OrderActions
@@ -31,10 +39,22 @@ final class OrderActions
     public function confirmCod(int $orderId,int $contactId,string $dedupe): array
     {
         $o=$this->orders->get($orderId);if(!$o)return ['ok'=>false,'reason'=>'order_not_found'];
+        if(($o['payment_method']??null)!=='cod')return ['ok'=>false,'reason'=>'payment_method_not_cod'];
+        if($this->store->hasOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId))return ['ok'=>true,'duplicate'=>true];
         if(!in_array($o['status'],['pending','on-hold'],true))return ['ok'=>false,'reason'=>'status_not_confirmable'];
-        if(!$this->store->orderEvent($dedupe,$orderId,'cod_confirmed',$contactId))return ['ok'=>true,'duplicate'=>true];
+        if(!$this->store->orderEvent($dedupe,$orderId,'cod_confirmed',$contactId)) {
+            return $this->store->hasOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId)
+                ? ['ok'=>true,'duplicate'=>true] : ['ok'=>false,'reason'=>'dedupe_conflict'];
+        }
         if(!$this->config->orderWritesAllowed()) { $this->store->audit('customer','order.confirm.preview','order',(string)$orderId);return ['ok'=>true,'simulated'=>true,'status'=>$o['status']]; }
-        return ['ok'=>$this->orders->requestStatus($orderId,'processing'),'simulated'=>false];
+        $this->orders->requestStatus($orderId,'processing');
+        $after=$this->orders->get($orderId);
+        if($after&&($after['status']??null)==='processing')return ['ok'=>true,'simulated'=>false];
+        if($after&&($after['status']??null)===$o['status']
+            &&$this->store->forgetOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId)) {
+            return ['ok'=>false,'reason'=>'status_update_failed','retryable'=>true,'simulated'=>false];
+        }
+        return ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
     }
     public function requestCancellation(int $orderId,int $contactId,string $dedupe): array
     {
