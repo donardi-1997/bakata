@@ -32,6 +32,8 @@ def rehearse(worker_image,database_image,proxy_image):
             with packages(root,run,until) as pki, closing(PilotLedger.initialize(
                     root/"ledger.sqlite",policy(run,"7",1,1,until,"ci","a"*64),
                     now=int(time.time()))) as ledger:
+                os.chown(root/"ledger.sqlite",0,33)
+                (root/"ledger.sqlite").chmod(0o640)
                 # Local synthetic DB password only; no supplier credential.
                 pw=root/"db-password"
                 pw.write_text(secrets.token_hex(32))
