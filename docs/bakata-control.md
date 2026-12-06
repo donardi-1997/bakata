@@ -58,3 +58,30 @@ dependientes. QA conserva su host y sus datos de prueba.
   autorización explícita; no terminal root desde el navegador.
 
 No se ha habilitado hosting, deploy, migración, ni cambios AWS en este MVP.
+
+## BCO-02 — inventario observado y métricas
+
+`--observe-hosts` es opt-in local: emite una sola observación fija de SSM por
+host identificado con nombre lógico, Project, región, IP privada y nombre del
+managed node. No se ejecuta al recargar, no existe endpoint de comandos ni
+botón de deploy. No se imprime salida cruda, secretos o IP privada. El
+operador debe tener autorización SSM existente; no se crean roles ni permisos.
+Se muestran SHA del checkout, cantidad de archivos rastreados modificados,
+RAM/disco, estados de contenedor y HTTP. Caduca a los 15 minutos, se invalida
+si cambia el nombre físico. La consulta de snapshots por nombre de origen
+es automática, pero disponibilidad no equivale a restauración probada.
+QA HTTP 401 solo acredita barrera; checkout no equivale a digest de mounts.
+La siguiente etapa es un documento SSM de observación dedicado y publisher
+con permisos acotados y receipts, no una consola de comandos genérica.
+
+Inventario read-only 2026-12-06: dos Lightsail activos, ambos SSM Online;
+prod checkout 17e136e8 limpio, HTTP 200, WP/DB healthy; QA candidate 6f4768d,
+3 archivos rastreados modificados, WP running sin healthcheck, DB healthy,
+HTTP 401. No se modificó ninguno. Snapshot productivo más reciente observado
+bakata-prod-pre-reader-20261206 (60 GiB, disponible) y QA recovery 20261203
+(60 GiB, disponible); no se verificó restauración. El rol histórico
+BakataGitHubDeployDevRole y documento Bakata-DeployDev siguen activos;
+la policy inline referencia el managed node productivo y el documento,
+por lo que una migración requiere reconciliar identidad/SSM. No se modifica
+la etiqueta histórica ni se cambian IPs o recursos. Cuatro alarmas BBA QA
+observadas OK; no constituyen monitor de salud de toda la tienda.
