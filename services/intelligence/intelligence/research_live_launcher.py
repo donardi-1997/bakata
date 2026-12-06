@@ -179,6 +179,57 @@ def _remove(ident):
         raise ValueError("Worker absence unconfirmed")
 
 
+def verify_created_worker(obj,binding,scope,last):
+    """Reject runtime drift before starting a worker or handing it a secret."""
+    cfg=obj["Config"]
+    host=obj["HostConfig"]
+    labels=cfg["Labels"] or {}
+    expected_labels={
+        "bakata.pilot.role":"worker","bakata.pilot.run":binding.run,
+        "bakata.pilot.until":str(binding.until),"bakata.pilot.attempt":scope["attempt"],
+    }
+    expected_env={
+        "BAKATA_RESEARCH_LIVE_PILOT":"1","BAKATA_PILOT_RUN":binding.run,
+        "BAKATA_PILOT_STORE":scope["store"],"BAKATA_PILOT_LAST":str(last),
+        "BAKATA_PILOT_UNTIL":str(binding.until),
+    }
+    env_entries=cfg["Env"] or []
+    if any([v for v in env_entries if v.split("=",1)[0]==key]!=[key+"="+value]
+           for key,value in expected_env.items()):
+        raise ValueError("Worker environment mismatch")
+    if any(v.split("=",1)[0] in {"BAKATA_RESEARCH_FIXTURE","BAKATA_DROPIFY_SANDBOX"}
+           for v in env_entries):
+        raise ValueError("Worker fixture environment present")
+    mounts={
+        "/run/bakata-pilot/ledger.sqlite":str(binding.root/"ledger.sqlite"),
+        "/run/bakata-private/db-password":str(binding.root/"db-password"),
+        "/run/bakata-proxy-client":str(binding.client_pki),
+    }
+    actual=obj["Mounts"]
+    if (len(actual)!=len(mounts) or
+        any(m.get("Type")!="bind" or m.get("RW") is not False
+            or mounts.get(m.get("Destination"))!=m.get("Source") for m in actual)
+        or {m["Destination"] for m in actual}!=set(mounts)):
+        raise ValueError("Worker mounts mismatch")
+    if (obj["Image"]!=binding.worker_image or obj["State"]["Status"]!="created"
+        or any(labels.get(k)!=v for k,v in expected_labels.items())
+        or cfg["User"]!="33:33" or cfg["Tty"] is not False or cfg["OpenStdin"] is not True
+        or cfg["Cmd"]!=["page",scope["run"],scope["store"],str(scope["page"]),scope["attempt"]]
+        or cfg["Entrypoint"]!=["/bin/sh","/opt/bakata/run-live.sh"]
+        or host["NetworkMode"]!="container:"+binding.database
+        or host["ReadonlyRootfs"] is not True or host["Privileged"] is not False
+        or host["CapAdd"] or "ALL" not in (host["CapDrop"] or [])
+        or not any(v in ("no-new-privileges","no-new-privileges:true")
+                   for v in (host["SecurityOpt"] or []))
+        or host["PortBindings"] or host["PublishAllPorts"] is not False
+        or host["RestartPolicy"]["Name"] not in ("","no")
+        or host["LogConfig"]["Type"]!="none" or host["PidsLimit"]!=64
+        or host["Memory"]!=768*1024*1024 or host["NanoCpus"]!=750000000
+        or host.get("PidMode") not in ("",None) or host.get("IpcMode") not in ("private","",None)
+        or host.get("Devices") or host.get("DeviceRequests")):
+        raise ValueError("Worker runtime mismatch")
+
+
 class DockerPageLauncher:
     """Internal callback after independent network/watchdog approval.
 
@@ -211,13 +262,7 @@ class DockerPageLauncher:
                 # guess a container ID or retry. External supervisor reconciles.
                 raise ValueError("Worker creation uncertain")
             obj=_inspect("container",value)
-            labels=obj["Config"]["Labels"] or {}
-            if (obj["Image"]!=self.binding.worker_image or labels.get("bakata.pilot.attempt")!=scope["attempt"]
-                or labels.get("bakata.pilot.run")!=self.binding.run or obj["State"]["Status"]!="created"
-                or obj["HostConfig"]["NetworkMode"]!="container:"+self.binding.database
-                or obj["HostConfig"]["ReadonlyRootfs"] is not True
-                or obj["HostConfig"]["LogConfig"]["Type"]!="none"):
-                raise ValueError("Worker identity unverified")
+            verify_created_worker(obj,self.binding,scope,s["last"])
             ident=value
             if deadline<=time.monotonic():raise TimeoutError()
             return _attach(ident,stdin,deadline)
