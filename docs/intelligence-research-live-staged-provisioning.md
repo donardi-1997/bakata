@@ -188,3 +188,21 @@ http_api_curl, validación de URL de WordPress, mounts o CA. El ensayo no
 es autorización real, no prueba paginación múltiple ni acceso a Secrets
 Manager, no publica candidatos al catálogo comercial y no prueba la red
 de producción. El launcher live conserva su propia preflight sin cambios.
+
+## Corrección del ensayo de captura y secuencia multipágina
+
+El run 47676246939 falló en la entrega de página, después de superar bootstrap,
+recuperación SIGKILL y TLS de dos redes. El mensaje público era deliberadamente
+genérico y no permite identificar con certeza la excepción interna. Se añade
+IPC privado explícito, ejecución attach con stdin y diagnóstico por fase solo
+en el laboratorio. No se imprimen stderr bruto, argumentos ni secretos. La
+política live y su tratamiento de excepciones permanecen intactos.
+
+El origen sintético exige offsets 0, 10, 20 en orden, devuelve 10, 10 y 3 filas,
+y registra solamente marcadores de offset aceptado. El coordinador exige tres
+lecturas del cliente sintético de secretos, tres páginas archivadas, 23 IDs
+únicos, estado terminal y rechazo del replay de la captura. Se comprueba la
+reingesta idempotente de los bytes guardados y sus hashes sin otra solicitud.
+
+Esta corrección sigue pendiente de CI exacto; no equivale a una causa raíz
+confirmada ni habilita el piloto real.
