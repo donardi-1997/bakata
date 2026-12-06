@@ -164,10 +164,14 @@ El JSON anterior fue generado con el artifact del commit
 conserva como evidencia histórica y no se presenta como rehearsal del artifact
 ampliado ni como despliegue/restore activo.
 
-## Restauración integral sintética en QA
+## Restauración integral sintética (sin tocar QA activo)
 
 `scripts/test-backup-restore.sh` exige un árbol Git limpio y opera solo con dos
 proyectos Docker de nombre único, volúmenes nombrados y sin puertos publicados.
+El ensayo local requiere Linux, Docker local y `flock`; Windows/MSYS/Cygwin se
+rechazan hasta verificar privacidad ACL y exclusión mutua equivalentes. También
+requiere acceso al lock canónico `/run/lock/bakata-deploy.lock`; CI lo provisiona
+solo en su runner descartable.
 El código de origen se extrae desde `git archive` en un workspace separado; los
 permisos de lectura/travesía del código se restauran para el UID de contenedor 33,
 mientras `.env` conserva modo `0600` bajo `umask 077`.

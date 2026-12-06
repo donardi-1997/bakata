@@ -172,8 +172,9 @@ post-deploy.
 
 La prueba de restauración sintética aprobada usa `scripts/test-backup-restore.sh`
 con dos proyectos Compose desechables, volúmenes separados, DB/files/config
-aleatorios y pedido WooCommerce sintético. Para repetirla en un entorno local
-aislado y autorizado:
+aleatorios y pedido WooCommerce sintético. Para repetirla en Linux con Docker
+local, `flock` y acceso al lock canónico `/run/lock/bakata-deploy.lock`, de
+forma aislada y autorizada:
 
 ```sh
 BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh
@@ -183,6 +184,9 @@ El script requiere opt-in explícito, árbol Git limpio y nombres únicos; elimi
 solo los proyectos/volúmenes que creó. No usar `COMPOSE_PROJECT_NAME` de un
 servicio existente ni apuntar a credenciales/volúmenes del host. Esta prueba no
 lee backups S3 ni activa/reinicia servicios Lightsail.
+Windows Git Bash/MSYS y Cygwin se rechazan porque la privacidad ACL del temporal
+y `flock` no están verificados; usa el runner Linux de CI, que prepara el lock
+canónico en el host descartable.
 
 Orden mínimo de transacción futura: lock → preflight con seis gates y huella →
 backup verificado contra esa huella → reclamar lease durable → checkpoints →
@@ -196,6 +200,16 @@ otra reversión. Las pruebas fixture BPR ejercitan checksum corrupto, staging co
 permisos amplios, preflight/config fallida, backup no restaurable/huella
 discordante, smoke incompleto, pérdida de conexión durante deploy/smoke y
 rollback fallido; no usan backend real.
+
+Separadamente, el adaptador puntual RC3 usa el marcador persistente
+`in-progress` como latch durable: `flock` se libera al salir el proceso.
+Todo consumidor del lock compartido debe comprobar ese marcador inmediatamente
+después de adquirir el lock y antes de Docker, backup o consultas live. No
+borrarlo ni lanzar otra reversión; escalar para conciliación autorizada. RC3
+sincroniza con `fsync` el directorio de estado y el archivo/entrada del latch
+antes del primer `docker compose stop`; si falla esa sincronización, no inicia
+el cambio. Este latch no sustituye el `DurableLeaseStore` del contrato BPR
+ni autoriza reutilizar el adaptador puntual para otra release.
 
 El contrato conserva el directorio staging privado si rollback falla o sus
 checks no se pueden verificar. `PromotionError.reconciliation_ref` expone solo

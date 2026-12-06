@@ -51,6 +51,10 @@ pero sus supuestos de consistencia y ubicación no se verificaron. No ejecutar
 ni reinstalar el wrapper root en un host activo por referencia a este
 documento. `BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh`
 es una prueba sintética local separada; no es un backup/restore del host.
+Requiere Linux con Docker local, `flock` y acceso al lock canónico
+`/run/lock/bakata-deploy.lock`; Windows Git Bash/MSYS y Cygwin fallan cerrado
+porque sus ACL temporales y bloqueo POSIX no están verificados. CI prepara ese
+lock solo en su runner descartable.
 
 El ensayo en Docker es evidencia técnica local, no medición de Lightsail/AWS ni
 de un backup externo. No hay RPO/RTO aprobados ni alerta externa confirmada; el

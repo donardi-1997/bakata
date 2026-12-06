@@ -1,12 +1,48 @@
 #!/usr/bin/env bash
 # Quiesce the Compose WordPress writer while capturing its database and files.
-# Install root-owned beside bakata-backup-dev; invoked only from its locked job.
+# Install root-owned beside bakata-backup-dev; acquires or verifies its operation lock.
 set -euo pipefail
 
 out=${1:?Usage: consistent-compose-snapshot.sh EMPTY_OUTPUT_DIRECTORY}
 [[ -d "$out" && -z $(find "$out" -mindepth 1 -maxdepth 1 -print -quit) ]] || {
   echo 'Output directory must exist and be empty' >&2
   exit 1
+}
+
+lock_path=/run/lock/bakata-deploy.lock
+if [[ ${COMPOSE_PROJECT_NAME:-} == bakata-bqi-qa ]]; then
+  [[ ${COMPOSE_FILE:-} == /opt/bqi/qa/repo/infra/bqi/compose.yaml \
+     && ${COMPOSE_ENV_FILES:-} == /etc/bqi/qa.env \
+     && -r /var/lib/bqi/stack.env ]] \
+    && grep -qx 'environment=qa' /var/lib/bqi/stack.env || {
+    echo 'Unrecognized BQI QA snapshot context.' >&2
+    exit 78
+  }
+  lock_path=/run/lock/bqi-qa-ops.lock
+fi
+if [[ -e /proc/self/fd/9 ]]; then
+  lock_target=$(readlink /proc/self/fd/9) || {
+    echo 'Could not verify snapshot operation lock.' >&2
+    exit 75
+  }
+  [[ $lock_target == "$lock_path" ]] || {
+    echo 'Snapshot invoked without its expected operation lock.' >&2
+    exit 75
+  }
+else
+  exec 9>"$lock_path"
+fi
+flock -n 9 || {
+  echo 'Another operation owns the snapshot lock.' >&2
+  exit 75
+}
+
+# A prior production release with uncertain recovery blocks every snapshot
+# entrypoint after it has acquired or inherited its operation lock.
+release_marker=/var/lib/bakata-production-release/in-progress
+[[ ! -e "$release_marker" && ! -L "$release_marker" ]] || {
+  echo 'Producción requiere reconciliación del release; snapshot bloqueado.' >&2
+  exit 78
 }
 
 # Never remove a maintenance marker that predates this backup.

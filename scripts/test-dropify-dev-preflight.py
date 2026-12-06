@@ -31,6 +31,20 @@ class PreflightTests(unittest.TestCase):
         self.manifest.write_text("".join(f"{p.digest(self.root/name)}  {name}\n" for name in sorted(p.BACKUP_FILES)))
         self.manifest.chmod(0o600)
 
+    def test_production_release_marker_is_a_persistent_blocker(self):
+        state = Path(self.temp.name) / "release-state"
+        marker = state / "in-progress"
+        self.assertFalse(p.production_release_pending(marker))
+        state.mkdir()
+        marker.write_text("previous\ntarget\nbackup\n")
+        self.assertTrue(p.production_release_pending(marker))
+        marker.unlink()
+        try:
+            marker.symlink_to(state / "missing")
+        except OSError:
+            self.skipTest("symlinks are unavailable on this platform")
+        self.assertTrue(p.production_release_pending(marker))
+
     def test_integrity_not_restore(self):
         report=p.backup_status(self.root,self.now)
         self.assertEqual(report["status"],"integrity-verified")
