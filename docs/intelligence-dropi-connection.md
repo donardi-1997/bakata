@@ -3,10 +3,10 @@
 ## Experiencia del administrador
 
 Intelligence → Conexión Dropi. En HTTPS, con el broker privado instalado,
-introducir ID numérico de tienda y token de integración en el campo password.
+introducir nombre de tienda (p. ej. bakata.store) y token de integración en el campo password. El lector asigna internamente el ID local 1, nunca el ID de una tienda comercial; el token selecciona la cuenta del proveedor.
 Guardar usa POST, capability manage_options, nonce y redirección 303. El token
 no se almacena en opciones/transients, no se vuelve a renderizar, no se devuelve
-en respuestas y no se transmite a Dropi. Solo se guarda el ID no secreto de
+en respuestas y no se transmite a Dropi. Solo se guarda el nombre no secreto de
 tienda y un estado transitorio por administrador. El formulario permanece
 deshabilitado sin HTTPS o socket accesible. No copiar tokens de Dropify.
 
@@ -28,7 +28,7 @@ privado del lector. Comprobar UID/GID reales, no usar userns remap sin revisar
 el peer UID. La interfaz no acepta URLs ni nombres/ARN de secretos arbitrarios.
 El broker permite únicamente guardar y consultar metadatos de
 bakata/research/dropify/intelligence en us-east-1, con el account ID fijado en
-account.env. La descripción no secreta vincula el ID de tienda.
+account.env. La descripción no secreta vincula el nombre de tienda y el ID local fijo 1; el broker rechaza cambios a otro nombre.
 La estructura de SecretString es bakata-dropify-research-secret-v1, compatible
 con SecretBinding/load_pinned. No activar rotación automática.
 
@@ -59,7 +59,7 @@ instancias; no modificar QA.
 ## Validaciones
 
 Pruebas unitarias PHP y Python con credencial sintética, estado, reemplazo,
-ID de tienda, error incierto y rechazo de campos extra. Prueba browser CI:
+nombre de tienda, ID interno fijo, error incierto y rechazo de campos extra. Prueba browser CI:
 control de acceso, POST sin nonce denegado, campo password vacío, controles
 deshabilitados sin HTTPS/socket. Falta una prueba integrada del socket con
 broker y Secrets Manager (simulado y después real bajo IAM revisado).
