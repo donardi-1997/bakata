@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 from .observed_market import validate
-from .market_matching import normalize, tokens, match, PROBABLE
+from .market_matching import normalize, tokens, match, PROBABLE, same_measure_dimensions
 from .market_sources import SOURCES, BLOCKED
 
 REGION = "us-east-1"
@@ -44,6 +44,8 @@ def relevant(title, host, path, candidate, alias):
         return False
     if CATEGORY_PATH.search(path) or not PRODUCT_PATH.search(path):
         return False
+    if not same_measure_dimensions(candidate, title):
+        return False
     if alias:
         # Defining characteristics must all appear in the result title.
         words = set(tokens(title))
@@ -70,7 +72,8 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
         plan = verify_plan(snapshot, planner(snapshot, now), now=now)
         candidate = plan["candidate"]
         query = candidate + " precio Colombia COP"
-        alias = False
+        # Grounded search may change the phrase, never the product identity or relevance gate.
+        _, _, alias = plan_query(row["title"])
         strategy = "grounded-choice-v1"
     result = invoke(webSearchId=TOOL, searchQuery=query, maxResults=MAX_RESULTS,
                     filters={"domainFilter": {"exclude": list(EXCLUDED)}})
@@ -98,7 +101,7 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
         if not isinstance(title, str) or len(title) > 600:
             continue
         title = " ".join(title.split())
-        if not title or not relevant(title, p.hostname, p.path, candidate, alias):
+        if not title or not relevant(title, p.hostname, p.path, row["title"], alias):
             continue
         # Do not copy snippets, prices or raw responses to the projection.
         refs.append({"title": title, "url": url, "equivalence": "unreviewed",

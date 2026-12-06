@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 from .observed_market import validate, unique, canonical, digest
-from .market_matching import normalize, tokens, measures, _conflict
+from .market_matching import normalize, tokens, match, PROBABLE, same_measure_dimensions
 
 MODEL = "openai.gpt-oss-20b-1:0"
 MAX_REFS = 3
@@ -26,6 +26,15 @@ SYSTEM = (
     "Devuelve solo un objeto JSON con la clave selected y un entero válido."
 )
 
+def relevant_reference(original, candidate):
+    """Keep a query expansion tied to the catalog item's product type."""
+    words = set(tokens(candidate))
+    if normalize(original) == "limpia vaso":
+        # Specific, conservative operator-approved search hypothesis for pilot 324.
+        return ("cepillo" in words and "ventosa" in words
+                and bool(words & {"vaso","vasos","copa","copas"}))
+    return match(original, candidate).state == PROBABLE
+
 def phrase(value):
     if (not isinstance(value, str) or len(value) > 600
             or any(ord(c)<32 or ord(c)==127 for c in value)):
@@ -36,11 +45,7 @@ def phrase(value):
     return value
 
 def preserves_measures(original, candidate):
-    wanted, offered = measures(original), measures(candidate)
-    return wanted.keys() <= offered.keys() and all(
-        all(any(abs(x-y)<=0.1*max(x,y) for y in offered[k]) for x in values)
-        for k,values in wanted.items()
-    ) and not _conflict(wanted, offered)
+    return same_measure_dimensions(original, candidate)
 
 def options_for(snapshot, references, *, now):
     row = validate(snapshot, now)
@@ -55,6 +60,8 @@ def options_for(snapshot, references, *, now):
             raise ValueError("unbound reference")
         candidate = phrase(ref["title"])
         if not preserves_measures(options[0],candidate):
+            continue
+        if not relevant_reference(options[0],candidate):
             continue
         if candidate not in options:
             options.append(candidate)
@@ -82,7 +89,8 @@ def verify_plan(snapshot, plan, *, now):
             or options[0]!=phrase(row["title"])
             or type(idx) is not int or not 0<=idx<len(options)
             or plan["candidate"]!=options[idx]
-            or any(not preserves_measures(options[0],v) for v in options)):
+            or any(not preserves_measures(options[0],v) for v in options)
+            or any(not relevant_reference(options[0],v) for v in options[1:])):
         raise ValueError("invalid choice")
     # Internal trusted planner output; not a signature or provenance attestation.
     return plan
