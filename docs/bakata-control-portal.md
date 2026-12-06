@@ -67,3 +67,17 @@ portal.zip, template.json, source-commit y SHA256SUMS, ligado al SHA/run/attempt
 La publicación es un artefacto GitHub, no subida a S3 ni autorización cloud.
 Para la preparación real aún se requiere presupuesto específico, bucket
 versionado, change set revisado, usuario aprobado y prueba real Cognito/MFA.
+
+### Preflight de cuota y publicación
+
+Consulta AWS de solo lectura: cuota Lambda regional 10, concurrencia sin
+reserva 10, ningún stack Control y ningún bucket Bakatá identificado por
+nombre como release/control/artifact. La plantilla elimina las reservas de
+concurrencia incompatibles con esa cuota; AWS exige conservar 100 unidades
+sin reservar (https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html).
+Se conservan throttling API (2 solicitudes/s, burst 4), timeout y memoria
+acotados. No se garantiza aislamiento de capacidad: el portal comparte cuota
+con otros Lambda y requiere una prueba de carga pequeña antes de activar.
+El paquete de main se publica solo después de los jobs offline y browser;
+Foundation del mismo SHA se verifica por separado antes de aprovisionar.
+No se pide aumento de cuota ni se crean recursos en este PR.
