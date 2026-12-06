@@ -98,3 +98,59 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - Costo AWS/Bedrock/proveedor: USD 0 en esta revisión. El costo incremental de
   GitHub Actions no está disponible; el Full CI exacto de estas correcciones
   aún debe despacharse.
+
+## Addendum — regresión COD y candidato de importación BBA (2026-12-06)
+
+- COD: la rama `test/cod-processing-regression` añade únicamente comentarios y
+  fixtures sintéticos; no cambia la política ni crea actividad comercial. La
+  revisión independiente no encontró un defecto funcional. Las regresiones
+  comprueban que `processing`/COD sin fecha pagada no produce confirmación ni
+  evento y que el preview lo rechaza; una ampliación compara estado, método,
+  fecha pagada, total, reembolsos y líneas antes/después. `bci fast` pasó
+  (76 pruebas); PHP lint pasó con la imagen fijada del repositorio.
+- El plan afectado para COD requiere Full CI (`offline_contracts`,
+  `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`,
+  `browser_commerce`). El head publicado `659edd89cde727d9e2c9e694d4dad7311ccab18a`
+  incluye la prueba inicial `ab936d3` y los snapshots reforzados. Full CI
+  `47633391290` pasó para ese SHA exacto. El PR #202 está abierto; sus checks
+  específicos de PR seguían en curso al corte. No se ha integrado ni operado.
+- BBA: `f50eb34` cambia el importador local de AWS CLI a boto3, conservando
+  bucket/clave fijos, `ExpectedBucketOwner`, `VersionId` en HEAD/GET y límite
+  de cuerpo. Pasaron 10 pruebas mockeadas de infraestructura, la suite BBA
+  completa (48 pasaron, 2 omitidas por requerir Linux), `bash -n`, `--help` y
+  `bci fast` (76 pruebas). Full CI `47633626419` pasó para el head exacto
+  `1e0de0c9a300d03d5d1730e7102ae00cc2f0aeb6`. `bci affected --plan-only`
+  clasificó el cambio como `shared`/Full CI. Aún no hay PR ni despliegue.
+- La reauditoría independiente no encontró ampliación de permisos ni defecto
+  en el pinning, pero confirma que el rol `BakataQaSSMRole` sigue en
+  `implicitDeny` para `s3:GetObjectVersion`. El wrapper desplegado sigue siendo
+  el anterior; el candidato no está desplegado. La evidencia del 05-12 registra
+  ausencia de boto3 para root; el preflight SSM del 06-12 observó Python 3.12 y
+  boto3 en su entorno probado, pero no invocó el wrapper, así que la paridad
+  `sudo`/root no está demostrada. No se leyó el cuerpo S3, no se importó ningún
+  reporte, no se cambió IAM y QA permanece sin mutación.
+- El helper BIF observado `929e3fd` se mantiene offline-only: 47 pruebas BBA
+  pasaron, 2 de integración Linux se omitieron en Windows y `bci fast` pasó;
+  no verifica al productor, no está cableado a Lambda y no habilita Bedrock.
+- Costo incremental de Bedrock, proveedor y comercio en este tramo: USD 0.
+  SSM y GitHub Actions siguen sin reconciliarse. No se ejecutaron pedidos,
+  cobros, publicaciones ni despachos; no se consultaron datos de
+  clientes/proveedores.
+
+## Addendum — root boto3 preflight y grant de versión única (2026-12-06)
+
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó en la
+  instancia QA que `root` importa `boto3 1.34.46` y obtiene identidad
+  `BakataQaSSMRole` en la cuenta autorizada `765761474007`.
+- La simulación IAM, con el contexto `s3:VersionId` exacto, sigue en
+  `implicitDeny` para `s3:GetObjectVersion` sobre
+  `runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json`. El reporte
+  existente completó 12/12 agentes, exige aprobación humana,
+  `commercial_authorized=false` y `actions_taken=[]`; no se repetirá Bedrock.
+  No se hizo HEAD/GET, lectura del body, cambio IAM ni mutación QA.
+- El candidato `infra/bba/qa-dashboard-import-access.json` propone un grant
+  temporal por clave y `s3:VersionId` exactos, solo `s3:GetObjectVersion`.
+  Requiere change set revisado, simulación positiva/negativa y borrar la pila
+  después de importar; no está desplegado. PR #203 sigue abierto.
+- Gasto incremental Bedrock/proveedor/comercio: USD 0. El comando SSM y GitHub
+  Actions no están reconciliados.

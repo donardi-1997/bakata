@@ -723,7 +723,7 @@ PY
 }
 
 import_s3_result() {
-  local run_id=$1 version_id=$2 object_key account version_readback source_input_digest
+  local run_id=$1 version_id=$2 object_key source_input_digest
   local volume_mount plugin_sha report_sha dashboard_sha candidate_info state_sha
   [[ "$run_id" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]] \
     || fail 'invalid BBA run ID'
@@ -731,61 +731,99 @@ import_s3_result() {
     || fail 'invalid S3 object version ID'
   object_key="runs/qa/${run_id}/result.json"
   check_preflight
-  command -v aws >/dev/null || fail 'AWS CLI is unavailable on the authorized QA host'
+  python3 -c 'import boto3' >/dev/null 2>&1 \
+    || fail 'boto3 is unavailable on the authorized QA host'
   make_work_dir
   trap on_exit EXIT
   exec 9>"$LOCK_FILE"
   flock -n 9 || fail 'another BBA QA deploy, import or rollback owns the lock'
   check_preflight
 
-  account=$(AWS_PAGER='' aws sts get-caller-identity \
-    --region us-east-1 \
-    --query Account --output text 2>/dev/null) \
-    || fail 'QA host AWS identity could not be verified'
-  [[ "$account" == "$AWS_ACCOUNT" ]] \
-    || fail 'QA host AWS identity is outside the authorized account'
-  local object_metadata
-  object_metadata=$(AWS_PAGER='' aws s3api head-object \
-    --region us-east-1 \
-    --bucket "$BBA_DATA_BUCKET" \
-    --key "$object_key" \
-    --version-id "$version_id" \
-    --expected-bucket-owner "$AWS_ACCOUNT" \
-    --output json 2>/dev/null) \
-    || fail 'pinned BBA S3 result version metadata could not be read'
-  source_input_digest=$(python3 - "$object_metadata" "$version_id" <<'PY'
-import json, sys
-metadata=json.loads(sys.argv[1])
-if metadata.get("VersionId") != sys.argv[2]:
-    raise SystemExit("S3 result metadata version does not match the requested version")
-size=metadata.get("ContentLength")
-if type(size) is not int or not 1 <= size <= 131072:
-    raise SystemExit("S3 result metadata size is outside the dashboard limit")
-if (metadata.get("ContentType") != "application/json"
-    or metadata.get("ServerSideEncryption") != "AES256"):
-    raise SystemExit("S3 result metadata does not match the BBA export contract")
-custom=metadata.get("Metadata")
-if not isinstance(custom, dict) or custom.get("result-schema") != "bakata-bba-run-result-v1":
-    raise SystemExit("S3 object is not a BBA run-result export")
-digest=custom.get("input-sha256")
-if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-    raise SystemExit("S3 result has no valid input digest metadata")
-print(digest)
+  source_input_digest=$(python3 - "$BBA_DATA_BUCKET" "$object_key" "$version_id" \
+    "$WORK_DIR/report.json" "$AWS_ACCOUNT" 2>/dev/null <<'PY'
+import os
+import sys
+
+import boto3
+
+bucket, key, version_id, destination, expected_owner = sys.argv[1:]
+max_bytes = 131072
+session = boto3.Session(region_name="us-east-1")
+identity = session.client("sts").get_caller_identity()
+caller_arn = identity.get("Arn")
+expected_arn_prefix = (
+    f"arn:aws:sts::{expected_owner}:assumed-role/BakataQaSSMRole/"
+)
+if (identity.get("Account") != expected_owner
+        or not isinstance(caller_arn, str)
+        or not caller_arn.startswith(expected_arn_prefix)):
+    raise SystemExit("AWS identity is outside the authorized QA role")
+
+request = {
+    "Bucket": bucket,
+    "Key": key,
+    "VersionId": version_id,
+    "ExpectedBucketOwner": expected_owner,
+}
+s3 = session.client("s3")
+
+def validate_export(metadata):
+    if not isinstance(metadata, dict) or metadata.get("VersionId") != version_id:
+        raise SystemExit("S3 result version does not match the requested version")
+    size = metadata.get("ContentLength")
+    if type(size) is not int or not 1 <= size <= max_bytes:
+        raise SystemExit("S3 result size is outside the dashboard limit")
+    if (metadata.get("ContentType") != "application/json"
+            or metadata.get("ServerSideEncryption") != "AES256"):
+        raise SystemExit("S3 result does not match the BBA export contract")
+    custom = metadata.get("Metadata")
+    if (not isinstance(custom, dict)
+            or custom.get("result-schema") != "bakata-bba-run-result-v1"):
+        raise SystemExit("S3 object is not a BBA run-result export")
+    digest = custom.get("input-sha256")
+    if (not isinstance(digest, str) or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)):
+        raise SystemExit("S3 result has no valid input digest metadata")
+    return size, digest
+
+head_size, source_digest = validate_export(s3.head_object(**request))
+download = s3.get_object(**request)
+body = download.get("Body")
+if body is None or not hasattr(body, "read"):
+    raise SystemExit("S3 result body is unavailable")
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+descriptor = -1
+total = 0
+try:
+    get_size, get_digest = validate_export(download)
+    if get_size != head_size or get_digest != source_digest:
+        raise SystemExit("S3 result metadata changed between HEAD and GET")
+    descriptor = os.open(destination, flags, 0o600)
+    with os.fdopen(descriptor, "wb") as target:
+        descriptor = -1
+        while True:
+            chunk = body.read(min(16384, max_bytes + 1 - total))
+            if not chunk:
+                break
+            if not isinstance(chunk, bytes):
+                raise SystemExit("S3 result body is not binary")
+            total += len(chunk)
+            if total > max_bytes:
+                raise SystemExit("S3 result body exceeds the 128 KiB limit")
+            target.write(chunk)
+finally:
+    if descriptor >= 0:
+        os.close(descriptor)
+    body.close()
+
+if total < 1 or total != get_size:
+    raise SystemExit("S3 result body length does not match its metadata")
+print(source_digest)
 PY
-  )
-  version_readback=$(AWS_PAGER='' aws s3api get-object \
-    --region us-east-1 \
-    --bucket "$BBA_DATA_BUCKET" \
-    --key "$object_key" \
-    --version-id "$version_id" \
-    --expected-bucket-owner "$AWS_ACCOUNT" \
-    "$WORK_DIR/report.json" \
-    --query VersionId --output text 2>/dev/null) \
-    || fail 'pinned BBA S3 result version could not be downloaded'
-  [[ "$version_readback" == "$version_id" ]] \
-    || fail 'downloaded S3 result version does not match the requested version'
+  ) || fail 'QA identity or pinned BBA S3 result could not be verified and downloaded'
   [[ -f "$WORK_DIR/report.json" && ! -L "$WORK_DIR/report.json" ]] \
     || fail 'S3 result is not a regular file'
+  [[ -s "$WORK_DIR/report.json" ]] || fail 'S3 result body is empty'
   [[ "$(wc -c < "$WORK_DIR/report.json")" -le 131072 ]] \
     || fail 'S3 result exceeds the 128 KiB report limit'
   chmod 0600 "$WORK_DIR/report.json"
