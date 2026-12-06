@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 from test_observed_market import packet,NOW
-from intelligence.research_worker import run_once
+from intelligence.agentcore_pilot_worker import run_once
 
 class WorkerTests(unittest.TestCase):
     def setup_run(self):
