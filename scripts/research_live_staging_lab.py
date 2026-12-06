@@ -1,4 +1,4 @@
-"""Real Docker create-only rehearsal; GitHub-hosted disposable runner only."""
+"""Real Docker staged provisioning and boot rehearsal; GitHub-hosted disposable runner only."""
 from contextlib import closing
 import fcntl
 import os
@@ -12,6 +12,7 @@ from intelligence.research_live_pilot import PilotLedger
 from intelligence.research_live_recovery import load_binding, cleanup_private_files
 from intelligence.research_live_staging import StagedPlan, StageDocker, stage, teardown
 from research_live_pki import packages
+from intelligence.research_live_staged_boot import boot_and_doctor
 
 
 def rehearse(worker_image,database_image,proxy_image):
@@ -19,7 +20,7 @@ def rehearse(worker_image,database_image,proxy_image):
             or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"):
         raise ValueError("Disposable hosted rehearsal only")
     run="pilot-ci-stage-"+secrets.token_hex(8)
-    until=int(time.time())+180
+    until=int(time.time())+300
     with tempfile.TemporaryDirectory(prefix="bk-live-stage-") as temp:
         state=Path(temp).resolve()
         runs=state/"runs"
@@ -50,6 +51,10 @@ def rehearse(worker_image,database_image,proxy_image):
                     # Both resources must still be in created state.
                     docker.verify("container",binding.database,"database")
                     docker.verify("container",binding.proxy,"proxy")
+                    boot=boot_and_doctor(state,binding,docker)
+                    if boot!={"database":"healthy","wordpress":"bootstrapped",
+                             "doctor":"passed","proxy":"not-started","provider_calls":0}:
+                        raise RuntimeError("Synthetic boot result mismatch")
                 finally:
                     result=teardown(binding,docker)
                     cleanup_private_files(binding)
@@ -59,6 +64,6 @@ def rehearse(worker_image,database_image,proxy_image):
                     raise RuntimeError("Staged cleanup or evidence mismatch")
                 if result!={"containers":"absent","networks":"absent","provider_calls":0}:
                     raise RuntimeError("Staged cleanup result mismatch")
-                print("Staged provisioning: real Docker create-only, both networks internal, tmpfs DB, durable binding and cleanup PASS; provider calls zero",flush=True)
+                print("Staged provisioning and boot: real Docker, both networks internal, tmpfs DB, WordPress bootstrap/doctor, durable binding and cleanup PASS; provider calls zero",flush=True)
         finally:
             os.close(fd)
