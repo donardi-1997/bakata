@@ -73,7 +73,8 @@ def main():
     subprocess.run(GIT+["archive","--format=tar.gz","--output="+str(service),commit,
                     "services/intelligence/intelligence",
                     "scripts/research_live_staged_service.py","scripts/research_live_pki.py",
-                    "infra/research-worker/systemd"],cwd=ROOT,check=True,timeout=45)
+                    "infra/research-worker/systemd/bakata-staged-pilot.service",
+                    "infra/research-worker/systemd/bakata-live-pilot-recovery.service"],cwd=ROOT,check=True,timeout=45)
     manifest={"schema":"bakata-reader-synthetic-bundle-v2","checkout":commit,"head":head,"base":base,
               "run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],
               "images":{"worker":worker,"database":database,"proxy":proxy},
