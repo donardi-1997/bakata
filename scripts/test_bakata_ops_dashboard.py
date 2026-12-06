@@ -114,5 +114,34 @@ class ControlTests(unittest.TestCase):
         self.assertIn("/actions/runs/91/artifacts/12",page)
         self.assertNotIn("<form",page)
 
+    def test_release_journal_conservative(self):
+        from bakata_ops_journal import parse_fields, assess
+        good={"RELEASE_JOURNAL":"no-active-marker","LAST_SUCCESS":"a"*40}
+        self.assertEqual(parse_fields(good,True)["last_success"],"a"*40)
+        self.assertIsNone(parse_fields(good,False))
+        self.assertIsNone(parse_fields(dict(good,LAST_SUCCESS="malformed"),True))
+        self.assertIsNone(parse_fields(dict(good,RELEASE_JOURNAL="unavailable"),True))
+        obs=dict(parse_fields(good,True),sha="a"*40,dirty=0)
+        self.assertEqual(assess(obs,True)[0],"match")
+        self.assertEqual(assess(obs,False)[0],"unknown")
+        self.assertEqual(assess(dict(obs,sha="b"*40),True)[0],"blocked")
+        self.assertEqual(assess(dict(obs,dirty=1),True)[0],"blocked")
+        self.assertEqual(assess(dict(obs,journal="reconciliation-required"),True)[0],"blocked")
+        self.assertIn("bakata-production-release",ops.probe_command("production","ip-172-26-1-7"))
+        self.assertNotIn("bakata-production-release",ops.probe_command("qa","ip-172-26-4-126"))
+
+    def test_attempt_scoped_job_metadata(self):
+        from bakata_ops_release_history import collect_job_summaries
+        job={"id":41,"run_id":9,"run_attempt":2,"name":"<script>job</script>","conclusion":"failure",
+             "steps":[{"name":"<script>step</script>","conclusion":"failure"}]}
+        with patch.object(ops,"github",return_value={"total_count":2,"jobs":[job,dict(job,id=42,run_attempt=1)]}) as gh:
+            rows=collect_job_summaries(gh,[{"run_id":9,"attempt":2}])
+            gh.assert_called_once_with("actions/runs/9/attempts/2/jobs?per_page=30")
+        self.assertEqual(len(rows),1)
+        page=ops.render({"release_jobs":rows})
+        self.assertIn("/actions/runs/9/job/41",page)
+        self.assertIn("&lt;script&gt;step",page)
+        self.assertNotIn("<script>",page)
+
 if __name__ == "__main__":
     unittest.main()

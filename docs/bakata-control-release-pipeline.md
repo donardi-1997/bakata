@@ -42,3 +42,24 @@ Prueba éxito, fallo de smoke con restauración byte a byte, y fallo de rollback
 con lease activo, staging retenido y reintento bloqueado. Los checks de
 WordPress/DB son sintéticos; no hay adaptador de servidor ni endpoint de
 execución. Este ensayo no certifica un backup productivo ni permite deploy.
+
+## BCO-06a — registro operativo y diagnóstico
+
+La observación opt-in existente lee únicamente el estado del marcador
+in-progress y el SHA de last-success (directorio root-only, descriptor
+sin symlinks, fichero regular root-only, 41 bytes). No lee rutas de backup,
+logs privados ni secretos. QA no dispone de journal integrado. Un marcador
+activo, checkout distinto o cambios rastreados impiden declarar coincidencia;
+la ausencia del marcador no prueba que no existan otros procesos de release.
+La evidencia caduca junto con la observación del host.
+
+El panel añade metadatos de jobs y hasta cinco pasos fallidos por job de los
+dos runs de release más recientes, limitados al intento exacto. Enlaza el log
+en GitHub sin descargarlo. No hay botón de ejecución. El adaptador productivo
+permanece no configurado: exige un contrato independiente de identidad,
+artefacto, backup/restore, autorización, lock y rollback.
+
+Observación 2026-12-06: SSM 91fabe6e-6677-4a62-8a34-006db4bf9663 confirmó
+checkout 17e136e8, last-success 17e136e8 y ausencia de in-progress. Es una
+consulta puntual del procedimiento histórico, no prueba de backup ni release
+nuevo. No se modificaron servidores.
