@@ -10,7 +10,7 @@ final class AdminPanel
     /** Admin pages that load the Intelligence stylesheet. */
     public const PAGES = ['bakata-intelligence', 'bakata-visible-catalog', 'bakata-catalog-review', 'bakata-alert-dashboard',
         'bakata-commercial-center', 'bakata-operational-center', 'bakata-marketing-center',
-        'bakata-marketing-portfolio', 'bakata-market', 'bakata-analytics', 'bakata-funnel'];
+        'bakata-marketing-portfolio', 'bakata-market', 'bakata-analytics', 'bakata-funnel', 'bakata-dropi-connection'];
 
     public static function register(): void
     {
