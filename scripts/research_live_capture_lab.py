@@ -6,6 +6,8 @@ with a synthetic binding or changes the production trust store.
 """
 from contextlib import closing
 import copy
+from datetime import datetime, timezone
+import hashlib
 import ipaddress
 import json
 import os
@@ -103,8 +105,8 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
     client=SyntheticSecretClient(secret)
     now=int(time.time())
     until=now+240
-    ca=(trust/"upstream.pem").resolve()
-    if not ca.is_file() or ca.is_symlink():
+    ca=trust/"upstream.pem"
+    if not ca.is_file() or ca.is_symlink() or ca.resolve()!=ca:
         raise ValueError("Synthetic trust anchor missing")
     with tempfile.TemporaryDirectory(prefix="bk-live-capture-") as temp:
         root=Path(temp).resolve()
@@ -215,6 +217,10 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                             raise ValueError("Synthetic page execution failed")
                         return p.stdout
                     except Exception as exc:
+                        if phase=="verify" and isinstance(exc,ValueError) and str(exc) in (
+                                "Synthetic trust mount mismatch","Unexpected synthetic tmpfs","Unexpected temporary mount",
+                                "Worker environment mismatch","Worker fixture environment present","Worker mounts mismatch","Worker runtime mismatch"):
+                            print("Synthetic inspection rejection: "+str(exc),flush=True)
                         print("Synthetic page failure: phase="+phase+" type="+type(exc).__name__,flush=True)
                         raise
                     finally:
@@ -243,6 +249,15 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                     else:raise ValueError("Capture replay unexpectedly allowed")
                     if client.calls!=3 or archive_db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]!=3:
                         raise ValueError("Unexpected repeated capture")
+                    if archive_db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]!=23:
+                        raise ValueError("Unexpected observation count")
+                    for page in ledger.db.execute("SELECT raw,sha,rows,state FROM pages ORDER BY page"):
+                        if page["state"]!="archived" or hashlib.sha256(page["raw"]).hexdigest()!=page["sha"]:
+                            raise ValueError("Durable page digest mismatch")
+                        if archive.ingest(page["raw"],"ci",datetime.now(timezone.utc))["inserted"]!=0:
+                            raise ValueError("Archive deduplication mismatch")
+                    if archive_db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]!=23:
+                        raise ValueError("Archive replay changed observations")
                 print("ProductsModel, private stdin, durable reservation, synthetic POST/TLS, 23 projected archived observations across offsets 0/10/20, terminal stop and replay denial PASS; provider calls zero",flush=True)
             finally:
                 if binding is not None:
