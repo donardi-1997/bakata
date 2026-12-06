@@ -9,7 +9,7 @@ final class DropiCredentialPanel
     public const SLUG = 'bakata-dropi-connection';
     private const ACTION = 'bakata_dropi_credential';
     private const SOCKET = '/run/bakata-credential-broker/credential.sock';
-    private const OPTION = 'bakata_research_dropi_store_id';
+    private const OPTION = 'bakata_research_dropi_store_name';
     private const STATUSES = ['saved','configured','missing','exists','store-mismatch','blocked','uncertain'];
 
     public static function register(): void
@@ -33,7 +33,7 @@ final class DropiCredentialPanel
 
     public static function validStore(mixed $store): bool
     {
-        return is_string($store) && preg_match('/\A[1-9][0-9]{0,9}\z/D',$store)===1;
+        return is_string($store) && preg_match('/\A[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?\z/D',$store)===1;
     }
 
     public static function validToken(#[\SensitiveParameter] mixed $token): bool
@@ -56,7 +56,7 @@ final class DropiCredentialPanel
             || ($op==='status' && ($token!==null || $replace))) {
             throw new \InvalidArgumentException('Invalid credential request.');
         }
-        $message=['schema'=>'bakata-dropi-credential-request-v1','op'=>$op,'store_id'=>$store];
+        $message=['schema'=>'bakata-dropi-credential-request-v2','op'=>$op,'store_name'=>$store];
         if ($op==='save') {
             $message+=['token'=>$token,'replace'=>$replace,'request_id'=>bin2hex(random_bytes(16))];
         }
@@ -134,7 +134,7 @@ final class DropiCredentialPanel
             unset($raw);
             $status=self::exchange($request);
             if (in_array($status,['saved','configured'],true)) {
-                // Persist only the non-secret store identifier, not ARN, version, token or response.
+                // Persist only the non-secret store name, not ARN, version, token or response.
                 update_option(self::OPTION,$store,false);
             }
         } catch (\Throwable) {
@@ -180,13 +180,13 @@ final class DropiCredentialPanel
             ['label'=>'Prueba real','value'=>'Pendiente','hint'=>'Requiere autorización y egreso verificado','tone'=>'warning'],
         ]);
         echo '</div><section class="bk-card"><h2>Credencial de integración</h2>';
-        echo '<p>Usa el token de integración de tu tienda Dropi. No se mostrará ni se recuperará después de guardarlo.</p>';
+        echo '<p>Usa el token generado en Dropi y el nombre de tu tienda. El identificador interno del lector se asigna automáticamente. El token no volverá a mostrarse.</p>';
         if (!$ready) echo '<p role="status">El formulario se habilitará únicamente con HTTPS y el servicio privado de credenciales instalado.</p>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" autocomplete="off"><fieldset'.($ready?'':' disabled').'>';
         echo '<input type="hidden" name="action" value="'.self::ACTION.'"><input type="hidden" name="bk_op" value="save">';
         wp_nonce_field(self::ACTION,'bk_dropi_nonce',false);
-        echo '<p><label for="bk-dropi-store"><strong>Identificador de tienda</strong></label></p>';
-        echo '<input id="bk-dropi-store" name="bk_store" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" required value="'.esc_attr($store).'">';
+        echo '<p><label for="bk-dropi-store"><strong>Nombre de la tienda</strong></label></p>';
+        echo '<input id="bk-dropi-store" name="bk_store" type="text" maxlength="64" placeholder="bakata.store" required value="'.esc_attr($store).'">';
         echo '<p><label for="bk-dropi-token"><strong>Token de integración</strong></label></p>';
         echo '<input id="bk-dropi-token" name="bk_token" type="password" class="regular-text" maxlength="1000" required autocomplete="new-password" spellcheck="false" aria-describedby="bk-dropi-token-help">';
         echo '<p id="bk-dropi-token-help" class="description">Se transmite al servicio privado. Nunca se devuelve al navegador.</p>';
@@ -197,7 +197,7 @@ final class DropiCredentialPanel
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><fieldset'.($ready?'':' disabled').'>';
         echo '<input type="hidden" name="action" value="'.self::ACTION.'"><input type="hidden" name="bk_op" value="status">';
         wp_nonce_field(self::ACTION,'bk_dropi_nonce',false);
-        echo '<label for="bk-dropi-check-store">Identificador de tienda</label> <input id="bk-dropi-check-store" name="bk_store" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" required value="'.esc_attr($store).'"> ';
+        echo '<label for="bk-dropi-check-store">Nombre de la tienda</label> <input id="bk-dropi-check-store" name="bk_store" type="text" maxlength="64" placeholder="bakata.store" required value="'.esc_attr($store).'"> ';
         echo '<button type="submit" class="button">Comprobar configuración</button></fieldset></form></section>';
         echo '<section class="bk-card"><h2>Prueba de catálogo</h2><p>Primera prueba: hasta 3 páginas de 10 productos, en modo de solo lectura. No crea pedidos ni productos comerciales.</p>';
         echo '<button class="button" type="button" disabled aria-describedby="bk-dropi-test-help">Probar conexión con Dropi</button>';
