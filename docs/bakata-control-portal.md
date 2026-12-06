@@ -51,3 +51,19 @@ incorpora los seis archivos independientes de esa etapa, sin conflictos.
 La pantalla borra inventario y token al vencer la sesión (también al volver
 a una pestaña suspendida); no guarda refresh token. La prueba real de login,
 MFA, cierre y caducidad sigue pendiente.
+
+## BCO-08a — preparación de aceptación y paquete
+
+La rama de aceptación incorpora Playwright con interceptación total de red:
+OAuth y API simulados, PKCE S256, rechazo de state incorrecto, inventario
+accesible solo tras callback, contenido escapado, 390px sin desbordamiento,
+recuperación de 503, rechazo de ambientes duplicados, 403, expiración y logout.
+No usa credenciales reales ni llama Cognito o AWS. La UI borra datos previos
+cuando falla la actualización y permite reintentar; rechaza respuestas tardías
+tras expirar el token. Capturas sintéticas disponibles como artefactos CI.
+
+El workflow del portal publica en push a main un paquete determinista con
+portal.zip, template.json, source-commit y SHA256SUMS, ligado al SHA/run/attempt.
+La publicación es un artefacto GitHub, no subida a S3 ni autorización cloud.
+Para la preparación real aún se requiere presupuesto específico, bucket
+versionado, change set revisado, usuario aprobado y prueba real Cognito/MFA.
