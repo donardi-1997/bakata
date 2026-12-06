@@ -190,6 +190,20 @@ final class VisibleCatalogPanel
         if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $rows;
     }
+    public static function observedLatest(string $identity): ?array
+    {
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$identity)) throw new \InvalidArgumentException('Identity');
+        global $wpdb;
+        $table=self::table();
+        if (!self::exists($table)) {
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return null;
+        }
+        $r=$wpdb->get_row($wpdb->prepare("SELECT identity,observed_at,payload,digest FROM $table WHERE identity=%s ORDER BY observed_at DESC LIMIT 1",$identity),ARRAY_A);
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        if ($r!==null && !hash_equals($r['digest'],hash('sha256',$r['payload']))) throw new \RuntimeException('Digest');
+        return $r;
+    }
     public static function observedPage(int $page=1): array
     {
         global $wpdb;

@@ -62,3 +62,22 @@ foreach($rows as $row) {
 }
 $ck(count($panel::observedPage(2))===0);
 echo "Observed funnel evidence separation and blockers PASS\n";
+
+$market=\Bakata\Core\Intelligence\ObservedMarketEvidence::class;
+$current=$panel::observedPage()[0];
+$latest=$panel::observedLatest($current['identity']);
+$ck($latest!==null && $latest['observed_at']===$current['observed_at']);
+$in=['source'=>'Tienda ejemplo','title'=>'Anuncio comparable','url'=>'https://shop.example.com/producto','price'=>'39900','availability'=>'unknown','notes'=>'Variante no confirmada'];
+$ck($market::record($latest['identity'],$latest['observed_at'],$latest['digest'],$in,1)==='saved');
+$ck($market::record($latest['identity'],$latest['observed_at'],$latest['digest'],$in,1)==='replay');
+$items=$market::entries($latest['identity']);$ck(count($items)===1);
+$ev=json_decode($items[0]['payload'],true);
+$ck($ev['price_cop']===39900 && $ev['equivalence']==='unreviewed' && $ev['provenance']==='operator-entered');
+foreach(['http://shop.example.com/a','https://shop.example.com/a?token=x','https://user:pass@shop.example.com/a','https://127.0.0.1/a'] as $url) {
+ $bad=$in;$bad['url']=$url;
+ try {$market::normalize($bad);throw new RuntimeException('Unsafe URL accepted');} catch(InvalidArgumentException) {}
+}
+try {$market::record($latest['identity'],$latest['observed_at'],str_repeat('0',64),$in,1);throw new RuntimeException('Digest mismatch accepted');} catch(InvalidArgumentException) {}
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Observed market evidence save, replay, URL and binding PASS\n";

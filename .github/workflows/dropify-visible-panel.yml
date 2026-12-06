@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
       - 'qa/dropify-visible-save.mjs'

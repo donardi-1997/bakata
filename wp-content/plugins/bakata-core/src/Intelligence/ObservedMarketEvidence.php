@@ -1,0 +1,136 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+/** Operator-entered market references; no fetching, equivalence approval or commercial actions. */
+final class ObservedMarketEvidence
+{
+    private const ACTION='bakata_observed_market_add';
+    private const MAX_TOTAL=100000;
+    private const MAX_PER_ID=100;
+    public static function register(): void { add_action('admin_post_'.self::ACTION,[self::class,'save']); }
+    public static function url(string $id): string {
+        return add_query_arg(['page'=>FunnelPanel::SLUG,'bk_research'=>$id],admin_url('admin.php'));
+    }
+    private static function table(): string {
+        global $wpdb;
+        $t=$wpdb->prefix.'bakata_observed_market';
+        if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$t)) throw new \RuntimeException('Table');
+        return $t;
+    }
+    private static function exists(string $t): bool {
+        global $wpdb;
+        $exists=$wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($t)))===$t;
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $exists;
+    }
+    public static function normalize(array $in): array {
+        foreach (['source','title','url','price','availability','notes'] as $k) {
+            if (!isset($in[$k]) || !is_string($in[$k])) throw new \InvalidArgumentException('Input');
+            if (preg_match('/[\x00-\x1f\x7f]/u',$in[$k])!==0) throw new \InvalidArgumentException('Control');
+        }
+        $source=trim($in['source']);$title=trim($in['title']);$url=trim($in['url']);$notes=trim($in['notes']);
+        if ($source===''||strlen($source)>200||$title===''||strlen($title)>600||strlen($notes)>2000||strlen($url)>1000) throw new \InvalidArgumentException('Length');
+        $parts=parse_url($url);
+        if (!filter_var($url,FILTER_VALIDATE_URL)||!is_array($parts)||($parts['scheme']??'')!=='https'||isset($parts['user'])||isset($parts['pass'])||isset($parts['query'])||isset($parts['fragment'])||isset($parts['port'])) throw new \InvalidArgumentException('URL');
+        $host=strtolower($parts['host']??'');
+        if (!preg_match('/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z/D',$host)||preg_match('/\.(?:local|internal|localhost|test|invalid|example)\z/D',$host)) throw new \InvalidArgumentException('Host');
+        $price=$in['price'];
+        if ($price!=='' && (!preg_match('/\A[1-9][0-9]{0,9}\z/D',$price)||(int)$price>1000000000)) throw new \InvalidArgumentException('Price');
+        if (!in_array($in['availability'],['unknown','available','unavailable'],true)) throw new \InvalidArgumentException('Availability');
+        return ['source'=>$source,'title'=>$title,'url'=>$url,'price_cop'=>$price===''?null:(int)$price,
+            'availability'=>$in['availability'],'notes'=>$notes,'equivalence'=>'unreviewed','provenance'=>'operator-entered'];
+    }
+    public static function record(string $id,string $at,string $digest,array $input,int $actor): string {
+        global $wpdb;
+        if ($actor<1||!preg_match('/\A[a-f0-9]{64}\z/D',$id)||!preg_match('/\A[a-f0-9]{64}\z/D',$digest)) throw new \InvalidArgumentException('Identity');
+        $data=self::normalize($input);
+        $t=self::table();$prior=$wpdb->suppress_errors(true);$locked=false;
+        $lock='bk_market_'.substr(hash('sha256',DB_NAME.':'.$t),0,48);
+        try {
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1') throw new \RuntimeException('Busy');
+            $locked=true;
+            $row=VisibleCatalogPanel::observedLatest($id);
+            if (!$row||$row['observed_at']!==$at||!hash_equals($row['digest'],$digest)) throw new \InvalidArgumentException('Observation changed');
+            $payload=json_encode($data,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+            $key=hash('sha256',json_encode([$id,$at,$digest,$payload],JSON_THROW_ON_ERROR));
+            if (!self::exists($t)) {
+                $sql="CREATE TABLE IF NOT EXISTS $t (evidence_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, observed_at CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, observation_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, payload LONGTEXT NOT NULL, recorded_at BIGINT UNSIGNED NOT NULL, operator_id BIGINT UNSIGNED NOT NULL, PRIMARY KEY(evidence_id), KEY identity_time(identity,recorded_at)) ENGINE=InnoDB ".$wpdb->get_charset_collate();
+                if ($wpdb->query($sql)===false) throw new \RuntimeException('Schema');
+            }
+            $engine=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS WHERE Name=%s',$t),ARRAY_A);
+            if (!is_array($engine)||strcasecmp((string)($engine['Engine']??''),'InnoDB')!==0) throw new \RuntimeException('Engine');
+            $existing=$wpdb->get_var($wpdb->prepare("SELECT evidence_id FROM $t WHERE evidence_id=%s",$key));
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            if ($existing===$key) return 'replay';
+            $total=$wpdb->get_var("SELECT COUNT(*) FROM $t");
+            if ($total===null||$wpdb->last_error!=='') throw new \RuntimeException('Count');
+            $count=$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $t WHERE identity=%s",$id));
+            if ($count===null||$wpdb->last_error!=='') throw new \RuntimeException('Count');
+            if ((int)$total>=self::MAX_TOTAL||(int)$count>=self::MAX_PER_ID) throw new \InvalidArgumentException('Capacity');
+            if ($wpdb->insert($t,['evidence_id'=>$key,'identity'=>$id,'observed_at'=>$at,'observation_digest'=>$digest,'payload'=>$payload,'recorded_at'=>time(),'operator_id'=>$actor],['%s','%s','%s','%s','%s','%d','%d'])!==1) throw new \RuntimeException('Write');
+            return 'saved';
+        } finally {
+            if ($locked) $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock));
+            $wpdb->suppress_errors($prior);
+        }
+    }
+    public static function entries(string $id): array {
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$id)) throw new \InvalidArgumentException('Identity');
+        global $wpdb;
+        $t=self::table();
+        if (!self::exists($t)) return [];
+        $r=$wpdb->get_results($wpdb->prepare("SELECT observed_at,observation_digest,payload,recorded_at FROM $t WHERE identity=%s ORDER BY recorded_at DESC,evidence_id LIMIT 100",$id),ARRAY_A);
+        if (!is_array($r)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $r;
+    }
+    private static function post(string $k): string {
+        if (!isset($_POST[$k])||!is_string($_POST[$k])||strlen($_POST[$k])>5000) throw new \InvalidArgumentException('Input');
+        return wp_unslash($_POST[$k]);
+    }
+    public static function save(): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
+        check_admin_referer(self::ACTION);
+        $id='';
+        try {
+            $id=self::post('identity');
+            $in=[];foreach (['source','title','url','price','availability','notes'] as $k) $in[$k]=self::post($k);
+            $result=self::record($id,self::post('observed_at'),self::post('digest'),$in,get_current_user_id());
+        } catch (\InvalidArgumentException|\JsonException) { $result='invalid'; }
+        catch (\Throwable) { $result='unavailable'; }
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$id)) wp_die('Candidato inválido.','',['response'=>400]);
+        wp_safe_redirect(add_query_arg('bk_result',$result,self::url($id)),303);exit;
+    }
+    public static function render(): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        global $wpdb;
+        $id=isset($_GET['bk_research'])&&is_string($_GET['bk_research'])?wp_unslash($_GET['bk_research']):'';
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.FunnelPanel::SLUG)).'">Volver al embudo</a></p>';
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $row=VisibleCatalogPanel::observedLatest($id);
+            if (!$row) { echo '<p>Candidato no encontrado.</p>'; return; }
+            $c=FunnelPanel::observedCandidate($row,time());
+            $entries=self::entries($id);
+            echo '<section class="bk-card"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
+            $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];
+            $result=isset($_GET['bk_result'])&&is_string($_GET['bk_result'])?$_GET['bk_result']:'';
+            if(isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+            foreach (['action'=>self::ACTION,'identity'=>$id,'observed_at'=>$row['observed_at'],'digest'=>$row['digest']] as $k=>$value)
+                echo '<input type="hidden" name="'.esc_attr($k).'" value="'.esc_attr($value).'">';
+            wp_nonce_field(self::ACTION);
+            echo '<p><label>Fuente / tienda <input required name="source" maxlength="100"></label></p><p><label>Nombre del anuncio <input required name="title" maxlength="300" class="regular-text"></label></p><p><label>URL pública HTTPS, sin parámetros <input required type="url" name="url" maxlength="1000" class="regular-text"></label></p><p><label>Precio observado COP (opcional, entero sin separadores) <input type="number" min="1" max="1000000000" name="price"></label></p><p><label>Disponibilidad informada <select name="availability"><option value="unknown">Desconocida</option><option value="available">Disponible</option><option value="unavailable">Agotado</option></select></label></p><p><label>Notas de comparación, tamaño, modelo o variante<br><textarea name="notes" maxlength="1000" rows="3" class="large-text"></textarea></label></p>';
+            submit_button('Guardar referencia de mercado');
+            echo '</form></section><section class="bk-card"><h2>Referencias registradas ('.esc_html((string)count($entries)).')</h2><p>La fecha es la del registro manual, no una certificación de la consulta externa.</p><table class="widefat striped"><thead><tr><th>Fuente / anuncio</th><th>Precio COP</th><th>Disponibilidad</th><th>Observación vinculada</th><th>Equivalencia y notas</th></tr></thead><tbody>';
+            foreach ($entries as $entry) {
+                $v=json_decode($entry['payload'],true,12,JSON_THROW_ON_ERROR);
+                echo '<tr><td>'.esc_html($v['source'].' · '.$v['title']).'<br><a href="'.esc_url($v['url'],['https']).'" target="_blank" rel="noopener noreferrer">Abrir referencia</a></td><td>'.esc_html($v['price_cop']===null?'Desconocido':number_format($v['price_cop'],0,',','.')).'</td><td>'.esc_html(['unknown'=>'Desconocida','available'=>'Disponible','unavailable'=>'Agotado'][$v['availability']]).'</td><td>'.esc_html($entry['observed_at']).'<br>'.esc_html($entry['observed_at']===$row['observed_at']&&hash_equals($entry['observation_digest'],$row['digest'])?'Actual':'Anterior').'<br>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$entry['recorded_at'])).'</td><td>Sin confirmar<br>'.esc_html($v['notes']).'</td></tr>';
+            }
+            if (!$entries) echo '<tr><td colspan="5">Sin referencias todavía.</td></tr>';
+            echo '</tbody></table></section>';
+        } catch (\Throwable) { echo '<p role="status">Expediente no disponible.</p>'; }
+        finally { $wpdb->suppress_errors($prior); }
+    }
+}
