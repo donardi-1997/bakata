@@ -186,18 +186,33 @@ def _tree_stat_key(value):
             value.st_mtime_ns, value.st_ctime_ns)
 
 
+def _mount_id(fd):
+    """Return Linux's mount ID for an open descriptor; fail closed without procfs."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("mnt_id:"):
+                    return int(line.partition(":")[2].strip())
+    except (OSError, UnicodeError, ValueError) as error:
+        raise ValueError("candidate-mount-id-unavailable") from error
+    raise ValueError("candidate-mount-id-unavailable")
+
+
 def inventory_tree(root):
     """Hash a candidate tree without following symlinks or directory races."""
     require(root.resolve(strict=True) == root and root.is_dir()
             and not root.is_symlink(), "candidate-path-invalid")
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory = getattr(os, "O_DIRECTORY", 0)
-    require(nofollow and directory, "candidate-no-follow-unavailable")
+    path_only = getattr(os, "O_PATH", 0)
+    require(nofollow and directory and path_only,
+            "candidate-no-follow-unavailable")
     rows = []
     observations = []
     file_count = 0
     file_bytes = 0
     root_device = None
+    root_mount_id = None
 
     def record_observation(relative, value):
         observations.append((relative, {
@@ -240,6 +255,8 @@ def inventory_tree(root):
                 )
                 try:
                     opened = os.fstat(child_fd)
+                    require(_mount_id(child_fd) == root_mount_id,
+                            "candidate-nested-mount")
                     require(_tree_stat_key(opened) == _tree_stat_key(before),
                             "candidate-directory-drift")
                     rows.append((child, row))
@@ -260,6 +277,8 @@ def inventory_tree(root):
                     dir_fd=directory_fd,
                 )
                 try:
+                    require(_mount_id(fd) == root_mount_id,
+                            "candidate-nested-mount")
                     opened = os.fstat(fd)
                     require(stat.S_ISREG(opened.st_mode)
                             and _tree_stat_key(opened) == _tree_stat_key(before),
@@ -283,17 +302,30 @@ def inventory_tree(root):
                 finally:
                     os.close(fd)
             elif stat.S_ISLNK(before.st_mode):
-                row["type"] = "symlink"
-                target = os.readlink(name, dir_fd=directory_fd)
-                target_bytes = os.fsencode(target)
-                named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-                target_after = os.fsencode(os.readlink(name, dir_fd=directory_fd))
-                require(_tree_stat_key(named_after) == _tree_stat_key(before)
-                        and target_after == target_bytes,
-                        "candidate-symlink-drift")
-                row["bytes"] = len(target_bytes)
-                row["sha256"] = hashlib.sha256(target_bytes).hexdigest()
-                rows.append((child, row))
+                link_fd = os.open(
+                    name, path_only | nofollow | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+                try:
+                    require(_mount_id(link_fd) == root_mount_id,
+                            "candidate-nested-mount")
+                    opened = os.fstat(link_fd)
+                    require(stat.S_ISLNK(opened.st_mode)
+                            and _tree_stat_key(opened) == _tree_stat_key(before),
+                            "candidate-symlink-drift")
+                    row["type"] = "symlink"
+                    target = os.readlink(name, dir_fd=directory_fd)
+                    target_bytes = os.fsencode(target)
+                    named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    target_after = os.fsencode(os.readlink(name, dir_fd=directory_fd))
+                    require(_tree_stat_key(named_after) == _tree_stat_key(before)
+                            and target_after == target_bytes,
+                            "candidate-symlink-drift")
+                    row["bytes"] = len(target_bytes)
+                    row["sha256"] = hashlib.sha256(target_bytes).hexdigest()
+                    rows.append((child, row))
+                finally:
+                    os.close(link_fd)
             else:
                 raise ValueError("candidate-special-file")
         after_directory = os.fstat(directory_fd)
@@ -307,6 +339,7 @@ def inventory_tree(root):
     try:
         root_stat = os.fstat(root_fd)
         root_device = root_stat.st_dev
+        root_mount_id = _mount_id(root_fd)
         named_root = root.lstat()
         require(_tree_stat_key(root_stat) == _tree_stat_key(named_root),
                 "candidate-directory-drift")

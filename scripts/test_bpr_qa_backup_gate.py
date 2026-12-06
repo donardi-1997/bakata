@@ -57,10 +57,48 @@ class BackupGateTests(unittest.TestCase):
 
     def require_tree_inventory_support(self):
         if (not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0)
+                or not getattr(os, "O_PATH", 0)
+                or not Path("/proc/self/fdinfo").is_dir()
                 or os.stat not in os.supports_dir_fd
                 or os.open not in os.supports_dir_fd
                 or os.scandir not in os.supports_fd):
             self.skipTest("platform lacks no-follow directory-relative file APIs")
+
+    def test_inventory_rejects_same_device_nested_mount_id(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            mounted = root / "mounted"
+            mounted.mkdir(parents=True)
+            self.assertEqual(root.stat().st_dev, mounted.stat().st_dev)
+
+            with patch("bpr_qa_backup_gate._mount_id", side_effect=[41, 42]):
+                with self.assertRaisesRegex(ValueError, "candidate-nested-mount"):
+                    inventory_tree(root)
+
+    def test_inventory_rejects_same_device_file_mount_id(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+            mounted_file = root / "mounted-file"
+            mounted_file.write_bytes(b"fixture")
+            self.assertEqual(root.stat().st_dev, mounted_file.stat().st_dev)
+
+            with patch("bpr_qa_backup_gate._mount_id", side_effect=[41, 42]):
+                with self.assertRaisesRegex(ValueError, "candidate-nested-mount"):
+                    inventory_tree(root)
+
+    def test_inventory_fails_closed_without_mount_id_evidence(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+
+            with patch("bpr_qa_backup_gate._mount_id",
+                       side_effect=ValueError("candidate-mount-id-unavailable")):
+                with self.assertRaisesRegex(ValueError, "candidate-mount-id-unavailable"):
+                    inventory_tree(root)
 
     def test_inventory_is_deterministic_and_excludes_root_git_metadata(self):
         self.require_tree_inventory_support()
