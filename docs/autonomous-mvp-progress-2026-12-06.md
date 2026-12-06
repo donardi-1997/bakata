@@ -98,3 +98,38 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - Costo AWS/Bedrock/proveedor: USD 0 en esta revisión. El costo incremental de
   GitHub Actions no está disponible; el Full CI exacto de estas correcciones
   aún debe despacharse.
+
+## Addendum — regresión COD y candidato de importación BBA (2026-12-06)
+
+- COD: la rama `test/cod-processing-regression` añade únicamente comentarios y
+  fixtures sintéticos; no cambia la política ni crea actividad comercial. La
+  revisión independiente no encontró un defecto funcional. Las regresiones
+  comprueban que `processing`/COD sin fecha pagada no produce confirmación ni
+  evento y que el preview lo rechaza; una ampliación compara estado, método,
+  fecha pagada, total, reembolsos y líneas antes/después. `bci fast` pasó
+  (76 pruebas); PHP lint pasó con la imagen fijada del repositorio.
+- El plan afectado para COD requiere Full CI (`offline_contracts`,
+  `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`,
+  `browser_commerce`). Se publicó `ab936d3` y se despachó Full CI para ese SHA;
+  el resultado está pendiente. El follow-up local `659edd8` refuerza snapshots,
+  pero todavía no está publicado y no queda cubierto por esa corrida.
+- BBA: `f50eb34` cambia el importador local de AWS CLI a boto3, conservando
+  bucket/clave fijos, `ExpectedBucketOwner`, `VersionId` en HEAD/GET y límite
+  de cuerpo. Pasaron 10 pruebas mockeadas de infraestructura, `bash -n`,
+  `--help` y `bci fast` (76 pruebas). `bci affected --plan-only` exige Full CI;
+  aún no hay PR ni CI remoto para ese SHA.
+- La reauditoría independiente no encontró ampliación de permisos ni defecto
+  en el pinning, pero confirma que el rol `BakataQaSSMRole` sigue en
+  `implicitDeny` para `s3:GetObjectVersion`. El wrapper desplegado sigue siendo
+  el anterior; el candidato no está desplegado. La evidencia del 05-12 registra
+  ausencia de boto3 para root; el preflight SSM del 06-12 observó Python 3.12 y
+  boto3 en su entorno probado, pero no invocó el wrapper, así que la paridad
+  `sudo`/root no está demostrada. No se leyó el cuerpo S3, no se importó ningún
+  reporte, no se cambió IAM y QA permanece sin mutación.
+- El helper BIF observado `929e3fd` se mantiene offline-only: 47 pruebas BBA
+  pasaron, 2 de integración Linux se omitieron en Windows y `bci fast` pasó;
+  no verifica al productor, no está cableado a Lambda y no habilita Bedrock.
+- Costo incremental de Bedrock, proveedor y comercio en este tramo: USD 0.
+  SSM y GitHub Actions siguen sin reconciliarse. No se ejecutaron pedidos,
+  cobros, publicaciones ni despachos; no se consultaron datos de
+  clientes/proveedores.
