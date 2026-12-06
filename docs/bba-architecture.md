@@ -150,6 +150,9 @@ BBA accepts the strict `bakata-bif-filter-v1` synthetic page contract and
 reuses `intelligence.campaign_economics` and
 `intelligence.experiment_portfolio`. Historical `run-v1` remains accepted;
 `run-v2` additionally requires the `bakata-bif-screening-v1` fail-closed gate.
+The BIF→BBA joint acceptance independently checks the exact `run-v1` or `run-v2`
+envelope; v2 screening must match the deterministic insufficient-evidence
+projection and cannot add a score, eligibility, campaign or spending authority.
 The proposed observed page is a separate source input with
 `provider_queries=0`, `commercial_authorized=false` and
 `coverage_verified=false`. BBA will not turn a synthetic score into verified

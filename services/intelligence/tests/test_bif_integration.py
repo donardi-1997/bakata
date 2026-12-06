@@ -12,7 +12,10 @@ from intelligence.bif_catalog import Candidate
 from intelligence.bif_filter import FilterPolicy
 from intelligence.bif_orchestrator import _allocate
 from intelligence.bif_ledger import FunnelLedger
-from intelligence.bif_integration import review_bundle, agent_pages, build_agent_inputs, _product_ref
+from intelligence.bif_integration import (
+    review_bundle, agent_pages, build_agent_inputs, _product_ref,
+    _verify_agent_input,
+)
 from test_research_local_census import NOW
 
 
@@ -149,12 +152,25 @@ class BifIntegrationTests(unittest.TestCase):
         try:
             from bba_runtime.bif_adapter import build_run_input
         except ModuleNotFoundError:
-            self.skipTest("BBA is in stacked PR #158; run joint acceptance with both packages")
+            self.skipTest("BBA adapter package is unavailable; run joint acceptance with both packages")
         self.complete()
+        pages=agent_pages(self.ledger,self.run,now=NOW)
         outputs=build_agent_inputs(self.ledger,self.run,now=NOW)
         self.assertEqual(tuple(i["candidate_id"] for p in outputs for i in p["candidates"]),
                          self.plan.shortlist)
+        self.assertTrue(all(p["schema"]=="bakata-bba-run-v2" for p in outputs))
         self.assertTrue(all(p["portfolio_policy"]["available_direct_spend_minor"]==0 for p in outputs))
+        for output, (page_id, result, page) in zip(outputs, pages):
+            self.assertTrue(all(
+                row["screening"]["status"] == "insufficient-evidence"
+                and row["screening"]["score_bps"] is None
+                and row["campaign"] is None
+                for row in output["candidates"]
+            ))
+            altered=copy.deepcopy(output)
+            altered["candidates"][0]["screening"]["eligible_for_test"]=True
+            with self.assertRaisesRegex(ValueError, "Unexpected BBA candidate evidence"):
+                _verify_agent_input(altered,page_id,result,page)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """BIF-08A: read-only handoffs from a verified synthetic terminal run.
 
 Never send fixture evidence to observed commerce, marketing or analytics stores.
-The optional BBA adapter is owned by its separate stacked PR.
+The optional BBA adapter is checked against this exact immutable handoff.
 """
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -9,6 +9,7 @@ import hashlib
 
 from .bif_ledger import FunnelLedger
 from .bif_market import _digest
+from .bif_screening import build_screening
 from .commercial_action import Policy, classify
 from .research_receipts import timestamp
 
@@ -136,13 +137,15 @@ def _verify_agent_input(output, page_id, result, page):
                            max_supplier_loss_minor=1, max_products=1,
                            max_per_supplier=1, max_per_category=1, min_score_bps=1)
     if (type(output) is not dict or set(output) != {
-            "schema","run_id","bif_filter","candidates","policy_ref","portfolio_policy"}
-            or output["schema"] != "bakata-bba-run-v1"
+             "schema","run_id","bif_filter","candidates","policy_ref","portfolio_policy"}
+            or output["schema"] not in {
+                "bakata-bba-run-v1", "bakata-bba-run-v2"}
             or output["run_id"] != page_id
             or _digest(output["bif_filter"]) != _digest(result.summary())
             or output["policy_ref"] != "bif-"+result.policy_digest[:32]
             or _digest(output["portfolio_policy"]) != _digest(expected_policy)):
         raise ValueError("Unexpected BBA fixture envelope")
+    screening_required = output["schema"] == "bakata-bba-run-v2"
     rows = output["candidates"]
     if type(rows) is not list or len(rows) != len(result.shortlist):
         raise ValueError("Unexpected BBA shortlist")
@@ -158,5 +161,7 @@ def _verify_agent_input(output, page_id, result, page):
                         category_ref=category,campaign=None,
                         evidence_domains={name:dict(status="missing",refs=[],facts={})
                                           for name in ("market","supplier","fulfillment","customer_policy")})
+        if screening_required:
+            expected["screening"] = build_screening(candidate_id=ident)
         if type(actual) is not dict or _digest(actual) != _digest(expected):
             raise ValueError("Unexpected BBA candidate evidence")
