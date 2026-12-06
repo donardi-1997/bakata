@@ -22,6 +22,7 @@ from bpr_qa_consumer import (
     PREFLIGHT_CHECKS,
     QA_FIXTURE_SCHEMA,
     RESTORE_COMPONENTS,
+    fetch_verified_handoff,
     validate_handoff_package,
     validate_qa_fixture_evidence,
     verify_from_api,
@@ -324,6 +325,29 @@ class BprQaConsumerTests(unittest.TestCase):
         self.assertEqual(
             json.loads((output / "qa-consumer-plan.json").read_text())["decision"],
             "blocked",
+        )
+
+    def test_shared_handoff_fetch_returns_the_exact_verified_release_bytes(self):
+        api = FakeApi(
+            self.handoff_run,
+            [{"name": "verify", "status": "completed", "conclusion": "success"}],
+            self.remote_artifact,
+            self.package,
+        )
+        receipt, files, handoff = fetch_verified_handoff(
+            repository=REPOSITORY,
+            handoff_run_id=self.handoff_run["id"],
+            handoff_run_attempt=self.handoff_run["run_attempt"],
+            api=api,
+            repository_root=self.repo,
+        )
+
+        self.assertEqual(files["bakata-release.zip"], self.release_zip.read_bytes())
+        self.assertEqual(receipt["artifact_sha256"], self.release_report["artifact_sha256"])
+        self.assertEqual(handoff["run_id"], self.handoff_run["id"])
+        self.assertEqual(handoff["run_attempt"], self.handoff_run["run_attempt"])
+        self.assertEqual(
+            handoff["package_sha256"], hashlib.sha256(self.package).hexdigest()
         )
 
     def test_consumer_refuses_handoff_run_without_successful_verifier_job(self):

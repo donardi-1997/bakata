@@ -340,9 +340,9 @@ switch. El `siteurl` sintético es el host QA canónico porque un MU-plugin solo
 carga `PreferenceRecovery` bajo esa política; el servicio permanece aislado,
 sin DNS/puertos ni llamadas a proveedor.
 
-**Límite y estado:** los ZIP se generan desde commits Git locales; no se
-descarga/verifica el handoff autenticado de GitHub ni una receipt/provenance.
-El ensayo del 2026-12-06 pasó con delta first-party real (`5ef32ff` →
+**Límite y estado del ensayo existente:** los ZIP de la pasada del 2026-12-06
+se generaron desde commits Git locales; esa pasada no descargó/verificó handoff
+autenticado de GitHub ni receipt/provenance. Pasó con delta first-party real (`5ef32ff` →
 `d6aa5f5`): artifact SHA `0147ba…f2517` → `150474…0a28e`, runtime SHA
 `c9d459…61846` → `791a7c…0f09d`; WordPress/WooCommerce/MariaDB/Core pasaron
 smoke, 64 tablas y opción sintética se conservaron en el restore aislado, el
@@ -357,3 +357,30 @@ rollback probado cubre aplicación, no DB. Una falla posterior a crear recursos
 preserva scope/workspace para diagnóstico; un error de preflight limpia el
 workspace sin crear Docker resources. Nunca hace wildcard cleanup. No invocar
 contra Docker remoto, QA activo, AWS ni producción.
+
+## CD-02B.10 — rehearsal local enlazada al handoff autenticado
+
+`scripts/bpr_qa_consumer.py::fetch_verified_handoff` comparte con el consumer
+plan-only la validación del run/attempt exitoso, job `verify`, artifact exacto,
+receipt/provenance, ancestry de `main`, digest y manifiesto. Retorna los bytes
+del `bakata-release.zip` ya validados, sin escribir un artifact ni alterar el
+plan bloqueado del workflow.
+
+`scripts/bpr_qa_authenticated_rehearsal.py` usa esa única ruta de lectura y pasa
+los mismos bytes (sin volver a construir el ZIP desde Git) al rehearsal Docker
+local. `bpr_qa_docker_rehearsal.py` vuelve a verificar tamaño, SHA, commit y
+manifiesto antes de crear cualquier recurso Docker; el resultado enlaza run,
+attempt, commit de handoff, SHA del paquete, artifact y manifiesto. Requiere
+`--confirm-local-disposable`, token GitHub solo de lectura, el commit previo
+explícito y el WooCommerce fijado. Mantiene endpoint Docker local, imágenes por
+digest, redes internas, pagos desactivados, backup/restore aislado y cleanup por
+label exacto. No tiene OIDC/AWS, ruta de host QA, permisos de despliegue ni
+workflow que lo invoque.
+
+Pruebas unitarias actuales verifican la ruta API con fixture y que los bytes
+transferidos al runner sean idénticos; no se ha consumido todavía un handoff
+autenticado real con Docker en esta rama. Por tanto **no** se afirma validación
+E2E autenticada, preflight IAM/configuración del host QA, restore remoto,
+smoke/rollback del host QA ni readiness comercial. El consumer del workflow
+sigue plan-only; decisiones OC-1 sobre #180/#185, reviewers, aprobación y
+ventana OC-2 siguen siendo gates externos. Producción continúa NO-GO.

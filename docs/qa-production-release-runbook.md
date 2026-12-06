@@ -288,6 +288,35 @@ Implementado en código BPR dedicado (sin modificar `.github/workflows/ci.yml`):
    [`docs/evidence/bpr-local-docker-rehearsal-2026-12-06.json`](evidence/bpr-local-docker-rehearsal-2026-12-06.json);
    no constituye aprobación de QA ni producción.
 
+7. Para probar la procedencia hasta Docker **solo local**, puede usarse
+   `bpr_qa_authenticated_rehearsal.py`. Requiere una copia completa y
+   actualizada con ancestry local de `origin/main`, `GITHUB_TOKEN` de lectura
+   (`actions:read`, `contents:read`), un handoff exitoso no expirado, commit
+   previo explícito y los prerequisitos locales del punto anterior. El token no
+   se imprime ni se usa para AWS. No lo ejecutes en el host QA ni en una máquina
+   compartida con servicios Docker importantes:
+
+   ```sh
+   export GITHUB_TOKEN=<token-de-lectura>
+   python3 scripts/bpr_qa_authenticated_rehearsal.py \
+     --repository-root . \
+     --repository donardi-1997/bakata \
+     --handoff-run-id <RUN_ID> \
+     --handoff-run-attempt <ATTEMPT> \
+     --previous-commit <SHA_ANCESTRO> \
+     --woocommerce-archive <RUTA_AL_ZIP_PINNED> \
+     --confirm-local-disposable
+   ```
+
+   El comando obtiene ZIP, provenance y receipt directamente por GitHub API,
+   rechaza run/artifact/bytes que no coincidan y pasa los bytes originales al
+   rehearsal; no requiere guardar/transportar un ZIP o JSON manualmente. La
+   salida JSON enlaza run/attempt/package/artifact y es evidencia local
+   desechable. Hasta ejecutar este comando con un handoff real, el test fixture
+   no demuestra esa ruta E2E. Incluso con PASS, el target es solo Docker local:
+   no prueba la identidad/permisos/configuración del host QA, no toca QA/producción
+   y no autoriza despliegue.
+
 **Todavía pendiente antes de ejecutar o promover:** Full CI y revisión de OC-1
 para el SHA que integre estos workflows; ejecución controlada de publisher y
 verificador/consumidor plan-only en `main`; confirmación owner-side de

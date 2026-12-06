@@ -6,6 +6,7 @@ import unittest
 
 from bpr_qa_artifact import REQUIRED, build
 from bpr_qa_docker_switch import tree_digest
+from bpr_qa_docker_rehearsal import RehearsalError, _stage_authenticated_candidate
 from bpr_qa_runtime_package import stage_verified_release_tree
 
 
@@ -147,6 +148,37 @@ class BprQaRuntimePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "artifact-digest-or-size-mismatch"):
             self.stage(artifact=bad)
         self.assertFalse((self.root / "runtime").exists())
+
+    def test_authenticated_candidate_is_staged_byte_for_byte_and_reverified(self):
+        exact_bytes = self.artifact.read_bytes()
+        destination = self.root / "authenticated-candidate.zip"
+        report, contents = _stage_authenticated_candidate(
+            destination,
+            exact_bytes,
+            self.artifact_report["artifact_sha256"],
+            self.source_commit,
+        )
+
+        self.assertEqual(destination.read_bytes(), exact_bytes)
+        self.assertEqual(report["artifact_sha256"], self.artifact_report["artifact_sha256"])
+        self.assertEqual(
+            contents["wp-content/themes/bakata/style.css"],
+            ("fixture:wp-content/themes/bakata/style.css\n").encode("ascii"),
+        )
+        self.assertEqual(destination.stat().st_mode & 0o222, 0)
+
+    def test_authenticated_candidate_corruption_fails_before_write(self):
+        destination = self.root / "corrupt-candidate.zip"
+        with self.assertRaisesRegex(
+            RehearsalError, "candidate-artifact-digest-mismatch"
+        ):
+            _stage_authenticated_candidate(
+                destination,
+                self.artifact.read_bytes() + b"tamper",
+                self.artifact_report["artifact_sha256"],
+                self.source_commit,
+            )
+        self.assertFalse(destination.exists())
 
     def test_base_digest_mismatch_and_missing_components_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "base-tree-digest-mismatch"):

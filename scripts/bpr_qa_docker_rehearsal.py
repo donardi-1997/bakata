@@ -22,7 +22,7 @@ import time
 import uuid
 import zipfile
 
-from bpr_qa_artifact import build, read_verified
+from bpr_qa_artifact import MAX_ARCHIVE, build, read_verified
 from bpr_qa_docker_switch import (
     CONFIG,
     DB_IMAGE,
@@ -110,6 +110,47 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _stage_authenticated_candidate(
+    destination: Path,
+    artifact_bytes: bytes,
+    expected_sha256: str,
+    source_commit: str,
+) -> tuple[dict, dict[str, bytes]]:
+    """Persist and re-verify the exact authenticated ZIP without rebuilding it."""
+    _require(
+        isinstance(artifact_bytes, bytes)
+        and 0 < len(artifact_bytes) <= MAX_ARCHIVE
+        and isinstance(expected_sha256, str)
+        and re.fullmatch(r"[0-9a-f]{64}", expected_sha256)
+        and hashlib.sha256(artifact_bytes).hexdigest() == expected_sha256,
+        "candidate-artifact-digest-mismatch",
+    )
+    destination = Path(destination)
+    _require(
+        not destination.exists() and not destination.is_symlink(),
+        "candidate-artifact-path-unsafe",
+    )
+    descriptor = os.open(
+        destination,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            descriptor = -1
+            stream.write(artifact_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        report, files = read_verified(destination, expected_sha256, source_commit)
+        destination.chmod(0o400)
+        return report, files
+    except BaseException:
+        if descriptor >= 0:
+            os.close(descriptor)
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def _verify_local_docker() -> None:
@@ -743,6 +784,9 @@ def rehearse(
     previous_commit: str,
     candidate_commit: str,
     woocommerce_archive: Path,
+    *,
+    candidate_artifact_bytes: bytes | None = None,
+    candidate_artifact_sha256: str | None = None,
 ) -> dict:
     global CURRENT_STAGE
     CURRENT_STAGE = "preflight"
@@ -772,13 +816,31 @@ def rehearse(
         previous_archive = work / "previous.zip"
         candidate_archive = work / "candidate.zip"
         previous_report = build(repository, previous_archive, previous_commit)
-        candidate_report = build(repository, candidate_archive, candidate_commit)
         _, previous_files = read_verified(
             previous_archive, previous_report["artifact_sha256"], previous_commit
         )
-        _, candidate_files = read_verified(
-            candidate_archive, candidate_report["artifact_sha256"], candidate_commit
-        )
+        if candidate_artifact_bytes is None:
+            _require(
+                candidate_artifact_sha256 is None,
+                "candidate-artifact-identity-incomplete",
+            )
+            candidate_report = build(repository, candidate_archive, candidate_commit)
+            _, candidate_files = read_verified(
+                candidate_archive,
+                candidate_report["artifact_sha256"],
+                candidate_commit,
+            )
+        else:
+            _require(
+                candidate_artifact_sha256 is not None,
+                "candidate-artifact-identity-incomplete",
+            )
+            candidate_report, candidate_files = _stage_authenticated_candidate(
+                candidate_archive,
+                candidate_artifact_bytes,
+                candidate_artifact_sha256,
+                candidate_commit,
+            )
         previous_runtime = work / "runtime"
         candidate_runtime = work / "runtime-next"
         previous_tree = stage_verified_release_tree(

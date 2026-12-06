@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only QA handoff consumer and fail-closed fixture acceptance contract.
+"""Read-only QA handoff verification and fail-closed fixture acceptance contract.
 
 This consumer validates the exact successful BPR handoff run and emits a blocked
-QA plan. It has no QA host adapter, credentials, OIDC grant, or deploy path.
+QA plan. Its shared fetch primitive is also used by a separate local disposable
+rehearsal; this module has no QA host adapter, OIDC grant, or deploy path.
 """
 from __future__ import annotations
 
@@ -562,6 +563,44 @@ def verify_from_api(
     if output_dir.is_symlink() or not output_dir.is_dir() or any(output_dir.iterdir()):
         raise ProvenanceError("qa-consumer-output-directory-unsafe")
 
+    receipt, _files, _handoff = fetch_verified_handoff(
+        repository=repository,
+        handoff_run_id=handoff_run_id,
+        handoff_run_attempt=handoff_run_attempt,
+        api=api,
+        repository_root=repository_root,
+    )
+    plan = build_qa_plan(
+        receipt,
+        consumer_run_id=consumer_run_id,
+        consumer_run_attempt=consumer_run_attempt,
+        consumer_commit=consumer_commit,
+    )
+    _write_exclusive(output_dir / "qa-consumer-plan.json", _json_bytes(plan))
+    return plan
+
+
+def fetch_verified_handoff(
+    *,
+    repository: str,
+    handoff_run_id: int,
+    handoff_run_attempt: int,
+    api: GitHubApi,
+    repository_root: Path,
+) -> tuple[dict, dict[str, bytes], dict]:
+    """Return only bytes from the exact authenticated, successful handoff.
+
+    This is a read-only primitive shared by the plan-only workflow and the
+    explicitly local disposable rehearsal. It never writes an artifact or
+    authorizes deployment.
+    """
+    _validate_repo(repository)
+    if (
+        not _positive_int(handoff_run_id)
+        or not _positive_int(handoff_run_attempt)
+    ):
+        raise ProvenanceError("qa-handoff-run-reference-invalid")
+
     handoff_run = api.json(f"actions/runs/{handoff_run_id}")
     _validate_run_identity(
         handoff_run,
@@ -605,8 +644,15 @@ def verify_from_api(
     if len(candidates) != 1:
         raise ProvenanceError("qa-handoff-artifact-not-unique")
     artifact = candidates[0]
+    if (
+        not _positive_int(artifact.get("id"))
+        or artifact.get("expired") is not False
+        or not isinstance(artifact.get("name"), str)
+        or artifact.get("name") != artifact_name
+    ):
+        raise ProvenanceError("qa-handoff-artifact-run-mismatch")
     raw = api.download(f"actions/artifacts/{artifact.get('id')}/zip")
-    receipt, _files = validate_handoff_package(
+    receipt, files = validate_handoff_package(
         raw,
         repository=repository,
         handoff_run=handoff_run,
@@ -618,14 +664,14 @@ def verify_from_api(
             repository_root, commit
         ),
     )
-    plan = build_qa_plan(
-        receipt,
-        consumer_run_id=consumer_run_id,
-        consumer_run_attempt=consumer_run_attempt,
-        consumer_commit=consumer_commit,
-    )
-    _write_exclusive(output_dir / "qa-consumer-plan.json", _json_bytes(plan))
-    return plan
+    handoff = {
+        "workflow": HANDOFF_WORKFLOW,
+        "run_id": handoff_run_id,
+        "run_attempt": handoff_run_attempt,
+        "commit": handoff_run["head_sha"],
+        "package_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    return receipt, files, handoff
 
 
 def main(argv=None):
