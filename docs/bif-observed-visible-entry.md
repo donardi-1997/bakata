@@ -1,0 +1,3 @@
+# BIF entrada observada local
+
+Fase 1: vista de solo lectura de últimas observaciones del catálogo MariaDB. Identidad visible tienda/ID, referencia SHA-256 al payload y fecha; no equivale a una evidencia autenticada por proveedor. Se mantiene separado del BIF sintético y BridgeArchive. Estado por investigar si stock positivo, precio visible y observación no mayor a 24 horas; retener si fecha futura, antigua, precio/stock desconocido o stock cero. Ambos estados carecen de autorización comercial; variantes, moneda, costos y mercado pendientes. No ranking, selección persistente ni publicación, no llamadas a proveedor, no cambios de datos o esquema. La lista pagina 50 y enlaza historial. El siguiente paso es revisión persistente y evidencia económica de candidatos.

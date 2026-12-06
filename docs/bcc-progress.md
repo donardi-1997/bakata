@@ -16,6 +16,24 @@ Estado: implementación offline, segura por defecto, sin credenciales Meta/Dropi
 | BCC-10 | Implementado | Mensajes/costo, agente/handoff, atribución, recuperación, contribución, desconocidos de rentabilidad, panel y proyección Intelligence minimizada | Rentabilidad final espera COGS/reembolsos/fees/ad spend reales |
 | BCC-11 | Implementado | kill switch, Vault/auditoría/budget/breaker, exporter/eraser WP, retención cron, health alerts, runtime y pruebas E2E | Activación externa requiere revisión operativa |
 
+## Confirmación COD: guardas conservadoras — 2026-12-06
+
+`confirmCod()` verifica ahora que el método real de Woo sea COD. No se habilita
+el salto a `processing`: un pedido COD sigue sin recaudo y ese estado puede
+disparar fulfillment. Hasta aprobar las reglas de recaudo/contabilidad y
+despacho, el adaptador HPOS lo rechaza. Los claims COD distinguen `simulated`,
+`in_progress` y `completed`: una repetición concurrente en curso no responde
+éxito aunque `processing` ya sea visible mientras la llamada propietaria no
+retorne; solo esa llamada completa el claim después de releer el estado. Fallos
+comprobados por la propia llamada con estado intacto permiten retry. Una
+lectura incierta o un evento legacy sin detalle conserva el bloqueo para
+conciliación manual; no se libera por antigüedad ni se asume que un proceso
+terminó. Las pruebas usan órdenes Woo desechables y verifican COD/no-COD,
+repetición concurrente con estado objetivo ya visible, evento legacy, cierre
+por lectura incierta, estado pendiente/no pagado, finalización idempotente y
+retry comprobado. El adaptador HPOS sigue bloqueando el salto COD a `processing`;
+las pruebas no habilitan pedidos, pagos, fulfillment ni Dropi reales.
+
 ## Reglas de seguridad verificadas
 
 - `live_send`, `campaigns`, `order_writes`, AI externo y media AI están apagados por defecto.

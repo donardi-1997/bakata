@@ -678,11 +678,41 @@ final class Store
         $this->db->exec('DELETE FROM ' . $this->t('counters') . ' WHERE k=?', [$key]);
     }
 
-    /** Record an order-related event once (dedupe key); returns false if it already happened. */
+    /** Insert an order event/claim once by dedupe key; false means that key already exists. */
     public function orderEvent(string $dedupeKey, int $orderId, string $kind, ?int $contactId = null, array $detail = []): bool
     {
         return $this->db->insert('order_events', ['dedupe_key' => mb_substr($dedupeKey, 0, 191), 'order_id' => $orderId, 'contact_id' => $contactId,
             'kind' => $kind, 'detail' => $detail === [] ? null : self::json($detail), 'created_at' => $this->now()], true) > 0;
+    }
+
+    public function orderEventByDedupeKey(string $dedupeKey): ?array
+    {
+        $row = $this->db->one('SELECT order_id,contact_id,kind,detail FROM ' . $this->t('order_events')
+            . ' WHERE dedupe_key=? LIMIT 1', [mb_substr($dedupeKey, 0, 191)]);
+        if ($row !== null) {
+            $row['detail'] = self::decode($row['detail'] ?? null);
+        }
+        return $row;
+    }
+
+    /** Complete the in-flight COD claim after its owner verifies the status update. */
+    public function completeOrderEvent(string $dedupeKey, int $orderId, string $kind, int $contactId): bool
+    {
+        return $this->db->exec('UPDATE ' . $this->t('order_events') . ' SET detail=? WHERE dedupe_key=?'
+            . ' AND order_id=? AND kind=? AND contact_id=? AND detail=?', [
+                self::json(['state' => 'completed']), mb_substr($dedupeKey, 0, 191), $orderId,
+                mb_substr($kind, 0, 32), $contactId, self::json(['state' => 'in_progress']),
+            ]) === 1;
+    }
+
+    /** Release only a known failed, unchanged-order claim so the same request can be retried. */
+    public function forgetOrderEvent(string $dedupeKey, int $orderId, string $kind, int $contactId, array $expectedDetail): bool
+    {
+        return $this->db->exec('DELETE FROM ' . $this->t('order_events') . ' WHERE dedupe_key=?'
+            . ' AND order_id=? AND kind=? AND contact_id=? AND detail=?', [
+                mb_substr($dedupeKey, 0, 191), $orderId, mb_substr($kind, 0, 32),
+                $contactId, self::json($expectedDetail),
+            ]) === 1;
     }
 
     /** @return list<array<string,mixed>> */

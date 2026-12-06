@@ -107,6 +107,8 @@ register_deactivation_hook(__FILE__, [Analytics\Runtime::class, 'deactivate']);
 add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
+require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
+Intelligence\VisibleCatalogPanel::register();
 Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
@@ -121,6 +123,11 @@ Intelligence\OperationalCenterPanel::register();
 require_once __DIR__ . '/src/Intelligence/FunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/FunnelPanel.php';
 Intelligence\FunnelPanel::register();
+require_once __DIR__ . '/src/Intelligence/ObservedMarketEvidence.php';
+Intelligence\ObservedMarketEvidence::register();
+require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';
+Intelligence\ObservedResearchRequest::register();
+require_once __DIR__ . '/src/Intelligence/ObservedResearchAttempt.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
@@ -142,7 +149,12 @@ add_action('admin_enqueue_scripts', static function (): void {
         return;
     }
     wp_enqueue_script('bakata-dropify-visible-export',
-        plugins_url('assets/dropify-visible-export.js', __FILE__), [], '1.0.0', true);
+        plugins_url('assets/dropify-visible-export.js', __FILE__), [], '1.1.0', true);
+    wp_localize_script('bakata-dropify-visible-export', 'bakataVisibleCatalog', [
+        'url' => admin_url('admin-ajax.php'),
+        'nonce' => wp_create_nonce('bakata_visible_catalog_save'),
+        'panel' => admin_url('admin.php?page=bakata-visible-catalog'),
+    ]);
 });
 
 // Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.

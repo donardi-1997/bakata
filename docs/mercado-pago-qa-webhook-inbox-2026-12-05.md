@@ -3,6 +3,8 @@
 **Estado: NO-GO para E2E; candidate no desplegado.** Esta implementación amplía
 la aceptación documentada en
 [`mercado-pago-qa-policy-and-relay-2026-12-05.md`](mercado-pago-qa-policy-and-relay-2026-12-05.md).
+El código quedó integrado en `main` mediante PR #172 y su consolidación #181;
+esa integración no prueba despliegue ni configuración activa en QA.
 La configuración oficial, los datos que debe aportar el propietario y la matriz
 operativa están en
 [`mercado-pago-qa-operational-runbook-2026-12-05.md`](mercado-pago-qa-operational-runbook-2026-12-05.md).
@@ -118,7 +120,7 @@ prueba un pedido WooCommerce real.
 | Caso | Evidencia disponible | Estado de aceptación nueva |
 |---|---|---|
 | Firma válida / inválida, query e IPN | Tests offline HMAC/parser y receiver | **PASS offline** |
-| Evento duplicado / misma clave con pago distinto | Test de inbox en memoria; test MariaDB incluido en CI | **PASS offline**; CI MariaDB pendiente |
+| Evento duplicado / misma clave con pago distinto | Test de inbox en memoria y test MariaDB aislado incluido en CI (`offline_contracts`/`store_runtime`) | **PASS offline + CI**; callback real de QA **BLOCKED** |
 | Aprobado, rechazado, pendiente, cancelado | Históricos #18, #23, #24, #22; tests offline de worker | **PASS histórico/offline**, no callback E2E |
 | Reembolso parcial / total | Históricos #18/#17; contratos de ledger sintéticos. Nuevo reembolso requiere el flujo nativo Woo sandbox, no el callback | **PASS histórico/offline**; E2E nuevo **BLOCKED** |
 | Stock, `date_paid`, metadata HPOS y estado Woo tras handler | Evidencia histórica válida para los casos citados | **BLOCKED** para el nuevo adapter |
@@ -127,10 +129,12 @@ prueba un pedido WooCommerce real.
 | Relay no verificado | Ninguno usado | **BLOCKED / fuera del flujo** |
 | Aceptación E2E comercial | No se repitieron pagos ni reembolsos | **BLOCKED / NO-GO** |
 
-Las pruebas de CI que se agregan son: receiver/worker offline aislado sin red,
+Las pruebas agregadas incluyen: receiver/worker offline aislado sin red,
 contratos durables MariaDB sobre el store desechable de CI, contratos negativos
-de QA Guard e integridad/forma del handler nativo. No equivalen a CI completada
-hasta que el head del PR pase esas ejecuciones.
+de QA Guard e integridad/forma del handler nativo. Esas suites pasan en Full CI
+para `main` `88e3016` (run `47605640463`) y el head previamente validado de #199
+(run `47609782045`). No equivalen a callback configurado, despliegue ni
+aceptación E2E del proveedor en QA.
 
 ## Secuencia E2E futura y criterio de cierre
 
