@@ -110,14 +110,17 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   (76 pruebas); PHP lint pasó con la imagen fijada del repositorio.
 - El plan afectado para COD requiere Full CI (`offline_contracts`,
   `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog`,
-  `browser_commerce`). Se publicó `ab936d3` y se despachó Full CI para ese SHA;
-  el resultado está pendiente. El follow-up local `659edd8` refuerza snapshots,
-  pero todavía no está publicado y no queda cubierto por esa corrida.
+  `browser_commerce`). El head publicado `659edd89cde727d9e2c9e694d4dad7311ccab18a`
+  incluye la prueba inicial `ab936d3` y los snapshots reforzados. Full CI
+  `47633391290` pasó para ese SHA exacto. El PR #202 está abierto; sus checks
+  específicos de PR seguían en curso al corte. No se ha integrado ni operado.
 - BBA: `f50eb34` cambia el importador local de AWS CLI a boto3, conservando
   bucket/clave fijos, `ExpectedBucketOwner`, `VersionId` en HEAD/GET y límite
-  de cuerpo. Pasaron 10 pruebas mockeadas de infraestructura, `bash -n`,
-  `--help` y `bci fast` (76 pruebas). `bci affected --plan-only` exige Full CI;
-  aún no hay PR ni CI remoto para ese SHA.
+  de cuerpo. Pasaron 10 pruebas mockeadas de infraestructura, la suite BBA
+  completa (48 pasaron, 2 omitidas por requerir Linux), `bash -n`, `--help` y
+  `bci fast` (76 pruebas). Full CI `47633626419` pasó para el head exacto
+  `1e0de0c9a300d03d5d1730e7102ae00cc2f0aeb6`. `bci affected --plan-only`
+  clasificó el cambio como `shared`/Full CI. Aún no hay PR ni despliegue.
 - La reauditoría independiente no encontró ampliación de permisos ni defecto
   en el pinning, pero confirma que el rol `BakataQaSSMRole` sigue en
   `implicitDeny` para `s3:GetObjectVersion`. El wrapper desplegado sigue siendo
