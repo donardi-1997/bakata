@@ -59,7 +59,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          unset BQI_QA_MP_SANDBOX_APPROVED
+          unset BQI_QA_MP_SANDBOX_APPROVED BQI_QA_MP_WEBHOOK_APPROVED BQI_QA_MP_WEBHOOK_SECRET \
+            BQI_QA_MP_REFUND_APPROVED BQI_QA_MP_REFUND_PAYMENT_IDS \
+            BQI_QA_MP_REFUND_MAX_AMOUNT BQI_QA_MP_REFUND_EXPIRES_AT
           export DB_NAME=bakata_qa DB_USER=bakata_qa DB_PASSWORD=fixture DB_ROOT_PASSWORD=fixture
           export WP_ADMIN_USER=qa-admin WP_ADMIN_EMAIL=qa@example.invalid WP_ADMIN_PASSWORD=fixture
           export QA_FIXTURES_DIR="$RUNNER_TEMP/qa-fixtures"

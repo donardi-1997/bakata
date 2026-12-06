@@ -29,6 +29,11 @@ PINNED_PATHS = {
     "validator": "scripts/bqi-lightsail-validate.py",
 }
 ROLLBACK_KEYS = frozenset(("compose", "qa_guard", "cart_batch_helper"))
+# Exact Compose version pinned by the current QA runtime manifest as the
+# pre-upgrade rollback candidate; arbitrary older Compose bytes are not valid.
+PREVIOUS_COMPOSE_ROLLBACK_SHA256 = (
+    "0abaa4e2ace6b6316ed4a8633a37bfb496e87730bec77b89b664e42d27202476"
+)
 CONSOLIDATED_PATHS = frozenset((*PINNED_PATHS.values(), MANIFEST_PATH,
     "infra/bqi-lightsail/mu-plugins/mp-preference-recovery.php", OVERLAY_CORE))
 
@@ -126,8 +131,18 @@ def consolidated_overlay(reference_repo, commit):
         expected = source[key]
         if not isinstance(expected, str) or not SHA256.fullmatch(expected) or actual != expected:
             raise ValueError("consolidated-overlay-source-hash-mismatch")
-        if key in ROLLBACK_KEYS and rollback[key] != expected:
-            raise ValueError("consolidated-overlay-rollback-hash-mismatch")
+        if key in ROLLBACK_KEYS:
+            rollback_hash = rollback[key]
+            if not isinstance(rollback_hash, str) or not SHA256.fullmatch(rollback_hash):
+                raise ValueError("invalid-overlay-rollback-hash")
+            # Compose may intentionally pin this exact previous version so
+            # the QA lifecycle can restore a pre-upgrade backup. Reject every
+            # other divergent digest; the QA guard and cart helper remain
+            # same-source-only.
+            allowed = ({expected, PREVIOUS_COMPOSE_ROLLBACK_SHA256}
+                       if key == "compose" else {expected})
+            if rollback_hash not in allowed:
+                raise ValueError("consolidated-overlay-rollback-hash-mismatch")
     return overlays
 
 

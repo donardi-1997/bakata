@@ -67,7 +67,11 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
   `BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1`.
 - Webhook independiente: `BQI_QA_MP_WEBHOOK_APPROVED=1`,
   `BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1` y
-  `BQI_QA_MP_WEBHOOK_SECRET` guardado fuera de Git (32–4096 bytes).
+  `BQI_QA_MP_WEBHOOK_SECRET` guardado fuera de Git (32–4096 bytes). El secreto
+  se conserva en el `store.env` QA root-only; el flag de aprobación no se persiste:
+  solo el operador autorizado puede usar `bqi-lightsail-compose.sh deploy
+  --enable-webhook` tras los gates anteriores. Sin esa opción, preflight/deploy
+  y rollback mantienen el callback apagado.
 - Reembolsos separados y **default-OFF**: `BQI_QA_MP_REFUND_APPROVED=0`,
   `BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1`,
   `BQI_QA_MP_REFUND_PAYMENT_IDS=` (vacío),
