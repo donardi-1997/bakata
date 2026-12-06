@@ -17,7 +17,7 @@ def _id(value):
         raise ValueError("invalid identity")
     return value
 
-def run_once(identity, request_id, *, claim, finish, invoke, clock=time.time):
+def run_once(identity, request_id, *, claim, finish, invoke, clock=time.time, planner=None):
     """Reserve before network. Every uncertain outcome consumes its reservation."""
     identity, request_id = _id(identity), _id(request_id)
     reserved = claim(identity, request_id)
@@ -28,7 +28,7 @@ def run_once(identity, request_id, *, claim, finish, invoke, clock=time.time):
             raise ValueError("claim mismatch")
         now = int(clock())
         validate(packet, now)
-        out = discover(packet, now=now, invoke=invoke, enabled=True)
+        out = discover(packet, now=now, invoke=invoke, enabled=True, planner=planner)
     except Exception:
         finish(request_id, attempt_id, "uncertain", None, None)
         raise

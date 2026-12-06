@@ -51,7 +51,7 @@ def relevant(title, host, path, candidate, alias):
                 and bool(words & {"vaso","vasos","copa","copas"}))
     return match(candidate, title).state == PROBABLE
 
-def discover(snapshot, *, now, invoke, enabled=False):
+def discover(snapshot, *, now, invoke, enabled=False, planner=None):
     """Perform at most one search with an injected, authorized SDK operation.
 
     Caller must enforce single-use invocation, quota and no SDK retries.
@@ -62,7 +62,16 @@ def discover(snapshot, *, now, invoke, enabled=False):
     if enabled is not True:
         raise ValueError("pilot disabled")
     row = validate(snapshot, now)
-    query, candidate, alias = plan_query(row["title"])
+    if planner is None:
+        query, candidate, alias = plan_query(row["title"])
+        strategy = "deterministic-v2"
+    else:
+        from .grounded_query import verify_plan
+        plan = verify_plan(snapshot, planner(snapshot, now), now=now)
+        candidate = plan["candidate"]
+        query = candidate + " precio Colombia COP"
+        alias = False
+        strategy = "grounded-choice-v1"
     result = invoke(webSearchId=TOOL, searchQuery=query, maxResults=MAX_RESULTS,
                     filters={"domainFilter": {"exclude": list(EXCLUDED)}})
     if type(result) is not dict or type(result.get("results")) is not list or len(result["results"]) > MAX_RESULTS:
@@ -98,7 +107,7 @@ def discover(snapshot, *, now, invoke, enabled=False):
             "request_id": snapshot["request_id"],
             "observation_digest": snapshot["observation_digest"],
             "searched_at": now, "provider": "aws-agentcore-web-search",
-            "quality_gate": "product-reference-v2",
+            "quality_gate": "product-reference-v2", "query_strategy": strategy,
             "references": refs, "returned_count": len(result["results"]),
             "coverage_verified": False, "commercial_authorized": False,
             "persistence_authorized": False, "demand": None}
