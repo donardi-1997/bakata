@@ -38,7 +38,7 @@ def verify(root,*,manifest_only=False):
     regular(p,16384)
     manifest=json.loads(p.read_text(encoding="utf-8"),object_pairs_hook=unique)
     if (not isinstance(manifest,dict) or set(manifest)!=KEYS
-            or manifest["schema"]!="bakata-reader-synthetic-bundle-v1"
+            or manifest["schema"]!="bakata-reader-synthetic-bundle-v2"
             or manifest["scope"]!="synthetic-only" or type(manifest["provider_calls"]) is not int
             or manifest["provider_calls"]!=0 or manifest["database_reference"]!=DB_REF):
         raise ValueError("Unexpected candidate scope")
