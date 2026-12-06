@@ -1,0 +1,76 @@
+"use strict";
+const $=id=>document.getElementById(id);
+let config=null, access=null, expires=0, generation=0;
+const STORE="bco-pkce-v1";
+function status(value){$("status").textContent=value;}
+function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
+function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
+function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
+function clearSession(){generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
+async function login(){
+  if(!config)return;
+  $("login").disabled=true;
+  try{
+    const verifier=random(),state=random();
+    const challenge=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+    sessionStorage.setItem(STORE,JSON.stringify({verifier,state,at:Date.now()}));
+    const url=new URL("/oauth2/authorize",config.authOrigin);
+    url.search=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid bakata-control/read",redirect_uri:config.origin+"/",state,code_challenge:challenge,code_challenge_method:"S256"});
+    location.assign(url.href);
+  }catch{status("No fue posible iniciar el acceso.");$("login").disabled=false;}
+}
+async function callback(){
+  const params=new URLSearchParams(location.search);
+  if(!params.has("code")&&!params.has("error"))return false;
+  history.replaceState(null,"",location.pathname);
+  let saved=null;
+  try{saved=JSON.parse(sessionStorage.getItem(STORE));}catch{}
+  sessionStorage.removeItem(STORE);
+  const code=params.get("code");
+  if(params.has("error")||params.getAll("code").length!==1||params.getAll("state").length!==1||!saved||saved.state!==params.get("state")||!/^[A-Za-z0-9_-]{43}$/.test(saved.verifier)||typeof saved.at!=="number"||Date.now()-saved.at<0||Date.now()-saved.at>600000||!code||code.length>2048)throw Error("invalid callback");
+  const r=await fetch(config.authOrigin+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:config.clientId,code,redirect_uri:config.origin+"/",code_verifier:saved.verifier}),credentials:"omit",cache:"no-store",redirect:"error"});
+  if(!r.ok)throw Error("token exchange");
+  const token=await r.json();
+  if(typeof token.access_token!=="string"||token.access_token.length>16384||!Number.isFinite(token.expires_in)||token.expires_in<=0||token.expires_in>3600||String(token.token_type).toLowerCase()!=="bearer")throw Error("invalid token");
+  access=token.access_token;expires=Date.now()+token.expires_in*1000;
+  $("access").hidden=true;$("logout").hidden=false;
+  await refresh();
+  return true;
+}
+function link(text,url){const a=element("a",text,"link secondary");a.href=url;return a;}
+function render(data){
+  const environments=$("environments");environments.replaceChildren();
+  $("capture").textContent="Captura UTC: "+data.captured+" · Instancias en la región: "+data.instance_count;
+  const states={running:"Encendida",stopped:"Detenida",pending:"Pendiente",stopping:"Deteniéndose",unknown:"Sin verificar"};
+  const urls={production:"https://bakata.store",qa:"https://qa.bakata.store"};
+  for(const item of data.environments){
+    if(!Object.hasOwn(urls,item.environment))continue;
+    const url=urls[item.environment];
+    const card=element("article",null,"card");card.append(element("div",item.label,"label"),element("h2",item.desired),element("p",states[item.state]||"Sin verificar"));
+    const dl=element("dl");
+    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit activo","Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
+    const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
+    card.append(dl,actions);environments.append(card);
+  }
+  $("overview").hidden=false;status("Inventario actualizado.");
+}
+async function refresh(){
+  const g=++generation;
+  if(!access||Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");return;}
+  $("refresh").disabled=true;status("Consultando inventario…");
+  try{
+    const r=await fetch("/api/overview",{headers:{Authorization:"Bearer "+access},credentials:"omit",cache:"no-store",redirect:"error"});
+    if(g!==generation)return;
+    if(r.status===401||r.status===403){clearSession();status("Acceso no autorizado o sesión vencida.");return;}
+    if(!r.ok)throw Error("inventory");
+    const data=await r.json();
+    if(g!==generation)return;
+    if(!Array.isArray(data.environments)||data.scope!=="aws-inventory-only"||data.deploy_enabled!==false)throw Error("data");
+    render(data);
+  }catch{if(g===generation){$("overview").hidden=true;$("environments").replaceChildren();status("Inventario no disponible.");}}
+  finally{$("refresh").disabled=false;}
+}
+function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
+$("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
+(async()=>{try{const r=await fetch("/config.json",{cache:"no-store",credentials:"omit",redirect:"error"});if(!r.ok)throw Error("config");const c=await r.json();if(!validConfig(c))throw Error("config");config=c;$("login").disabled=false;if(!await callback())status("Acceso requerido.");}catch{clearSession();status("No fue posible completar el acceso.");}})();
