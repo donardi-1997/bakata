@@ -1255,19 +1255,42 @@ class PromotionPlanTests(unittest.TestCase):
         self.assertNotIn("environment: production", workflow)
         self.assertIn("scripts/bpr_promotion.py", workflow)
 
-    def test_retired_dev_deploy_script_refuses_before_any_operation(self):
-        script = Path(__file__).resolve().parents[1] / "scripts" / "deploy-dev.sh"
+    def _assert_retired_shell_script(self, script: Path, message: str):
+        source = script.read_text(encoding="utf-8")
+        if os.name == "nt":
+            exit_at = source.index("exit 78")
+            shell_setup_at = source.index("set -euo pipefail")
+            self.assertLess(exit_at, shell_setup_at)
+            self.assertIn(f"echo '{message}' >&2", source[:exit_at])
+            self.assertNotRegex(
+                source[:exit_at],
+                r"(?m)^\s*(?:install|cp|rm|systemctl|nginx|ufw|docker|git)\b",
+            )
+            return
         result = subprocess.run(
-            ["bash", "-c", script.read_text(encoding="utf-8")],
+            ["bash", "-c", source],
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(result.returncode, 78)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(
-            result.stderr,
-            "Legacy Dev deploy is retired; refusing to run.\n",
+        self.assertEqual(result.stderr, message + "\n")
+
+    def test_retired_dev_deploy_script_refuses_before_any_operation(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "deploy-dev.sh"
+        self._assert_retired_shell_script(
+            script, "Legacy Dev deploy is retired; refusing to run."
+        )
+
+    def test_retired_dev_host_hardening_script_refuses_before_any_operation(self):
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "scripts"
+            / "apply-host-hardening.sh"
+        )
+        self._assert_retired_shell_script(
+            script, "Legacy Dev host hardening is retired; refusing to run."
         )
 
 

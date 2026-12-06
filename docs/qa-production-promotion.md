@@ -317,3 +317,43 @@ Resultado PASS solo prueba el contrato fixture. Antes de cualquier ensayo de QA
 activo siguen obligatorios Environment/reviewers verificados, coordinación y
 ventana OC-2, backup/restore operativos y revisión OC-1; producción continúa
 NO-GO.
+
+## CD-02B.9 — runtime completo en Docker local desechable
+
+`scripts/bpr_qa_runtime_package.py` ensambla sin executor un runtime reproducible
+desde un ZIP ya verificado por `bpr_qa_artifact`: reemplaza únicamente
+Theme/Core/Dashboard con sus bytes y manifiesto, conserva WooCommerce y los
+MU-plugins desde el pin WooCommerce y los blobs del commit declarado, y reporta
+por separado el hash del artifact, el hash base común y el árbol final.
+Rechaza corrupción, drift, symlinks, rutas ajenas al allowlist y destinos
+existentes; no sobrescribe.
+
+`scripts/bpr_qa_docker_rehearsal.py` es una prueba opt-in local, separada del
+consumer. Requiere confirmación explícita, Docker local/Linux, imágenes ya
+cacheadas por digest y WooCommerce 11.3.1 con SHA fijado. Para dos commits
+ancestro construye y valida ambos ZIP localmente, ensambla ambos runtimes,
+levanta WordPress/MariaDB con redes `--internal`, volúmenes y nombres aleatorios
+etiquetados, bloquea pagos y no publica puertos. Comprueba WordPress,
+WooCommerce, MariaDB, Bakatá Core y guardas QA; captura dump SQL y volumen WP,
+los restaura en otra red/volúmenes y recorre switch→rollback de aplicación→
+switch. El `siteurl` sintético es el host QA canónico porque un MU-plugin solo
+carga `PreferenceRecovery` bajo esa política; el servicio permanece aislado,
+sin DNS/puertos ni llamadas a proveedor.
+
+**Límite y estado:** los ZIP se generan desde commits Git locales; no se
+descarga/verifica el handoff autenticado de GitHub ni una receipt/provenance.
+El ensayo del 2026-12-06 pasó con delta first-party real (`5ef32ff` →
+`d6aa5f5`): artifact SHA `0147ba…f2517` → `150474…0a28e`, runtime SHA
+`c9d459…61846` → `791a7c…0f09d`; WordPress/WooCommerce/MariaDB/Core pasaron
+smoke, 64 tablas y opción sintética se conservaron en el restore aislado, el
+volumen WP se restauró, y switch→rollback inyectado→switch pasó. Los recursos
+con el scope exacto se verificaron ausentes después del cleanup. Véase
+[`bpr-local-docker-rehearsal-2026-12-06.json`](evidence/bpr-local-docker-rehearsal-2026-12-06.json)
+para digests completos e imágenes.
+
+Esto acredita únicamente el runtime local desechable, no consumer automatizado,
+provenance autenticada, despliegue QA, restore remoto/activo ni promoción. El
+rollback probado cubre aplicación, no DB. Una falla posterior a crear recursos
+preserva scope/workspace para diagnóstico; un error de preflight limpia el
+workspace sin crear Docker resources. Nunca hace wildcard cleanup. No invocar
+contra Docker remoto, QA activo, AWS ni producción.

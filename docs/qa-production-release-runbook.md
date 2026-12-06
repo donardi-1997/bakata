@@ -260,6 +260,33 @@ Implementado en código BPR dedicado (sin modificar `.github/workflows/ci.yml`):
    host ni invoca Docker/AWS; sus gates de aplicación/DB son simulados y no
    cuentan como smoke operativo. El runtime disposable está aislado en
    `bpr_qa_docker_switch.py` y no se enlaza al consumidor.
+6. `bpr_qa_docker_rehearsal.py` ofrece un ensayo local completo, opt-in y no
+   conectado al consumer. Solo ejecutarlo sin cargas locales que puedan
+   confundirse con sus nombres, con Docker local (no contexto remoto), imágenes
+   cacheadas fijadas por digest, WooCommerce con el hash del pin y dos commits
+   ancestro explícitos. La opción `--confirm-local-disposable` es obligatoria.
+   Ejemplo (sustituir por commits ancestro reales y el archivo ya verificado):
+
+   ```sh
+   python3 scripts/bpr_qa_docker_rehearsal.py \
+     --repository-root . \
+     --previous-commit <SHA_ANCESTRO> \
+     --candidate-commit <SHA_DESCENDIENTE> \
+     --woocommerce-archive <RUTA_AL_ZIP_PINNED> \
+     --confirm-local-disposable
+   ```
+
+   Usa redes internas sin puertos, credenciales/datos sintéticos, payments
+   desactivados, backup/restauración de DB+volumen WP en target aislado y
+   switch/rollback/switch. Sus ZIPs son reconstruidos de commits locales, no
+   consumidos del artifact autenticado de GitHub. No equivale a prueba del
+   handoff, QA activo, backup remoto ni producción. Si falla tras crear
+   recursos, no repetir hasta inspeccionar el scope/workspace único reportado;
+   solo limpiar recursos propios que conserven exactamente su label. Un error
+   de preflight no crea recursos y limpia su workspace temporal.
+   La pasada local con delta first-party se registra en
+   [`docs/evidence/bpr-local-docker-rehearsal-2026-12-06.json`](evidence/bpr-local-docker-rehearsal-2026-12-06.json);
+   no constituye aprobación de QA ni producción.
 
 **Todavía pendiente antes de ejecutar o promover:** Full CI y revisión de OC-1
 para el SHA que integre estos workflows; ejecución controlada de publisher y
