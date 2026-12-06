@@ -49,12 +49,15 @@ async def main():
             raise ValueError("Synthetic sentinel only")
         return await asyncio.open_connection(str(upstream),9443)
     relay=PilotProxy(until=until,resolve=resolve,dial=dial)
-    admission=ReservationAdmission("/run/bakata-pilot/ledger.sqlite","pilot-ci-tls",until)
+    run=os.environ.get("BAKATA_CI_LAB_RUN","pilot-ci-tls")
+    if run not in ("pilot-ci-tls","pilot-ci-capture"):
+        raise ValueError("Synthetic run required")
+    admission=ReservationAdmission("/run/bakata-pilot/ledger.sqlite",run,until)
     ctx=server_context(cert=str(pki/"server.pem"),key=str(pki/"server.key"),ca=str(pki/"ca.pem"))
     handler=authenticated_handler(ReservedProxy(admission,relay),(pki/"client-sha256").read_text().strip())
     async with await asyncio.start_server(handler,str(private),8443,ssl=ctx,limit=HEADER_LIMIT,
             backlog=2,ssl_handshake_timeout=3,ssl_shutdown_timeout=1):
         print("synthetic-nested-tls-ready",flush=True)
-        await asyncio.sleep(90)
+        await asyncio.sleep(180)
 
 if __name__=="__main__":asyncio.run(main())
