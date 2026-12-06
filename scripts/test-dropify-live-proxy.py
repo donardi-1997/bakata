@@ -15,6 +15,7 @@ from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
 from research_live_pki import packages,openssl,PROXY_UID
 from research_live_staging_lab import rehearse
+from research_live_capture_lab import rehearse_capture
 
 ROOT=Path(__file__).resolve().parents[1]
 DOCKER=["docker","--host","unix:///var/run/docker.sock"]
@@ -140,6 +141,11 @@ def main():
                 if "provider calls zero" not in result:raise ValueError("TLS rehearsal marker missing")
                 if output(["port",proxy]):raise ValueError("Unexpected published port")
                 print(result,flush=True)
+                # Separate run and ledger: no reuse of the previous reservation.
+                call(["rm","-fv",client,proxy])
+                rehearse_capture(call=call,output=output,repo=ROOT,tag=tag,net=net,outnet=outnet,
+                    private_ip=private_ip,upstream_ip=upstream_ip,worker_image=image_id,
+                    database_image=database_id,proxy_image=proxy_id,trust=trust)
     finally:
         call(["rm","-fv",client,proxy,origin],check=False)
         call(["network","rm",net,outnet],check=False)
