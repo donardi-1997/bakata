@@ -19,8 +19,11 @@ Capture private local DB dump, whole named WP volume, candidate worktree includi
 For the candidate archive specifically, the gate now builds a deterministic
 tree inventory immediately before and after `tar`, and once more after the
 quiescence snapshot. It opens directories/files relative to directory file
-descriptors with `O_NOFOLLOW`, does not traverse symlinks, rejects special
-files, and excludes only the root `.git` entry to match the tar exclusion.
+descriptors with `O_NOFOLLOW`, compares Linux mount IDs from
+`/proc/self/fdinfo` as well as device IDs to reject nested and same-filesystem
+bind mounts, does not traverse symlinks, rejects special files, and excludes
+only the root `.git` entry to match the tar exclusion. If mount-ID evidence is
+unavailable, the inventory fails closed.
 Each inventory entry records a base64-encoded relative path, type, mode and
 size; regular files and symlink targets have SHA-256 hashes. A canonical
 content-tree digest is paired with an observation digest over device/inode and

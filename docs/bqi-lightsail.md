@@ -1,21 +1,20 @@
 # BQI Lightsail — selected QA architecture
 
-**Current integration status (2026-12-05):** the selected BQI source, tests and
-recovery evidence were merged as repository code through PR #166 at
-`f74608f`. This did not deploy the candidate or authorize changes to the active
-QA service. `main` CI is validation-only; no production, DNS or payment action
-is authorized by this document. BQI payment/restore acceptance remains
-**NO-GO**; see the current
-[`integration inventory`](integration-status-2026-12-05.md).
-Payment follow-up #171 was later merged as repository code. It adds an
-offline-tested receipt boundary and an explicit sandbox-approval gate to the
-existing recovery worker, but no callback endpoint; no runtime was deployed.
-Draft PR #172 is included only in the local RC candidate: its latest head
-`ce6a2a8` passed Foundation and BQI offline checks. It adds a separate,
-default-off sandbox refund gate with explicit payment IDs, amount limit and
-expiry. The source PR remains draft; no refund/provider request or QA change
-was performed, and token provenance plus callback/E2E acceptance remain
-blocked.
+**Integration status (2026-12-06):** the QA callback/sandbox code was merged as
+repository code through PR #172 (`09e0044`) and consolidated by PR #181
+(`9772c8d`), both ancestors of `main` `88e3016`. This does **not** prove that the
+candidate is installed on the active QA host or authorize a QA/production
+change. `main` CI is validation-only; payment, restore and deployment acceptance
+remain **NO-GO**. Treat
+[`integration-status-2026-12-05.md`](integration-status-2026-12-05.md) as a
+historical snapshot, not a current inventory.
+
+PR #172 adds the signed callback/inbox boundary and separate default-off
+sandbox/refund gates. Offline and CI checks do not prove Checkout Blocks + HPOS
+compatibility at the deployed WooCommerce version, a configured preference
+callback, or provider-to-Woo reconciliation. QA runtime and callback still
+require owner/OC-1 acceptance; this document authorizes no provider request or
+QA change.
 
 Owner selected Lightsail instead of EC2. Existing QA host bakata-qa-2gb,
 us-east-1a, 2 GiB RAM, 2 GiB swap, 60 GB disk, fixed IPv4 34.197.184.42,
@@ -221,11 +220,19 @@ sudo /opt/bakata-qa/candidate/scripts/bqi-lightsail-compose.sh rollback /var/bac
 `deploy` runs the same preflight, creates and validates a fresh root-only
 rollback snapshot, and then recreates only WordPress. `rollback` uses the same
 Compose/environment/profile/hash checks, restores the snapshot and recreates
-WordPress with sandbox approval explicitly `0`. `deploy` supplies explicit
-approval `1` only to WordPress. Every Compose process gets an isolated
+WordPress with sandbox and webhook approvals explicitly `0`. `deploy` supplies
+sandbox approval `1` only to WordPress. Webhook approval remains `0` unless the
+operator passes `--enable-webhook`; that one-shot flag cannot be stored in
+`store.env`, the webhook secret is withheld from WordPress unless enabled, and
+rollback always disables it. When enabled, the external webhook secret must be
+present in root-only `store.env` and satisfy the validator's 32–4096-byte bound.
+Every Compose process gets an isolated
 `env -i`, including `QA_FIXTURES_DIR=/opt/bakata-qa/fixtures`; no operator
 exports or `store.env` approval flag are required. Do not invoke ad hoc
 `docker compose` lifecycle commands for this active QA project.
+
+Only after separate written approval, replace the ordinary `deploy` command
+with `deploy --enable-webhook`; never run both commands as a sequence.
 
 The preflight is read-only. It rejects missing/unsafe paths, wrong permissions,
 missing Compose variables, unexpected services/profiles/images/mounts or

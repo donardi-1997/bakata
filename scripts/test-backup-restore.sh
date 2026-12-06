@@ -6,16 +6,31 @@ umask 077
   echo 'Set BAKATA_BACKUP_RESTORE_DRILL=1 to authorize disposable Docker volumes.' >&2
   exit 1
 }
+if [[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]]; then
+  echo 'Restore drill requires Linux; Windows ACL permissions and flock are not verified.' >&2
+  exit 78
+fi
+[[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} ]] || {
+  echo 'Restore drill refuses Docker endpoint overrides.' >&2
+  exit 78
+}
+docker_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' \
+  "$(docker context show)")
+case "$docker_endpoint" in
+  unix://*) ;;
+  *)
+    echo 'Restore drill requires a local Docker endpoint.' >&2
+    exit 78
+    ;;
+esac
 
-source_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -W 2>/dev/null || pwd)
+source_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 commit=$(git -C "$source_repo" rev-parse --verify HEAD)
 if ! git -C "$source_repo" diff --quiet "$commit" --; then
   echo 'Refusing restore drill with tracked source changes; use an immutable commit.' >&2
   exit 1
 fi
 
-separator=':'
-[[ ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && separator=';'
 export COMPOSE_PROJECT_NAME=
 export WP_VERSION=7.1.5 WC_VERSION=11.3.1
 export DB_NAME=bakata DB_USER=bakata
@@ -36,6 +51,7 @@ trap 'rm -rf -- "$work"' EXIT
   echo 'Unexpected temporary restore path.' >&2
   exit 1
 }
+work=$(cd -- "$work" && pwd -P)
 chmod 700 "$work"
 repo="$work/source-release"
 mkdir -p "$repo"
@@ -63,7 +79,7 @@ EOF
 chmod 600 "$work/.env"
 cp "$work/.env" "$repo/.env"
 chmod 600 "$repo/.env"
-source_compose="$repo/compose.yaml${separator}$repo/scripts/compose.backup-drill.yaml"
+source_compose="$repo/compose.yaml:$repo/scripts/compose.backup-drill.yaml"
 export COMPOSE_FILE="$source_compose"
 cd "$repo"
 target_root="$work/restore-release"
@@ -183,7 +199,7 @@ cmp -s "$work/.env" "$target_root/.env" || {
   echo 'Restored synthetic runtime configuration does not match its backup.' >&2
   exit 1
 }
-target_compose="$target_root/compose.yaml${separator}$target_root/scripts/compose.backup-drill.yaml"
+target_compose="$target_root/compose.yaml:$target_root/scripts/compose.backup-drill.yaml"
 
 export COMPOSE_FILE="$target_compose"
 export COMPOSE_PROJECT_NAME="$target_project"

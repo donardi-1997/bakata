@@ -15,6 +15,16 @@ import zipfile
 ORIGINAL = "bf23c6b1c5dd640aab3d38e3f370a41fbd60139ac60a1ce5f0347a059e9b6700"
 BACKUP_FILES = {"database.sql.gz","wordpress.tar.gz","host-config.tar.gz","git-commit","image-ids"}
 ROOT = "wc-dropi-integration/"
+PRODUCTION_RELEASE_MARKER = Path("/var/lib/bakata-production-release/in-progress")
+
+
+def production_release_pending(marker=PRODUCTION_RELEASE_MARKER):
+    """Treat every filesystem entry at the durable release marker as blocked."""
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def digest(path):
@@ -118,6 +128,8 @@ def main():
         # No lockfile creation or mutation; refuse if it does not already exist.
         with open("/run/lock/bakata-deploy.lock","rb") as lock:
             fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+            if production_release_pending():
+                raise ValueError("Production release reconciliation is required")
             private(args.backup.parent,True)
             expected=reference(args.original)
             backup=backup_status(args.backup,datetime.now(timezone.utc))

@@ -7,9 +7,10 @@ de OC-1. Nunca se modifican producción, DNS ni credenciales productivas.
 
 ## Estado técnico y límites comprobados
 
-- PR #172 sigue abierto y Draft. La rama está basada en `main` `88ab5db`; el
-  candidate anterior a este documento (`ae55016`) estaba sincronizado y sus
-  checks requeridos pasaron, incluidos 29 contratos MariaDB del inbox.
+- PR #172 (`09e0044`) y la consolidación #181 (`9772c8d`) están integrados como
+  código en `main` `88e3016`. Esto no demuestra despliegue ni aceptación en QA.
+  El CI aislado incluye los contratos MariaDB del inbox; ejecutar el callback en
+  QA sigue requiriendo aceptación separada del dueño de QA y OC-1.
 - El candidate fija Mercado Pago WooCommerce 8.11.0 por SHA-256
   `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989`.
   La inspección de fuente confirmó que su handler recibe un `WC_Order`, usa
@@ -51,7 +52,7 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
 
 | Responsable | Aprobación o preparación exacta |
 |---|---|
-| **OC-1** | Revisar el head actualizado del PR #172 y aprobar por separado el diseño del callback, la correlación del `notification_url` por preferencia, el uso del handler 8.11.0/HPOS y cualquier futura excepción mínima de reembolsos. Los checks verdes no son autorización de despliegue. |
+| **OC-1** | Revisar el código integrado de #172/#181 y aprobar por separado el diseño del callback, la correlación del `notification_url` por preferencia, el uso del handler 8.11.0/HPOS y cualquier futura excepción mínima de reembolsos. Los checks verdes no son autorización de despliegue. |
 | **Dueño de QA** | Autorizar por escrito, para `https://qa.bakata.store` y una ventana/fecha de expiración concreta: activar checkout sandbox `bqi-mp-sandbox-v1`, instalar la tabla del inbox, desplegar exclusivamente la ubicación Nginx exacta descrita abajo y ejecutar escenarios sintéticos. Confirmar backup/rollback y operador responsable. |
 | **Dueño de la aplicación Mercado Pago** | Acceso de administrador a la aplicación fijada `6096362535288103`; confirmar que corresponde al vendedor test de QA, configurar la URL de prueba/evento de pago y guardar la firma secreta en el secreto externo de QA. Confirmar que la URL productiva de la aplicación no se cambió. |
 | **Dueño de credenciales** | En WooCommerce QA configurar, sin revelar valores, la Public Key de prueba `_mp_public_key_test`, Access Token de prueba `_mp_access_token_test`, app ID `_mp_client_id` igual al fijado y `checkbox_checkout_test_mode=yes`; verificar `_test_user_v1=1` y que el Access Token test no sea igual al token productivo. Confirmar su procedencia desde las credenciales oficiales de prueba y que `/users/me` responde como `test_user`. No inferir ambiente por prefijo `APP_USR`. No sobrescribir ni compartir credenciales productivas; si el plugin pide modificarlas, detenerse. |
@@ -66,7 +67,11 @@ secret stores y cuentas autorizadas; aquí entrega solo confirmaciones redactada
   `BQI_QA_MP_SANDBOX_POLICY_ID=bqi-mp-sandbox-v1`.
 - Webhook independiente: `BQI_QA_MP_WEBHOOK_APPROVED=1`,
   `BQI_QA_MP_WEBHOOK_POLICY_ID=bqi-mp-webhook-v1` y
-  `BQI_QA_MP_WEBHOOK_SECRET` guardado fuera de Git (32–4096 bytes).
+  `BQI_QA_MP_WEBHOOK_SECRET` guardado fuera de Git (32–4096 bytes). El secreto
+  se conserva en el `store.env` QA root-only; el flag de aprobación no se persiste:
+  solo el operador autorizado puede usar `bqi-lightsail-compose.sh deploy
+  --enable-webhook` tras los gates anteriores. Sin esa opción, preflight/deploy
+  y rollback mantienen el callback apagado.
 - Reembolsos separados y **default-OFF**: `BQI_QA_MP_REFUND_APPROVED=0`,
   `BQI_QA_MP_REFUND_POLICY_ID=bqi-mp-refund-v1`,
   `BQI_QA_MP_REFUND_PAYMENT_IDS=` (vacío),
@@ -167,9 +172,10 @@ antes del pago. Un simulador exitoso sin conciliación del worker **no** pasa E2
 
 ### Preflight sin efectos comerciales
 
-1. OC-1 revisa el commit y autoriza el plan; el dueño de QA autoriza ventana,
-   host, backup, despliegue, esquema y operaciones sandbox. Confirmar PR #172
-   todavía no fusionado y guardar el SHA que realmente se despliegue.
+1. OC-1 revisa el commit integrado y autoriza el plan; el dueño de QA autoriza
+   ventana, host, backup, despliegue, esquema y operaciones sandbox. Verificar
+   por separado el SHA que realmente esté desplegado en QA; no inferirlo de la
+   fusión de PR #172/#181.
 2. En QA, leer por APIs/CRUD: `staging`, host, WordPress, WooCommerce, PHP,
    estado HPOS, plugin exacto 8.11.0 y gateway. No habilitar producción. Si
    hay versiones inesperadas, HPOS desactivado, handler/API distinta o el plugin

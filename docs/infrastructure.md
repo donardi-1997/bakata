@@ -17,7 +17,10 @@ en el historial Git de este documento; no son receta de recuperación.
 `scripts/deploy-dev.sh` conserva el cuerpo histórico para auditoría, pero ahora
 termina inmediatamente con código 78 y no ejecuta comandos de despliegue. No lo
 instalar ni reutilizar; el wrapper que pudiera existir en un host no se
-inspeccionó ni cambió. La promoción presente solo está descrita en el
+inspeccionó ni cambió. `scripts/apply-host-hardening.sh` también termina con
+código 78 antes de cualquier operación: su configuración para `dev.bakata.store`
+queda como historial no ejecutable porque el host se clasifica como producción.
+La promoción presente solo está descrita en el
 [runbook QA→producción](qa-production-release-runbook.md) y sigue bloqueada.
 
 ## Secretos y operaciones
@@ -48,6 +51,10 @@ pero sus supuestos de consistencia y ubicación no se verificaron. No ejecutar
 ni reinstalar el wrapper root en un host activo por referencia a este
 documento. `BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh`
 es una prueba sintética local separada; no es un backup/restore del host.
+Requiere Linux con Docker local, `flock` y acceso al lock canónico
+`/run/lock/bakata-deploy.lock`; Windows Git Bash/MSYS y Cygwin fallan cerrado
+porque sus ACL temporales y bloqueo POSIX no están verificados. CI prepara ese
+lock solo en su runner descartable.
 
 El ensayo en Docker es evidencia técnica local, no medición de Lightsail/AWS ni
 de un backup externo. No hay RPO/RTO aprobados ni alerta externa confirmada; el

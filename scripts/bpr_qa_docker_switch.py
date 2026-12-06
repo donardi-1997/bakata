@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -48,10 +50,33 @@ def tree_digest(root):
         require(count <= 30000 and total <= 400 * 1024 * 1024, "runtime-tree-limit")
         name = p.relative_to(root).as_posix().encode()
         with p.open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").digest()
+            file_hash = hashlib.sha256()
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                file_hash.update(block)
+            digest = file_hash.digest()
         h.update(len(name).to_bytes(4, "big") + name + digest)
     require(count > 0, "empty-runtime-tree")
     return h.hexdigest()
+
+
+def bind_source_matches(observed: str, expected: Path, *, windows_host=None) -> bool:
+    """Compare inspect paths across Docker Desktop's Windows bind translation."""
+    expected_text = str(expected)
+    if observed == expected_text:
+        return True
+    if windows_host is None:
+        windows_host = os.name == "nt"
+    if not windows_host:
+        return False
+    drive, tail = ntpath.splitdrive(expected_text)
+    if len(drive) != 2 or drive[1] != ":" or not tail.startswith(("\\", "/")):
+        return False
+    desktop_source = (
+        "/run/desktop/mnt/host/"
+        + drive[0].lower()
+        + tail.replace("\\", "/")
+    )
+    return observed == desktop_source
 
 
 class DockerDisposableAdapter:
@@ -163,7 +188,9 @@ class DockerDisposableAdapter:
                 and m["/var/www/html"]["RW"] is True, "disposable-wp-volume-invalid")
         selected = []
         for digest, root in self.roots.items():
-            if all(m["/var/www/html/wp-content/" + x]["Source"] == str(root / x)
+            if all(bind_source_matches(
+                       m["/var/www/html/wp-content/" + x]["Source"], root / x
+                   )
                    and m["/var/www/html/wp-content/" + x]["Type"] == "bind"
                    and m["/var/www/html/wp-content/" + x]["RW"] is False for x in PATHS):
                 selected.append(digest)
