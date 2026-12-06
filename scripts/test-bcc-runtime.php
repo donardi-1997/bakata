@@ -64,7 +64,7 @@ rt($export['contact']['phone_hash']===null&&$export['contact']['phone_enc']===nu
 $erased=(new Privacy($store,$safeConfig))->eraseContact((int)$sendContact['id'],'runtime');
 rt($store->contactById((int)$sendContact['id'])['bsuid']===null,'privacy erase anonymizes contact');
 
-// WooCommerce CRUD/HPOS order adapter; unpaid COD processing stays fail-closed.
+// WooCommerce CRUD/HPOS order adapter; processing COD is not payment evidence.
 rt(class_exists(\WooCommerce::class)&&function_exists('wc_create_order'),'WooCommerce runtime active');
 $order=wc_create_order();$order->set_billing_phone('3001112233');$order->set_payment_method('cod');$order->set_status('pending');$order->save();
 $gateway=new WooOrderGateway();$orderData=$gateway->get($order->get_id());rt($orderData!==null&&$orderData['billing_phone']==='573001112233'&&$orderData['payment_method']==='cod','Woo CRUD order read includes payment method');
@@ -78,7 +78,16 @@ rt(($retryResult['retryable']??false)===true&&wc_get_order($order->get_id())->ge
 $nonCodOrder=wc_create_order();$nonCodOrder->set_payment_method('bacs');$nonCodOrder->set_status('pending');$nonCodOrder->save();
 $nonCodResult=$liveActions->confirmCod($nonCodOrder->get_id(),(int)$orderContact['id'],'runtime-order-noncod:'.$suffix);
 rt(($nonCodResult['reason']??'')==='payment_method_not_cod'&&wc_get_order($nonCodOrder->get_id())->get_status()==='pending','non-COD Woo order remains pending');
+$unpaidProcessingCod=wc_create_order();$unpaidProcessingCod->set_total('45900');$unpaidProcessingCod->set_payment_method('cod');$unpaidProcessingCod->set_status('processing');$unpaidProcessingCod->set_date_paid(null);$unpaidProcessingCod->save();
+$unpaidProcessingDedupe='runtime-order-processing-cod:'.$suffix;
+$unpaidProcessingResult=$liveActions->confirmCod($unpaidProcessingCod->get_id(),(int)$orderContact['id'],$unpaidProcessingDedupe);
+$unpaidProcessingStored=wc_get_order($unpaidProcessingCod->get_id());
+rt(($unpaidProcessingResult['ok']??false)===false&&($unpaidProcessingResult['reason']??'')==='status_not_confirmable'
+    &&$unpaidProcessingStored->get_status()==='processing'&&$unpaidProcessingStored->get_date_paid()===null
+    &&$store->orderEventByDedupeKey($unpaidProcessingDedupe)===null,
+    'BCC does not confirm processing COD as paid before cash collection');
 $nonCodOrder->delete(true);
+$unpaidProcessingCod->delete(true);
 $order->delete(true);
 
 // Runtime capabilities: administrator can access, subscriber cannot.

@@ -51,6 +51,7 @@ try {
     $id = $order->save();
     $stored = wc_get_order($id);
     $lineId = (int) array_key_first($stored->get_items('line_item'));
+    $paidAt = $stored->get_date_paid();
     $mapping = new OrderLine($lineId,$productId,2,'ci-supplier',hash('sha256','synthetic'));
     $preview = new WooOrderPreview();
     $before = [$stored->get_status(),$stored->get_date_paid()->getTimestamp(),$stored->get_total()];
@@ -67,6 +68,21 @@ try {
     $after = wc_get_order($id);
     order_check([$after->get_status(),$after->get_date_paid()->getTimestamp(),$after->get_total()]===array_slice($before,0,3),'order not mutated');
     $after->set_payment_method('cod');
+    // Woo's standard COD flow can be processing before cash collection.
+    // Processing alone is not proof of payment or delivery and must not yield
+    // a preview that could be passed toward fulfillment dispatch.
+    $after->set_date_paid(null);
+    $after->save();
+    $unpaidCod = wc_get_order($id);
+    $unpaidCodState = [$unpaidCod->get_status(),$unpaidCod->get_payment_method(),
+        $unpaidCod->get_date_paid() ? $unpaidCod->get_date_paid()->getTimestamp() : null];
+    order_check($unpaidCodState===['processing','cod',null],'standard COD processing fixture is not collected');
+    order_rejects(fn()=>$run([$mapping]),'not eligible');
+    $after = wc_get_order($id);
+    order_check([$after->get_status(),$after->get_payment_method(),
+        $after->get_date_paid() ? $after->get_date_paid()->getTimestamp() : null]===$unpaidCodState,
+        'unpaid COD order is not mutated by rejected preview');
+    $after->set_date_paid($paidAt);
     $after->save();
     order_rejects(fn()=>$run([$mapping]),'Payment requires manual review');
     $after->set_payment_method('ci-offline');
@@ -77,5 +93,5 @@ try {
     wp_set_current_user($previous);
 }
 $checks = $GLOBALS['bakata_order_checks'];
-if ($checks !== 9) { throw new RuntimeException('Unexpected order check count: '.$checks); }
+if ($checks !== 12) { throw new RuntimeException('Unexpected order check count: '.$checks); }
 echo "Woo order preview: {$checks} checks passed.\n";
