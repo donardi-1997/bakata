@@ -57,7 +57,7 @@ def main():
     DEST.mkdir(mode=0o700)
     images=DEST/"reader-images.tar.gz"
     with images.open("xb") as target:
-        producer=subprocess.Popen(DOCKER+["image","save",worker,proxy],stdout=subprocess.PIPE)
+        producer=subprocess.Popen(DOCKER+["image","save",worker,database,proxy],stdout=subprocess.PIPE)
         try:
             with producer.stdout:
                 compressor=subprocess.run(["gzip","-n","-1"],stdin=producer.stdout,stdout=target,
@@ -74,7 +74,7 @@ def main():
                     "services/intelligence/intelligence",
                     "scripts/research_live_staged_service.py","scripts/research_live_pki.py",
                     "infra/research-worker/systemd"],cwd=ROOT,check=True,timeout=45)
-    manifest={"schema":"bakata-reader-synthetic-bundle-v1","checkout":commit,"head":head,"base":base,
+    manifest={"schema":"bakata-reader-synthetic-bundle-v2","checkout":commit,"head":head,"base":base,
               "run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],
               "images":{"worker":worker,"database":database,"proxy":proxy},
               "database_reference":DB_REF,"provider_calls":0,
