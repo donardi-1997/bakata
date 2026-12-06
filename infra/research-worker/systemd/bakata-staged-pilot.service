@@ -1,0 +1,31 @@
+# Manual one-shot synthetic rehearsal; no install target, no live activation.
+[Unit]
+Description=Bakata isolated synthetic research lifecycle
+Requires=docker.service bakata-live-pilot-recovery.service
+After=docker.service bakata-live-pilot-recovery.service
+ConditionPathExists=/etc/bakata/research/staged-images.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/bakata/research/scripts/research_live_staged_service.py
+ExecStopPost=/usr/bin/python3 -m intelligence.research_live_recovery
+TimeoutStartSec=360
+TimeoutStopSec=180
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=yes
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bakata-research/live-pilot
+RestrictAddressFamilies=AF_UNIX
+StandardOutput=journal
+StandardError=journal
