@@ -1,22 +1,24 @@
 # Integration status and MVP blockers
 
-**Refreshed:** 2026-12-05, after current GitHub inventory checks and the local
-#178 documentation merge. The authoritative `main` baseline remains the
+**Refreshed:** 2026-12-05, after the current GitHub inventory checks, local
+#178 documentation merge and publication of draft integration PR #181. The
+authoritative `main` baseline remains the
 post-#173 commit
-`88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`; the separate local
-`integration/mvp-rc3` candidate contains the checkpoints recorded below.
+`88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`; the separate
+`integration/mvp-rc3` candidate branch contains the checkpoints recorded below.
 Recheck GitHub before each integration decision. This inventory is not
 authority to operate AWS, active QA, production, DNS or commercial systems.
 
 ## Repository and branch protection
 
 - `origin/main`: `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc` (656 commits).
-- GitHub lists 101 branches, including 12 `archive/pr-*` refs. All 23 source
+- GitHub lists 102 branches, including 12 `archive/pr-*` refs. All 23 source
   branches for closed, unmerged PRs were still present in the branch audit.
   No branch was deleted or pruned by this coordination.
-- PR inventory: 180 total; 148 merged, 23 closed without merge, and nine open
-  drafts (#169, #172, #174–#180). All nine open PRs were drafts at the latest
-  observation; twenty closed/unmerged PRs were drafts when closed.
+- PR inventory: 181 total; 148 merged, 23 closed without merge, and ten open
+  drafts (#169, #172, #174–#181). Nine are source PRs; #181 is the separate
+  combined integration candidate. Twenty closed/unmerged PRs were drafts when
+  closed.
 - `main` protection: strict updates; only required status `checks`; zero
   approvals required; admins included; conversations must be resolved;
   force-push and branch deletion disabled.
@@ -48,10 +50,10 @@ changes to active QA, production, DNS, payments, products or supplier operations
 
 ## Open PRs and local integration candidate
 
-GitHub currently reports nine open PRs; all nine remain **DRAFT**. Their heads,
-base refs and checks were refreshed without changing any source PR or branch.
-Draft status is respected; local candidate checkpoints below are not GitHub PR
-merges.
+GitHub currently reports ten open PRs: nine source PRs and integration PR #181;
+all ten remain **DRAFT**. The source heads, base refs and checks were refreshed
+without changing any source PR or branch. Draft status is respected; candidate
+checkpoints below are not source-PR merges.
 
 | PR | Current head / base | Exact-head checks and state |
 |---|---|---|
@@ -64,6 +66,7 @@ merges.
 | [#178 — coordinator inventory](https://github.com/donardi-1997/bakata/pull/178) | `b11de62`; base `88ab5db`; **CLEAN** | Current Foundation `47579409541` passed `checks` and all six parallel lanes; BQI Lightsail offline run `47579409549` passed. Documentation-only. It is the final source checkpoint in this local candidate; the source PR remains draft and unchanged. |
 | [#179 — QA backup candidate-tree integrity](https://github.com/donardi-1997/bakata/pull/179) | `693a5ac`; based on #176 `5d0b151` | Exact-head BCI dispatch `47571502372` passed. Local candidate checkpoint `72d1937`; no backup/restore operation occurred. Stacked on #176. |
 | [#180 — retain BPR staging after ambiguous rollback](https://github.com/donardi-1997/bakata/pull/180) | `89e2bbe`; based on #175 `7b46bea` | Exact-head BCI Full CI `47576720780` passed; native Windows cleanup tests passed 2/2 and Linux BPR suite reported 23 passed/one Windows-only skip. Local candidate checkpoint `c4fe051`; not a Windows promotion transaction or live rollback. Stacked on #175. |
+| [#181 — combined MVP RC3 candidate](https://github.com/donardi-1997/bakata/pull/181) | Separate `integration/mvp-rc3` branch; base `main` `88ab5db`; **DRAFT** | Initial PR head `638bf08`; the live head and exact-SHA checks are tracked by GitHub on this PR. Combined-candidate CI is a merge gate; this draft authorizes no deployment or source-PR merge. |
 
 ### Candidate checkpoints
 
@@ -76,11 +79,10 @@ same page's approval reference. #178 is the final documentation checkpoint
 `b11de62`). No source PR was marked ready, merged, closed, force-pushed or
 edited by this work.
 
-The combined candidate has not yet received Full CI at this checkpoint. Keep
-the candidate separate from the source PRs; any future merge requires
-successful Full CI on the exact published candidate SHA and closure of required
-review/operational gates. No source draft is authorized to merge by this
-inventory.
+The exact candidate head, Full CI result and review state are tracked on draft
+PR #181. Any future merge requires successful Full CI on the exact published
+candidate SHA and closure of required review/operational gates. No source draft
+is authorized to merge by this inventory.
 
 ## Closed without merge: preservation audit
 
@@ -214,8 +216,8 @@ host. The local run is incomplete, not green. `python scripts/bci.py
 affected --plan-only` classified this documentation-only diff as
 `offline_contracts`; `git diff --check` passed.
 
-On the combined candidate checkpoint `7400a7c`, `python scripts/bci.py fast`
-passed all 76 BCI unit tests, dependency/security inventories, the 71-step
+On the initial combined-candidate PR head `638bf08`, the local `bci.py fast`
+run passed all 76 BCI unit tests, dependency/security inventories, the 71-step
 workflow/coverage check and design checks, then stopped at
 `node qa/header-css-test.mjs` because Node is unavailable on this Windows host.
 This candidate `fast` run is incomplete, not green. Its
@@ -235,8 +237,8 @@ run is not a transaction result. Linux CI remains required.
 The latest exact-head runs above are natural PR/agent validations; no serial
 `bci control` run was dispatched to collect timing data. Earlier #178 heads
 listed in the table are distinct SHA validations, not redundant coordinator
-dispatches. The checkpoint `7400a7c` has not yet received combined-candidate
-Full CI.
+dispatches. PR #181 is the live record for combined-candidate exact-head CI;
+no suites were run solely to collect timing data.
 Earlier #166 head `a025bf8` failed the Lightsail manifest source-hash check
 (`47562812018`, 67 s). The next head `3aeb186` corrected the candidate pin and
 passed Lightsail in 61 s. This is a diagnosed failure/correction, not evidence
