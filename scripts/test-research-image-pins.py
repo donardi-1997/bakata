@@ -13,6 +13,8 @@ IMAGES = [
     "infra/research-aws/proxy-aws.Dockerfile",
     "infra/research-aws/coordinator.Dockerfile",
     "infra/research-worker/Dockerfile",
+    "infra/research-worker/live.Dockerfile",
+    "infra/research-aws/live-proxy.Dockerfile",
     "services/intelligence/Dockerfile",
 ]
 LOCK = "infra/research-aws/coordinator-requirements.lock"

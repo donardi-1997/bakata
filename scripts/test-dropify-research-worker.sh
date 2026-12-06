@@ -2,7 +2,19 @@
 # Disposable hosted CI only. No AWS actions or supplier credentials.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
-[[ $# == 3 && -f $1 && -f $2 && -f $3 ]]
+[[ ( $# == 3 || $# == 4 ) && -f $1 && -f $2 && -f $3 ]]
+# Each shard runs on a separate disposable hosted runner. Keep related
+# windows in the same shard: their durable ledger must never be exported.
+shard=${4:-all}
+case "$shard" in
+  all) scenarios=(normal crash window1 window2 window1-recovery window2-crash window1-missing window2-missing) ;;
+  normal) scenarios=(normal) ;;
+  crash) scenarios=(crash) ;;
+  windows) scenarios=(window1 window2) ;;
+  recovery) scenarios=(window1-recovery window2-crash) ;;
+  missing) scenarios=(window1-missing window2-missing) ;;
+  *) echo 'Unknown research test shard' >&2; exit 1 ;;
+esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tag="bk-research-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 [[ $tag =~ ^bk-research-[0-9]+-[0-9]+$ ]]
@@ -36,6 +48,8 @@ test "$(docker image inspect --format '{{.Config.User}}' "$image")" = 33:33
 if docker run --rm --network none "$image"; then echo 'Expected disabled worker'; exit 1; fi
 docker network create --internal --subnet 172.30.254.0/28 "$net" >/dev/null
 test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
+# The normal shard owns the standalone CLI smoke. All mode retains legacy coverage.
+if [[ "$shard" == all || "$shard" == normal ]]; then
 docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
   -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-research-only \
   -e MARIADB_ROOT_PASSWORD=ci-research-root-only mariadb:11.4 >/dev/null
@@ -80,6 +94,7 @@ with sqlite3.connect(sys.argv[2]) as db:
     assert sum(archive.ingest(x,"ci-research",now)["inserted"] for x in raw)==0
 print("CLI-only research worker: 13 distinct synthetic products, localhost DB, immutable root and no commercial mutations.")
 PY
+fi
 
 # Legacy and multiventana scenarios with fresh database, PKI and private IPC.
 # Separate normal and recovery censuses; keep only the ledger between windows.
@@ -91,7 +106,8 @@ cp -R "$repo/services/intelligence/intelligence" "$temp/coordinator-test/intelli
 cp "$repo/scripts/test-research-worker-local.py" "$temp/coordinator-test/local.py"
 cp "$repo/scripts/test-research-worker-window.py" "$temp/coordinator-test/window.py"
 chmod -R a+rX "$temp/coordinator-test"
-for scenario in normal crash window1 window2 window1-recovery window2-crash window1-missing window2-missing; do
+for scenario in "${scenarios[@]}"; do
+  echo "Research shard $shard: $scenario"
   docker rm -fv "$worker" "$db" >/dev/null 2>&1 || true
   if [[ -d "$temp/exchange" ]]; then sudo -n rm -rf -- "$temp/exchange"; fi
   if [[ $scenario != window2 && $scenario != window2-crash && $scenario != window2-missing && -d "$temp/receipts" ]]; then sudo -n rm -rf -- "$temp/receipts"; fi
