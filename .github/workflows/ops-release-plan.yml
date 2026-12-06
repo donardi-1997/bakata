@@ -8,6 +8,12 @@ on:
     paths:
       - 'scripts/bakata_ops_release.py'
       - 'scripts/test_bakata_ops_release.py'
+      - 'scripts/test_bakata_ops_release_rehearsal.py'
+      - 'scripts/bpr_promotion.py'
+      - 'scripts/bpr_durable_lease.py'
+      - 'scripts/test_bpr_promotion.py'
+      - 'scripts/bpr_release_gate.py'
+      - 'scripts/test_bpr_release_gate.py'
       - 'scripts/bpr_provenance.py'
       - '.github/workflows/ops-release-plan.yml'
   workflow_dispatch:
@@ -35,7 +41,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: python3 scripts/test_bakata_ops_release.py
+      - run: |
+          python3 scripts/test_bakata_ops_release.py
+          python3 scripts/test_bakata_ops_release_rehearsal.py
   prepare:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: offline

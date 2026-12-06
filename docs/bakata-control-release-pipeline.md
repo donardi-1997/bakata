@@ -32,3 +32,13 @@ ni certifica el contenido; el enlace abre evidencia en GitHub. No hay botón
 que ejecute un release desde el servidor local. Los planes antiguos sin
 título estructurado no se atribuyen a un candidato. Las acciones BPR existentes
 siguen siendo independientes de los dos hosts. 
+
+## BCO-05a — rehearsal de transacción
+
+El nuevo test usa el orquestador BPR existente, archivos desechables y
+DurableLeaseStore POSIX real. Copia el respaldo, verifica los bytes contra
+el artefacto anterior, instala bytes del candidato y comprueba fingerprint.
+Prueba éxito, fallo de smoke con restauración byte a byte, y fallo de rollback
+con lease activo, staging retenido y reintento bloqueado. Los checks de
+WordPress/DB son sintéticos; no hay adaptador de servidor ni endpoint de
+execución. Este ensayo no certifica un backup productivo ni permite deploy.
