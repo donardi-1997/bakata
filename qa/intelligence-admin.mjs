@@ -283,8 +283,20 @@ try {
   await page.locator('select[name="bba_review"]').selectOption('rejected');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bba_review')==='rejected'),page.getByRole('button',{name:'Filtrar historial'}).click()]);
   await page.getByText('No hay informes para estos filtros.',{exact:true}).waitFor();
-  await page.getByRole('link',{name:'Limpiar',exact:true}).click();
+  // Wait for the clean dashboard document, not just the click or a transient DOM.
+  // locator.count() is immediate and can observe zero cards during navigation.
+  await Promise.all([
+    page.waitForURL(u=>u.pathname==='/wp-admin/admin.php' &&
+      u.searchParams.get('page')==='bakata-bba-dashboard' &&
+      !u.searchParams.has('bba_review') && !u.searchParams.has('bba_status'),
+      {waitUntil:'domcontentloaded'}),
+    page.locator('.bk-am-filter').getByRole('link',{name:'Limpiar',exact:true}).click()
+  ]);
+  await page.locator('.bk-am-agents').waitFor({state:'visible'});
+  assert.equal(await page.locator('select[name="bba_review"]').inputValue(),'');
+  assert.equal(await page.locator('select[name="bba_status"]').inputValue(),'');
   assert.equal(await page.locator('.bk-am-agent').count(),12);
+  assert.equal(await page.getByText('No hay informes para estos filtros.',{exact:true}).count(),0);
   await page.screenshot({path:new URL('intelligence-bba-desktop.png',reports).pathname,fullPage:true});
   const subscriber=await context();
   const sp=await login(subscriber,'ci-bakata-intelligence-reader',password);
