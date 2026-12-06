@@ -15,8 +15,10 @@ import shutil
 import socket
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
+import zlib
 
 try:
     import fcntl
@@ -184,17 +186,33 @@ def _tree_stat_key(value):
             value.st_mtime_ns, value.st_ctime_ns)
 
 
+def _mount_id(fd):
+    """Return Linux's mount ID for an open descriptor; fail closed without procfs."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("mnt_id:"):
+                    return int(line.partition(":")[2].strip())
+    except (OSError, UnicodeError, ValueError) as error:
+        raise ValueError("candidate-mount-id-unavailable") from error
+    raise ValueError("candidate-mount-id-unavailable")
+
+
 def inventory_tree(root):
     """Hash a candidate tree without following symlinks or directory races."""
     require(root.resolve(strict=True) == root and root.is_dir()
             and not root.is_symlink(), "candidate-path-invalid")
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory = getattr(os, "O_DIRECTORY", 0)
-    require(nofollow and directory, "candidate-no-follow-unavailable")
+    path_only = getattr(os, "O_PATH", 0)
+    require(nofollow and directory and path_only,
+            "candidate-no-follow-unavailable")
     rows = []
     observations = []
     file_count = 0
     file_bytes = 0
+    root_device = None
+    root_mount_id = None
 
     def record_observation(relative, value):
         observations.append((relative, {
@@ -211,6 +229,7 @@ def inventory_tree(root):
         nonlocal file_count, file_bytes
         opened_directory = os.fstat(directory_fd)
         require(stat.S_ISDIR(opened_directory.st_mode)
+                and opened_directory.st_dev == root_device
                 and _tree_stat_key(opened_directory) == _tree_stat_key(expected_stat),
                 "candidate-directory-drift")
         with os.scandir(directory_fd) as iterator:
@@ -221,6 +240,7 @@ def inventory_tree(root):
                 # GNU tar uses --exclude=./.git for the root checkout metadata.
                 continue
             before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            require(before.st_dev == root_device, "candidate-cross-device")
             record_observation(child, before)
             row = {
                 "path_b64": base64.b64encode(child).decode("ascii"),
@@ -235,6 +255,8 @@ def inventory_tree(root):
                 )
                 try:
                     opened = os.fstat(child_fd)
+                    require(_mount_id(child_fd) == root_mount_id,
+                            "candidate-nested-mount")
                     require(_tree_stat_key(opened) == _tree_stat_key(before),
                             "candidate-directory-drift")
                     rows.append((child, row))
@@ -255,6 +277,8 @@ def inventory_tree(root):
                     dir_fd=directory_fd,
                 )
                 try:
+                    require(_mount_id(fd) == root_mount_id,
+                            "candidate-nested-mount")
                     opened = os.fstat(fd)
                     require(stat.S_ISREG(opened.st_mode)
                             and _tree_stat_key(opened) == _tree_stat_key(before),
@@ -278,17 +302,30 @@ def inventory_tree(root):
                 finally:
                     os.close(fd)
             elif stat.S_ISLNK(before.st_mode):
-                row["type"] = "symlink"
-                target = os.readlink(name, dir_fd=directory_fd)
-                target_bytes = os.fsencode(target)
-                named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-                target_after = os.fsencode(os.readlink(name, dir_fd=directory_fd))
-                require(_tree_stat_key(named_after) == _tree_stat_key(before)
-                        and target_after == target_bytes,
-                        "candidate-symlink-drift")
-                row["bytes"] = len(target_bytes)
-                row["sha256"] = hashlib.sha256(target_bytes).hexdigest()
-                rows.append((child, row))
+                link_fd = os.open(
+                    name, path_only | nofollow | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+                try:
+                    require(_mount_id(link_fd) == root_mount_id,
+                            "candidate-nested-mount")
+                    opened = os.fstat(link_fd)
+                    require(stat.S_ISLNK(opened.st_mode)
+                            and _tree_stat_key(opened) == _tree_stat_key(before),
+                            "candidate-symlink-drift")
+                    row["type"] = "symlink"
+                    target = os.readlink(name, dir_fd=directory_fd)
+                    target_bytes = os.fsencode(target)
+                    named_after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    target_after = os.fsencode(os.readlink(name, dir_fd=directory_fd))
+                    require(_tree_stat_key(named_after) == _tree_stat_key(before)
+                            and target_after == target_bytes,
+                            "candidate-symlink-drift")
+                    row["bytes"] = len(target_bytes)
+                    row["sha256"] = hashlib.sha256(target_bytes).hexdigest()
+                    rows.append((child, row))
+                finally:
+                    os.close(link_fd)
             else:
                 raise ValueError("candidate-special-file")
         after_directory = os.fstat(directory_fd)
@@ -301,6 +338,8 @@ def inventory_tree(root):
     )
     try:
         root_stat = os.fstat(root_fd)
+        root_device = root_stat.st_dev
+        root_mount_id = _mount_id(root_fd)
         named_root = root.lstat()
         require(_tree_stat_key(root_stat) == _tree_stat_key(named_root),
                 "candidate-directory-drift")
@@ -335,13 +374,76 @@ def inventory_tree(root):
     }
 
 
+def _archive_relative_path(name):
+    raw = os.fsencode(name)
+    if raw in (b".", b"./"):
+        return b""
+    require(not raw.startswith(b"/"), "candidate-archive-path-invalid")
+    if raw.startswith(b"./"):
+        raw = raw[2:]
+    if raw.endswith(b"/"):
+        raw = raw[:-1]
+    require(raw
+            and all(part not in (b"", b".", b"..") for part in raw.split(b"/")),
+            "candidate-archive-path-invalid")
+    return raw
+
+
+def verify_candidate_archive(archive_path, inventory):
+    """Hash the actual archive entries and require an exact inventory match."""
+    entries = []
+    seen = set()
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive_file:
+            for member in archive_file:
+                relative = _archive_relative_path(member.name)
+                require(relative not in seen, "candidate-archive-duplicate-path")
+                seen.add(relative)
+                row = {
+                    "path_b64": base64.b64encode(relative).decode("ascii"),
+                    "mode": stat.S_IMODE(member.mode),
+                    "bytes": 0,
+                }
+                if member.isdir():
+                    row["type"] = "directory"
+                elif member.isfile():
+                    stream = archive_file.extractfile(member)
+                    require(stream is not None, "candidate-archive-file-unreadable")
+                    digest = hashlib.sha256()
+                    size = 0
+                    with stream:
+                        while chunk := stream.read(1024 * 1024):
+                            digest.update(chunk)
+                            size += len(chunk)
+                    require(size == member.size, "candidate-archive-file-size-mismatch")
+                    row.update(type="file", bytes=size, sha256=digest.hexdigest())
+                elif member.issym():
+                    target = os.fsencode(member.linkname)
+                    row.update(type="symlink", bytes=len(target),
+                               sha256=hashlib.sha256(target).hexdigest())
+                else:
+                    raise ValueError("candidate-archive-special-file")
+                entries.append((relative, row))
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
+        raise ValueError("candidate-archive-invalid") from error
+
+    actual = [row for _, row in sorted(entries, key=lambda item: item[0])]
+    canonical = (json.dumps(actual, sort_keys=True, separators=(",", ":"),
+                            ensure_ascii=True) + "\n").encode("ascii")
+    archive_tree_sha256 = hashlib.sha256(canonical).hexdigest()
+    require(archive_tree_sha256 == inventory["tree_sha256"],
+            "candidate-archive-content-mismatch")
+    return archive_tree_sha256
+
+
 def archive_candidate(root, destination):
     """Archive the candidate only if its content inventory is stable."""
     before = inventory_tree(root)
-    archive(destination, "--exclude=./.git", "-C", str(root), ".")
+    archive(destination, "--hard-dereference", "--exclude=./.git", "-C", str(root), ".")
     after = inventory_tree(root)
     require(before == after, "candidate-content-drift")
-    return before
+    archive_tree_sha256 = verify_candidate_archive(destination, before)
+    return {"inventory": before, "archive_tree_sha256": archive_tree_sha256}
 
 
 def sha(path):
@@ -373,9 +475,10 @@ def capture(before, wp_path):
                 pass
         archive(work / "wordpress-volume.tar.gz", "-C", str(wp_path), ".")
         archive(work / "qa-store-config.tar.gz", "-C", str(ENV.parent), ENV.name)
-        candidate_inventory = archive_candidate(
+        candidate_archive = archive_candidate(
             ROOT, work / "candidate-worktree.tar.gz"
         )
+        candidate_inventory = candidate_archive["inventory"]
         after, after_path = snapshot()
         candidate_final = inventory_tree(ROOT)
         require(not blockers(after) and before == after and wp_path == after_path,
@@ -392,7 +495,7 @@ def capture(before, wp_path):
                    "candidate_tree": {
                        "schema": candidate_inventory["schema"],
                        "before_sha256": candidate_inventory["tree_sha256"],
-                       "after_archive_sha256": candidate_inventory["tree_sha256"],
+                        "after_archive_sha256": candidate_archive["archive_tree_sha256"],
                        "after_snapshot_sha256": candidate_final["tree_sha256"],
                        "before_observation_sha256": candidate_inventory["observation_sha256"],
                        "after_archive_observation_sha256": candidate_inventory["observation_sha256"],

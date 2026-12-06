@@ -1,12 +1,15 @@
 import base64
 import os
 from pathlib import Path
+import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from bpr_qa_backup_gate import archive_candidate, blockers, inventory_tree, main, sha
+from bpr_qa_backup_gate import (archive_candidate, blockers, inventory_tree, main, sha,
+                               verify_candidate_archive)
 
 
 class BackupGateTests(unittest.TestCase):
@@ -54,10 +57,48 @@ class BackupGateTests(unittest.TestCase):
 
     def require_tree_inventory_support(self):
         if (not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0)
+                or not getattr(os, "O_PATH", 0)
+                or not Path("/proc/self/fdinfo").is_dir()
                 or os.stat not in os.supports_dir_fd
                 or os.open not in os.supports_dir_fd
                 or os.scandir not in os.supports_fd):
             self.skipTest("platform lacks no-follow directory-relative file APIs")
+
+    def test_inventory_rejects_same_device_nested_mount_id(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            mounted = root / "mounted"
+            mounted.mkdir(parents=True)
+            self.assertEqual(root.stat().st_dev, mounted.stat().st_dev)
+
+            with patch("bpr_qa_backup_gate._mount_id", side_effect=[41, 42]):
+                with self.assertRaisesRegex(ValueError, "candidate-nested-mount"):
+                    inventory_tree(root)
+
+    def test_inventory_rejects_same_device_file_mount_id(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+            mounted_file = root / "mounted-file"
+            mounted_file.write_bytes(b"fixture")
+            self.assertEqual(root.stat().st_dev, mounted_file.stat().st_dev)
+
+            with patch("bpr_qa_backup_gate._mount_id", side_effect=[41, 42]):
+                with self.assertRaisesRegex(ValueError, "candidate-nested-mount"):
+                    inventory_tree(root)
+
+    def test_inventory_fails_closed_without_mount_id_evidence(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+
+            with patch("bpr_qa_backup_gate._mount_id",
+                       side_effect=ValueError("candidate-mount-id-unavailable")):
+                with self.assertRaisesRegex(ValueError, "candidate-mount-id-unavailable"):
+                    inventory_tree(root)
 
     def test_inventory_is_deterministic_and_excludes_root_git_metadata(self):
         self.require_tree_inventory_support()
@@ -81,6 +122,26 @@ class BackupGateTests(unittest.TestCase):
             self.assertIn("nested/theme.php", paths)
             self.assertNotIn(".git", paths)
             self.assertFalse(any(path.startswith(".git/") for path in paths))
+
+    def test_inventory_rejects_cross_device_mount(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            (root / "mounted").mkdir(parents=True)
+            (root / "mounted" / "file").write_text("not crossed")
+            real_stat = os.stat
+
+            def report_other_device(path, *args, **kwargs):
+                result = real_stat(path, *args, **kwargs)
+                if path == b"mounted" and kwargs.get("dir_fd") is not None:
+                    fields = list(result)
+                    fields[2] += 1
+                    return os.stat_result(fields)
+                return result
+
+            with patch("bpr_qa_backup_gate.os.stat", side_effect=report_other_device):
+                with self.assertRaisesRegex(ValueError, "candidate-cross-device"):
+                    inventory_tree(root)
 
     def test_inventory_detects_ignored_content_change_with_same_git_status(self):
         self.require_tree_inventory_support()
@@ -151,6 +212,53 @@ class BackupGateTests(unittest.TestCase):
             with patch("bpr_qa_backup_gate.archive", side_effect=mutate_after_archive):
                 with self.assertRaisesRegex(ValueError, "candidate-content-drift"):
                     archive_candidate(root, Path(temp) / "candidate.tar.gz")
+
+    def test_archive_candidate_verifies_archive_entries_and_contents(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            (root / "nested").mkdir(parents=True)
+            (root / "nested" / "theme.php").write_bytes(b"<?php\n")
+            (root / "link").symlink_to("nested/theme.php")
+            expected = inventory_tree(root)
+
+            result = archive_candidate(root, Path(temp) / "candidate.tar.gz")
+
+            self.assertEqual(result["inventory"], expected)
+            self.assertEqual(result["archive_tree_sha256"], expected["tree_sha256"])
+
+    def test_archive_candidate_rejects_missing_archive_entries(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            (root / "nested").mkdir(parents=True)
+            (root / "nested" / "theme.php").write_bytes(b"<?php\n")
+            destination = Path(temp) / "candidate.tar.gz"
+            from bpr_qa_backup_gate import archive as real_archive
+
+            def omit_nested_archive_file(path, *args):
+                return real_archive(path, "--exclude=./nested", *args)
+
+            with patch("bpr_qa_backup_gate.archive", side_effect=omit_nested_archive_file):
+                with self.assertRaisesRegex(ValueError, "candidate-archive-content-mismatch"):
+                    archive_candidate(root, destination)
+
+    def test_archive_verifier_rejects_absolute_root_name(self):
+        self.require_tree_inventory_support()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidate"
+            root.mkdir()
+            inventory = inventory_tree(root)
+            archive_path = Path(temp) / "absolute-root.tar.gz"
+            root_mode = stat.S_IMODE(root.stat().st_mode)
+            with tarfile.open(archive_path, mode="w:gz") as archive:
+                member = tarfile.TarInfo("/")
+                member.type = tarfile.DIRTYPE
+                member.mode = root_mode
+                archive.addfile(member)
+
+            with self.assertRaisesRegex(ValueError, "candidate-archive-path-invalid"):
+                verify_candidate_archive(archive_path, inventory)
 
     def test_archive_candidate_rejects_changed_then_restored_content(self):
         self.require_tree_inventory_support()
