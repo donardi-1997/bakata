@@ -1,0 +1,78 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+from package_bakata_control_portal import ROOT, FILES, build
+sys.path.insert(0,str(ROOT/"infra/ops-control"))
+import portal
+
+ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
+def event(**overrides):
+    claims={"cognito:groups":"[bakata-control-readers]","token_use":"access","iss":"issuer","client_id":"client","scope":"openid bakata-control/read","sub":"user"}
+    claims.update(overrides)
+    return {"routeKey":"GET /api/overview","requestContext":{"authorizer":{"jwt":{"claims":claims}}}}
+
+class PortalTests(unittest.TestCase):
+    def test_authorization(self):
+        with patch.dict(os.environ,ENV):
+            self.assertTrue(portal.authorized(event()))
+            for fields in ({"token_use":"id"},{"scope":"openid"},{"cognito:groups":"[other]"},{"client_id":"other"},{"iss":"other"},{"sub":""}):
+                e=event(**fields)
+                self.assertFalse(portal.authorized(e))
+                self.assertEqual(portal.overview(e,None)["statusCode"],403)
+            self.assertEqual(portal.overview({},None)["statusCode"],403)
+    def test_shell_has_no_inventory(self):
+        with patch.dict(os.environ,ENV):
+            for route in ("GET /","GET /app.js","GET /config.json"):
+                r=portal.shell({"routeKey":route},None)
+                self.assertEqual(r["statusCode"],200)
+                self.assertEqual(r["headers"]["Cache-Control"],"no-store")
+            self.assertEqual(portal.shell({"routeKey":"GET /api/overview"},None)["statusCode"],404)
+            self.assertEqual(set(json.loads(portal.shell({"routeKey":"GET /config.json"},None)["body"])),{"origin","authOrigin","clientId"})
+    def test_inventory_redacts_raw_and_unknown(self):
+        client=Mock()
+        row={"name":"bakata-dev-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"development"}],
+             "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
+        client.get_instances.return_value={"instances":[row]}
+        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.1"}]}
+        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-dev-2gb","state":"available","name":"private-snapshot"}]}
+        result=portal.collect(client)
+        self.assertEqual(result["environments"][0]["network"],"verified")
+        self.assertEqual(result["environments"][0]["snapshots"],1)
+        self.assertIsNone(result["environments"][1]["actual"])
+        self.assertFalse(result["deploy_enabled"])
+        for sensitive in ("203.0.113.1","private-arn","private-snapshot"):
+            self.assertNotIn(sensitive,json.dumps(result))
+        client.get_instances.return_value={"instances":[row,row]}
+        self.assertIsNone(portal.collect(client)["environments"][0]["actual"])
+    def test_pagination_bounded(self):
+        client=Mock()
+        client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
+        with self.assertRaises(ValueError):
+            portal.pages(client,"get_instances","instances")
+    def test_template_security_and_package(self):
+        r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
+        self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationType"],"JWT")
+        self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationScopes"],["bakata-control/read"])
+        self.assertEqual({k for k,v in r.items() if v["Type"]=="AWS::ApiGatewayV2::Route"},{"HomeRoute","AppRoute","ConfigRoute","OverviewRoute"})
+        self.assertTrue(r["Users"]["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"])
+        self.assertEqual(r["Users"]["Properties"]["MfaConfiguration"],"ON")
+        self.assertEqual(r["Client"]["Properties"]["AllowedOAuthFlows"],["code"])
+        for kind in ("Shell","Data"):
+            statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+            actions={x for statement in statements for x in statement["Action"]}
+            expected={"logs:CreateLogStream","logs:PutLogEvents"}
+            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots"}
+            self.assertEqual(actions,expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            a,b=Path(tmp)/"a.zip",Path(tmp)/"b.zip"
+            self.assertEqual(build(a),build(b))
+            with zipfile.ZipFile(a) as z:self.assertEqual(set(z.namelist()),set(FILES))
+
+if __name__=="__main__":
+    unittest.main()
