@@ -3,9 +3,24 @@ import asyncio
 import os
 import ssl
 
+def require_closed_routes():
+    with open("/proc/net/route") as f:
+        if any(len(row)>1 and row[1]=="00000000" for row in
+               (line.split() for line in f)):
+            raise ValueError("Unexpected IPv4 default route")
+    try:
+        with open("/proc/net/ipv6_route") as f:
+            if any(len(row)>=10 and row[0]=="0"*32 and row[1]=="00" and row[9]!="lo"
+                   for row in (line.split() for line in f)):
+                raise ValueError("Unexpected IPv6 default route")
+    except FileNotFoundError:
+        pass
+
+
 async def main():
     if os.environ.get("BAKATA_CI_LIVE_UPSTREAM")!="1":
         raise ValueError("Synthetic upstream disabled")
+    require_closed_routes()
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version=ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain("/lab-upstream/upstream.pem","/lab-upstream/upstream.key")
