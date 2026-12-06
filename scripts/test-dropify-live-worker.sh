@@ -51,3 +51,5 @@ if timeout 20 docker run "${common[@]}" -e BAKATA_PILOT_RUN=pilot-ci -e BAKATA_P
 test -z "$(docker port "$db")"
 docker image inspect --format 'LIVE_CANDIDATE_IMAGE_ID={{.Id}}' "$image"
 echo 'Live image offline bootstrap, modules, activation, default deny and missing ledger: PASS.'
+# Reuse the exact built live-reader image; the nested TLS lab has its own internal network.
+sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted PYTHONPATH="$repo/services/intelligence" /usr/bin/python3 "$repo/scripts/test-dropify-live-proxy.py" "$image"

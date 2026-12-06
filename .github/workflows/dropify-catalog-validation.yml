@@ -35,6 +35,11 @@ on:
       - 'scripts/research-lab-catalog.php'
       - 'scripts/research_mtls_local.py'
       - 'infra/research-aws/proxy.Dockerfile'
+      - 'infra/research-aws/live-proxy.Dockerfile'
+      - 'scripts/research_live_pki.py'
+      - 'scripts/research-live-proxy-lab.py'
+      - 'scripts/test-research-live-proxy-tls.php'
+      - 'services/intelligence/intelligence/research_live_*.py'
       - 'services/intelligence/intelligence/research_proxy*.py'
       - '.github/workflows/dropify-catalog-validation.yml'
   workflow_dispatch:
