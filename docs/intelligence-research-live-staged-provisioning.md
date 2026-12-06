@@ -248,3 +248,50 @@ Se registra únicamente un par de bits admission/proxy al abortar
 después de instalar el proxy, sin mensajes WP_Error ni credenciales.
 La causa del rechazo por rango está respaldada por el código público
 de WordPress; el resultado integral requiere CI del nuevo head.
+
+
+## Evidence and consolidated release candidate (2026-12-06)
+
+Reviewed exact integration head: `2f4362fe2e269f7565014454610cd22798559254`.
+Main at retarget: `267f0f12c08f71fefc1bfdb20d5378f76da31efd`.
+The stack #212 -> #214 -> #215 -> #216 -> #217 was 90 commits ahead,
+zero behind, 60 changed files. PR #217 is the consolidated review against
+main; retain the four earlier drafts and their history until consolidation
+is accepted. No separate partial merges are needed.
+
+Verified completed runs at the reviewed head:
+- [Research credentials and egress validation](https://github.com/donardi-1997/bakata/actions/runs/47679285329): success.
+- [Dropify catalog validation](https://github.com/donardi-1997/bakata/actions/runs/47679285274): 11/11 jobs success.
+- [Live-reader job](https://github.com/donardi-1997/bakata/actions/runs/47679285274/job/146177930302):
+  actual bootstrap/doctor, pre-manifest SIGKILL recovery, dual internal
+  networks, mTLS, controlled missing-reservation denial, real WordPress
+  URL validation, original hardened ProductsModel via private stdin,
+  offsets [0, 10, 20], 23 projected archived observations, terminal
+  stop, archive idempotency and replay denial. No actual supplier request.
+  Earlier TEST-NET mapping issue is resolved in the synthetic rehearsal.
+
+Release decision: GO for consolidated offline candidate review, NO-GO
+for actual supplier access. A successful synthetic run does not approve
+the production host or any real credential. Before live execution:
+1. Re-run applicable main-base checks at the consolidated head; no partial
+   publication after skipped/failed required jobs. Reconcile the older
+   drafts only after the consolidated commit is reachable from main.
+2. Verify actual live launcher create/inspect/attach/cleanup with real
+   Docker metadata (including explicit bounded temporary mounts and IPC).
+   The hosted lab currently uses a dedicated CA bind and lab-specific
+   adaptation; it does not establish that live preflight passes.
+3. Review the production host separately: exact service and image
+   identities, network membership, routing, DNS, IPv4/IPv6 filtering,
+   metadata denial, database logs and storage, watchdog and crash
+   recovery. Do not modify existing storefront traffic or services.
+4. Establish pinned secret identity and bounded authorized retrieval;
+   no secret in source, argv, logs or environment, no rotation or retry.
+5. Execute one explicitly approved read-only window, at most three
+   pages of ten, offsets 0/10/20, ten-second cooldown, stop on partial
+   page/expiry/uncertainty. Preserve evidence; no recurring schedule.
+6. Expose archived observed catalog rows to commercial candidate review
+   only. No implicit cost verification, publishing, procurement or
+   automatic commercial execution.
+
+QA remains untouched. No live service install, AWS write, actual supplier
+access, or production deployment is authorized by this document.
