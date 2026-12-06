@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import tempfile
 
@@ -57,6 +58,10 @@ APPLICATION_SMOKE_CHECKS = frozenset((
 
 class PromotionError(RuntimeError):
     """Sanitized promotion failure code."""
+
+    def __init__(self, reason: str, *, reconciliation_ref: str | None = None):
+        super().__init__(reason)
+        self.reconciliation_ref = reconciliation_ref
 
 
 def _sha256(path: Path) -> str:
@@ -305,6 +310,31 @@ def _validate_private_staging_root(packet_root: Path, stage_parent: Path) -> Pat
     return resolved
 
 
+def _cleanup_private_stage(stage: Path) -> None:
+    """Remove disposable staging, adding owner write only after unlink fails."""
+    root = os.path.normcase(os.path.abspath(os.fspath(stage)))
+
+    def repair_and_retry(function, path, error):
+        original_error = error[1]
+        candidate = os.path.normcase(os.path.abspath(os.fspath(path)))
+        try:
+            if os.path.commonpath((root, candidate)) != root:
+                raise original_error
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                # Never chmod through a link, even during cleanup.
+                raise original_error
+            mode = stat.S_IMODE(info.st_mode) | stat.S_IWUSR
+            if stat.S_ISDIR(info.st_mode):
+                mode |= stat.S_IXUSR
+            os.chmod(path, mode)
+            function(path)
+        except (OSError, ValueError):
+            raise original_error
+
+    shutil.rmtree(stage, onerror=repair_and_retry)
+
+
 def execute_transaction(
     manifest: dict,
     packet_root: Path,
@@ -345,6 +375,7 @@ def execute_transaction(
     release_lock = True
     backup_result = None
     stage = None
+    retain_stage = False
     try:
         preflight = adapter.preflight(copy.deepcopy(manifest))
         _require_pass_checks(
@@ -354,11 +385,9 @@ def execute_transaction(
             checks=PREFLIGHT_CHECKS,
             reason="target-preflight-failed",
         )
-        stage = tempfile.TemporaryDirectory(
-            prefix="bpr-promotion-", dir=stage_parent
-        )
+        stage = Path(tempfile.mkdtemp(prefix="bpr-promotion-", dir=stage_parent))
         staged_files = _stage_deploy_artifacts(
-            manifest, packet_root, Path(stage.name)
+            manifest, packet_root, stage
         )
         backup_result = adapter.create_backup(copy.deepcopy(manifest))
         if (
@@ -426,22 +455,27 @@ def execute_transaction(
                     reason="rollback-verification-failed",
                 )
             except BaseException:
+                # Keep exact deploy/rollback bytes for an operator to reconcile.
                 # Only a durable adapter lease can survive process teardown.
                 release_lock = False
+                retain_stage = True
                 raise PromotionError(
-                    "promotion-failed-rollback-failed-lock-retained"
+                    "promotion-failed-rollback-failed-lock-retained",
+                    reconciliation_ref=stage.name,
                 ) from None
             raise PromotionError("promotion-failed-rolled-back") from None
         raise PromotionError("promotion-failed-before-deploy") from None
     finally:
-        if stage is not None:
-            stage.cleanup()
-        if release_lock:
-            try:
-                adapter.release_lock(lock)
-            except Exception:
-                # Lock cleanup failures are surfaced without leaking adapter details.
-                raise PromotionError("release-lock-release-failed") from None
+        try:
+            if stage is not None and not retain_stage:
+                _cleanup_private_stage(stage)
+        finally:
+            if release_lock:
+                try:
+                    adapter.release_lock(lock)
+                except Exception:
+                    # Lock cleanup failures are surfaced without leaking adapter details.
+                    raise PromotionError("release-lock-release-failed") from None
 
 
 def _unique_pairs(pairs):
