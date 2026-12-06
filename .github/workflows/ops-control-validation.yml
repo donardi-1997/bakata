@@ -1,4 +1,7 @@
 name: Bakatá Control validation
+concurrency:
+  group: ops-control-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
     paths:

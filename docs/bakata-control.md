@@ -85,3 +85,10 @@ la policy inline referencia el managed node productivo y el documento,
 por lo que una migración requiere reconciliar identidad/SSM. No se modifica
 la etiqueta histórica ni se cambian IPs o recursos. Cuatro alarmas BBA QA
 observadas OK; no constituyen monitor de salud de toda la tienda.
+
+### Corrección CI del PR #222
+
+La validación específica pasó; Foundation rechazó el workflow nuevo por falta
+ de concurrencia compatible con BCI. Se añade el grupo por PR y run ID para
+ cancelar únicamente validaciones obsoletas del mismo PR, nunca ejecuciones
+ de main. No se relajan checks ni permisos.
