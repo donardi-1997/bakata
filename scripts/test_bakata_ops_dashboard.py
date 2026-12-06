@@ -91,5 +91,28 @@ class ControlTests(unittest.TestCase):
         self.assertIn("Restauración independiente",page)
         self.assertNotIn("<form",page)
 
+    def test_release_history_distinguishes_source_from_runner(self):
+        from bakata_ops_release_history import summarize, PLAN, PUBLISH, REPO
+        run={"id":91,"run_attempt":2,"repository":{"full_name":REPO},"path":PLAN,
+             "head_branch":"main","event":"workflow_dispatch","head_sha":"b"*40,
+             "display_title":"BCO plan production "+"a"*40,"status":"completed","conclusion":"success"}
+        artifact={"name":"ops-release-plan-91-2","id":12,"expired":False}
+        row=summarize(run,PLAN,[artifact])
+        self.assertEqual(row["candidate_sha"],"a"*40)
+        self.assertEqual(row["artifact_state"],"listed")
+        self.assertEqual(row["target"],"production")
+        self.assertEqual(summarize(run,PLAN,[dict(artifact,name="ops-release-plan-91-1")])["artifact_state"],"missing")
+        self.assertEqual(summarize(run,PLAN,[dict(artifact,expired=True)])["artifact_state"],"expired")
+        self.assertIsNone(summarize(dict(run,event="pull_request"),PLAN))
+        self.assertIsNone(summarize(dict(run,repository={"full_name":"other/repo"}),PLAN))
+        self.assertIsNone(summarize(dict(run,display_title="invalid"),PLAN))
+        publication=summarize(dict(run,path=PUBLISH,display_title="BPR release artifact "+"a"*40),PUBLISH)
+        self.assertIsNone(publication["target"])
+        page=ops.render({"release_history":[row,publication]})
+        self.assertIn("Preparación de releases",page)
+        self.assertIn("Artefacto listado no significa",page)
+        self.assertIn("/actions/runs/91/artifacts/12",page)
+        self.assertNotIn("<form",page)
+
 if __name__ == "__main__":
     unittest.main()
