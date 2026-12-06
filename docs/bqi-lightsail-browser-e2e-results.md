@@ -4,6 +4,12 @@
 **Runtime candidate:** `6f4768d`; live browser inspection on 2026-12-03.  
 **Current status:** the operator-reported 2026-12-03 five-viewport Playwright acceptance passed with no test failures. BQA-06 payment/provider acceptance and BQA-08 authenticated admin/Intelligence review remain pending/blocked. This is not payment authorization or a general production release approval.
 
+**Freshness note (2026-12-06):** the BQA-06 row below records the 2026-12-03
+observation, not current gateway configuration. Later documents record historical
+Mercado Pago activity and the separately merged callback candidate, but this
+checkout did not inspect the live QA runtime. Neither observation proves a
+currently enabled payment method or closes the sandbox callback/HPOS E2E gate.
+
 ## Verified live observations
 
 | Case | Status | Evidence and limit |

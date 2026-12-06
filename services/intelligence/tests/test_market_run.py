@@ -15,7 +15,7 @@ from intelligence.market_dropi import catalog_candidates
 from intelligence.market_report import render
 from intelligence.market_economics import Costs, evaluate, quantiles, saturation
 from intelligence.market_run import load_costs, main as market_main, run
-from intelligence.market_sources import MarketSource, SOURCES, usable
+from intelligence.market_sources import MarketSource, SOURCES, usable, by_name
 from intelligence.market_store import open_store
 from intelligence.store_probe import PoliteFetcher, Response
 
@@ -279,6 +279,16 @@ class RunTests(unittest.TestCase):
     def test_registry_policy(self):
         self.assertTrue(all(s.kind for s in usable()))
         self.assertIn("mercadolibre", [s.source for s in SOURCES if s.status == "blocked"])
+        self.assertEqual(by_name("olimpica").status, "blocked")
+        self.assertNotIn("olimpica", [s.source for s in usable()])
+        from unittest.mock import Mock
+        transport = Mock()
+        for name in ("olimpica", "mercadolibre", "homecenter"):
+            with self.assertRaises(ValueError):
+                search(by_name(name), "termo", transport)
+            with self.assertRaises(ValueError):
+                fetch_catalog(by_name(name), transport)
+        self.assertEqual(transport.mock_calls, [])
         with self.assertRaises(ValueError):
             MarketSource("x", "x.co", None, "usable", "r", "d")
         with self.assertRaises(ValueError):

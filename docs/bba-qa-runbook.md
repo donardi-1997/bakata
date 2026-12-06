@@ -114,8 +114,51 @@ and is not needed for routine BBA acceptance.
 
 ## QA dashboard import from the versioned result
 
-After a synthetic run completes all twelve roles, import its exact versioned S3
-result on the authorized QA host without copying a JSON file between machines:
+Import only a synthetic report whose evidence confirms all twelve roles
+completed, `commercial_authorized=false`, `execution_enabled=false`,
+`actions_taken=[]`, and human review is required. Do not import a partial report
+with an uncertain model/tool outcome. The already-completed fixture
+`bba-synthetic-full-v3-20261205T053000Z` is recorded in
+`docs/evidence/bba-live-acceptance-12-agents-2026-12-05.json`; importing it does
+not repeat its Bedrock run.
+
+Before import, verify the QA host's root Python has `boto3` and its STS identity
+is account `765761474007`, role `BakataQaSSMRole`. The read-only evidence is
+`docs/evidence/bba-qa-boto3-root-preflight-2026-12-06.json`.
+
+The S3 role currently lacks access. Do not grant a result-prefix permission.
+Use `infra/bba/qa-dashboard-import-access.json` to create a temporary grant for
+one run and one version. Create a CloudFormation change set in `us-east-1` with
+these exact parameters for the selected fixture:
+
+```sh
+aws cloudformation create-change-set \
+  --stack-name bakata-bba-qa-report-read \
+  --change-set-name grant-bba-synthetic-full-v3-20261205 \
+  --change-set-type CREATE \
+  --template-body file://infra/bba/qa-dashboard-import-access.json \
+  --parameters \
+    ParameterKey=RunId,ParameterValue=bba-synthetic-full-v3-20261205T053000Z \
+    ParameterKey=ResultVersionId,ParameterValue=vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf \
+  --capabilities CAPABILITY_IAM \
+    --region us-east-1
+```
+
+Before creating the change set, verify that the stack name does not already
+exist and that `BakataQaSSMRole` has no inline policy named
+`BbaQaPinnedReportRead`; stop rather than overwrite or adopt any existing state.
+The read-only preflight recorded both as absent at
+`2026-12-06T10:23:22Z`.
+
+Wait for change-set creation and inspect it. Require exactly one `Add` of
+`BbaQaPinnedReportReadPolicy`, no replacement; on any mismatch, stop. Execute
+only that reviewed change set. Then require stack output
+`AuthorizedAccountMatch=true`. IAM-simulate `s3:GetObjectVersion` on the exact
+resource and exact `s3:VersionId`; require `allowed`. Repeat with a different
+version and require it is not allowed. Stop if either result differs.
+
+Then import its exact version on the authorized QA host without copying a JSON
+file between machines:
 
 ```sh
 sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh \
@@ -123,21 +166,28 @@ sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh \
 ```
 
 The wrapper derives only `runs/qa/<run-id>/result.json` in the fixed BBA QA
-bucket, checks the host AWS identity/account, S3 `VersionId`, BBA export
-metadata, encryption marker, input digest and 128 KiB size bound, then validates
-the synthetic report and saves private copies of the exact S3 body and the
-dashboard projection in a BBA-only backup. The dashboard projection carries
-the source S3 key/version for review. The wrapper leaves review `pending`, runs a read-only
-WooCommerce postflight, and automatically restores BBA state on failure. Retain
-the generated backup ID; use the wrapper's `rollback <backup-id>` on a reviewed
-recovery. Do not use direct `wp option update`, SQL or an unguarded plugin copy.
+bucket and uses the QA host's existing Python `boto3` credential chain (no AWS
+CLI dependency). It checks the exact AWS account, sends `ExpectedBucketOwner`
+and the requested `VersionId` on both HEAD and GET, and verifies the returned
+version, BBA export metadata, encryption marker, input digest and 1–128 KiB
+content/body bounds. It then validates the synthetic report and saves private
+copies of the exact S3 body and the dashboard projection in a BBA-only backup.
+The dashboard projection carries the source S3 key/version for review. The
+wrapper leaves review `pending`, runs a read-only WooCommerce postflight, and
+automatically restores BBA state on failure. Retain the generated backup ID;
+use the wrapper's `rollback <backup-id>` on a reviewed recovery. Do not use
+direct `wp option update`, SQL or an unguarded plugin copy.
 
-This path requires an already-authorized QA-host AWS identity with
-`s3:GetObjectVersion` limited to the existing BBA `runs/qa/*` result prefix.
-This change does not grant or broaden that access, deploy to QA, or create a
-delivery service. If the existing host identity cannot read the pinned object,
-stop and request a separately reviewed least-privilege authorization; do not
-work around it by moving raw JSON through chat or temporary public storage.
+Delete the temporary CloudFormation access stack and verify its inline role
+policy is gone after the import and read-only WooCommerce postflight, after any
+rollback, or whenever the import is abandoned or fails and more S3 reads are no
+longer needed. Do not leave the temporary grant attached indefinitely. The
+template only grants `s3:GetObjectVersion` for the exact object key and exact
+`s3:VersionId`; it does not allow listing or another version. Never widen it to
+`runs/qa/*` or bypass the account guard by using IMDS credentials. This access
+stack does not deploy the wrapper, mutate QA, or create a delivery service. Do
+not work around any failure by moving raw JSON through chat or temporary public
+storage.
 Initial plugin deployment can still use the existing BBA-only `deploy` command.
 The S3 import is an operator handoff, not proof of automatic report delivery to
 WordPress; end-to-end recurring dashboard delivery remains a pilot gate.

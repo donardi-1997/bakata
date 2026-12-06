@@ -5,9 +5,9 @@ Complements ``matching`` (reviewed, attribute-normalized proposals and
 'probable' pairs can be sent to that existing human review flow.
 
 * confirmed: identical valid GTIN (or an explicit human decision recorded elsewhere).
-* probable: high textual similarity, no brand or attribute conflict. Needs review.
-* rejected: different GTIN, conflicting brand, conflicting measured attribute
-  (e.g. 500 ml vs 1 L) or insufficient similarity. Similar is not equivalent.
+* probable: high textual similarity, no brand or measured-variant conflict. Needs review.
+* rejected: different GTIN, conflicting brand, added/omitted/conflicting measured
+  attribute (e.g. 500 ml vs 1 L), or insufficient similarity. Similar is not equivalent.
 """
 from __future__ import annotations
 
@@ -26,9 +26,45 @@ UNITS = {
     "mm": ("length", 0.1), "cm": ("length", 1), "m": ("length", 100), "pulgadas": ("inch", 1), "pulg": ("inch", 1),
     "g": ("mass", 1), "gr": ("mass", 1), "kg": ("mass", 1000),
     "w": ("power", 1), "mah": ("battery", 1), "gb": ("storage", 1), "tb": ("storage", 1024),
-    "piezas": ("count", 1), "pcs": ("count", 1), "unidades": ("count", 1), "und": ("count", 1), "uds": ("count", 1),
+    "pieza": ("count", 1), "piezas": ("count", 1), "piece": ("count", 1), "pieces": ("count", 1),
+    "unit": ("count", 1), "units": ("count", 1),
+    "pack": ("count", 1), "packs": ("count", 1), "set": ("count", 1), "sets": ("count", 1),
+    "paquete": ("count", 1), "paquetes": ("count", 1), "juego": ("count", 1), "juegos": ("count", 1),
+    "pcs": ("count", 1), "unidad": ("count", 1), "unidades": ("count", 1),
+    "und": ("count", 1), "ud": ("count", 1), "uds": ("count", 1),
 }
-MEASURE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(" + "|".join(sorted(UNITS, key=len, reverse=True)) + r")\b")
+MEASURE_UNIT_ALTERNATION = "|".join(
+    sorted((re.escape(unit) for unit in UNITS), key=len, reverse=True)
+)
+MEASURE_UNIT_PATTERN = "(?:" + MEASURE_UNIT_ALTERNATION + ")"
+MEASURE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(" + MEASURE_UNIT_ALTERNATION + r")\b")
+MULTIPLIER_UNITS = tuple(
+    unit for unit, (dimension, _) in UNITS.items()
+    if dimension in {"volume", "fl_oz", "mass", "power", "battery", "storage"}
+)
+MULTIPLIER_UNIT_ALTERNATION = "|".join(
+    sorted((re.escape(unit) for unit in MULTIPLIER_UNITS), key=len, reverse=True)
+)
+MEASURED_MULTIPLIER = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*x\s*\d+(?:[.,]\d+)?\s*("
+    + MULTIPLIER_UNIT_ALTERNATION + r")\b"
+)
+MEASURED_MULTIPLIER_SUFFIX = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:" + MULTIPLIER_UNIT_ALTERNATION
+    + r")\s*x\s*(\d+(?:[.,]\d+)?)(?![\d.,])"
+    + r"(?!\s*" + MEASURE_UNIT_PATTERN + r"\b)\b"
+)
+PACK_BEFORE_COUNT = re.compile(
+    r"\b(?:packs?|sets?|paquetes?|juegos?|kits?|combos?|bundles?|lotes?)"
+    r"\s*(?:(?:de|of|x)\s*)?(\d+(?:[.,]\d+)?)"
+    r"(?![\d.,])(?!\s*" + MEASURE_UNIT_PATTERN + r"\b)\b"
+)
+PACK_AFTER_COUNT = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*[- ]?(?:pack|packs|set|sets|paquete|paquetes|juego|juegos|kit|kits|combo|combos|bundle|bundles|lote|lotes)\b"
+)
+PACKAGE_MARKER = re.compile(
+    r"\b(?:pack|packs|set|sets|paquete|paquetes|juego|juegos|kit|kits|combo|combos|bundle|bundles|lote|lotes)\b"
+)
 
 
 def normalize(text: str) -> str:
@@ -39,23 +75,75 @@ def normalize(text: str) -> str:
 
 def tokens(text: str) -> list[str]:
     # Measurements are compared separately by ``measures``; drop them from text similarity.
-    words = [w.strip(".,") for w in MEASURE.sub(" ", normalize(text)).split()]
+    normalized = normalize(text)
+    normalized = MEASURED_MULTIPLIER.sub(" ", normalized)
+    normalized = MEASURED_MULTIPLIER_SUFFIX.sub(" ", normalized)
+    words = [w.strip(".,") for w in MEASURE.sub(" ", normalized).split()]
     return [w for w in words if w and w not in STOPWORDS and (len(w) > 1 or w.isdigit())]
 
 
-def measures(text: str) -> dict[str, set[float]]:
-    found: dict[str, set[float]] = {}
-    for raw, unit in MEASURE.findall(normalize(text)):
+def _count_value(raw: str) -> int | None:
+    """Parse integral counts, including either common thousands-group separator."""
+    if raw.isdigit():
+        return int(raw)
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
+        return int(raw.replace(".", "").replace(",", ""))
+    return None
+
+
+def _add_count(found: dict[str, set[float | int]], raw: str) -> None:
+    value = _count_value(raw)
+    if value is None:
+        found.setdefault("invalid_count", set()).add(1.0)
+    else:
+        found.setdefault("count", set()).add(value)
+
+
+def measures(text: str) -> dict[str, set[float | int]]:
+    normalized = normalize(text)
+    found: dict[str, set[float | int]] = {}
+    for raw, unit in MEASURE.findall(normalized):
         dimension, factor = UNITS[unit]
-        found.setdefault(dimension, set()).add(round(float(raw.replace(",", ".")) * factor, 3))
+        if dimension == "count":
+            _add_count(found, raw)
+        else:
+            found.setdefault(dimension, set()).add(round(float(raw.replace(",", ".")) * factor, 3))
+    # A leading multiplier denotes multiple capacity-bearing units ("2x500ml"),
+    # not the same variant as one 500 ml unit. Do not treat length dimensions like
+    # "30x40 cm" as product counts.
+    for raw, unit in MEASURED_MULTIPLIER.findall(normalized):
+        if UNITS[unit][0] in {"volume", "fl_oz", "mass", "power", "battery", "storage"}:
+            _add_count(found, raw)
+    for (raw,) in MEASURED_MULTIPLIER_SUFFIX.findall(normalized):
+        _add_count(found, raw)
+    # Keep package identity separate from measured count, including marker-only
+    # titles; catch counts in "2-pack", "pack x 2", "set de 2", and "2 unidades".
+    if PACKAGE_MARKER.search(normalized):
+        found.setdefault("package", set()).add(1.0)
+    for pattern in (PACK_BEFORE_COUNT, PACK_AFTER_COUNT):
+        for (raw,) in pattern.findall(normalized):
+            _add_count(found, raw)
     return found
 
 
-def _conflict(a: dict, b: dict) -> str | None:
-    for dimension in a.keys() & b.keys():
-        if not any(abs(x - y) <= 0.1 * max(x, y) for x in a[dimension] for y in b[dimension]):
-            return dimension
-    return None
+def _same_measure(dimension: str, left: float, right: float) -> bool:
+    if dimension in {"count", "package"}:
+        return left == right
+    return abs(left - right) <= 0.1 * max(left, right)
+
+
+def same_measure_dimensions(candidate: str, listing: str) -> bool:
+    """Require the same measured variant, rejecting added or omitted dimensions/values."""
+    wanted, offered = measures(candidate), measures(listing)
+    if "invalid_count" in wanted or "invalid_count" in offered:
+        return False
+    if wanted.keys() != offered.keys():
+        return False
+    for dimension, values in wanted.items():
+        left, right = sorted(values), sorted(offered[dimension])
+        if len(left) != len(right) or any(not _same_measure(dimension, a, b) for a, b in zip(left, right)):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -80,9 +168,19 @@ def match(candidate_name: str, listing_title: str, *, candidate_gtin: str | None
             return Match(REJECTED, 0.0, ("brand_conflict",))
         if cb == lb:
             reasons.append("brand_equal")
-    dimension = _conflict(measures(candidate_name), measures(listing_title))
-    if dimension:
-        return Match(REJECTED, 0.0, (f"attribute_conflict:{dimension}",))
+    candidate_measures, listing_measures = measures(candidate_name), measures(listing_title)
+    if "invalid_count" in candidate_measures or "invalid_count" in listing_measures:
+        return Match(REJECTED, 0.0, ("invalid_count",))
+    if candidate_measures.keys() != listing_measures.keys():
+        reason = "unobserved_attribute" if listing_measures.keys() - candidate_measures.keys() else "unobserved_candidate_attribute"
+        return Match(REJECTED, 0.0, (reason,))
+    for dimension, known_values in candidate_measures.items():
+        known_values, offered_values = sorted(known_values), sorted(listing_measures[dimension])
+        if len(offered_values) != len(known_values) or any(
+            not _same_measure(dimension, known, offered)
+            for known, offered in zip(known_values, offered_values)
+        ):
+            return Match(REJECTED, 0.0, (f"attribute_conflict:{dimension}",))
     wanted, offered = tokens(candidate_name), set(tokens(listing_title))
     if not wanted:
         return Match(REJECTED, 0.0, ("empty_candidate",))

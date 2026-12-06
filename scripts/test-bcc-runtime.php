@@ -64,12 +64,57 @@ rt($export['contact']['phone_hash']===null&&$export['contact']['phone_enc']===nu
 $erased=(new Privacy($store,$safeConfig))->eraseContact((int)$sendContact['id'],'runtime');
 rt($store->contactById((int)$sendContact['id'])['bsuid']===null,'privacy erase anonymizes contact');
 
-// WooCommerce CRUD/HPOS order adapter; writes remain simulated by Config.
+// WooCommerce CRUD/HPOS order adapter; processing COD is not payment evidence.
 rt(class_exists(\WooCommerce::class)&&function_exists('wc_create_order'),'WooCommerce runtime active');
-$order=wc_create_order();$order->set_billing_phone('3001112233');$order->set_status('pending');$order->save();
-$gateway=new WooOrderGateway();$orderData=$gateway->get($order->get_id());rt($orderData!==null&&$orderData['billing_phone']==='573001112233','Woo CRUD order read');
+$order=wc_create_order();$order->set_billing_phone('3001112233');$order->set_payment_method('cod');$order->set_status('pending');$order->save();
+$gateway=new WooOrderGateway();$orderData=$gateway->get($order->get_id());rt($orderData!==null&&$orderData['billing_phone']==='573001112233'&&$orderData['payment_method']==='cod','Woo CRUD order read includes payment method');
 $orderContact=$store->contact('CO.order'.$suffix,'573001119999');$orderResult=(new OrderActions($gateway,$store,$safeConfig))->confirmCod($order->get_id(),(int)$orderContact['id'],'runtime-order:'.$suffix);
 rt(($orderResult['simulated']??false)===true&&wc_get_order($order->get_id())->get_status()==='pending','order mutation blocked by default');
+$liveConfig=new Config(['order_writes'=>true],static fn(string $n):?string=>$n==='HASH_KEY'?'runtime-key':null);$liveActions=new OrderActions($gateway,$store,$liveConfig);
+$liveResult=$liveActions->confirmCod($order->get_id(),(int)$orderContact['id'],'runtime-order-live:'.$suffix);
+rt(($liveResult['retryable']??false)===true&&wc_get_order($order->get_id())->get_status()==='pending'&&!wc_get_order($order->get_id())->is_paid(),'unpaid Woo COD is not moved to processing');
+$retryResult=$liveActions->confirmCod($order->get_id(),(int)$orderContact['id'],'runtime-order-live:'.$suffix);
+rt(($retryResult['retryable']??false)===true&&wc_get_order($order->get_id())->get_status()==='pending','known unchanged Woo order keeps same-key retry possible');
+$nonCodOrder=wc_create_order();$nonCodOrder->set_payment_method('bacs');$nonCodOrder->set_status('pending');$nonCodOrder->save();
+$nonCodResult=$liveActions->confirmCod($nonCodOrder->get_id(),(int)$orderContact['id'],'runtime-order-noncod:'.$suffix);
+rt(($nonCodResult['reason']??'')==='payment_method_not_cod'&&wc_get_order($nonCodOrder->get_id())->get_status()==='pending','non-COD Woo order remains pending');
+$processingOrderSnapshot=static function($stored): array {
+    $items=[];
+    foreach($stored->get_items('line_item') as $itemId=>$item) {
+        $items[(int)$itemId]=[
+            'product_id'=>(int)$item->get_product_id(),
+            'variation_id'=>(int)$item->get_variation_id(),
+            'quantity'=>(float)$item->get_quantity(),
+            'subtotal'=>(string)$item->get_subtotal(),
+            'total'=>(string)$item->get_total(),
+        ];
+    }
+    $paidAt=$stored->get_date_paid();
+    return [
+        'status'=>$stored->get_status(),
+        'payment_method'=>$stored->get_payment_method(),
+        'date_paid'=>$paidAt?$paidAt->getTimestamp():null,
+        'total'=>(string)$stored->get_total(),
+        'transaction_id'=>$stored->get_transaction_id(),
+        'total_refunded'=>(string)$stored->get_total_refunded(),
+        'items'=>$items,
+    ];
+};
+$unpaidProcessingCod=wc_create_order();
+try {
+    $unpaidProcessingCod->set_total('45900');$unpaidProcessingCod->set_payment_method('cod');$unpaidProcessingCod->set_status('processing');$unpaidProcessingCod->set_date_paid(null);$unpaidProcessingCod->save();
+    $unpaidProcessingBefore=$processingOrderSnapshot(wc_get_order($unpaidProcessingCod->get_id()));
+    $unpaidProcessingDedupe='runtime-order-processing-cod:'.$suffix;
+    $unpaidProcessingResult=$liveActions->confirmCod($unpaidProcessingCod->get_id(),(int)$orderContact['id'],$unpaidProcessingDedupe);
+    $unpaidProcessingStored=wc_get_order($unpaidProcessingCod->get_id());
+    rt(($unpaidProcessingResult['ok']??false)===false&&($unpaidProcessingResult['reason']??'')==='status_not_confirmable'
+        &&$processingOrderSnapshot($unpaidProcessingStored)===$unpaidProcessingBefore
+        &&$store->orderEventByDedupeKey($unpaidProcessingDedupe)===null,
+        'BCC does not confirm processing COD as paid before cash collection');
+} finally {
+    $unpaidProcessingCod->delete(true);
+}
+$nonCodOrder->delete(true);
 $order->delete(true);
 
 // Runtime capabilities: administrator can access, subscriber cannot.
