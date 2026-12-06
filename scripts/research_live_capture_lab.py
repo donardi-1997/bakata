@@ -1,0 +1,230 @@
+"""Hosted-only full ProductsModel capture against the isolated TLS lab.
+
+Uses the exact existing reader image, real WP HTTP path, synthetic secret
+client and actual ledger/archive. Never calls the live launcher preflight
+with a synthetic binding or changes the production trust store.
+"""
+from contextlib import closing
+import copy
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import tempfile
+import time
+
+from intelligence.dropify_bridge import BridgeArchive
+from intelligence.dropify_capture import policy
+from intelligence.research_credentials import SecretBinding
+from intelligence.research_live_credential_delivery import binding_ref, delivery
+from intelligence.research_live_launcher import (
+    RuntimeBinding, create_arguments, verify_created_worker, _attach,
+)
+from intelligence.research_live_pilot import PilotLedger, run
+from intelligence.research_live_supervisor import DockerRuntime
+from research_live_pki import packages
+
+RUN="pilot-ci-capture"
+STORE="7"
+TOKEN="ci-only-token-canary"
+ID=re.compile(r"[0-9a-f]{64}")
+IMAGE=re.compile(r"sha256:[0-9a-f]{64}")
+
+
+class SyntheticSecretClient:
+    def __init__(self,binding):
+        self.binding=binding
+        self.calls=0
+
+    def get_secret_value(self,**kwargs):
+        self.calls+=1
+        if self.calls!=1 or kwargs!={"SecretId":self.binding.arn,
+                "VersionId":self.binding.version,"VersionStage":"AWSCURRENT"}:
+            raise ValueError("Unexpected synthetic secret access")
+        return {"ARN":self.binding.arn,"VersionId":self.binding.version,
+                "VersionStages":["AWSCURRENT"],"SecretString":json.dumps({
+                    "schema":"bakata-dropify-research-secret-v1","store_id":STORE,
+                    "token":TOKEN})}
+
+
+def verify_lab_worker(obj,binding,scope,ca):
+    # Only the hosted lab may mount an extra trust anchor; the production
+    # launcher still enforces its original three-mount contract unchanged.
+    expected="/opt/bakata/wp/wp-includes/certificates/ca-bundle.crt"
+    mounts=obj["Mounts"]
+    trust=[m for m in mounts if m.get("Destination")==expected]
+    if (len(trust)!=1 or trust[0].get("Source")!=str(ca)
+            or trust[0].get("Type")!="bind" or trust[0].get("RW") is not False):
+        raise ValueError("Synthetic trust mount mismatch")
+    tmpfs=obj["HostConfig"].get("Tmpfs") or {}
+    if set(tmpfs)!={"/tmp","/var/www/html"}:
+        raise ValueError("Unexpected synthetic tmpfs")
+    for m in mounts:
+        if m.get("Type")=="tmpfs" and m.get("Destination") not in tmpfs:
+            raise ValueError("Unexpected temporary mount")
+    normalized=copy.deepcopy(obj)
+    normalized["Mounts"]=[m for m in mounts if m.get("Destination")!=expected
+                            and m.get("Type")!="tmpfs"]
+    verify_created_worker(normalized,binding,scope,1)
+
+
+def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
+                      worker_image,database_image,proxy_image,trust):
+    if (os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true"
+            or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
+            or not re.fullmatch(r"bk-live-candidate-[0-9]+-[0-9]+-tls",tag)
+            or not all(IMAGE.fullmatch(i) for i in (worker_image,database_image,proxy_image))):
+        raise ValueError("Hosted capture lab only")
+    if (ipaddress.IPv4Address(private_ip) not in ipaddress.IPv4Network("10.250.217.0/24")
+            or ipaddress.IPv4Address(upstream_ip) not in ipaddress.IPv4Network("10.251.217.0/24")):
+        raise ValueError("Synthetic endpoints required")
+    def inspect(kind,ident):
+        data=json.loads(output([kind,"inspect",ident]))
+        if len(data)!=1:
+            raise ValueError("Unexpected lab identity")
+        return data[0]
+    nets=[inspect("network",n) for n in (net,outnet)]
+    if any(n["Internal"] is not True or n["Driver"]!="bridge" for n in nets):
+        raise ValueError("Closed lab networks required")
+    private,egress=[n["Id"] for n in nets]
+    if private==egress or any(not ID.fullmatch(i) for i in (private,egress)):
+        raise ValueError("Exact lab network IDs required")
+    db_name=tag+"-capture-db"
+    proxy_name=tag+"-capture-proxy"
+    for name in (db_name,proxy_name):
+        if call(["container","inspect",name],check=False).returncode==0:
+            raise ValueError("Existing lab resource")
+    secret=SecretBinding("arn:aws:secretsmanager:us-east-1:000000000000:secret:bakata/research/dropify/ci-only-ABC123",
+                         "a"*32,"000000000000",STORE)
+    client=SyntheticSecretClient(secret)
+    now=int(time.time())
+    until=now+240
+    ca=(trust/"upstream.pem").resolve()
+    if not ca.is_file() or ca.is_symlink():
+        raise ValueError("Synthetic trust anchor missing")
+    with tempfile.TemporaryDirectory(prefix="bk-live-capture-") as temp:
+        root=Path(temp).resolve()
+        pw=root/"db-password"
+        pw.write_text(secrets.token_hex(32))
+        os.chown(pw,33,33)
+        pw.chmod(0o400)
+        def mount(src,dst):
+            return ["--mount",f"type=bind,src={src},dst={dst},readonly"]
+        def labels(role):
+            return ["--label","bakata.pilot.run="+RUN,"--label","bakata.pilot.role="+role,
+                    "--label","bakata.pilot.until="+str(until)]
+        with packages(root,RUN,until) as pki, closing(PilotLedger.initialize(
+                root/"ledger.sqlite",policy(RUN,STORE,1,1,until,"ci",binding_ref(secret)),now=now)) as ledger:
+            os.chown(ledger.path,0,33)
+            ledger.path.chmod(0o640)
+            db=proxy=None
+            binding=None
+            try:
+                db=output(["run","-d","--pull=never","--name",db_name,"--network",private,
+                    "--dns","127.0.0.1","--add-host","api.dropi.co:192.0.2.1",
+                    "--restart=no","--log-driver","none","--memory","768m","--cpus",".5",
+                    "--tmpfs","/var/lib/mysql:rw,nosuid,nodev,size=512m,mode=0750",
+                    *labels("database"),"-e","MARIADB_DATABASE=research","-e","MARIADB_USER=research",
+                    "-e","MARIADB_PASSWORD_FILE=/run/bakata-private/db-password",
+                    "-e","MARIADB_RANDOM_ROOT_PASSWORD=1",
+                    *mount(pw,"/run/bakata-private/db-password"),database_image])
+                if not ID.fullmatch(db):raise ValueError("Database identity uncertain")
+                for _ in range(60):
+                    if call(["exec",db,"healthcheck.sh","--connect","--innodb_initialized"],
+                            timeout=5,check=False).returncode==0:
+                        break
+                    time.sleep(.5)
+                else:raise ValueError("Synthetic database not healthy")
+                # Actual isolated reader bootstrap; no provider credentials.
+                common=["run","--rm","--pull=never","--network","container:"+db,
+                        "--read-only","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+                        "--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
+                        "--user","33:33","--cap-drop","ALL","--security-opt","no-new-privileges",
+                        "--pids-limit","64","--memory","768m","--cpus",".75","--log-driver","none",
+                        "-e","BAKATA_RESEARCH_LIVE_PILOT=1",*mount(pw,"/run/bakata-private/db-password")]
+                call(common+[worker_image,"bootstrap"],timeout=90)
+                if output(common+[worker_image,"doctor"],timeout=30)!="LIVE_CANDIDATE_BOOT_PASS":
+                    raise ValueError("Synthetic doctor failed")
+                proxy=output(["create","--pull=never","--name",proxy_name,"--network",net,
+                    "--ip",private_ip,"--network-alias","proxy.research.invalid","--dns","127.0.0.1",
+                    "--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+                    "--group-add","33","--pids-limit","64","--memory","192m",
+                    "--restart=no",*labels("proxy"),"-e","BAKATA_CI_LIVE_PROXY_LAB=1",
+                    "-e","BAKATA_CI_LAB_RUN="+RUN,"-e","BAKATA_PILOT_UNTIL="+str(until),
+                    "-e","BAKATA_CI_PRIVATE_IP="+private_ip,"-e","BAKATA_CI_UPSTREAM_IP="+upstream_ip,
+                    "--entrypoint","python",*mount(pki/"server","/run/bakata-proxy-server"),
+                    *mount(ledger.path,"/run/bakata-pilot/ledger.sqlite"),
+                    *mount(repo/"scripts/research-live-proxy-lab.py","/lab.py"),proxy_image,"/lab.py"])
+                if not ID.fullmatch(proxy):raise ValueError("Proxy identity uncertain")
+                call(["network","connect",egress,proxy])
+                call(["start",proxy])
+                for _ in range(30):
+                    if "synthetic-nested-tls-ready" in output(["logs",proxy]):break
+                    time.sleep(.25)
+                else:raise ValueError("Synthetic capture proxy not ready")
+                binding=RuntimeBinding(RUN,until,worker_image,db,database_image,
+                    proxy,proxy_image,private,egress,root,pki/"client","a"*64)
+                runtime=DockerRuntime(binding)
+                for ident,image,expected in ((db,database_image,{private}),
+                                               (proxy,proxy_image,{private,egress})):
+                    obj=inspect("container",ident)
+                    if (obj["Image"]!=image or obj["State"]["Running"] is not True
+                            or obj["HostConfig"]["PortBindings"] or obj["HostConfig"]["PublishAllPorts"]
+                            or {v["NetworkID"] for v in obj["NetworkSettings"]["Networks"].values()}!=expected):
+                        raise ValueError("Capture lab topology mismatch")
+                # The shared DB namespace must have no IPv4 default route.
+                routes=output(["exec",db,"cat","/proc/net/route"])
+                if any(len(row)>1 and row[1]=="00000000" for row in
+                       (line.split() for line in routes.splitlines())):
+                    raise ValueError("Unexpected DB namespace default route")
+                def invoke(scope,*,stdin,timeout):
+                    # Same page command, stdin framing, ledger and three RO
+                    # mounts as the real launcher, plus CI-only trust/tmpfs.
+                    args=create_arguments(binding,scope,1)
+                    index=args.index(worker_image)
+                    args[index:index]=["--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
+                        *mount(ca,"/opt/bakata/wp/wp-includes/certificates/ca-bundle.crt")]
+                    deadline=time.monotonic()+timeout
+                    ident=output(args,timeout=min(8,timeout))
+                    if not ID.fullmatch(ident):raise ValueError("Synthetic page identity uncertain")
+                    try:
+                        obj=runtime._inspect(ident,"worker")
+                        verify_lab_worker(obj,binding,scope,ca)
+                        return _attach(ident,stdin,deadline)
+                    finally:
+                        runtime._remove(ident,"worker")
+                with closing(sqlite3.connect(root/"archive.sqlite")) as archive_db:
+                    archive=BridgeArchive(archive_db)
+                    launch=delivery(ledger,secret,client,invoke)
+                    summary=run(ledger,archive,launch)
+                    candidates=archive.candidates(store=STORE)
+                    if (summary["state"]!="terminal-page-observed" or summary["observations"]!=3
+                            or len(summary["pages"])!=1 or client.calls!=1
+                            or [r["external_id"] for r in candidates]!=["1000","1001","1002"]
+                            or any(r["simple_stock"]!=5 or r["base_price"]!="7000.25" for r in candidates)
+                            or any(v in json.dumps(candidates) for v in (TOKEN,"private-canary","opaque-canary"))):
+                        raise ValueError("Capture projection or archive mismatch")
+                    try:
+                        run(ledger,archive,launch)
+                    except ValueError:
+                        pass
+                    else:raise ValueError("Capture replay unexpectedly allowed")
+                    if client.calls!=1 or archive_db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]!=1:
+                        raise ValueError("Unexpected repeated capture")
+                print("ProductsModel, private stdin, durable reservation, synthetic POST/TLS, 3 projected archived observations, terminal stop and replay denial PASS; provider calls zero",flush=True)
+            finally:
+                if binding is not None:
+                    runtime=DockerRuntime(binding)
+                    failures=[]
+                    for action in (lambda:runtime.remove_fixed("proxy"),runtime.remove_workers,
+                                   lambda:runtime.remove_fixed("database"),runtime.confirm_absent):
+                        try:action()
+                        except Exception:failures.append(1)
+                    if failures:raise RuntimeError("Capture cleanup uncertain")
+                else:
+                    for ident in (proxy,db):
+                        if ident and ID.fullmatch(ident):
+                            call(["rm","-fv",ident],check=False)
