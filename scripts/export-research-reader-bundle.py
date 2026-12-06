@@ -17,6 +17,7 @@ DB_REF="mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09e
 ID=re.compile(r"sha256:[0-9a-f]{64}")
 SHA=re.compile(r"[0-9a-f]{40}")
 DOCKER=["docker","--host","unix:///var/run/docker.sock"]
+GIT=["git","-c","safe.directory="+str(ROOT)]
 
 
 def digest(path):
@@ -44,7 +45,7 @@ def main():
         raise ValueError("Worker identity mismatch")
     if command(DOCKER+["image","inspect","--format","{{.Config.User}}",proxy])!="65534:65534":
         raise ValueError("Proxy identity mismatch")
-    commit=command(["git","rev-parse","HEAD"])
+    commit=command(GIT+["rev-parse","HEAD"])
     if not SHA.fullmatch(commit) or commit!=os.environ.get("GITHUB_SHA"):
         raise ValueError("CI checkout mismatch")
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -69,7 +70,7 @@ def main():
                 producer.wait(timeout=5)
     service=DEST/"reader-service.tar.gz"
     # git archive exports committed source only; never runtime files or a .git directory.
-    subprocess.run(["git","archive","--format=tar.gz","--output="+str(service),commit,
+    subprocess.run(GIT+["archive","--format=tar.gz","--output="+str(service),commit,
                     "services/intelligence/intelligence",
                     "scripts/research_live_staged_service.py","scripts/research_live_pki.py",
                     "infra/research-worker/systemd"],cwd=ROOT,check=True,timeout=45)
