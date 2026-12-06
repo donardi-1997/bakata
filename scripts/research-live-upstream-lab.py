@@ -54,7 +54,7 @@ async def main():
                 body=json.dumps({"isSuccess":True,"objects":items},separators=(",",":")).encode()
             else:
                 return
-            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
+            writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
             await writer.drain()
         finally:
             writer.close()
