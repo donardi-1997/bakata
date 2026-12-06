@@ -52,8 +52,10 @@ def main():
         proxy_id=output(["image","inspect","--format","{{.Id}}",proxy_image])
         rehearse(image_id,database_id,proxy_id)
         rehearse(image_id,database_id,proxy_id,interrupt=True)
-        for name in (net,outnet):
-            call(["network","create","--internal",name])
+        # Explicit, separate subnets permit Docker static IP assignment.
+        # Hosted disposable runner only; overlap errors fail the rehearsal.
+        for name,subnet in ((net,"10.250.217.0/24"),(outnet,"10.251.217.0/24")):
+            call(["network","create","--internal","--subnet",subnet,name])
             if output(["network","inspect","--format","{{.Internal}}",name])!="true":
                 raise ValueError("Internal lab network required")
         def network_obj(name):
@@ -119,12 +121,19 @@ def main():
                         raise ValueError("Unexpected synthetic network membership")
                 membership(origin,{egress_info["Id"]},proxy_id)
                 membership(proxy,{private_info["Id"],egress_info["Id"]},proxy_id)
+                proxy_info=json.loads(output(["container","inspect",proxy]))[0]
+                proxy_out_ip=proxy_info["NetworkSettings"]["Networks"][outnet]["IPAddress"]
+                if not ipaddress.IPv4Address(proxy_out_ip).is_private:
+                    raise ValueError("Synthetic proxy egress IP required")
                 for _ in range(30):
                     if "synthetic-nested-tls-ready" in output(["logs",proxy]):break
                     time.sleep(.25)
                 else:raise ValueError("Synthetic proxy not ready")
+                # From the egress network, the proxy must not listen on 8443.
+                output(["exec",origin,"python","-c",
+                    "import socket,sys; s=socket.socket(); s.settimeout(2); r=s.connect_ex((sys.argv[1],8443)); s.close(); sys.exit(0 if r else 1)",proxy_out_ip],timeout=5)
                 ledger.start_page(now=int(time.time()))
-                result=output(["run","--name",client,"--network",net,"--add-host","api.dropi.co:127.0.0.1","-e",f"BAKATA_CI_UPSTREAM_IP={upstream_ip}","--entrypoint","php"]
+                result=output(["run","--name",client,"--network",net,"--add-host","api.dropi.co:127.0.0.1","-e",f"BAKATA_CI_UPSTREAM_IP={upstream_ip}","-e",f"BAKATA_CI_PRIVATE_IP={private_ip}","--entrypoint","php"]
                     +common+mount(pki/"client","/run/bakata-proxy-client")+mount(trust,"/lab-trust")
                     +mount(ROOT/"scripts/test-research-live-proxy-tls.php","/lab.php")+[image_id,"/lab.php"],timeout=35)
                 membership(client,{private_info["Id"]},image_id)
