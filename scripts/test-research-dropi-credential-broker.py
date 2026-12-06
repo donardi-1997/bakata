@@ -29,8 +29,8 @@ class Fake:
         self.meta["VersionIdsToStages"]={kw["ClientRequestToken"]:["AWSCURRENT"]}
         return {"ARN":ARN,"Name":m.NAME,"VersionId":kw["ClientRequestToken"]}
 
-def req(op="save",store="7",**kw):
-    d={"schema":m.REQUEST,"op":op,"store_id":store}
+def req(op="save",store="bakata.store",**kw):
+    d={"schema":m.REQUEST,"op":op,"store_name":store}
     if op=="save":d.update(token="synthetic-credential",replace=False,request_id=VERSION)
     d.update(kw)
     return m.decode(json.dumps(d).encode()+b"\n")
@@ -43,15 +43,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.b.execute(req()),"saved")
         self.assertEqual(self.b.execute(req("status")),"configured")
         self.assertEqual(self.b.execute(req()),"exists")
-        self.assertEqual(self.b.execute(req(store="8",replace=True)),"store-mismatch")
+        self.assertEqual(self.b.execute(req(store="other.store",replace=True)),"store-mismatch")
         self.assertEqual(self.b.execute(req(replace=True,request_id="b"*32)),"saved")
         writes=[(op,v) for op,v in self.client.calls if op!="describe"]
         self.assertEqual([op for op,v in writes],["create","put"])
-        self.assertEqual(json.loads(writes[0][1]["SecretString"]),{"schema":"bakata-dropify-research-secret-v1","store_id":"7","token":"synthetic-credential"})
+        self.assertEqual(json.loads(writes[0][1]["SecretString"]),{"schema":"bakata-dropify-research-secret-v1","store_id":"1","token":"synthetic-credential"})
         self.assertEqual(writes[1][1]["SecretId"],ARN)
         self.assertEqual(writes[1][1]["VersionStages"],["AWSCURRENT"])
     def test_scope(self):
-        for changes in ({"store":"0"},{"store":"0007"},{"token":"two words"},{"token":"x"*1001},{"replace":1},{"request_id":"x"},{"extra":"secret"}):
+        for changes in ({"store":""},{"store":"../other"},{"store":" leading"},{"store":"a"*65},{"token":"two words"},{"token":"x"*1001},{"replace":1},{"request_id":"x"},{"extra":"secret"}):
             with self.assertRaises(ValueError):req(**changes)
         with self.assertRaises(ValueError):req("status",token="x")
         with self.assertRaises(ValueError):m.decode(b'{"schema":"x","schema":"y"}\n')
