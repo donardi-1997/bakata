@@ -224,3 +224,44 @@ conservan como snapshots históricos.
   reconciliarse con el límite incremental de USD 50.
 - En este tramo no hubo inferencias Bedrock, consultas a proveedores, pedidos,
   cobros, publicaciones ni despachos; tampoco se consultaron datos de clientes.
+
+## Corte de seguimiento — 2026-12-06T10:39Z
+
+- El Full CI del registro anterior terminó exitosamente: run `47639100908`,
+  SHA exacto `167a0e33f7c806f56f566684ba3801f29d1504c0`. También terminó
+  exitosamente el `Foundation checks` del merge `65534a2`, run `47638668935`.
+- Preflight SSM de solo lectura en QA, comando
+  `16b0b9f4-db9a-460c-9c73-ff9cbda7b80a`: hostname e identidad esperados
+  (`BakataQaSSMRole`) confirmados. El wrapper actualmente instalado en
+  `/opt/bakata-qa/bba/scripts/bba-qa-deploy.sh` tiene SHA-256
+  `fca67b1c06cffed885b7c657df6192ee35d1d830f7b9bdc62424f8e8ae1e4d83`,
+  modo `750`, propietario/grupo root y 28,865 bytes. No se leyó su contenido.
+  El wrapper bajo `/opt/bakata-qa/candidate/scripts` está ausente o es symlink;
+  el checkout candidate está en `6f4768dbb7b7136e374341c9caf03c71d11a57f8`
+  y reporta 9 entradas modificadas/no rastreadas (sin mostrar sus rutas).
+  Esto confirma que no hay candidato limpio listo para sustituir el wrapper.
+  No se modificaron archivos, permisos ni servicios remotos.
+- #201 permanece draft/dirty y basado en un head 12 commits detrás del `main`
+  de ese corte. El worktree paralelo contiene una propuesta sin commit para
+  probar offline el reconciliador WooCommerce con el ZIP 8.11.0 fijado por
+  SHA-256 `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989`.
+  El contrato bloquea HTTP/correo, conserva plugin y gateway inactivos, usa
+  pedidos/productos sintéticos de la tienda desechable y compara snapshots
+  completos para rechazos. Aun si pasa, no certifica compatibilidad HPOS ni
+  Blocks, ni revierte el NO-GO comercial; falta revisar, actualizar la base y
+  validar el SHA final con Full CI.
+- La auditoría de #177 se realizó inicialmente contra `3233dcb` y encontró
+  conflictos manuales en seis superficies BIF/BBA; esa lista no es todavía un
+  diagnóstico sobre el merge `65534a2`. El auditor confirmó que no encontró
+  productor versionado para `bakata-bif-observed-page-v1` en aquella base,
+  que el schedule versionado de BBA seguía `DISABLED` y que los controles
+  efectivos son fail-closed, `execution_enabled=false` y `actions_taken=[]`.
+  Se prepara una validación nueva, aislada y offline contra el main actualizado.
+- Una primera invocación de preflight terminó antes de ejecutar los chequeos
+  porque `set -o pipefail` no está soportado por el `/bin/sh` remoto; se corrigió
+  a sintaxis POSIX y el segundo comando terminó con código 0. Ninguna de las
+  dos invocaciones desplegó o mutó recursos.
+- Sin importación BBA, IAM adjunto, lectura S3, inferencias, consultas a
+  proveedores, cambios de QA, pedidos ni cobros. Los costos incrementales
+  siguen sin atribución; no se informa un total de sesión ni se afirma gasto
+  cero.
