@@ -127,6 +127,105 @@ final class VisibleCatalogPanel
     {
         return isset($_GET[$key]) && is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
     }
+    private const SORTS=[
+        'recent'=>'Más recientes','price_low'=>'Precio mostrado: menor a mayor','price_high'=>'Precio mostrado: mayor a menor',
+        'spread'=>'Mayor diferencia de precios','stock'=>'Mayor stock','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock',
+    ];
+    public static function browse(array $filters,int $page=1): array
+    {
+        global $wpdb;
+        $table=self::table();
+        $page=max(1,min(2000,$page));
+        $where=[];$args=[];
+        foreach (['bk_q','bk_category','bk_warehouse'] as $key) {
+            $v=$filters[$key]??'';
+            if (!is_string($v) || strlen($v)>480) throw new \InvalidArgumentException('Filter');
+            if ($v==='') continue;
+            if ($key==='bk_q') {
+                $like='%'.$wpdb->esc_like($v).'%';
+                $where[]="(title LIKE %s OR sku LIKE %s OR external_id LIKE %s)";
+                array_push($args,$like,$like,$like);
+            } else {
+                $field=$key==='bk_category'?'category':'warehouse';
+                $where[]="$field = %s";$args[]=$v;
+            }
+        }
+        $stock=$filters['bk_stock']??'';
+        if ($stock==='positive') $where[]='stock > 0';
+        elseif ($stock==='zero') $where[]='stock = 0';
+        elseif ($stock==='unknown') $where[]='stock IS NULL';
+        $sort=$filters['bk_sort']??'recent';
+        $orders=[
+            'recent'=>'observed_at DESC',
+            'price_low'=>'price IS NULL, price ASC',
+            'price_high'=>'price IS NULL, price DESC',
+            'spread'=>'spread IS NULL, spread DESC',
+            'stock'=>'stock IS NULL, stock DESC',
+            'price_change'=>'price_delta IS NULL, ABS(price_delta) DESC',
+            'stock_change'=>'stock_delta IS NULL, ABS(stock_delta) DESC',
+        ];
+        $order=$orders[is_string($sort)?$sort:'']??$orders['recent'];
+        // Only the latest observation is filtered. The previous one is used solely for deltas.
+        $sql="WITH latest AS (
+            SELECT t.identity,t.observed_at,t.payload,
+                (SELECT MAX(h.observed_at) FROM $table h WHERE h.identity=t.identity AND h.observed_at<t.observed_at) previous_at
+            FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+                ON l.identity=t.identity AND l.latest_at=t.observed_at
+        ), vals AS (
+            SELECT l.identity,l.observed_at,l.payload,l.previous_at,
+                JSON_VALUE(l.payload,'$.title') title,JSON_VALUE(l.payload,'$.sku') sku,
+                JSON_VALUE(l.payload,'$.external_id') external_id,JSON_VALUE(l.payload,'$.category') category,
+                JSON_VALUE(l.payload,'$.warehouse') warehouse,
+                CAST(JSON_VALUE(l.payload,'$.display_price') AS SIGNED) price,
+                CAST(JSON_VALUE(l.payload,'$.suggested_price') AS SIGNED) suggested,
+                CAST(JSON_VALUE(l.payload,'$.display_stock') AS SIGNED) stock,
+                CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) previous_price,
+                CAST(JSON_VALUE(p.payload,'$.display_stock') AS SIGNED) previous_stock
+            FROM latest l LEFT JOIN $table p ON p.identity=l.identity AND p.observed_at=l.previous_at
+        ), metrics AS (
+            SELECT *,suggested-price spread,price-previous_price price_delta,stock-previous_stock stock_delta FROM vals
+        ) SELECT * FROM metrics".($where?' WHERE '.implode(' AND ',$where):'')." ORDER BY $order,identity ASC LIMIT 51 OFFSET %d";
+        $args[]=($page-1)*50;
+        $rows=$wpdb->get_results($wpdb->prepare($sql,...$args),ARRAY_A);
+        if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $rows;
+    }
+    private static function filters(): array
+    {
+        $f=[];
+        foreach (['bk_q','bk_category','bk_warehouse'] as $k) {
+            $v=self::param($k);$f[$k]=strlen($v)<=480?$v:'';
+        }
+        $stock=self::param('bk_stock');
+        $f['bk_stock']=in_array($stock,['positive','zero','unknown'],true)?$stock:'';
+        $sort=self::param('bk_sort');
+        $f['bk_sort']=isset(self::SORTS[$sort])?$sort:'recent';
+        return $f;
+    }
+    private static function filterForm(array $f): void
+    {
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        foreach (['bk_q'=>'Nombre, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'</label> <input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"> ';
+        }
+        foreach (['bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::SORTS] as $key=>$choices) {
+            echo '<label for="'.esc_attr($key).'">'.esc_html($key==='bk_stock'?'Disponibilidad':'Orden').'</label> <select id="'.esc_attr($key).'" name="'.esc_attr($key).'">';
+            foreach ($choices as $v=>$label) echo '<option value="'.esc_attr($v).'"'.selected($f[$key],$v,false).'>'.esc_html($label).'</option>';
+            echo '</select> ';
+        }
+        submit_button('Aplicar filtros','primary','bk_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></form>';
+    }
+    private static function number($n,bool $delta=false): string
+    {
+        if ($n===null) return $delta?'Sin comparación':'Desconocido';
+        $n=(int)$n;
+        return ($delta&&$n>0?'+':'').number_format($n,0,',','.');
+    }
+    private static function localTime(string $utc): string
+    {
+        return (new \DateTimeImmutable($utc))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
+    }
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
@@ -142,29 +241,40 @@ final class VisibleCatalogPanel
             $counts=$wpdb->get_row("SELECT COUNT(*) observations,COUNT(DISTINCT identity) products,MAX(observed_at) latest FROM `$table`",ARRAY_A);
             if (!is_array($counts)) throw new \RuntimeException('Read');
             echo '<section class="bk-card"><strong>Productos:</strong> '.esc_html((string)$counts['products']).' · <strong>Observaciones:</strong> '.esc_html((string)$counts['observations']).' · <strong>Última captura UTC:</strong> '.esc_html((string)($counts['latest']??'—')).'</section>';
+            $f=self::filters();
             $id=self::param('bk_history');
             $page=max(1,min(2000,(int)self::param('bk_page')));
             $offset=($page-1)*50;
             $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
             if ($history) {
-                $sql=$wpdb->prepare("SELECT identity,observed_at,payload FROM `$table` WHERE identity=%s ORDER BY observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
+                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload,
+                    CAST(JSON_VALUE(t.payload,'$.display_price') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) price_delta,
+                    CAST(JSON_VALUE(t.payload,'$.display_stock') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_stock') AS SIGNED) stock_delta
+                    FROM `$table` t LEFT JOIN `$table` p ON p.identity=t.identity AND p.observed_at=(
+                        SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
+                    WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
+                $rows=$wpdb->get_results($sql,ARRAY_A);
+                echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Volver al catálogo</a></p>';
             } else {
-                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload FROM `$table` t JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$table` GROUP BY identity) l ON l.identity=t.identity AND l.latest_at=t.observed_at ORDER BY t.observed_at DESC,t.identity LIMIT 51 OFFSET %d",$offset);
+                self::filterForm($f);
+                $rows=self::browse($f,$page);
             }
-            $rows=$wpdb->get_results($sql,ARRAY_A);
+            echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
             if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
             $more=count($rows)>50;$rows=array_slice($rows,0,50);
-            echo '<h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Captura UTC</th><th>Historial</th></tr></thead><tbody>';
+            echo '<h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $v=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
                 echo '<tr><td><strong>'.esc_html($v['title']).'</strong><br>'.esc_html($v['external_id'].' / '.$v['sku']).'</td><td>'.esc_html($v['store'].' / '.$v['category'].' / '.$v['warehouse']).'</td>';
-                foreach (['display_price','suggested_price','display_stock'] as $f) echo '<td>'.esc_html($v[$f]===null?'Desconocido':(string)$v[$f]).'</td>';
-                echo '<td>'.esc_html($r['observed_at']).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
+                foreach (['display_price','suggested_price','display_stock'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
+                $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
+                echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
+                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
             }
-            if (!$rows) echo '<tr><td colspan="7">Sin observaciones.</td></tr>';
+            if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
             echo '</tbody></table></div><p>';
             foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n) {
-                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:''],admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
+                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
             }
             echo 'Página '.esc_html((string)$page).'</p>';
         } catch (\Throwable) { echo '<p role="status">Archivo de catálogo no disponible.</p>'; }
