@@ -41,10 +41,9 @@ on:
 permissions:
   contents: read
 jobs:
-  catalog-package:
-    # Independent from Foundation checks; manual packaging runs are not canceled.
+  catalog-prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -76,24 +75,123 @@ jobs:
           python3 scripts/test-dropify-rollout-rehearsal.py
           candidate_sha=$(cut -d ' ' -f 1 /tmp/dropify-validation/SHA256SUMS)
           python3 scripts/dropify-rollout-rehearsal.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip --candidate-sha256 "$candidate_sha" | tee /tmp/dropify-validation/rollback-rehearsal.json
-      - name: Install and test catalog-only package in isolated WordPress and WooCommerce
+      - name: Obtain WooCommerce once and seal exact test inputs
+        working-directory: /tmp/dropify-validation
         run: |
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o /tmp/dropify-validation/woocommerce.zip
-          bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o woocommerce.zip
+          sha256sum original.zip dropify-catalog-validation.zip dropify-normal-offset.zip woocommerce.zip SHA256SUMS rollback-rehearsal.json > INPUTS.sha256
+      # These are test inputs, not a validated release artifact.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dropify-catalog-ci-inputs
+          path: /tmp/dropify-validation/
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  catalog-wordpress:
+    needs: catalog-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [catalog-only, normal-offset, live-reader]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dropify-catalog-ci-inputs
+          path: /tmp/dropify-validation
+      - name: Verify exact prepared inputs
+        working-directory: /tmp/dropify-validation
+        run: sha256sum --check --strict INPUTS.sha256
+      - name: Install and test catalog-only package in isolated WordPress and WooCommerce
+        if: matrix.variant == 'catalog-only'
+        run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
       - name: Build and boot separate live candidate without provider credential or egress
+        if: matrix.variant == 'live-reader'
         run: bash scripts/test-dropify-live-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
       - name: Install and activate normal offset candidate with synthetic WooCommerce draft CRUD
+        if: matrix.variant == 'normal-offset'
         run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-normal-offset.zip /tmp/dropify-validation/woocommerce.zip normal-offset
-      - name: Rehearse authenticated local catalog, durable SQLite and coordinator crash
+
+  catalog-receipts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate local catalog and watchdog contracts
         run: |
           php -l scripts/research-lab-catalog.php
           python3 scripts/test-research-lab-catalog.py -v
           python3 scripts/test-research-local-watchdog.py -v
+      - name: Validate AWS receipt semantics using the local emulator
+        run: |
           python3 -m venv /tmp/bk-worker-emulator
           /tmp/bk-worker-emulator/bin/pip install 'moto[dynamodb,s3,secretsmanager]>=5.1,<6' 'boto3>=1.36,<2'
-          # Keep AWS receipt semantics covered independently with the in-process emulator.
           AWS_EC2_METADATA_DISABLED=true PYTHONPATH=services/intelligence /tmp/bk-worker-emulator/bin/python scripts/test-research-receipts-aws.py -v
-          BAKATA_RESEARCH_TEST_PYTHON=/tmp/bk-worker-emulator/bin/python bash scripts/test-dropify-research-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
+
+  catalog-research:
+    needs: catalog-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        shard: [normal, crash, windows, recovery, missing]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dropify-catalog-ci-inputs
+          path: /tmp/dropify-validation
+      - name: Verify exact prepared inputs
+        working-directory: /tmp/dropify-validation
+        run: sha256sum --check --strict INPUTS.sha256
+      - name: Prepare test-only emulator
+        run: |
+          python3 -m venv /tmp/bk-worker-emulator
+          /tmp/bk-worker-emulator/bin/pip install 'moto[dynamodb,s3,secretsmanager]>=5.1,<6' 'boto3>=1.36,<2'
+      - name: Rehearse authenticated catalog and durable recovery shard
+        env:
+          BAKATA_RESEARCH_TEST_PYTHON: /tmp/bk-worker-emulator/bin/python
+          RESEARCH_SHARD: ${{ matrix.shard }}
+        run: bash scripts/test-dropify-research-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip "$RESEARCH_SHARD"
+
+  # Preserve the existing required check and final artifact contract. Never
+  # publish the validated artifact after a failed, skipped or cancelled shard.
+  catalog-package:
+    needs: [catalog-prepare, catalog-wordpress, catalog-receipts, catalog-research]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all validation jobs to succeed
+        env:
+          PREPARE: ${{ needs.catalog-prepare.result }}
+          WORDPRESS: ${{ needs.catalog-wordpress.result }}
+          RECEIPTS: ${{ needs.catalog-receipts.result }}
+          RESEARCH: ${{ needs.catalog-research.result }}
+        run: |
+          test "$PREPARE" = success
+          test "$WORDPRESS" = success
+          test "$RECEIPTS" = success
+          test "$RESEARCH" = success
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dropify-catalog-ci-inputs
+          path: /tmp/dropify-validation
+      - name: Verify exact prepared inputs
+        working-directory: /tmp/dropify-validation
+        run: sha256sum --check --strict INPUTS.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dropify-catalog-only-validation
@@ -103,3 +201,4 @@ jobs:
             /tmp/dropify-validation/rollback-rehearsal.json
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
