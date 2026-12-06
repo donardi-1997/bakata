@@ -69,6 +69,8 @@ change set that adds only `BbaQaPinnedReportReadPolicy`; do not grant the whole
 access stack and verify the role policy is gone after success, failure,
 rollback, or abandonment when no further read is required; never leave the
 grant attached indefinitely.
+Before creating the stack, verify both the stack name and inline role-policy
+name are unused; stop rather than overwrite or adopt existing state.
 
 Import an accepted completed synthetic report from its immutable version with
 `sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh import-s3 <run-id> <result-version-id>`.

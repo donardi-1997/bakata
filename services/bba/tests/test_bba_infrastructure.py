@@ -386,6 +386,14 @@ class QaDashboardImportAccessTemplateTests(unittest.TestCase):
             {"RunId", "ResultVersionId"},
         )
         self.assertEqual(
+            template["Parameters"]["RunId"]["AllowedPattern"],
+            "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+        )
+        self.assertEqual(
+            template["Parameters"]["ResultVersionId"]["AllowedPattern"],
+            "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$",
+        )
+        self.assertEqual(
             template["Outputs"]["AuthorizedAccountMatch"]["Value"],
             {"Fn::If": ["InAuthorizedQaAccount", "true", "false"]},
         )

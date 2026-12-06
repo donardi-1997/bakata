@@ -141,8 +141,14 @@ aws cloudformation create-change-set \
     ParameterKey=RunId,ParameterValue=bba-synthetic-full-v3-20261205T053000Z \
     ParameterKey=ResultVersionId,ParameterValue=vBwdU2.D3d7avEkUI5uwE8wb3yrf2jlf \
   --capabilities CAPABILITY_IAM \
-  --region us-east-1
+    --region us-east-1
 ```
+
+Before creating the change set, verify that the stack name does not already
+exist and that `BakataQaSSMRole` has no inline policy named
+`BbaQaPinnedReportRead`; stop rather than overwrite or adopt any existing state.
+The read-only preflight recorded both as absent at
+`2026-12-06T10:23:22Z`.
 
 Wait for change-set creation and inspect it. Require exactly one `Add` of
 `BbaQaPinnedReportReadPolicy`, no replacement; on any mismatch, stop. Execute

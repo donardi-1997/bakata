@@ -34,8 +34,11 @@
     "resolved_policy_document_sha256": "76361337e8f87bca7b4e6b3daaa8cb05503dac587cca12ecd0285a3966ec48e8"
   },
   "grant_preflight": {
+    "observed_at_utc": "2026-12-06T10:23:22Z",
     "cloudformation_stack": "bakata-bba-qa-report-read",
     "stack_status": "absent",
+    "role_inline_policy_name_checked": "BbaQaPinnedReportRead",
+    "role_inline_policy_name_present": false,
     "role_inline_policy_names": [
       "BakataQaManagedNodeCoreRestricted"
     ],
