@@ -97,3 +97,38 @@ The protected main branch requires Foundation `checks` for #221.
 Retargeted to main; rerun applicable CI with this evidence update.
 Do not disable branch protection. Use only the final approved candidate
 and its matching aggregate receipt for the production installation.
+
+
+### Production handoff preflight (2026-12-06)
+
+PR #221 merged at f5d7b5c14a83538a13914e362eb10c08e968b76b.
+Final catalog run 47711046596 produced candidate ZIP 16013801065 and
+validated manifest ZIP 16013422504. Verified receipt ZIP digest
+b5110a8a449a90119b515476beacb9345fbcf44692e1d1a108561f61b2.
+The v1 archive omits the database image. Its tested image ID is
+sha256:220034e0337412b731ee8f9835931f360f39375670a001f2b801d4a9e140624d,
+whereas the production Docker daemon reports a different ID for the
+pinned database reference. The exact tested database ID is absent.
+Both host and candidate use the intended amd64 platform/reference, but
+the reason for the ID discrepancy is not established. Do not substitute
+the local database or modify the storefront's database image.
+
+Bundle v2 exports all three exact tested images. Its verifier checks
+Docker archive configuration hashes, the exact image set and absence
+of repository tags in addition to the existing archive SHA-256 and CI
+binding. The old v1 candidate is superseded for installation.
+
+Post-merge Foundation 47711770932 failed in browser_admin at
+qa/intelligence-admin.mjs:194 (0 instead of 1 observed catalog card
+immediately after navigation). The fix waits for the target URL and
+visible page content and applies the same synchronization to related
+catalog/funnel/inbox transitions. Assertions remain in place.
+
+Production available RAM 1145 MiB and 49 GB free; storefront DB and WP
+healthy. No new deployment, Docker load, unit installation, provider
+requests, AWS role changes or QA mutation. Require corrected CI,
+complete v2 archive and matching validated receipt before transfer.
+The AWS connector provides scoped presigned S3 upload/download support
+for a private handoff; no persistent GitHub token on the server is
+needed. A reviewed root-owned installer and private transfer remain
+required.
