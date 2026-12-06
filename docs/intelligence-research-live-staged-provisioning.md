@@ -103,3 +103,34 @@ y repetición de limpieza. No equivale a SIGKILL ni reinicio real.
 Una observación de ausencia no excluye una creación tardía posterior:
 mantener NO-GO hasta verificar cgroup, daemon quiescente, reboot real,
 servicio de captura y auditoría de egress en entorno autorizado.
+
+
+## Servicio sintético de ejecución única
+
+La unidad manual bakata-staged-pilot.service usa un controlador fijo,
+sin argumentos ni timer. Requiere recuperación y Docker, tiene plazo
+de arranque 360 s, KillMode=control-group, SIGKILL de respaldo, Restart=no
+y ExecStopPost de recuperación con límite de 180 s. No tiene sección
+Install ni se habilita automáticamente. Solo usa sockets AF_UNIX.
+El operador debe preparar, tras revisión, /etc/bakata/research (0700),
+staged-images.json (0600 root:root, schema bakata-synthetic-images-v1 y
+tres IDs sha256 distintos), el código fijado en /opt/bakata/research
+y el directorio de estado root-only. No se instala nada en este PR.
+
+El controlador toma lock exclusivo y publica staged-claim antes de
+preparar PKI/ledger/contraseña. No sustituye ningún registro. Una segunda
+ejecución falla incluso si la limpieza fue exitosa. La recuperación
+rechaza una claim incompleta sin intent/manifest: requiere reconciliación
+manual de archivos pre-intent; no inventa IDs ni elimina rutas desconocidas.
+No autorizar ejecución live a partir de esta aprobación sintética.
+
+CI reutiliza las imágenes del smoke para ejecutar el controlador real
+directamente, con directorio desechable, boot/doctor, limpieza, recuperación
+repetida y denegación de replay. El ensayo de interrupción ahora mata con
+SIGKILL un proceso hijo que ha creado los recursos pero no publicado el
+binding, y comprueba la señal antes de reconciliar. No es un reboot ni
+SIGKILL del daemon: las operaciones Docker ya finalizaron al inyectar el
+fallo. Las pruebas de contrato no ejecutan la unidad systemd instalada;
+validar ExecStopPost, cgroup y timeout real en host revisado antes de
+cualquier activación. El supervisor del piloto live aún debe integrarse
+con la ruta de captura real, que permanece deshabilitada.
