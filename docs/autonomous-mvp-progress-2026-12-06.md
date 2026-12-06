@@ -1,12 +1,16 @@
 # Registro de avance MVP autónomo — 2026-12-06
 
+Este documento registra el estado del trabajo al corte de integración del PR
+#199; no es un indicador en vivo del estado posterior del repositorio.
+
 ## Base y control de cambios
 
 - Base revisada: `origin/main` / `HEAD` `88e301664d715861eded7135601858264bd4ebc1` (incluye #198).
 - CI de `main` para ese SHA: run `47605640463`, `checks` exitoso.
-- Cambios publicados en la rama `autonomous/mvp-2026-12-06`, commit `222bcba69813ec10e8cc3961af1b556c95a4c12d`; PR #199 abierto como draft.
-- Full CI autoritativo para ese SHA: run `47608170618`, conclusión `success`, incluidos `checks` y las seis lanes paralelas.
-- No se integró ni desplegó.
+- Código publicado en la rama `autonomous/mvp-2026-12-06`, commit `222bcba69813ec10e8cc3961af1b556c95a4c12d`; el head validado al corte era `46b289aa3cbb1a6dca5e5c143cac3055823b173f` (seguimiento documental).
+- PR #199 estaba abierto como draft, limpio contra `main`; sus seis lanes paralelas y `checks` estaban aprobados.
+- Full CI autoritativo para ese head: run `47608597929`, conclusión `success`, SHA exacto `46b289aa3cbb1a6dca5e5c143cac3055823b173f`.
+- Al corte de este registro, no se había integrado ni desplegado.
 - Producción continúa en el último SHA confirmado por el propietario, `49f338d`; no se volvió a consultar ni modificar AWS en esta sesión.
 
 ## Cambios técnicos locales
@@ -40,11 +44,13 @@ Inventario GitHub consultado el 2026-12-06:
 - #177 continúa draft, head `c0508ae0`, en conflicto con `main`, sin checks vigentes en su head actual. No fusionar ni repetir su corrida BBA parcial.
 - #179 y #180 continúan draft, apilados sobre ramas BPR/BLV; el inventario actual no presenta checks en sus heads.
 - #182, #183 y #185 continúan draft y detrás de `main`; sus checks paralelos y `checks` están verdes en sus respectivos heads, pero esto no levanta el draft ni sustituye CI del SHA integrado.
-- No se modificó ninguna rama remota, PR, AWS, QA ni producción.
+- Al corte, #199 era el único PR creado en este tramo; no se cambiaron otros PR. La rama publicada contenía los cambios en revisión y este registro.
+- No se modificó AWS, QA ni producción.
 
 Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Mercado Pago requiere compatibilidad QA, sandbox, callback/webhook y E2E autorizados; BBA conserva el resultado parcial/ambiguo y el bloqueo de acceso S3; fuentes/costes/equivalencias BIF requieren autorización y verificación. No hay aprobación de primera venta.
 
 ## Costos y siguiente paso
 
 - Gasto AWS/Bedrock/AgentCore/proveedor: USD 0 en este tramo; sin llamadas externas comerciales.
-- Siguiente paso: completar la revisión del PR #199 y resolver observaciones en un nuevo SHA con su propio Full CI. Mantener el PR en draft, sin merge ni deploy, hasta el cierre independiente de revisión y gates externos.
+- GitHub Actions: dos despachos Full CI (#47608170618 y #47608597929) y un workflow de PR (#47608582018); el cargo/cuota incremental no está disponible en este checkout.
+- Siguiente paso: cerrar la revisión técnica independiente de #199; si no hay hallazgos, integrar solo el código ya validado. Luego avanzar con la aceptación de gateway en sandbox QA, sin cargos reales. Mantener cualquier despliegue bloqueado por sus gates independientes.
