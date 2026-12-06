@@ -100,17 +100,21 @@ $processingOrderSnapshot=static function($stored): array {
         'items'=>$items,
     ];
 };
-$unpaidProcessingCod=wc_create_order();$unpaidProcessingCod->set_total('45900');$unpaidProcessingCod->set_payment_method('cod');$unpaidProcessingCod->set_status('processing');$unpaidProcessingCod->set_date_paid(null);$unpaidProcessingCod->save();
-$unpaidProcessingBefore=$processingOrderSnapshot(wc_get_order($unpaidProcessingCod->get_id()));
-$unpaidProcessingDedupe='runtime-order-processing-cod:'.$suffix;
-$unpaidProcessingResult=$liveActions->confirmCod($unpaidProcessingCod->get_id(),(int)$orderContact['id'],$unpaidProcessingDedupe);
-$unpaidProcessingStored=wc_get_order($unpaidProcessingCod->get_id());
-rt(($unpaidProcessingResult['ok']??false)===false&&($unpaidProcessingResult['reason']??'')==='status_not_confirmable'
-    &&$processingOrderSnapshot($unpaidProcessingStored)===$unpaidProcessingBefore
-    &&$store->orderEventByDedupeKey($unpaidProcessingDedupe)===null,
-    'BCC does not confirm processing COD as paid before cash collection');
+$unpaidProcessingCod=wc_create_order();
+try {
+    $unpaidProcessingCod->set_total('45900');$unpaidProcessingCod->set_payment_method('cod');$unpaidProcessingCod->set_status('processing');$unpaidProcessingCod->set_date_paid(null);$unpaidProcessingCod->save();
+    $unpaidProcessingBefore=$processingOrderSnapshot(wc_get_order($unpaidProcessingCod->get_id()));
+    $unpaidProcessingDedupe='runtime-order-processing-cod:'.$suffix;
+    $unpaidProcessingResult=$liveActions->confirmCod($unpaidProcessingCod->get_id(),(int)$orderContact['id'],$unpaidProcessingDedupe);
+    $unpaidProcessingStored=wc_get_order($unpaidProcessingCod->get_id());
+    rt(($unpaidProcessingResult['ok']??false)===false&&($unpaidProcessingResult['reason']??'')==='status_not_confirmable'
+        &&$processingOrderSnapshot($unpaidProcessingStored)===$unpaidProcessingBefore
+        &&$store->orderEventByDedupeKey($unpaidProcessingDedupe)===null,
+        'BCC does not confirm processing COD as paid before cash collection');
+} finally {
+    $unpaidProcessingCod->delete(true);
+}
 $nonCodOrder->delete(true);
-$unpaidProcessingCod->delete(true);
 $order->delete(true);
 
 // Runtime capabilities: administrator can access, subscriber cannot.

@@ -22,6 +22,8 @@ function order_rejects(callable $fn, string $message): void {
     throw new RuntimeException('Expected rejection: ' . $message);
 }
 $previous = get_current_user_id();
+$productId = 0;
+$id = 0;
 $admins = get_users(['role'=>'administrator','number'=>1,'fields'=>'ID']);
 if (!$admins) { throw new RuntimeException('CI administrator missing.'); }
 add_filter('pre_wp_mail','__return_true');
@@ -68,6 +70,7 @@ try {
             'status' => $stored->get_status(),
             'payment_method' => $stored->get_payment_method(),
             'date_paid' => $datePaid ? $datePaid->getTimestamp() : null,
+            'transaction_id' => $stored->get_transaction_id(),
             'total' => (string) $stored->get_total(),
             'total_refunded' => (string) $stored->get_total_refunded(),
             'items' => $items,
@@ -109,6 +112,14 @@ try {
     $after->save();
     order_rejects(fn()=>$run([$mapping]),'not eligible');
 } finally {
+    if ($id > 0) {
+        $cleanupOrder = wc_get_order($id);
+        if ($cleanupOrder) { $cleanupOrder->delete(true); }
+    }
+    if ($productId > 0) {
+        $cleanupProduct = wc_get_product($productId);
+        if ($cleanupProduct) { $cleanupProduct->delete(true); }
+    }
     wp_set_current_user($previous);
 }
 $checks = $GLOBALS['bakata_order_checks'];
