@@ -1,6 +1,7 @@
 from pathlib import Path
 import unittest
-from intelligence.research_live_launcher import RuntimeBinding,create_arguments,verify_created_worker
+from intelligence.research_live_launcher import RuntimeBinding,create_arguments,verify_created_worker,WORKER_TMPFS
+from intelligence.research_live_resources import COMPACT_LAB
 
 
 class LauncherTests(unittest.TestCase):
@@ -21,6 +22,12 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue(all(a[i+1].endswith(",readonly") for i,x in enumerate(a) if x=="--mount"))
         self.assertNotIn("--privileged",a)
         self.assertNotIn("--tty",a)
+        self.assertEqual(a[a.index("--memory-swap")+1],"768m")
+        self.assertEqual(a[a.index("--ipc")+1],"private")
+        self.assertEqual(a.count("--tmpfs"),2)
+        compact=create_arguments(self.binding,self.scope,3,profile=COMPACT_LAB)
+        self.assertEqual(compact[compact.index("--memory")+1],"320m")
+        self.assertEqual(compact[compact.index("--memory-swap")+1],"320m")
 
     def test_scope_mutations_denied(self):
         for change in ({"run":"pilot-other"},{"page":4},{"page":True},{"store":"0"},{"attempt":"not-a-nonce"},{"until":1}):
@@ -45,6 +52,7 @@ class LauncherTests(unittest.TestCase):
                 "SecurityOpt":["no-new-privileges"],"PortBindings":{},
                 "PublishAllPorts":False,"RestartPolicy":{"Name":"no"},
                 "LogConfig":{"Type":"none"},"PidsLimit":64,"Memory":768*1024*1024,
+                "MemorySwap":768*1024*1024,"Tmpfs":dict(WORKER_TMPFS),
                 "NanoCpus":750000000,"PidMode":"","IpcMode":"private"},
             "Mounts":[{"Type":"bind","RW":False,"Source":str(src),"Destination":dst}
                 for src,dst in ((b.root/"ledger.sqlite","/run/bakata-pilot/ledger.sqlite"),
@@ -54,6 +62,11 @@ class LauncherTests(unittest.TestCase):
 
     def test_exact_inspection_contract(self):
         verify_created_worker(self.inspected_worker(),self.binding,self.scope,3)
+        obj=self.inspected_worker()
+        obj["HostConfig"].update(Memory=320*1024*1024,MemorySwap=320*1024*1024)
+        verify_created_worker(obj,self.binding,self.scope,3,profile=COMPACT_LAB)
+        with self.assertRaises(ValueError):
+            verify_created_worker(obj,self.binding,self.scope,3)
 
     def test_inspection_drift_denied(self):
         mutations=[
@@ -65,8 +78,10 @@ class LauncherTests(unittest.TestCase):
             ("HostConfig","CapDrop",[]),("HostConfig","SecurityOpt",[]),
             ("HostConfig","NetworkMode","host"),("HostConfig","ReadonlyRootfs",False),
             ("HostConfig","PublishAllPorts",True),("HostConfig","PidsLimit",0),
-            ("HostConfig","Memory",0),("HostConfig","NanoCpus",0),
+            ("HostConfig","Memory",0),("HostConfig","MemorySwap",-1),
+            ("HostConfig","Tmpfs",{}),("HostConfig","NanoCpus",0),
             ("HostConfig","PidMode","host"),("HostConfig","IpcMode","host"),
+            ("HostConfig","IpcMode",""),
             ("HostConfig","Devices",[{"PathOnHost":"/dev/sda"}]),
             ("HostConfig","LogConfig",{"Type":"json-file"}),
             ("HostConfig","RestartPolicy",{"Name":"always"}),
@@ -84,6 +99,7 @@ class LauncherTests(unittest.TestCase):
             lambda o:o["Mounts"][0].update(Source="/production/ledger.sqlite"),
             lambda o:o["Mounts"].append({"Type":"bind","RW":False,"Source":"/","Destination":"/host"}),
             lambda o:o["Mounts"].append(dict(o["Mounts"][0])),
+            lambda o:o["Mounts"].append({"Type":"tmpfs","Destination":"/foreign"}),
             lambda o:o["Config"]["Env"].append("BAKATA_PILOT_STORE=8"),
             lambda o:o["Config"]["Env"].append("BAKATA_RESEARCH_FIXTURE=1"),
             lambda o:o["Config"]["Labels"].update({"bakata.pilot.until":"1"}),
