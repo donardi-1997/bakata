@@ -72,7 +72,7 @@ class PlanTests(unittest.TestCase):
         d.plan=p
         d.create.side_effect=["d"*64,RuntimeError("uncertain")]
         with patch("intelligence.research_live_staging.os.geteuid",return_value=0), patch(
-            "intelligence.research_live_staging._directory"), patch(
+            "intelligence.research_live_staging._directory"), patch("intelligence.research_live_staging._private_path"), patch(
             "intelligence.research_live_staging._intent",return_value="f"*64), patch(
             "intelligence.research_live_staging.persist_binding") as publish:
             with self.assertRaises(RuntimeError):stage(Path("/private"),p,d)
@@ -91,7 +91,7 @@ class PlanTests(unittest.TestCase):
             return {"NetworkSettings":{"Networks":{k:{"NetworkID":""} for k in keys}}}
         d.verify.side_effect=verify
         with patch("intelligence.research_live_staging.os.geteuid",return_value=0), patch(
-            "intelligence.research_live_staging._directory"), patch(
+            "intelligence.research_live_staging._directory"), patch("intelligence.research_live_staging._private_path"), patch(
             "intelligence.research_live_staging._intent",return_value="2"*64), patch(
             "intelligence.research_live_staging.persist_binding") as publish:
             result=stage(Path("/private"),p,d)
