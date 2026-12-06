@@ -84,7 +84,7 @@ echo "Observed market evidence save, replay, URL and binding PASS\n";
 
 $extra=$data;$extra['rows']=[];
 for($i=200;$i<223;$i++){
- $r=$row;$r['external_id']=(string)$i;$r['sku']='S-'.$i;$r['title']='Prueba paginada '.$i;$r['category']='Cocina';$r['warehouse']='Sur';$r['display_stock']=$i===200?'0':'10';$extra['rows'][]=$r;
+ $r=$data['rows'][0];$r['external_id']=(string)$i;$r['sku']='S-'.$i;$r['title']='Prueba paginada '.$i;$r['category']='Cocina';$r['warehouse']='Sur';$r['display_stock']=$i===200?'0':'10';$extra['rows'][]=$r;
 }
 $ck($panel::persist($decode($extra),1)['inserted']===23);
 $p1=$panel::observedSearch([],1,$now+3);$p2=$panel::observedSearch([],2,$now+3);
@@ -102,4 +102,5 @@ $ck($panel::observedSearch(['bk_status'=>'review'],1,$now+86410)['total']===0);
 $ck($panel::observedSearch(['bk_status'=>'blocked'],1,$now-60)['total']===25);
 $ck((int)$panel::observedSearch(['bk_sort'=>'stock_low'],1,$now+3)['rows'][0]['stock']===0);
 $ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Observed funnel global search, filters, status and pagination PASS\n";
