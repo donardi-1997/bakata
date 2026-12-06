@@ -46,3 +46,19 @@ $ck(count($panel::browse(['bk_q'=>'Producto á']))===0);
 $unknown=$panel::browse(['bk_stock'=>'unknown']);$ck(count($unknown)===1 && $unknown[0]['price']===null && $unknown[0]['stock_delta']===null);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Visible catalog filters, latest-only search, sort, null and deltas PASS\n";
+
+$observed=\Bakata\Core\Intelligence\FunnelPanel::class;
+$rows=$panel::observedPage();
+$ck(count($rows)===2);
+foreach($rows as $row) {
+    $c=$observed::observedCandidate($row,$now+3);
+    $ck($c['mode']==='observed-visible' && $c['commercial_authorized']===false && $c['currency']===null && $c['acquisition_cost_minor']===null);
+    $ck($c['payload_sha256']===hash('sha256',$row['payload']));
+    $ck($c['status']===($c['external_id']==='98'?'review':'blocked'));
+    $stale=$observed::observedCandidate($row,$now+86410);
+    $ck($stale['status']==='blocked' && in_array('stale-observation',$stale['flags'],true));
+    $future=$observed::observedCandidate($row,$now-60);
+    $ck($future['status']==='blocked' && in_array('future-observation',$future['flags'],true));
+}
+$ck(count($panel::observedPage(2))===0);
+echo "Observed funnel evidence separation and blockers PASS\n";

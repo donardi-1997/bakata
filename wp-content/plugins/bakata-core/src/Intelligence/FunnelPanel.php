@@ -12,9 +12,59 @@ final class FunnelPanel
     private static function money(?int $v): string {
         return $v===null?'Desconocido':'COP '.number_format($v/100,2,',','.');
     }
+    /** Local observations are evidence for review, never synthetic fixtures or approval. */
+    public static function observedCandidate(array $row,int $now): array
+    {
+        $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
+        $at=new \DateTimeImmutable($row['observed_at']);
+        $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
+        if (!hash_equals($identity,$row['identity'])) throw new \RuntimeException('Observation identity');
+        $flags=['currency-unverified','acquisition-cost-unknown','variant-unresolved','market-evidence-missing','shipping-cost-unknown'];
+        $status='review';
+        if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
+        elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
+        if ($v['display_stock']===null) { $flags[]='stock-unknown';$status='blocked'; }
+        elseif ($v['display_stock']===0) { $flags[]='stock-reported-zero';$status='blocked'; }
+        if ($v['display_price']===null) { $flags[]='display-price-unknown';$status='blocked'; }
+        if ($v['category']==='') $flags[]='category-missing';
+        return ['candidate_id'=>'observed:dropify:'.$identity,'identity'=>$identity,'mode'=>'observed-visible',
+            'external_id'=>$v['external_id'],'title'=>$v['title'],'sku'=>$v['sku'],'store'=>$v['store'],
+            'warehouse'=>$v['warehouse'],'category'=>$v['category'],'observed_at'=>$row['observed_at'],
+            'payload_sha256'=>hash('sha256',$row['payload']),'status'=>$status,'flags'=>$flags,
+            'display_price'=>$v['display_price'],'suggested_price'=>$v['suggested_price'],'stock'=>$v['display_stock'],
+            'currency'=>null,'acquisition_cost_minor'=>null,'commercial_authorized'=>false];
+    }
+    private static function renderObserved(): void
+    {
+        global $wpdb;
+        $page=isset($_GET['bk_observed_page'])&&is_string($_GET['bk_observed_page'])?max(1,min(2000,(int)$_GET['bk_observed_page'])):1;
+        echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(admin_url('admin.php?page='.VisibleCatalogPanel::SLUG)).'">Abrir catálogo y filtros</a></p>';
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $rows=VisibleCatalogPanel::observedPage($page);
+            $more=count($rows)>50;
+            $rows=array_map(static fn($r)=>self::observedCandidate($r,time()),array_slice($rows,0,50));
+            $labels=['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
+            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th></tr></thead><tbody>';
+            foreach ($rows as $r) {
+                $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
+                echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.esc_html($r['status']==='review'?'Por investigar':'Retener').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
+                foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
+                echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td></tr>';
+            }
+            if (!$rows) echo '<tr><td colspan="5">Sin candidatos observados en esta página.</td></tr>';
+            echo '</tbody></table></div><p>';
+            foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n)
+                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_observed_page'=>$n],admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
+            echo 'Página '.esc_html((string)$page).'</p>';
+        } catch (\Throwable) { echo '<p role="status">Catálogo observado no disponible.</p>'; }
+        finally { $wpdb->suppress_errors($prior);echo '</section>'; }
+    }
     public static function render(): void {
         if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); return; }
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Embudo de inteligencia','Vista sintética de solo lectura. No autoriza venta, pruebas comerciales ni inversión.');
+        self::renderObserved();
+        echo '<h2>Publicación sintética (independiente)</h2>';
         if (!FunnelPublishedView::enabled()) { echo '<p>Publicación privada no configurada.</p></div>'; return; }
         $view=FunnelPublishedView::read();
         if ($view['data']===null) {
