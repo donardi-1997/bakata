@@ -4,8 +4,12 @@
 puede construir/verificar código y producir un plan bloqueado; no existe un
 adapter activo para instalar en Lightsail. No ejecutar en producción. No
 reiniciar, recrear ni cambiar el candidate/servicios QA activos: OC-2 controla
-las pruebas comerciales. No cambiar DNS, IAM, roles/SSM, secretos ni recursos
-AWS desde este runbook.
+las pruebas comerciales. La autorización específica posterior del propietario
+permite preparar componentes **solo QA** (documento SSM, rol OIDC, destino S3
+dedicado) con gasto acumulado/comprometido máximo USD 50, umbral preventivo
+USD 40 y reserva USD 10; no habilita su uso activo ni despliegue. Ninguna
+transición de servicio QA procede hasta coordinar ventana con OC-2 y comprobar
+backup restaurable. No cambiar producción, DNS, pagos ni secretos comerciales.
 
 ## Invariantes
 
@@ -70,7 +74,30 @@ provisionador fue one-off, incluyó un class loader de fixture y código de
 WooCommerce instalado read-only; no es evidencia de restore/rollback del
 servicio activo ni autorización para repetirlo. OC-2 conserva el control de QA.
 
-Un futuro adapter transaccional inyectado deberá satisfacer un contrato
+`scripts/bpr_durable_lease.py` aporta una primitiva host-local POSIX para el
+futuro adapter: `flock` no bloqueante serializa procesos vivos y un journal
+JSON se escribe con reemplazo atómico, `fsync`, directorio dedicado `0700`,
+lock/journal `0600` y propietario esperado. Al cerrar o interrumpir el proceso,
+el journal `active` **no** se libera ni caduca; una nueva ejecución queda
+bloqueada hasta que un operador reconcilie el fingerprint observado con el
+fingerprint previo o candidato. Un fingerprint distinto conserva el bloqueo.
+El avance es monotónico (`claimed → preflight → backup → deploy → smoke`);
+`rollback` solo se habilita después de iniciar deploy. El estado solo se marca
+terminal con smoke candidato verificado o rollback previo verificado.
+El `run_ref` ya resuelto no puede reclamarse de nuevo; cada intento/reintento
+debe aportar una referencia de ejecución distinta que incluya su attempt.
+Cada target debe tener su propio directorio persistente y estable; no alojar el
+lease en `/tmp`, dentro del packet ni en el directorio staging.
+
+Esto aún **no es un adapter de despliegue ni un lease operativo en QA**: no
+conecta el journal con `execute_transaction`, SSM, Lightsail ni GitHub OIDC, y
+no aporta almacenamiento compartido entre hosts. En particular, no ejecutar
+esta primitiva para autorizar una modificación activa. La unidad y la prueba de
+salida de proceso solo verifican la semántica local; faltan integración con el
+adapter, persistencia ante pérdida de host/disco y prueba de concurrencia en el
+destino Linux real.
+
+El futuro adapter transaccional inyectado deberá satisfacer un contrato
 estricto y sanitizado antes de avanzar:
 
 - **Preflight:** fingerprint exacto del target y checks en `pass` para
@@ -87,7 +114,8 @@ estricto y sanitizado antes de avanzar:
   autoridad si el adapter implementa un lease persistente que sobreviva el
   cierre del proceso. Un operador debe reconciliar el target y limpiar
   explícitamente cualquier lease. No basta un `flock` cuyo FD se cierra al salir.
-  Las pruebas no conectan a un lock ni servicio real.
+  `test_bpr_durable_lease.py` prueba la primitiva local, pero las pruebas BPR de
+  transacción siguen sin conectarse a un lock ni servicio real.
 
 ## Gates previos para cualquier rehearsal QA autorizada
 
