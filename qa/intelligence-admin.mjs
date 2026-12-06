@@ -242,6 +242,8 @@ try {
   const portfolioUrl=base+'/wp-admin/admin.php?page=bakata-marketing-portfolio';
   const bbaUrl=base+'/wp-admin/admin.php?page=bakata-bba-dashboard';
   await page.goto(marketingUrl);
+  await page.screenshot({path:new URL('intelligence-marketing-initial.png',reports).pathname,fullPage:true});
+  await page.getByText('Publicación disponible',{exact:true}).waitFor({timeout:10000});
   await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   assert.equal(await page.locator('.bk-kpi').count(),4);
   await page.getByText('Solo pedidos atribuidos a publicidad',{exact:true}).first().waitFor();

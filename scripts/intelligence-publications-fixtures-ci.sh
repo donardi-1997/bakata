@@ -9,7 +9,7 @@ root=$(mktemp -d /tmp/bakata-ux-publications.XXXXXXXX)
 mkdir "$root/marketing" "$root/portfolio" "$root/bba"
 python3 scripts/fixture-marketing-center.py > "$root/marketing/marketing.json"
 python3 scripts/fixture-marketing-portfolio.py > "$root/portfolio/portfolio.json"
-# Adapt ONLY synthetic fixture publication date and recompute the portfolio envelope hash.
+# Rebase ONLY synthetic fixture display dates and recompute the portfolio envelope hash.
 python3 - "$root" <<'PY'
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +20,15 @@ for name in ("marketing/marketing.json", "portfolio/portfolio.json"):
     path = root / name
     data = json.loads(path.read_text())
     assert data["mode"] == "offline-review" and data["spend_authorized"] is False and data["execution_authorized"] is False
+    # Fixed fixtures mature on 2026-12-22, after the current CI date.
+    # Shift the synthetic display window as a unit, preserving date order.
+    # This is not a new ledger export or a production publication.
+    from datetime import date, timedelta
+    delta = date.fromisoformat(today) - date.fromisoformat(data["as_of"])
+    for row in ([data] if name.startswith("marketing/") else data["experiments"]):
+        for key in ("start_utc", "end_utc", "mature_on"):
+            value = row[key]
+            row[key] = (date.fromisoformat(value[:10]) + delta).isoformat() + value[10:]
     data["as_of"] = today
     def canonical(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
@@ -52,4 +61,13 @@ compose=(docker compose -f compose.yaml -f "$root/compose.yml")
 "${compose[@]}" up -d --no-deps --wait --wait-timeout 90 wordpress
 "${compose[@]}" run --rm -T cli wp plugin activate bakata-agent-dashboard
 "${compose[@]}" run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval 'if (!defined("WP_CLI") || !WP_CLI || getenv("BAKATA_CI_FIXTURES") !== "1" || !in_array(wp_parse_url(home_url(),PHP_URL_HOST),["localhost","127.0.0.1"],true)) throw new RuntimeException("CI only"); $class=\Bakata\AgentDashboard\Dashboard::class; $report=$class::validateReport(file_get_contents("/run/bakata-ux-bba/report.json")); if (!$report || !$class::storeReport($report)) throw new RuntimeException("Fixture report invalid");'
+# Fail immediately with a sanitized status if the real reader rejects either fixture.
+"${compose[@]}" exec -T --user 33:33 wordpress php -r '
+$dir="/var/www/html/wp-content/plugins/bakata-core/src/Intelligence/";
+foreach(["MarketingCenterSnapshot","MarketingPortfolioSnapshot","MarketingPublishedView","MarketingPortfolioView"] as $file) require $dir.$file.".php";
+foreach([\Bakata\Core\Intelligence\MarketingPublishedView::class,\Bakata\Core\Intelligence\MarketingPortfolioView::class] as $reader) {
+    $status=$reader::read()["status"];
+    echo $reader.": ".$status.PHP_EOL;
+    if (!$reader::enabled() || $status!=="fresh") exit(1);
+}'
 echo "Isolated read-only marketing publications and historical BBA fixture ready."
