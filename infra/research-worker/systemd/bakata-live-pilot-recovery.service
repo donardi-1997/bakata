@@ -6,6 +6,7 @@ Requires=docker.service
 After=docker.service local-fs.target
 ConditionPathExists=|/var/lib/bakata-research/live-pilot/current.json
 ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-intent.json
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-claim
 StartLimitIntervalSec=300
 StartLimitBurst=2
 
