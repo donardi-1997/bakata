@@ -3,7 +3,7 @@
 Never launches a coordinator, obtains a credential, or changes a ledger.
 The future provisioner must durably publish the exact binding before start.
 """
-from dataclasses import fields
+from dataclasses import asdict, fields
 import fcntl
 import json
 import os
@@ -60,12 +60,44 @@ def load_binding(state):
     data["root"]=Path(data["root"])
     data["client_pki"]=Path(data["client_pki"])
     binding=RuntimeBinding(**data)
+    _validate_storage(state,binding)
+    return binding
+
+
+def _validate_storage(state,binding):
     if (binding.root!=state/"runs"/binding.run
             or binding.client_pki.parent.parent!=binding.root
             or binding.client_pki.name!="client"
             or not re.fullmatch(r"pki-[A-Za-z0-9_-]+",binding.client_pki.parent.name)):
         raise ValueError("Unexpected recovery storage location")
-    return binding
+
+
+def persist_binding(state,binding):
+    """One-time durable publication before any runtime start.
+
+    Caller must hold the lifecycle lock throughout provisioning/execution.
+    A partial publication blocks recovery and must not authorize a start.
+    Existing manifests are never replaced, even for a different run.
+    """
+    if os.geteuid()!=0 or type(binding) is not RuntimeBinding:
+        raise ValueError("Trusted binding publication required")
+    _directory(state,0,0,0o700)
+    _directory(state/"runs",0,0,0o700)
+    _validate_storage(state,binding)
+    _directory(binding.root,0,0,0o700)
+    data=asdict(binding)
+    for key in ("root","client_pki"):
+        data[key]=str(data[key])
+    raw=json.dumps({"schema":"bakata-live-recovery-v1","binding":data},
+                   sort_keys=True,separators=(",",":")).encode()
+    if len(raw)>MAX_MANIFEST:
+        raise ValueError("Manifest too large")
+    fd=os.open(state/"current.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    _sync_directory(state)
 
 
 def _remove_file(path,uid,gid,mode):
@@ -93,6 +125,7 @@ def cleanup_private_files(binding):
     root=binding.root
     if not root.exists() and not root.is_symlink():
         raise ValueError("Durable pilot root missing")
+    _directory(root.parent,0,0,0o700)
     _directory(root,0,0,0o700)
     pki=binding.client_pki.parent
     if pki.exists() or pki.is_symlink():
