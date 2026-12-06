@@ -80,3 +80,20 @@ tag trust. Artifacts expire after seven days; no live permission is
 conveyed by an artifact. Production transfer, safe extraction, root-owned
 installation, Docker load inspection, service verification and health checks
 remain a separate step. No provider token is in this package.
+
+
+### First verified handoff and main-base check
+
+PR #220 merged into main at `35241645835aae48dd8edeb469d9aa98bdbd2834`.
+Its synchronized head `49534a8d5f7938c7a1baa951702d49e861cd0ed7`
+and that merge have identical file contents. PR #221's first export
+run [47710048140](https://github.com/donardi-1997/bakata/actions/runs/47710048140)
+passed all eleven catalog validation jobs. Candidate artifact 16013345843
+(181242548 bytes) and aggregate manifest artifact 16012679814 were
+published and verified in CI. The artifacts expire December 13, 2026.
+These are historical synthetic evidence, not permission to deploy.
+
+The protected main branch requires Foundation `checks` for #221.
+Retargeted to main; rerun applicable CI with this evidence update.
+Do not disable branch protection. Use only the final approved candidate
+and its matching aggregate receipt for the production installation.
