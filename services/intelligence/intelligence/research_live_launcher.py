@@ -16,10 +16,13 @@ import subprocess
 import time
 
 from .research_live_pilot import PilotLedger
+from .research_live_resources import STANDARD, memory_args, validate_profile, require_capacity
 
 DOCKER=("/usr/bin/docker","--host","unix:///var/run/docker.sock")
 ENV={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":"/root","DOCKER_CONFIG":"/root/.docker"}
 MAX_OUTPUT=262144
+WORKER_TMPFS={"/tmp":"rw,nosuid,nodev,noexec,size=64m,mode=1777",
+              "/var/www/html":"rw,nosuid,nodev,noexec,size=16m,mode=0755"}
 
 
 @dataclass(frozen=True)
@@ -54,7 +57,8 @@ class RuntimeBinding:
             raise ValueError("Pilot PKI must remain in its private runtime root")
 
 
-def create_arguments(binding,scope,last):
+def create_arguments(binding,scope,last,*,profile=STANDARD):
+    validate_profile(profile)
     if (scope["run"]!=binding.run or scope["until"]!=binding.until
         or not re.fullmatch(r"[1-9][0-9]{0,9}",scope["store"])
         or not re.fullmatch(r"[0-9a-f]{32}",scope["attempt"])
@@ -63,9 +67,10 @@ def create_arguments(binding,scope,last):
         raise ValueError("Reserved page scope mismatch")
     args=["create","--pull=never","--name","bk-pilot-page-"+scope["attempt"],"--interactive",
           "--network","container:"+binding.database,"--restart=no","--read-only",
-          "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777","--user","33:33",
+          "--ipc","private","--tmpfs","/tmp:"+WORKER_TMPFS["/tmp"],
+          "--tmpfs","/var/www/html:"+WORKER_TMPFS["/var/www/html"],"--user","33:33",
           "--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","64",
-          "--memory","768m","--cpus",".75","--log-driver","none","--stop-timeout","2",
+          *memory_args(profile,"worker"),"--cpus",".75","--log-driver","none","--stop-timeout","2",
           "--label","bakata.pilot.role=worker","--label","bakata.pilot.run="+binding.run,
           "--label","bakata.pilot.until="+str(binding.until),
           "--label","bakata.pilot.attempt="+scope["attempt"]]
@@ -179,8 +184,9 @@ def _remove(ident):
         raise ValueError("Worker absence unconfirmed")
 
 
-def verify_created_worker(obj,binding,scope,last):
+def verify_created_worker(obj,binding,scope,last,*,profile=STANDARD):
     """Reject runtime drift before starting a worker or handing it a secret."""
+    validate_profile(profile)
     cfg=obj["Config"]
     host=obj["HostConfig"]
     labels=cfg["Labels"] or {}
@@ -205,7 +211,15 @@ def verify_created_worker(obj,binding,scope,last):
         "/run/bakata-private/db-password":str(binding.root/"db-password"),
         "/run/bakata-proxy-client":str(binding.client_pki),
     }
-    actual=obj["Mounts"]
+    tmpfs=host.get("Tmpfs") or {}
+    if tmpfs!=WORKER_TMPFS:
+        raise ValueError("Worker tmpfs mismatch")
+    all_mounts=obj["Mounts"]
+    temporary=[m for m in all_mounts if m.get("Type")=="tmpfs"]
+    if (any(m.get("Destination") not in WORKER_TMPFS for m in temporary)
+        or len({m.get("Destination") for m in temporary})!=len(temporary)):
+        raise ValueError("Worker temporary mounts mismatch")
+    actual=[m for m in all_mounts if m.get("Type")!="tmpfs"]
     if (len(actual)!=len(mounts) or
         any(m.get("Type")!="bind" or m.get("RW") is not False
             or mounts.get(m.get("Destination"))!=m.get("Source") for m in actual)
@@ -224,8 +238,9 @@ def verify_created_worker(obj,binding,scope,last):
         or host["PortBindings"] or host["PublishAllPorts"] is not False
         or host["RestartPolicy"]["Name"] not in ("","no")
         or host["LogConfig"]["Type"]!="none" or host["PidsLimit"]!=64
-        or host["Memory"]!=768*1024*1024 or host["NanoCpus"]!=750000000
-        or host.get("PidMode") not in ("",None) or host.get("IpcMode") not in ("private","",None)
+        or host["Memory"]!=profile.worker*1024*1024
+        or host.get("MemorySwap")!=profile.worker*1024*1024 or host["NanoCpus"]!=750000000
+        or host.get("PidMode") not in ("",None) or host.get("IpcMode")!="private"
         or host.get("Devices") or host.get("DeviceRequests")):
         raise ValueError("Worker runtime mismatch")
 
@@ -253,6 +268,7 @@ class DockerPageLauncher:
                 if not p["reserved_at"]<=int(time.time())<s["until"] or time.time()-p["reserved_at"]>45:
                     raise ValueError("Expired reservation")
             preflight(self.binding)
+            require_capacity(STANDARD,active=("database","proxy"))
             left=deadline-time.monotonic()
             if left<=0:raise TimeoutError()
             created=_command(create_arguments(self.binding,scope,s["last"]),timeout=min(left,8))
