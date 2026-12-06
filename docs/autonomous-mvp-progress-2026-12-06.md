@@ -158,15 +158,21 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   el marker nunca se borra automáticamente y los fallos de recuperación lo
   conservan. El snapshot requiere/valida el lock apropiado, incluso en el caller
   aislado BQI QA; una identidad QA solo se acepta con rutas/entorno canónicos.
-- Pruebas locales Linux aisladas: latch BPR 8, preflight Dropify 5; `bash -n`,
-  `py_compile`, `git diff --check` y `bci fast` (76 pruebas) aprobados. No se
-  usó host ni se instalaron scripts en `/usr/local/sbin`; el worktree de #183
-  aún requiere revisión final, commit, push y Full CI exacto. Mantener #183
-  draft y no declarar efectiva la barrera en producción hasta instalación
-  coordinada y verificación de hashes por el operador.
-- No se consultó AWS ni se operó Dev, QA o producción; gasto AWS/Bedrock/
-  AgentCore/proveedor USD 0. El costo incremental de GitHub Actions no está
-  disponible en el checkout.
+- El cierre de #183 quedó en `a5d7d6a4626d7f1e095fc7aef0ac24cbf9ca5464`,
+  publicado en la rama `chatgpt/prod-manual-rc3-release`. `bci fast`, las
+  pruebas focales BPR/Dropify, sintaxis LF normalizada y `affected --plan-only`
+  pasaron; Full CI `47626946252` concluyó `success` para ese SHA exacto
+  (seis lanes y `checks`). La revisión estática independiente no halló P1/P2.
+- El drill de restore ahora rechaza Windows/MSYS/Cygwin antes de Docker y
+  credenciales: Git Bash no aplicaba ACL privada `0700`; se limita a Linux con
+  Docker local y lock canónico. El PR #183 sigue draft y `BEHIND` de `main`
+  (`bda09b3` al consultar); no rebasar ni integrar conforme al gate vigente.
+  En el último sondeo sus lanes, `checks` y pruebas de recuperación pasaban,
+  pero `catalog-package` seguía pendiente. No se instalaron scripts en
+  `/usr/local/sbin` ni se operaron hosts.
+- #201 recibió el registro de compatibilidad MP en `f1a5b723633647d99c16fb3fb35cba2987299527`; Full CI `47626481657` fue `success` para ese SHA exacto. Sigue draft y sin activar webhook ni checkout: la matriz WC 11.3.1/HPOS/Blocks y firma efectiva permanecen en HOLD.
+- PR #200 (`0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`) tiene Full CI `47618247878` y checks requeridos verdes para el SHA exacto; auditoría estática independiente pendiente al momento de este registro. Sigue draft hasta resolver la evidencia operativa de restore activo; no se capturó ningún backup activo.
+- No se consultó AWS ni se operó Dev, QA o producción; gasto AWS/Bedrock/AgentCore/proveedor USD 0. El costo incremental de GitHub Actions no está disponible en el checkout.
 
 ## Addendum - verificación pública de Mercado Pago WooCommerce 8.11.0
 
@@ -175,3 +181,11 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - La `notification_url` que envía el plugin puede prevalecer sobre la URL global de la integración. El código público distingue IPN para Basic/Checkout Pro y Webhooks para otros flujos. Mercado Pago documenta firma `x-signature` para Webhooks y ausencia de firma validable para IPN; en la ruta de Webhook 8.11.0 consultada no se encontró verificación visible de esa firma. Esto se registra como falta de evidencia para el requisito de callback firmado, no como vulnerabilidad confirmada.
 - Próximo gate comercial: prueba únicamente en sandbox QA de la matriz exacta, inspeccionar la URL efectiva enviada, verificar rechazo de firma inválida antes de mutar pedidos y comprobar reintentos idempotentes. No crear cobros/pedidos reales ni activar checkout; requiere además los gates OC-1/aceptación QA previos.
 - Gasto AWS/Bedrock/AgentCore/proveedor: USD 0; no se accedió a cuentas ni se operó la tienda.
+
+## Addendum - integración BLV y preflight AWS, 2026-12-06
+
+- PR #200 se integró como commit de merge `3a0289c13fb7f814a66f030be7b1f4bf488e953c`. Su head probado `22c086de138832e6f7c8647ac4f925df9ca02655` y el merge tienen el mismo tree `c22cd715b27d06ec0acaa76c3a36cf30a8780d3b`. Full CI `47628516895` y checks del PR pasaron para el head exacto; el workflow `Foundation checks` del push a `main` (`47629075009`) seguía en curso al registrar esto.
+- La auditoría halló y cerró el caso de bind mount con `st_dev` igual, comparando `mnt_id` por descriptor y fallando cerrado sin `/proc/self/fdinfo`; 18 pruebas focales pasaron. El merge solo integra tooling: no se capturó/restauró backup activo, no se desplegó nada y el gate operativo BLV continúa.
+- #183 permanece draft y detrás de `main`; no rebasar ni integrar. #201 permanece draft/HOLD comercial: Full CI `47626481657` aprobó el SHA `f1a5b723633647d99c16fb3fb35cba2987299527`, pero no prueba compatibilidad del gateway ni firma efectiva.
+- Preflight AWS de solo lectura: una consulta STS confirmó que hay una identidad assumed-role disponible; no se registraron ARN/cuenta y no se ejecutaron llamadas IAM, Bedrock, AgentCore, S3, deployments ni cambios. No usar la identidad general para aprovisionar; falta confirmar y definir el rol específico de BBA con permisos mínimos.
+- Gasto AWS/Bedrock/AgentCore/proveedor: USD 0. El coste de GitHub Actions no está disponible; ningún pago ni pedido real se creó.
