@@ -247,14 +247,19 @@ final class VisibleCatalogPanel
             $offset=($page-1)*50;
             $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
             if ($history) {
-                $sql=$wpdb->prepare("SELECT identity,observed_at,payload FROM `$table` WHERE identity=%s ORDER BY observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
+                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload,
+                    CAST(JSON_VALUE(t.payload,'$.display_price') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) price_delta,
+                    CAST(JSON_VALUE(t.payload,'$.display_stock') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_stock') AS SIGNED) stock_delta
+                    FROM `$table` t LEFT JOIN `$table` p ON p.identity=t.identity AND p.observed_at=(
+                        SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
+                    WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
                 echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Volver al catálogo</a></p>';
             } else {
                 self::filterForm($f);
                 $rows=self::browse($f,$page);
-                echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
             }
+            echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
             if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
             $more=count($rows)>50;$rows=array_slice($rows,0,50);
             echo '<h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
