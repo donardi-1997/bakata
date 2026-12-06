@@ -4,7 +4,9 @@
 
 - Base revisada: `origin/main` / `HEAD` `88e301664d715861eded7135601858264bd4ebc1` (incluye #198).
 - CI de `main` para ese SHA: run `47605640463`, `checks` exitoso.
-- Los cambios de esta sesión siguen locales sobre esa base; no se integraron ni desplegaron.
+- Cambios publicados en la rama `autonomous/mvp-2026-12-06`, commit `222bcba69813ec10e8cc3961af1b556c95a4c12d`; PR #199 abierto como draft.
+- Full CI autoritativo para ese SHA: run `47608170618`, conclusión `success`, incluidos `checks` y las seis lanes paralelas.
+- No se integró ni desplegó.
 - Producción continúa en el último SHA confirmado por el propietario, `49f338d`; no se volvió a consultar ni modificar AWS en esta sesión.
 
 ## Cambios técnicos locales
@@ -26,10 +28,10 @@
 ## Validación local
 
 - `python scripts/bci.py fast`: aprobado en el árbol de trabajo basado en `88e3016`; 76 pruebas BCI, inventarios de dependencias/seguridad/workflows, diseño, CSS y ambos Compose checks.
-- `python scripts/bci.py affected --plan-only`: clasifica las ocho rutas como `shared`; exige Full CI con `offline_contracts`, `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog` y `browser_commerce`.
+- `python scripts/bci.py affected --plan-only`: clasifica las rutas como `shared`; el plan conservador exigió Full CI con `offline_contracts`, `backup_restore`, `store_runtime`, `browser_admin`, `browser_catalog` y `browser_commerce`.
 - Suites de inteligencia: `test_grounded_query` 7, AgentCore/worker/operador 18, observed-market 3, matching 7 y market-run 17, todas aprobadas.
 - PHP 8.3 en contenedor local: todos los tests BCC offline y lint de `src/WhatsApp/*.php` aprobados. `test-bcc-runtime.php` se omite fuera de WordPress; sus casos HPOS desechables requieren confirmación de `store_runtime` en Full CI.
-- No se despachó todavía Full CI para los cambios locales; no hay SHA publicado que autorice integración.
+- Full CI de PR #199 valida el runtime WooCommerce/MariaDB y la regresión COD en órdenes sintéticas; no valida medios de pago QA ni autoriza acciones comerciales.
 
 ## Revisión de PR y bloqueos
 
@@ -45,4 +47,4 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 ## Costos y siguiente paso
 
 - Gasto AWS/Bedrock/AgentCore/proveedor: USD 0 en este tramo; sin llamadas externas comerciales.
-- Siguiente paso: publicar los cambios en una rama de revisión, ejecutar Full CI en el SHA exacto y abrir/actualizar un PR draft. Mantenerlo sin merge ni deploy hasta cerrar revisión y gates externos.
+- Siguiente paso: completar la revisión del PR #199 y resolver observaciones en un nuevo SHA con su propio Full CI. Mantener el PR en draft, sin merge ni deploy, hasta el cierre independiente de revisión y gates externos.
