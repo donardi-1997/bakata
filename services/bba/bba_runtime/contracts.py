@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
@@ -15,18 +14,6 @@ MAX_RUN_BYTES = 128 * 1024
 MAX_CANDIDATES = 20
 REF_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
-OBSERVED_PAGE_SCHEMA = "bakata-bif-observed-page-v1"
-OBSERVED_ROW_KEYS = {
-    "candidate_id", "external_id", "title", "sku", "type", "categories",
-    "warehouse", "base_price_reported", "suggested_price_reported",
-    "price_currency", "stock_reported", "captured_at", "first_seen",
-    "last_seen", "observation_count", "source_digest", "page_sha256",
-    "receipt_ref", "quality_flags", "screening",
-}
-OBSERVED_SCREENING_KEYS = {
-    "status", "score_bps", "coverage_pct", "missing_fields", "blockers",
-    "eligible_for_test", "commercial_authorized",
-}
 BIF_FILTER_KEYS = {
     "schema", "mode", "as_of", "policy_version", "policy_digest", "input_digest",
     "offset", "limit", "evaluated", "counts", "shortlist", "coverage_verified",
@@ -116,7 +103,7 @@ def _economics(campaign):
 
 
 def deterministic_decision_summary(context: dict) -> dict:
-    """Project deterministic BIF/IC gates and source-reported facts for review."""
+    """Project only deterministic BIF/IC facts for the result and review panel."""
     screening_contract = context.get("schema") == "bakata-bba-context-v2"
     candidates = []
     for candidate in context["candidates"]:
@@ -124,7 +111,7 @@ def deterministic_decision_summary(context: dict) -> dict:
         evidence_refs = set(candidate["evidence_refs"])
         for domain in candidate["evidence_domains"].values():
             evidence_refs.update("sha256:" + digest for digest in domain["refs"])
-        projected = {
+        row = {
             "candidate_id": candidate["candidate_id"],
             "title": candidate["title"],
             "evidence_refs": sorted(evidence_refs),
@@ -136,29 +123,14 @@ def deterministic_decision_summary(context: dict) -> dict:
                 "woo_mutation": False,
             },
         }
-        observation = context.get("observed_records", {}).get(
-            candidate["candidate_id"]
-        )
-        if observation is not None:
-            projected["reported_observation"] = {
-                key: observation[key] for key in (
-                    "sku", "type", "categories", "warehouse",
-                    "base_price_reported", "suggested_price_reported",
-                    "price_currency", "stock_reported", "captured_at",
-                    "first_seen", "last_seen", "observation_count",
-                    "receipt_ref", "screening",
-                )
-            }
         if "screening" in candidate:
-            projected["screening"] = candidate["screening"]
-        candidates.append(projected)
+            row["screening"] = candidate["screening"]
+        candidates.append(row)
     portfolio = context["portfolio"]
     return {
-        "schema": (
-            "bakata-bba-deterministic-decision-v2"
-            if screening_contract else "bakata-bba-deterministic-decision-v1"
-        ),
-        "mode": context["mode"],
+        "schema": "bakata-bba-deterministic-decision-v2"
+        if screening_contract else "bakata-bba-deterministic-decision-v1",
+        "mode": "synthetic",
         "input_digest": context["input_digest"],
         "coverage_verified": False,
         "commercial_authorized": False,
@@ -177,7 +149,7 @@ def deterministic_decision_summary(context: dict) -> dict:
 
 
 def normalize_input(raw):
-    """Validate historical run-v1 or synthetic-gated run-v2 input."""
+    """Validate a bounded BIF page and compute the IC economics/portfolio chain."""
     if len(canonical(raw)) > MAX_RUN_BYTES:
         raise ValueError("run-input-too-large")
     _exact_object(raw, {
@@ -213,11 +185,8 @@ def normalize_input(raw):
         raise ValueError("invalid-candidates")
     by_id = {}
     for candidate in candidates:
-        _exact_object(
-            candidate,
-            CANDIDATE_KEYS_V2 if screening_contract else CANDIDATE_KEYS_V1,
-            "invalid-candidate",
-        )
+        _exact_object(candidate, CANDIDATE_KEYS_V2 if screening_contract
+                      else CANDIDATE_KEYS_V1, "invalid-candidate")
         ident = _reference(candidate["candidate_id"], "invalid-candidate-id")
         if ident in by_id:
             raise ValueError("duplicate-candidate-id")
@@ -246,12 +215,9 @@ def normalize_input(raw):
             _reference(score_ref, "invalid-score-reference")
         screening = None
         if screening_contract:
-            screening = validate_screening(
-                candidate["screening"], candidate_id=ident
-            )
+            screening = validate_screening(candidate["screening"], candidate_id=ident)
             if (screening["product_ref"] != candidate["portfolio_ref"]
-                    or score is not None
-                    or candidate["campaign"] is not None):
+                    or score is not None):
                 raise ValueError("bif-screening-conflicts-with-candidate-input")
         _reference(candidate["supplier_ref"], "invalid-supplier-reference")
         _reference(candidate["category_ref"], "invalid-category-reference")
@@ -295,13 +261,6 @@ def normalize_input(raw):
         "available_direct_spend_minor", "available_loss_minor", "max_supplier_loss_minor",
         "max_products", "max_per_supplier", "max_per_category", "min_score_bps",
     }, "invalid-portfolio-policy")
-    if screening_contract and (
-        type(portfolio_policy["available_direct_spend_minor"]) is not int
-        or portfolio_policy["available_direct_spend_minor"] != 0
-        or type(portfolio_policy["available_loss_minor"]) is not int
-        or portfolio_policy["available_loss_minor"] != 0
-    ):
-        raise ValueError("bif-screening-conflicts-with-portfolio-policy")
 
     economics = {}
     portfolio_candidates = []
@@ -376,10 +335,8 @@ def normalize_input(raw):
             agent_candidate["screening"] = row["screening"]
         candidates_for_agents.append(agent_candidate)
     return {
-        "schema": (
-            "bakata-bba-context-v2"
-            if screening_contract else "bakata-bba-context-v1"
-        ),
+        "schema": "bakata-bba-context-v2"
+        if screening_contract else "bakata-bba-context-v1",
         "run_id": run_id,
         "mode": "synthetic",
         "bif_filter": bif,
@@ -394,346 +351,6 @@ def normalize_input(raw):
         "execution_enabled": False,
         "actions_taken": [],
     }
-
-
-def _observed_utc(value, reason):
-    if (not isinstance(value, str)
-            or not re.fullmatch(
-                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z",
-                value,
-            )):
-        raise ValueError(reason)
-    try:
-        return datetime.fromisoformat(value[:-1] + "+00:00")
-    except ValueError as exc:
-        raise ValueError(reason) from exc
-
-
-def _observed_text(value, *, maximum, reason, nullable=False):
-    if nullable and value is None:
-        return None
-    if (not isinstance(value, str) or not value or len(value) > maximum
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
-        raise ValueError(reason)
-    return value
-
-
-def _observed_string_list(value, *, maximum_items, maximum_length, reason):
-    if (not isinstance(value, list) or len(value) > maximum_items
-            or any(
-                not isinstance(item, str) or not item
-                or len(item) > maximum_length
-                or re.search(r"[\x00-\x1f\x7f]", item)
-                for item in value
-            )
-            or len(value) != len(set(value))):
-        raise ValueError(reason)
-    return value
-
-
-def normalize_observed_page(raw, *, now=None, source_snapshot=None):
-    """Validate and adapt one immutable observed BIF page to the read-only BBA context.
-
-    Reported prices remain strings with no currency and never enter deterministic
-    economics. Screening is always non-eligible; this adapter does not promote
-    observations into a commercial decision.
-    """
-    if len(canonical(raw)) > MAX_RUN_BYTES:
-        raise ValueError("run-input-too-large")
-    _exact_object(raw, {
-        "schema", "mode", "producer", "source_contract", "store_id",
-        "batch_id", "batch_digest", "captured_at", "state",
-        "pages_archived", "row_count", "page_size", "offset", "next_offset",
-        "coverage_verified", "provider_total_verified", "global_snapshot",
-        "provider_queries", "commercial_authorized", "rows",
-    }, "invalid-observed-page")
-    if (raw["schema"] != OBSERVED_PAGE_SCHEMA or raw["mode"] != "observed"
-            or raw["producer"] != "BIF"
-            or raw["source_contract"] != "bakata-dropify-bridge-v1"):
-        raise ValueError("unsupported-observed-page")
-    store_id = _observed_text(
-        raw["store_id"], maximum=32, reason="invalid-observed-store-id"
-    )
-    batch_id = _observed_text(
-        raw["batch_id"], maximum=128, reason="invalid-observed-batch-id"
-    )
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", store_id):
-        raise ValueError("invalid-observed-store-id")
-    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", batch_id):
-        raise ValueError("invalid-observed-batch-id")
-    batch_digest = _digest(raw["batch_digest"], "invalid-observed-batch-digest")
-    if (not isinstance(raw["state"], str)
-            or raw["state"] not in {
-                "terminal-page-observed", "page-ceiling-reached",
-            }):
-        raise ValueError("invalid-observed-state")
-    for key in (
-        "coverage_verified", "provider_total_verified", "global_snapshot",
-        "commercial_authorized",
-    ):
-        if raw[key] is not False:
-            raise ValueError("observed-page-authorization-failed")
-    if type(raw["provider_queries"]) is not int or raw["provider_queries"] != 0:
-        raise ValueError("observed-page-provider-query-not-authorized")
-    if (type(raw["pages_archived"]) is not int
-            or not 1 <= raw["pages_archived"] <= 10):
-        raise ValueError("invalid-observed-page-count")
-    rows = raw["rows"]
-    if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CANDIDATES
-            or type(raw["row_count"]) is not int or raw["row_count"] != len(rows)
-            or type(raw["page_size"]) is not int
-            or not 1 <= raw["page_size"] <= MAX_CANDIDATES
-            or len(rows) > raw["page_size"]):
-        raise ValueError("invalid-observed-page-size")
-    offset = raw["offset"]
-    if (type(offset) is not int or not 0 <= offset < 100
-            or offset % raw["page_size"] != 0):
-        raise ValueError("invalid-observed-pagination")
-    next_offset = raw["next_offset"]
-    if (next_offset is not None
-            and (type(next_offset) is not int
-                 or next_offset != offset + len(rows)
-                 or len(rows) != raw["page_size"]
-                 or next_offset >= 100)):
-        raise ValueError("invalid-observed-pagination")
-    page_captured_at = _observed_utc(
-        raw["captured_at"], "invalid-observed-captured-at"
-    )
-    if now is None:
-        now_utc = datetime.now(timezone.utc)
-    elif isinstance(now, datetime) and now.tzinfo is not None:
-        now_utc = now.astimezone(timezone.utc)
-    else:
-        raise ValueError("invalid-observed-clock")
-    if page_captured_at > now_utc or now_utc - page_captured_at > timedelta(hours=24):
-        raise ValueError("stale-or-future-observed-page")
-
-    normalized_rows = []
-    candidate_ids = set()
-    external_ids = set()
-    for row in rows:
-        _exact_object(row, OBSERVED_ROW_KEYS, "invalid-observed-row")
-        external_id = _observed_text(
-            row["external_id"], maximum=64, reason="invalid-observed-external-id"
-        )
-        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", external_id):
-            raise ValueError("invalid-observed-external-id")
-        expected_id = f"observed:dropify:{store_id}:{external_id}"
-        if row["candidate_id"] != expected_id:
-            raise ValueError("observed-candidate-identity-mismatch")
-        if expected_id in candidate_ids or external_id in external_ids:
-            raise ValueError("duplicate-observed-candidate-id")
-        candidate_ids.add(expected_id)
-        external_ids.add(external_id)
-
-        title = _observed_text(
-            row["title"], maximum=200, reason="invalid-observed-title"
-        )
-        sku = _observed_text(
-            row["sku"], maximum=100, reason="invalid-observed-sku", nullable=True
-        )
-        product_type = _observed_text(
-            row["type"], maximum=32, reason="invalid-observed-type"
-        )
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", product_type):
-            raise ValueError("invalid-observed-type")
-        categories = _observed_string_list(
-            row["categories"], maximum_items=10, maximum_length=80,
-            reason="invalid-observed-categories",
-        )
-        warehouse = _observed_text(
-            row["warehouse"], maximum=100, reason="invalid-observed-warehouse",
-            nullable=True,
-        )
-        for key in ("base_price_reported", "suggested_price_reported"):
-            value = row[key]
-            if (value is not None and (
-                    not isinstance(value, str)
-                    or not re.fullmatch(r"\d{1,12}(?:\.\d{1,4})?", value))):
-                raise ValueError("invalid-observed-reported-price")
-        if row["price_currency"] is not None:
-            raise ValueError("observed-price-currency-not-verified")
-        stock = row["stock_reported"]
-        if stock is not None and (type(stock) is not int or not 0 <= stock <= 1_000_000):
-            raise ValueError("invalid-observed-stock")
-        row_captured_at = _observed_utc(
-            row["captured_at"], "invalid-observed-row-timestamp"
-        )
-        first_seen = _observed_utc(
-            row["first_seen"], "invalid-observed-row-timestamp"
-        )
-        last_seen = _observed_utc(
-            row["last_seen"], "invalid-observed-row-timestamp"
-        )
-        if (first_seen > last_seen or last_seen > row_captured_at
-                or row_captured_at > page_captured_at
-                or now_utc - last_seen > timedelta(hours=24)):
-            raise ValueError("invalid-or-stale-observed-row-timestamp")
-        if (type(row["observation_count"]) is not int
-                or not 1 <= row["observation_count"] <= 1_000_000):
-            raise ValueError("invalid-observation-count")
-        for key in ("source_digest", "page_sha256", "receipt_ref"):
-            _digest(row[key], "invalid-observed-provenance-digest")
-        flags = _observed_string_list(
-            row["quality_flags"], maximum_items=16, maximum_length=64,
-            reason="invalid-observed-quality-flags",
-        )
-        if any(not re.fullmatch(r"[a-z0-9-]{1,64}", flag) for flag in flags):
-            raise ValueError("invalid-observed-quality-flags")
-
-        screening = row["screening"]
-        _exact_object(screening, OBSERVED_SCREENING_KEYS, "invalid-observed-screening")
-        if (not isinstance(screening["status"], str)
-                or screening["status"] not in {
-                    "insufficient-evidence", "ineligible",
-                }
-                or screening["score_bps"] is not None
-                or type(screening["coverage_pct"]) is not int
-                or screening["coverage_pct"] != 0
-                or screening["eligible_for_test"] is not False
-                or screening["commercial_authorized"] is not False):
-            raise ValueError("observed-screening-authorized")
-        missing_fields = _observed_string_list(
-            screening["missing_fields"], maximum_items=16, maximum_length=64,
-            reason="invalid-observed-screening-fields",
-        )
-        blockers = _observed_string_list(
-            screening["blockers"], maximum_items=16, maximum_length=64,
-            reason="invalid-observed-screening-fields",
-        )
-        if any(not re.fullmatch(r"[a-z0-9-]{1,64}", value)
-               for value in missing_fields + blockers):
-            raise ValueError("invalid-observed-screening-fields")
-
-        portfolio_ref = "bif-" + hashlib.sha256(expected_id.encode("utf-8")).hexdigest()[:32]
-        normalized_rows.append({
-            "candidate_id": expected_id,
-            "portfolio_ref": portfolio_ref,
-            "title": title,
-            "source_digest": row["source_digest"],
-            "page_sha256": row["page_sha256"],
-            "quality_flags": sorted(set(flags) | {"observed-bif"}),
-            "stock_reported": stock,
-            "score_bps": None,
-            "score_ref": None,
-            "supplier_ref": "unknown-supplier",
-            "category_ref": "category-" + hashlib.sha256(
-                "\n".join(sorted(categories)).encode("utf-8")
-            ).hexdigest()[:32],
-            "campaign": None,
-            "evidence_domains": {
-                name: {"status": "missing", "refs": [], "facts": {}}
-                for name in DOMAIN_NAMES
-            },
-        })
-
-    internal_filter = {
-        "schema": "bakata-bif-filter-v1",
-        "mode": "synthetic",
-        "as_of": int(page_captured_at.timestamp()),
-        "policy_version": "observed-page-v1",
-        "policy_digest": batch_digest,
-        "input_digest": hashlib.sha256(canonical(raw)).hexdigest(),
-        "offset": offset,
-        "limit": raw["page_size"],
-        "evaluated": len(rows),
-        "counts": {
-            "blocked": 0, "review": len(rows), "excluded": 0,
-            "watch": 0, "shortlisted": len(rows),
-        },
-        "shortlist": sorted(candidate_ids),
-        "coverage_verified": False,
-        "scope": "candidate-page",
-        "commercial_authorized": False,
-        "provider_queries": 0,
-    }
-    adapted = {
-        "schema": "bakata-bba-run-v1",
-        "run_id": f"bif-observed-{batch_digest}-p{offset}",
-        "bif_filter": internal_filter,
-        "candidates": normalized_rows,
-        "policy_ref": "bif-observed-" + batch_digest[:32],
-        "portfolio_policy": {
-            "available_direct_spend_minor": 0,
-            "available_loss_minor": 0,
-            "max_supplier_loss_minor": 1,
-            "max_products": 1,
-            "max_per_supplier": 1,
-            "max_per_category": 1,
-            "min_score_bps": 1,
-        },
-    }
-    context = normalize_input(adapted)
-    observed_records = {}
-    for row in rows:
-        candidate_id = row["candidate_id"]
-        observed_records[candidate_id] = {
-            key: row[key] for key in (
-                "external_id", "sku", "type", "categories", "warehouse",
-                "base_price_reported", "suggested_price_reported",
-                "price_currency", "stock_reported", "captured_at", "first_seen", "last_seen",
-                "observation_count", "receipt_ref", "screening",
-            )
-        }
-        citation = "sha256:" + row["receipt_ref"]
-        candidate = next(
-            item for item in context["candidates"]
-            if item["candidate_id"] == candidate_id
-        )
-        candidate["evidence_refs"] = sorted(set(candidate["evidence_refs"]) | {citation})
-    context.update({
-        "mode": "observed",
-        "input_digest": hashlib.sha256(canonical(raw)).hexdigest(),
-        "bif_filter": {
-            key: raw[key] for key in (
-                "schema", "mode", "store_id", "batch_id", "batch_digest",
-                "captured_at", "state", "pages_archived", "row_count",
-                "page_size", "offset", "next_offset", "coverage_verified",
-                "provider_total_verified", "global_snapshot",
-                "provider_queries", "commercial_authorized",
-            )
-        },
-        "observed_records": observed_records,
-        "known_evidence_refs": sorted(
-            set(context["known_evidence_refs"])
-            | {
-                "sha256:" + row["receipt_ref"] for row in rows
-            }
-        ),
-    })
-    if source_snapshot is not None:
-        _exact_object(
-            source_snapshot,
-            {"kind", "key", "version_id", "sha256", "pinned"},
-            "observed-input-provenance-required",
-        )
-        if (
-            not isinstance(source_snapshot, dict)
-            or source_snapshot.get("kind") != "s3-versioned"
-            or source_snapshot.get("pinned") is not True
-            or not isinstance(source_snapshot.get("key"), str)
-            or not re.fullmatch(
-                r"inputs/qa/bif-observed/[A-Za-z0-9._/-]{1,150}\.json",
-                source_snapshot["key"],
-            )
-            or ".." in source_snapshot["key"].split("/")
-            or not isinstance(source_snapshot.get("version_id"), str)
-            or not source_snapshot["version_id"]
-            or source_snapshot["version_id"] == "null"
-            or len(source_snapshot["version_id"]) > 1024
-            or any(
-                ord(char) < 33 or ord(char) == 127
-                for char in source_snapshot["version_id"]
-            )
-            or not isinstance(source_snapshot.get("sha256"), str)
-            or not SHA256_RE.fullmatch(source_snapshot["sha256"])
-        ):
-            raise ValueError("observed-input-provenance-required")
-        context["input_digest"] = hashlib.sha256(canonical({
-            "normalized_input_digest": context["input_digest"],
-            "source_snapshot": source_snapshot,
-        })).hexdigest()
-    return context
 
 
 def validate_agent_output(data, *, run_id, agent_id, known_refs):

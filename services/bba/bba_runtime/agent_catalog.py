@@ -69,10 +69,7 @@ AGENTS = (
     AgentSpec(
         "pricing", "Pricing", MODEL_GPT_OSS_120B,
         "Review explicit price evidence and deterministic economics. Recommend review points only; never change a price.",
-        (
-            "read_market_evidence", "get_candidate_evidence",
-            "calculate_unit_economics", "get_policy_limits",
-        ),
+        ("read_market_evidence", "calculate_unit_economics", "get_policy_limits"),
     ),
     AgentSpec(
         "growth", "Growth", MODEL_GPT_OSS_120B,

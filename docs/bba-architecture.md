@@ -115,56 +115,31 @@ retained in the private BBA backup. This removes routine JSON transfer between
 machines, but remains an operator handoff: no S3 event, webhook, IAM expansion,
 or automatic WordPress delivery is introduced.
 
-Automatic BIF-to-BBA publication/delivery is not implemented. The offline BBA
-consumer now accepts the OC-3 proposed `bakata-bif-observed-page-v1` source
-artifact in addition to historical `bakata-bba-run-v1` and synthetic-gated
-`bakata-bba-run-v2`. The observed page is adapted to the existing run context;
-it does not create `run-v3` or reinterpret stored reports. The shared,
-explicitly non-commercial fixture is
-[`services/contracts/fixtures/bif-observed-page-v1.json`](../services/contracts/fixtures/bif-observed-page-v1.json).
-
-Observed input is manual-only: the event must set `scheduled=false`, refer to
-`inputs/qa/bif-observed/<batch-digest>-p<offset>.json`, and pin both
-`input_version_id` and SHA-256 of the exact object bytes. BBA requests that
-exact S3 version and binds the normalized input digest to the key, version and
-byte hash, so recovery cannot silently reuse checkpoints from a different
-version. Observed pages are limited to 20 candidates/128 KiB and 24-hour
-freshness. Null stock remains unknown; reported prices stay unconverted strings
-with no currency and do not enter COP economics; screening remains score-null,
-zero-coverage and ineligible. No schedule, S3 event, IAM grant, producer,
-publication or Bedrock run was added. The producer and its hash/receipt
-verification remain OC-5 responsibilities; the consumer verifies the pinned
-artifact bytes, not the upstream truth of source claims. A standalone page
-cannot prove cross-page completeness or absence of duplicates in other pages,
-so coverage remains false and no whole-batch inference is allowed.
-
-The proposed transport still depends on an already-authorized writer and
-versioned-object read access. Neither permission is inferred from the offline
-fixture. Until OC-5 publishes the producer/manifest and OC-1 coordinates the
-overlapping #169/#174 changes, the observed path is a tested compatibility
-boundary, not an operational integration.
+Automatic BIF-to-BBA input delivery is not implemented. The runtime currently
+requires an explicit `input_ref`; the BIF adapter accepts only the synthetic
+filter contract and has no publisher into the BBA input prefix. Do not add a
+second contract or automate delivery of observed commercial data until OC-5
+agrees the versioned source/evidence schema and the owners authorize a producer
+and least-privilege delivery path.
 
 ## BIF, Intelligence and WooCommerce boundary
 
-BBA accepts the strict `bakata-bif-filter-v1` synthetic page contract and
-reuses `intelligence.campaign_economics` and
-`intelligence.experiment_portfolio`. Historical `run-v1` remains accepted;
-`run-v2` additionally requires the `bakata-bif-screening-v1` fail-closed gate.
-The BIF→BBA joint acceptance independently checks the exact `run-v1` or `run-v2`
-envelope; v2 screening must match the deterministic insufficient-evidence
-projection and cannot add a score, eligibility, campaign or spending authority.
-The proposed observed page is a separate source input with
-`provider_queries=0`, `commercial_authorized=false` and
-`coverage_verified=false`. BBA will not turn a synthetic score into verified
-demand, market share, a supplier quote, current stock or a sale decision.
+BBA accepts the strict `bakata-bif-filter-v1` page contract and reuses
+`intelligence.campaign_economics` and `intelligence.experiment_portfolio`.
+Current accepted input is synthetic only: `provider_queries=0`,
+`commercial_authorized=false`, `coverage_verified=false`. BBA will not turn a
+synthetic score into verified demand, market share, a supplier quote, current
+stock or a sale decision.
 
 The run packet contains a deterministic base/stress margin and maximum CAC when
 explicit campaign assumptions exist. Missing cost, market or supplier facts
 remain unknown and are presented as missing data rather than recommendations
 disguised as verified results. QA WooCommerce is read-only; any future Woo adapter must use
 WooCommerce CRUD/HPOS, retrieve only a minimized product projection and never
-modify products/orders. Payment callback/reconciliation changes remain in BPR;
-do not alter PR #156 or its Mercado Pago flows.
+modify products/orders. Payment callback/reconciliation changes remain outside
+BBA scope. PR #156 was closed without merge; selected BQI material was
+recovered in #166 and merged as code. That recovery does not authorize BBA to
+operate or change payment flows.
 
 No named, verifiably authorized live product/competitor/supplier source is
 currently connected to BIF. The runtime and QA dashboard can be proven with

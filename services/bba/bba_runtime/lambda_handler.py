@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 
 from .agent_catalog import model_assignments, model_fallbacks
-from .contracts import normalize_input, normalize_observed_page
+from .contracts import normalize_input
 from .input_loader import resolve_input_with_provenance, scheduled_time_utc
 from .memory import DynamoRunMemory
 from .orchestrator import run_agents
@@ -41,21 +41,7 @@ def handler(event, context):
     )
     if len(json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_EVENT_BYTES:
         raise ValueError("event-input-too-large")
-    if raw.get("schema") == "bakata-bif-observed-page-v1":
-        if not (
-            event.get("scheduled") is False
-            and input_provenance.get("kind") == "s3-versioned"
-            and input_provenance.get("pinned") is True
-            and input_provenance.get("key", "").startswith(
-                "inputs/qa/bif-observed/"
-            )
-        ):
-            raise ValueError("observed-input-requires-pinned-manual-s3")
-        normalized = normalize_observed_page(
-            raw, source_snapshot=input_provenance
-        )
-    else:
-        normalized = normalize_input(raw)
+    normalized = normalize_input(raw)
     table_name = os.environ.get("BAKATA_BBA_MEMORY_TABLE", "")
     if not re.fullmatch(r"bakata-bba-[a-z0-9-]{1,40}", table_name):
         raise RuntimeError("memory-table-not-configured")

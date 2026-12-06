@@ -1,0 +1,337 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+/** Admin-initiated observations of the rendered Dropify table, not supplier quotes. */
+final class VisibleCatalogPanel
+{
+    public const SLUG='bakata-visible-catalog';
+    private const ACTION='bakata_visible_catalog_save';
+    private const MAX_ROWS=100000;
+    private const FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
+    public static function register(): void
+    {
+        add_action('admin_menu',[self::class,'menu'],20);
+        add_action('wp_ajax_'.self::ACTION,[self::class,'save']);
+    }
+    public static function menu(): void
+    {
+        add_submenu_page(AdminPanel::SLUG,'Catálogo Dropi','Catálogo Dropi',AdminPanel::CAPABILITY,self::SLUG,[self::class,'render']);
+    }
+    private static function amount(string $v,int $max): ?int
+    {
+        if (in_array($v,['','—','-'],true)) return null;
+        if (!preg_match('/\A(?:0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,3})\z/D',$v)) throw new \InvalidArgumentException('Number');
+        $n=(int)str_replace('.','',$v);
+        if ($n>$max) throw new \InvalidArgumentException('Number');
+        return $n;
+    }
+    public static function decode(string $raw,int $now): array
+    {
+        if ($raw==='' || strlen($raw)>262144) throw new \InvalidArgumentException('Size');
+        $data=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($data) || count($data)!==3 || ($data['schema']??null)!=='bakata-dropify-visible-v1'
+            || !is_string($data['captured_at']??null) || !is_array($data['rows']??null)
+            || !array_is_list($data['rows']) || count($data['rows'])<1 || count($data['rows'])>100) throw new \InvalidArgumentException('Schema');
+        $at=$data['captured_at'];
+        if (!preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/D',$at)) throw new \InvalidArgumentException('Time');
+        $dt=\DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.v\Z',$at,new \DateTimeZone('UTC'));
+        if (!$dt || $dt->format('Y-m-d\TH:i:s.v\Z')!==$at || $dt->getTimestamp()>$now+300) throw new \InvalidArgumentException('Time');
+        $seen=[];$out=[];
+        foreach ($data['rows'] as $item) {
+            if (!is_array($item) || count($item)!==count(self::FIELDS)) throw new \InvalidArgumentException('Fields');
+            $row=[];
+            foreach (self::FIELDS as $f) {
+                $v=$item[$f]??null;
+                if (!is_string($v) || strlen($v)>2048 || preg_match('/[\x00-\x1f\x7f]/u',$v)!==0 || preg_match('/\A.{0,512}\z/usD',$v)!==1) throw new \InvalidArgumentException('Field');
+                $row[$f]=$v;
+            }
+            if (!preg_match('/\A[1-9][0-9]{0,29}\z/D',$row['external_id']) || trim($row['title'])==='' || trim($row['store'])==='') throw new \InvalidArgumentException('Identity');
+            $key=hash('sha256',json_encode([$row['store'],$row['external_id']],JSON_THROW_ON_ERROR));
+            if (isset($seen[$key])) throw new \InvalidArgumentException('Duplicate');
+            $seen[$key]=true;
+            foreach (['display_price'=>10000000000,'suggested_price'=>10000000000,'display_stock'=>10000000] as $f=>$max) $row[$f]=self::amount($row[$f],$max);
+            $payload=json_encode($row,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE);
+            $out[]=['identity'=>$key,'observed_at'=>$at,'payload'=>$payload,'digest'=>hash('sha256',$payload)];
+        }
+        return $out;
+    }
+    private static function table(): string
+    {
+        global $wpdb;
+        $name=$wpdb->prefix.'bakata_visible_catalog';
+        if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$name)) throw new \RuntimeException('Table');
+        return $name;
+    }
+    private static function exists(string $table): bool
+    {
+        global $wpdb;
+        return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($table)))===$table;
+    }
+    public static function persist(array $rows,int $operator): array
+    {
+        global $wpdb;
+        $table=self::table();
+        $lock='bk_visible_'.substr(hash('sha256',DB_NAME.':'.$table),0,48);
+        $prior=$wpdb->suppress_errors(true);
+        $locked=false;$tx=false;
+        try {
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1') throw new \RuntimeException('Busy');
+            $locked=true;
+            if (!self::exists($table)) {
+                $sql="CREATE TABLE IF NOT EXISTS `$table` (identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, observed_at CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, payload LONGTEXT NOT NULL, operator_id BIGINT UNSIGNED NOT NULL, PRIMARY KEY(identity,observed_at), KEY observed_at(observed_at)) ENGINE=InnoDB ".$wpdb->get_charset_collate();
+                if ($wpdb->query($sql)===false) throw new \RuntimeException('Schema');
+            }
+            $status=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS WHERE Name=%s',$table),ARRAY_A);
+            if (!is_array($status) || strcasecmp((string)($status['Engine']??''),'InnoDB')!==0) throw new \RuntimeException('Engine');
+            if ($wpdb->query('START TRANSACTION')===false) throw new \RuntimeException('Transaction');
+            $tx=true;
+            $count=$wpdb->get_var("SELECT COUNT(*) FROM `$table`");
+            if ($count===null) throw new \RuntimeException('Count');
+            $inserted=0;$replayed=0;
+            foreach ($rows as $r) {
+                $digest=$wpdb->get_var($wpdb->prepare("SELECT digest FROM `$table` WHERE identity=%s AND observed_at=%s",$r['identity'],$r['observed_at']));
+                if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+                if ($digest!==null) {
+                    if (!hash_equals((string)$digest,$r['digest'])) throw new \InvalidArgumentException('Conflict');
+                    ++$replayed;continue;
+                }
+                if ((int)$count+$inserted>=self::MAX_ROWS) throw new \InvalidArgumentException('Capacity');
+                if ($wpdb->insert($table,$r+['operator_id'=>$operator],['%s','%s','%s','%s','%d'])!==1) throw new \RuntimeException('Write');
+                ++$inserted;
+            }
+            if ($wpdb->query('COMMIT')===false) throw new \RuntimeException('Commit');
+            $tx=false;
+            return ['inserted'=>$inserted,'replayed'=>$replayed];
+        } finally {
+            if ($tx) $wpdb->query('ROLLBACK');
+            if ($locked) $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock));
+            $wpdb->suppress_errors($prior);
+        }
+    }
+    public static function save(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_send_json_error([],403);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_send_json_error([],405);
+        if (!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error([],403);
+        $raw=$_POST['payload']??null;
+        if (!is_string($raw) || strlen($raw)>524288) wp_send_json_error([],400);
+        try {
+            $rows=self::decode(wp_unslash($raw),time());
+            $result=self::persist($rows,get_current_user_id());
+        } catch (\InvalidArgumentException|\JsonException) { wp_send_json_error([],400); }
+        catch (\Throwable) { wp_send_json_error([],503); }
+        wp_send_json_success($result);
+    }
+    private static function param(string $key): string
+    {
+        return isset($_GET[$key]) && is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
+    }
+    private const SORTS=[
+        'recent'=>'Más recientes','price_low'=>'Precio mostrado: menor a mayor','price_high'=>'Precio mostrado: mayor a menor',
+        'spread'=>'Mayor diferencia de precios','stock'=>'Mayor stock','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock',
+    ];
+    public static function browse(array $filters,int $page=1): array
+    {
+        return self::query($filters,max(1,min(2000,$page)),50,null,false);
+    }
+    private static function query(array $filters,int $page,int $size,?int $now,bool $count): array
+    {
+        global $wpdb;
+        $table=self::table();
+        $where=[];$args=[];
+        foreach (['bk_q','bk_category','bk_warehouse'] as $key) {
+            $v=$filters[$key]??'';
+            if (!is_string($v) || strlen($v)>480) throw new \InvalidArgumentException('Filter');
+            if ($v==='') continue;
+            if ($key==='bk_q') {
+                $like='%'.$wpdb->esc_like($v).'%';
+                $where[]="(title LIKE %s OR sku LIKE %s OR external_id LIKE %s)";
+                array_push($args,$like,$like,$like);
+            } else {
+                $field=$key==='bk_category'?'category':'warehouse';
+                $where[]="$field = %s";$args[]=$v;
+            }
+        }
+        $stock=$filters['bk_stock']??'';
+        if ($stock==='positive') $where[]='stock > 0';
+        elseif ($stock==='zero') $where[]='stock = 0';
+        elseif ($stock==='unknown') $where[]='stock IS NULL';
+        // Match observedCandidate's second-resolution time and explicit null semantics.
+        if ($now!==null) {
+            $status=$filters['bk_status']??'';
+            if (in_array($status,['review','blocked'],true)) {
+                $eligible='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
+                $where[]=$status==='review'?$eligible:'NOT '.$eligible;
+                $args[]=gmdate('Y-m-d\TH:i:s',$now-86400).'.000Z';
+                $args[]=gmdate('Y-m-d\TH:i:s',$now).'.999Z';
+            }
+        }
+        $sort=$filters['bk_sort']??'recent';
+        $orders=[
+            'recent'=>'observed_at DESC',
+            'price_low'=>'price IS NULL, price ASC',
+            'price_high'=>'price IS NULL, price DESC',
+            'spread'=>'spread IS NULL, spread DESC',
+            'stock'=>'stock IS NULL, stock DESC',
+            'stock_low'=>'stock IS NULL, stock ASC',
+            'price_change'=>'price_delta IS NULL, ABS(price_delta) DESC',
+            'stock_change'=>'stock_delta IS NULL, ABS(stock_delta) DESC',
+        ];
+        $order=$orders[is_string($sort)?$sort:'']??$orders['recent'];
+        // Only the latest observation is filtered. The previous one is used solely for deltas.
+        $sql="WITH latest AS (
+            SELECT t.identity,t.observed_at,t.payload,
+                (SELECT MAX(h.observed_at) FROM $table h WHERE h.identity=t.identity AND h.observed_at<t.observed_at) previous_at
+            FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+                ON l.identity=t.identity AND l.latest_at=t.observed_at
+        ), vals AS (
+            SELECT l.identity,l.observed_at,l.payload,l.previous_at,
+                JSON_VALUE(l.payload,'$.title') title,JSON_VALUE(l.payload,'$.sku') sku,
+                JSON_VALUE(l.payload,'$.external_id') external_id,JSON_VALUE(l.payload,'$.category') category,
+                JSON_VALUE(l.payload,'$.warehouse') warehouse,
+                CAST(JSON_VALUE(l.payload,'$.display_price') AS SIGNED) price,
+                CAST(JSON_VALUE(l.payload,'$.suggested_price') AS SIGNED) suggested,
+                CAST(JSON_VALUE(l.payload,'$.display_stock') AS SIGNED) stock,
+                CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) previous_price,
+                CAST(JSON_VALUE(p.payload,'$.display_stock') AS SIGNED) previous_stock
+            FROM latest l LEFT JOIN $table p ON p.identity=l.identity AND p.observed_at=l.previous_at
+        ), metrics AS (
+            SELECT *,suggested-price spread,price-previous_price price_delta,stock-previous_stock stock_delta FROM vals
+        ) SELECT ".($count?'COUNT(*) AS total':'*')." FROM metrics".($where?' WHERE '.implode(' AND ',$where):'');
+        if (!$count) {
+            $sql.=" ORDER BY $order,identity ASC LIMIT %d OFFSET %d";
+            $args[]=$size+1;$args[]=($page-1)*$size;
+        }
+        $rows=$wpdb->get_results($args?$wpdb->prepare($sql,...$args):$sql,ARRAY_A);
+        if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $rows;
+    }
+    public static function observedSearch(array $filters,int $page,int $now): array
+    {
+        global $wpdb;
+        if (!self::exists(self::table())) {
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return ['total'=>0,'page'=>1,'pages'=>1,'rows'=>[]];
+        }
+        $size=20;
+        $counts=self::query($filters,1,$size,$now,true);
+        if (!isset($counts[0]['total'])) throw new \RuntimeException('Count');
+        $total=(int)$counts[0]['total'];
+        $pages=max(1,(int)ceil($total/$size));
+        $page=max(1,min($pages,$page));
+        return ['total'=>$total,'page'=>$page,'pages'=>$pages,
+            'rows'=>array_slice(self::query($filters,$page,$size,$now,false),0,$size)];
+    }
+    public static function observedLatest(string $identity): ?array
+    {
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$identity)) throw new \InvalidArgumentException('Identity');
+        global $wpdb;
+        $table=self::table();
+        if (!self::exists($table)) {
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return null;
+        }
+        $r=$wpdb->get_row($wpdb->prepare("SELECT identity,observed_at,payload,digest FROM $table WHERE identity=%s ORDER BY observed_at DESC LIMIT 1",$identity),ARRAY_A);
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        if ($r!==null && !hash_equals($r['digest'],hash('sha256',$r['payload']))) throw new \RuntimeException('Digest');
+        return $r;
+    }
+    public static function observedPage(int $page=1): array
+    {
+        global $wpdb;
+        $exists=self::exists(self::table());
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $exists?self::browse([], $page):[];
+    }
+    private static function filters(): array
+    {
+        $f=[];
+        foreach (['bk_q','bk_category','bk_warehouse'] as $k) {
+            $v=self::param($k);$f[$k]=strlen($v)<=480?$v:'';
+        }
+        $stock=self::param('bk_stock');
+        $f['bk_stock']=in_array($stock,['positive','zero','unknown'],true)?$stock:'';
+        $sort=self::param('bk_sort');
+        $f['bk_sort']=isset(self::SORTS[$sort])?$sort:'recent';
+        return $f;
+    }
+    private static function filterForm(array $f): void
+    {
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        foreach (['bk_q'=>'Nombre, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'</label> <input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"> ';
+        }
+        foreach (['bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::SORTS] as $key=>$choices) {
+            echo '<label for="'.esc_attr($key).'">'.esc_html($key==='bk_stock'?'Disponibilidad':'Orden').'</label> <select id="'.esc_attr($key).'" name="'.esc_attr($key).'">';
+            foreach ($choices as $v=>$label) echo '<option value="'.esc_attr($v).'"'.selected($f[$key],$v,false).'>'.esc_html($label).'</option>';
+            echo '</select> ';
+        }
+        submit_button('Aplicar filtros','primary','bk_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></form>';
+    }
+    private static function number($n,bool $delta=false): string
+    {
+        if ($n===null) return $delta?'Sin comparación':'Desconocido';
+        $n=(int)$n;
+        return ($delta&&$n>0?'+':'').number_format($n,0,',','.');
+    }
+    private static function localTime(string $utc): string
+    {
+        return (new \DateTimeImmutable($utc))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
+    }
+    public static function render(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        global $wpdb;
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
+        echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
+        echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. No hay paginación automática ni consultas adicionales por el botón.</p>';
+        echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $table=self::table();
+            if (!self::exists($table)) { echo '<section class="bk-card"><h2>Sin observaciones en este panel</h2><p>El primer guardado crea el archivo persistente.</p></section>'; return; }
+            $counts=$wpdb->get_row("SELECT COUNT(*) observations,COUNT(DISTINCT identity) products,MAX(observed_at) latest FROM `$table`",ARRAY_A);
+            if (!is_array($counts)) throw new \RuntimeException('Read');
+            echo '<section class="bk-card"><strong>Productos:</strong> '.esc_html((string)$counts['products']).' · <strong>Observaciones:</strong> '.esc_html((string)$counts['observations']).' · <strong>Última captura UTC:</strong> '.esc_html((string)($counts['latest']??'—')).'</section>';
+            $f=self::filters();
+            $id=self::param('bk_history');
+            $page=max(1,min(2000,(int)self::param('bk_page')));
+            $offset=($page-1)*50;
+            $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
+            if ($history) {
+                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload,
+                    CAST(JSON_VALUE(t.payload,'$.display_price') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_price') AS SIGNED) price_delta,
+                    CAST(JSON_VALUE(t.payload,'$.display_stock') AS SIGNED)-CAST(JSON_VALUE(p.payload,'$.display_stock') AS SIGNED) stock_delta
+                    FROM `$table` t LEFT JOIN `$table` p ON p.identity=t.identity AND p.observed_at=(
+                        SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
+                    WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
+                $rows=$wpdb->get_results($sql,ARRAY_A);
+                echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Volver al catálogo</a></p>';
+            } else {
+                self::filterForm($f);
+                $rows=self::browse($f,$page);
+            }
+            echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
+            if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
+            $more=count($rows)>50;$rows=array_slice($rows,0,50);
+            echo '<h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
+            foreach ($rows as $r) {
+                $v=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
+                echo '<tr><td><strong>'.esc_html($v['title']).'</strong><br>'.esc_html($v['external_id'].' / '.$v['sku']).'</td><td>'.esc_html($v['store'].' / '.$v['category'].' / '.$v['warehouse']).'</td>';
+                foreach (['display_price','suggested_price','display_stock'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
+                $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
+                echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
+                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
+            }
+            if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
+            echo '</tbody></table></div><p>';
+            foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n) {
+                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
+            }
+            echo 'Página '.esc_html((string)$page).'</p>';
+        } catch (\Throwable) { echo '<p role="status">Archivo de catálogo no disponible.</p>'; }
+        finally { $wpdb->suppress_errors($prior); echo '</div>'; }
+    }
+}

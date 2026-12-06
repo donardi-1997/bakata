@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# RETIRED on 2026-12-06: the legacy `dev.bakata.store` host is production.
+echo 'Legacy Dev host hardening is retired; refusing to run.' >&2
+exit 78
+
+# Historical implementation follows for audit only; do not install it.
 set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Ejecutar como root'; exit 1; }
 cd "$(dirname "$0")/.."

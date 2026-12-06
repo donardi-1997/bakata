@@ -48,6 +48,15 @@ services:
     environment:
       <<: *wp-env
       BQI_QA_MP_SANDBOX_APPROVED: ${BQI_QA_MP_SANDBOX_APPROVED:-0}
+      BQI_QA_MP_SANDBOX_POLICY_ID: bqi-mp-sandbox-v1
+      BQI_QA_MP_REFUND_APPROVED: ${BQI_QA_MP_REFUND_APPROVED:-0}
+      BQI_QA_MP_REFUND_POLICY_ID: bqi-mp-refund-v1
+      BQI_QA_MP_REFUND_PAYMENT_IDS: ${BQI_QA_MP_REFUND_PAYMENT_IDS:-}
+      BQI_QA_MP_REFUND_MAX_AMOUNT: ${BQI_QA_MP_REFUND_MAX_AMOUNT:-0}
+      BQI_QA_MP_REFUND_EXPIRES_AT: ${BQI_QA_MP_REFUND_EXPIRES_AT:-0}
+      BQI_QA_MP_WEBHOOK_APPROVED: ${BQI_QA_MP_WEBHOOK_APPROVED:-0}
+      BQI_QA_MP_WEBHOOK_POLICY_ID: bqi-mp-webhook-v1
+      BQI_QA_MP_WEBHOOK_SECRET: ${BQI_QA_MP_WEBHOOK_SECRET:-}
     volumes:
       - wp_data:/var/www/html
       - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro

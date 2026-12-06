@@ -15,17 +15,100 @@ def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-def validate(cfg, root, fixture):
+def validate(cfg, root, fixture, lifecycle=False, expected_webhook_approval=None):
     require(cfg["name"] == "bakata-lightsail-qa", "wrong Compose project")
     require(set(cfg["services"]) == set(EXPECTED), "unexpected services")
     wp_environment = cfg["services"]["wordpress"].get("environment", {})
+    if lifecycle:
+        require(
+            wp_environment.get("BQI_QA_MP_SANDBOX_APPROVED") in {"0", "1"},
+            "lifecycle sandbox approval must be explicitly binary",
+        )
+    else:
+        require(
+            wp_environment.get("BQI_QA_MP_SANDBOX_APPROVED") == "0",
+            "first-install sandbox approval must default to disabled",
+        )
     require(
-        wp_environment.get("BQI_QA_MP_SANDBOX_APPROVED") == "0",
-        "first-install sandbox approval must default to disabled",
+        wp_environment.get("BQI_QA_MP_SANDBOX_POLICY_ID") == "bqi-mp-sandbox-v1",
+        "WordPress must use the versioned sandbox policy identifier",
     )
+    require(
+        wp_environment.get("BQI_QA_MP_REFUND_APPROVED") == "0"
+        and wp_environment.get("BQI_QA_MP_REFUND_POLICY_ID") == "bqi-mp-refund-v1"
+        and wp_environment.get("BQI_QA_MP_REFUND_PAYMENT_IDS") == ""
+        and wp_environment.get("BQI_QA_MP_REFUND_MAX_AMOUNT") == "0"
+        and wp_environment.get("BQI_QA_MP_REFUND_EXPIRES_AT") == "0",
+        "refund policy must be versioned, unapproved, and have no IDs/amount/window by default",
+    )
+    webhook_approved = wp_environment.get("BQI_QA_MP_WEBHOOK_APPROVED")
+    webhook_secret = wp_environment.get("BQI_QA_MP_WEBHOOK_SECRET", "")
+    if lifecycle:
+        legacy_webhook_config = (
+            webhook_approved is None
+            and wp_environment.get("BQI_QA_MP_WEBHOOK_POLICY_ID") is None
+            and webhook_secret == ""
+        )
+        if legacy_webhook_config:
+            require(
+                expected_webhook_approval in (None, "0"),
+                "legacy rollback Compose cannot enable the webhook",
+            )
+        else:
+            secret_bytes = len(webhook_secret.encode("utf-8"))
+            require(
+                wp_environment.get("BQI_QA_MP_WEBHOOK_POLICY_ID") == "bqi-mp-webhook-v1",
+                "WordPress must use the versioned webhook policy identifier",
+            )
+            require(
+                webhook_approved in {"0", "1"},
+                "lifecycle webhook approval must be explicitly binary",
+            )
+            require(
+                expected_webhook_approval is None
+                or webhook_approved == expected_webhook_approval,
+                "resolved webhook approval does not match the explicit lifecycle request",
+            )
+            require(
+                webhook_approved == "1" or secret_bytes == 0,
+                "lifecycle webhook secret must be withheld unless webhook approval is explicit",
+            )
+            require(
+                webhook_approved != "1" or 32 <= secret_bytes <= 4096,
+                "approved lifecycle webhook requires an external secret within the approved length bounds",
+            )
+    else:
+        require(
+            wp_environment.get("BQI_QA_MP_WEBHOOK_POLICY_ID") == "bqi-mp-webhook-v1"
+            and webhook_approved == "0"
+            and webhook_secret == "",
+            "first-install webhook policy must default off with no secret",
+        )
     require(
         "BQI_QA_MP_SANDBOX_APPROVED" not in cfg["services"]["cli"].get("environment", {}),
         "bootstrap CLI must not inherit sandbox approval",
+    )
+    require(
+        "BQI_QA_MP_SANDBOX_POLICY_ID" not in cfg["services"]["cli"].get("environment", {}),
+        "bootstrap CLI must not inherit the sandbox policy identifier",
+    )
+    require(
+        not {
+            "BQI_QA_MP_REFUND_APPROVED",
+            "BQI_QA_MP_REFUND_POLICY_ID",
+            "BQI_QA_MP_REFUND_PAYMENT_IDS",
+            "BQI_QA_MP_REFUND_MAX_AMOUNT",
+            "BQI_QA_MP_REFUND_EXPIRES_AT",
+        }.intersection(cfg["services"]["cli"].get("environment", {})),
+        "bootstrap CLI must not inherit refund policy configuration",
+    )
+    require(
+        not {
+            "BQI_QA_MP_WEBHOOK_APPROVED",
+            "BQI_QA_MP_WEBHOOK_POLICY_ID",
+            "BQI_QA_MP_WEBHOOK_SECRET",
+        }.intersection(cfg["services"]["cli"].get("environment", {})),
+        "bootstrap CLI must not inherit webhook policy configuration",
     )
     wp_config = wp_environment.get("WORDPRESS_CONFIG_EXTRA", "")
     require(
@@ -92,9 +175,17 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--root",type=Path,required=True)
     p.add_argument("--fixtures",type=Path,required=True)
+    p.add_argument("--lifecycle",action="store_true",
+                   help="validate explicit lifecycle approvals and external secrets")
+    p.add_argument("--webhook-approval",choices=("0","1"),
+                   help="require this exact one-shot webhook approval in lifecycle mode")
     a=p.parse_args()
+    if a.lifecycle != (a.webhook_approval is not None):
+        p.error("--lifecycle and --webhook-approval must be supplied together")
     try:
-        print(json.dumps(validate(json.load(sys.stdin),a.root.resolve(),a.fixtures.resolve())))
+        print(json.dumps(validate(json.load(sys.stdin),a.root.resolve(),a.fixtures.resolve(),
+                                  lifecycle=a.lifecycle,
+                                  expected_webhook_approval=a.webhook_approval)))
     except (ValueError,KeyError,TypeError) as exc:
         print("BQI Lightsail rejected: "+str(exc),file=sys.stderr)
         return 1

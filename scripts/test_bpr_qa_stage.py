@@ -135,6 +135,34 @@ class BprQaStageTests(unittest.TestCase):
             self.run_consolidated()
         self.assertEqual(list(self.staging.iterdir()), [])
 
+    def test_consolidated_previous_compose_rollback_pin_is_accepted(self):
+        self.make_consolidated(
+            lambda m: m["rollback_sha256"].update(
+                compose="0abaa4e2ace6b6316ed4a8633a37bfb496e87730bec77b89b664e42d27202476"
+            )
+        )
+        receipt = self.run_consolidated()
+        self.assertEqual(receipt["overlay_reference_commit"], self.commit)
+        self.assertFalse(receipt["deployment_authorized"])
+
+    def test_consolidated_unapproved_compose_rollback_pin_rejected(self):
+        self.make_consolidated(
+            lambda m: m["rollback_sha256"].update(
+                compose=sha(b"unapproved Compose rollback\n")
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "rollback-hash-mismatch"):
+            self.run_consolidated()
+        self.assertEqual(list(self.staging.iterdir()), [])
+
+    def test_consolidated_malformed_compose_rollback_pin_rejected(self):
+        self.make_consolidated(
+            lambda m: m["rollback_sha256"].update(compose="not-a-sha256")
+        )
+        with self.assertRaisesRegex(ValueError, "invalid-overlay-rollback-hash"):
+            self.run_consolidated()
+        self.assertEqual(list(self.staging.iterdir()), [])
+
     def test_bad_archive_fails_without_partial_release(self):
         self.archive.chmod(0o600)
         with self.archive.open("ab") as stream:

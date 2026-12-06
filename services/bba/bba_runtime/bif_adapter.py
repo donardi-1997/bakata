@@ -37,8 +37,8 @@ def build_run_input(
 
     BIF's current implementation is synthetic-only. The adapter rejects any
     different mode, duplicate identity, stale/mismatched page digest, or page
-    that does not exactly cover the filter's shortlist. Every v2 candidate
-    carries a validated insufficiency gate; it never receives a synthetic score.
+    that does not exactly cover the filter's shortlist. Every v2 row carries a
+    validated int06-v1 insufficiency gate, never a synthetic score.
     """
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", run_id):
         raise ValueError("Invalid BBA run ID.")
@@ -97,8 +97,7 @@ def build_run_input(
         ):
             raise ValueError("BIF candidate provenance is invalid.")
         screening = validate_screening(
-            screening_by_id[candidate_id], candidate_id=candidate_id
-        )
+            screening_by_id[candidate_id], candidate_id=candidate_id)
         rows.append({
             "candidate_id": candidate_id,
             "portfolio_ref": "bif-" + hashlib.sha256(candidate_id.encode()).hexdigest()[:32],

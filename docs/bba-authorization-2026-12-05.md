@@ -3,6 +3,11 @@
 This file records the user's explicit, persistent operational authorization.
 It contains no credentials. It does not grant access beyond the scope below.
 
+**Status note (2026-12-05):** PR #156 was closed without merge and selected
+recovery material was merged as code in #166. That code merge does not extend
+this authorization, transfer BBA's AWS scope, or permit changes to active QA,
+production, DNS or payment operations.
+
 ## AWS scope
 
 - Account: `765761474007`

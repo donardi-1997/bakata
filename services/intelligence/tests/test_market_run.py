@@ -3,14 +3,19 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from intelligence.market_adapters import (fetch_catalog, parse_shopify, parse_vtex, parse_woocommerce, search,
                                           search_url)
+from intelligence.dropify_bridge import BridgeArchive
+from intelligence.market_dropi import catalog_candidates
 from intelligence.market_report import render
 from intelligence.market_economics import Costs, evaluate, quantiles, saturation
-from intelligence.market_run import load_costs, run
-from intelligence.market_sources import MarketSource, SOURCES, usable
+from intelligence.market_run import load_costs, main as market_main, run
+from intelligence.market_sources import MarketSource, SOURCES, usable, by_name
 from intelligence.market_store import open_store
 from intelligence.store_probe import PoliteFetcher, Response
 
@@ -185,6 +190,46 @@ class EconomicsTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_cli_reads_persistent_bridge_without_candidate_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge_path = root / "bridge.sqlite"
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            row = {"external_id": "17", "sku": "A-17", "title": "Lámpara de escritorio", "type": "simple",
+                   "base_price": "12000", "suggested_price": "25000", "simple_stock": 12,
+                   "categories": ["Iluminación"], "warehouse": "Fixture"}
+            raw = json.dumps({"schema": "bakata-dropify-bridge-v1", "captured_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "store_id": "7", "page": 1, "page_size": 10, "offset": 0, "possible_next": False,
+                              "approval_ref": "fixture-read", "query_sha256": "0" * 64, "rows": [row]}).encode()
+            with closing(sqlite3.connect(bridge_path)) as bridge:
+                with bridge:
+                    BridgeArchive(bridge).ingest(raw, "fixture", now)
+
+            seen = {}
+
+            def fake_run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None):
+                seen["candidates"] = candidates
+                seen["costs"] = costs
+                seen["dropi"] = dropi
+                return {"run_id": 1, "generated_at": now.isoformat(), "commercial_archive": None, "sources": [],
+                        "blocked_sources": [], "candidates": []}
+
+            with patch("intelligence.market_run.run", side_effect=fake_run):
+                market_main(["--db", str(root / "market.sqlite"), "--dropi-bridge", str(bridge_path),
+                             "--dropi-store", "7", "--limit", "1", "--out", str(root / "report.json")])
+
+            self.assertEqual(seen["candidates"], catalog_candidates(bridge_path, "7", limit=1))
+            self.assertEqual(seen["candidates"][0]["id"], "dropi-7-17")
+            self.assertEqual(seen["costs"], {})  # Missing costs are not filled from Dropi's reported base price.
+            self.assertEqual(seen["dropi"]["dropi-7-17"]["status"], "fresh")
+            self.assertFalse((root / "candidates.json").exists())
+
+    def test_bridge_candidates_do_not_use_legacy_csv_provenance(self):
+        with self.assertRaises(SystemExit):
+            market_main(["--db", "market.sqlite", "--dropi-bridge", "bridge.sqlite",
+                         "--dropi-store", "7", "--commercial-db", "commercial.sqlite",
+                         "--out", "report.json"])
+
     def test_end_to_end_two_runs_detects_price_change_and_rejects_similar(self):
         web = Web()
         q_vtex = "https://vt.example.co/api/catalog_system/pub/products/search?ft=termo%20acero%20inoxidable&_from=0&_to=9"
@@ -234,6 +279,16 @@ class RunTests(unittest.TestCase):
     def test_registry_policy(self):
         self.assertTrue(all(s.kind for s in usable()))
         self.assertIn("mercadolibre", [s.source for s in SOURCES if s.status == "blocked"])
+        self.assertEqual(by_name("olimpica").status, "blocked")
+        self.assertNotIn("olimpica", [s.source for s in usable()])
+        from unittest.mock import Mock
+        transport = Mock()
+        for name in ("olimpica", "mercadolibre", "homecenter"):
+            with self.assertRaises(ValueError):
+                search(by_name(name), "termo", transport)
+            with self.assertRaises(ValueError):
+                fetch_catalog(by_name(name), transport)
+        self.assertEqual(transport.mock_calls, [])
         with self.assertRaises(ValueError):
             MarketSource("x", "x.co", None, "usable", "r", "d")
         with self.assertRaises(ValueError):

@@ -87,9 +87,9 @@ def build_screening(economics=None, *, candidate_id=None):
 def validate_screening(value, *, candidate_id=None):
     """Validate the invariant contract before BBA or the admin panel consumes it."""
     keys = {
-        "schema", "product_ref", "rubric_version", "status", "score_bps",
-        "coverage_pct", "missing_costs", "components", "blockers",
-        "eligible_for_test", "commercial_authorized",
+        "schema", "product_ref", "rubric_version", "status", "score_bps", "coverage_pct",
+        "missing_costs", "components", "blockers", "eligible_for_test",
+        "commercial_authorized",
     }
     if type(value) is not dict or set(value) != keys:
         raise ValueError("Invalid BIF screening shape")
@@ -98,10 +98,8 @@ def validate_screening(value, *, candidate_id=None):
             or not re.fullmatch(r"bif-[0-9a-f]{32}", value["product_ref"])
             or value["rubric_version"] != RUBRIC_VERSION
             or value["status"] != "insufficient-evidence"
-            or value["score_bps"] is not None
-            or type(value["coverage_pct"]) is not int
-            or value["coverage_pct"] != 0
-            or value["eligible_for_test"] is not False
+            or value["score_bps"] is not None or type(value["coverage_pct"]) is not int
+            or value["coverage_pct"] != 0 or value["eligible_for_test"] is not False
             or value["commercial_authorized"] is not False):
         raise ValueError("BIF screening must fail closed")
     if candidate_id is not None:

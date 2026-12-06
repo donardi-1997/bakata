@@ -7,15 +7,19 @@ execution switch is shipped or configured in this repository.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
+import sys
 import tempfile
 
 from bpr_release_gate import MAX_INPUT_BYTES, validate
+from bpr_durable_lease import LeaseReconciliationRequired
 
 MAX_PACKET_FILE_BYTES = 2 * 1024 * 1024 * 1024
 ARTIFACT_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,120}\Z")
@@ -32,15 +36,42 @@ PROMOTION_STEPS = (
     "acquire-single-release-lock",
     "read-only-target-preflight",
     "create-and-verify-backup-and-restore-evidence",
+    "claim-target-scoped-durable-lease-after-backup-verification",
     "promote-exact-verified-artifacts",
     "run-non-mutating-smoke-tests",
     "rollback-exact-prior-artifact-on-failure",
     "release-single-release-lock",
 )
+PREFLIGHT_CHECKS = frozenset((
+    "identity",
+    "configuration",
+    "permissions",
+    "resources",
+    "services",
+    "compatibility",
+))
+APPLICATION_SMOKE_CHECKS = frozenset((
+    "wordpress",
+    "woocommerce",
+    "mariadb",
+    "bakata_core",
+    "security",
+))
 
 
 class PromotionError(RuntimeError):
     """Sanitized promotion failure code."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        reconciliation_ref: str | None = None,
+        cleanup_error: str | None = None,
+    ):
+        super().__init__(reason)
+        self.reconciliation_ref = reconciliation_ref
+        self.cleanup_error = cleanup_error
 
 
 def _sha256(path: Path) -> str:
@@ -189,6 +220,24 @@ def _stage_deploy_artifacts(manifest: dict, packet_root: Path, stage_root: Path)
     return staged
 
 
+def _verify_staged_file(item: dict, expected: dict) -> None:
+    path = Path(item["path"])
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or not stat.S_ISREG(path.stat().st_mode)
+        or path.stat().st_mode & 0o222
+        or item.get("name") != expected.get("name")
+    ):
+        raise ValueError("staged-artifact-not-immutable")
+    digest = _sha256(path)
+    if (
+        digest != expected.get("sha256")
+        or "sha256:" + digest != expected.get("digest")
+    ):
+        raise ValueError("staged-artifact-content-mismatch")
+
+
 def build_plan(
     manifest: dict,
     packet_root: Path,
@@ -233,9 +282,85 @@ def build_plan(
     }
 
 
-def _require_matching(result, expected: dict, fields: tuple[str, ...], reason: str):
-    if not isinstance(result, dict) or any(result.get(field) != expected.get(field) for field in fields):
+def _require_pass_checks(
+    result,
+    *,
+    fields: frozenset[str],
+    expected: dict,
+    checks: frozenset[str],
+    reason: str,
+):
+    if not isinstance(result, dict) or set(result) != fields | {"checks"}:
         raise PromotionError(reason)
+    if any(result.get(field) != value for field, value in expected.items()):
+        raise PromotionError(reason)
+    observed = result.get("checks")
+    if (
+        not isinstance(observed, dict)
+        or set(observed) != checks
+        or any(observed[name] != "pass" for name in checks)
+    ):
+        raise PromotionError(reason)
+
+
+def _validate_private_staging_root(packet_root: Path, stage_parent: Path) -> Path:
+    if stage_parent.is_symlink() or not stage_parent.is_dir():
+        raise PromotionError("invalid-private-staging-directory")
+    try:
+        resolved = stage_parent.resolve(strict=True)
+        packet = packet_root.resolve(strict=True)
+        info = resolved.stat()
+    except OSError:
+        raise PromotionError("invalid-private-staging-directory") from None
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or packet == resolved
+        or packet in resolved.parents
+    ):
+        raise PromotionError("invalid-private-staging-directory")
+    if os.name != "posix":
+        raise PromotionError("private-staging-platform-unsupported")
+    if (
+        info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or info.st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+    ):
+        raise PromotionError("private-staging-permissions-invalid")
+    for ancestor in resolved.parents:
+        if ancestor == Path(ancestor.anchor):
+            break
+        try:
+            ancestor_mode = ancestor.stat().st_mode
+        except OSError:
+            raise PromotionError("invalid-private-staging-directory") from None
+        if ancestor_mode & 0o022 and not ancestor_mode & stat.S_ISVTX:
+            raise PromotionError("private-staging-ancestor-permissions-invalid")
+    return resolved
+
+
+def _cleanup_private_stage(stage: Path) -> None:
+    """Remove disposable staging, adding owner write only after unlink fails."""
+    root = os.path.normcase(os.path.abspath(os.fspath(stage)))
+
+    def repair_and_retry(function, path, error):
+        original_error = error[1]
+        candidate = os.path.normcase(os.path.abspath(os.fspath(path)))
+        try:
+            if os.path.commonpath((root, candidate)) != root:
+                raise original_error
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                # Never chmod through a link, even during cleanup.
+                raise original_error
+            mode = stat.S_IMODE(info.st_mode) | stat.S_IWUSR
+            if stat.S_ISDIR(info.st_mode):
+                mode |= stat.S_IXUSR
+            os.chmod(path, mode)
+            function(path)
+        except (OSError, ValueError):
+            raise original_error
+
+    shutil.rmtree(stage, onerror=repair_and_retry)
 
 
 def execute_transaction(
@@ -245,6 +370,8 @@ def execute_transaction(
     *,
     execution_enabled: bool = False,
     private_staging_root: Path | None = None,
+    lease_store=None,
+    run_ref: str | None = None,
     now=None,
 ) -> dict:
     """Run the transaction only with an explicitly injected, approved adapter.
@@ -256,16 +383,27 @@ def execute_transaction(
         raise PromotionError("execution-disabled")
     if private_staging_root is None:
         raise PromotionError("private-staging-directory-not-configured")
+    if lease_store is None:
+        raise PromotionError("durable-lease-not-configured")
     gate = validate(manifest, now=now)
     if gate["decision"] != "eligible-for-human-release-decision":
         raise PromotionError("release-gates-blocked")
-    files = verify_packet_files(manifest, packet_root)
+    verify_packet_files(manifest, packet_root)
     target_ref = manifest["preflight"]["target_ref_sha256"]
     if getattr(adapter, "target_ref_sha256", None) != target_ref:
         raise PromotionError("adapter-target-mismatch")
-    stage_parent = Path(private_staging_root)
-    if stage_parent.is_symlink() or not stage_parent.is_dir():
-        raise PromotionError("invalid-private-staging-directory")
+    if getattr(lease_store, "target_ref", None) != target_ref:
+        raise PromotionError("durable-lease-target-mismatch")
+    if (
+        not isinstance(run_ref, str)
+        or not OPAQUE_REF.fullmatch(run_ref)
+        or not callable(getattr(lease_store, "inspect", None))
+        or not callable(getattr(lease_store, "acquire", None))
+    ):
+        raise PromotionError("durable-lease-configuration-invalid")
+    stage_parent = _validate_private_staging_root(
+        Path(packet_root), Path(private_staging_root)
+    )
 
     try:
         lock = adapter.acquire_lock(manifest["release_ref"])
@@ -277,72 +415,207 @@ def execute_transaction(
     deployed = False
     backup_result = None
     stage = None
+    retain_stage = False
+    lease = None
+    previous_fingerprint = None
+    candidate_fingerprint = manifest["smoke"]["artifact_set_sha256"]
     try:
-        preflight = adapter.preflight(manifest)
-        _require_matching(
+        preflight = adapter.preflight(copy.deepcopy(manifest))
+        _require_pass_checks(
             preflight,
-            {"status": "pass", "target_ref_sha256": target_ref},
-            ("status", "target_ref_sha256"),
-            "target-preflight-failed",
+            fields=frozenset((
+                "status", "target_ref_sha256", "observed_fingerprint_sha256"
+            )),
+            expected={"status": "pass", "target_ref_sha256": target_ref},
+            checks=PREFLIGHT_CHECKS,
+            reason="target-preflight-failed",
         )
-        stage = tempfile.TemporaryDirectory(
-            prefix="bpr-promotion-", dir=stage_parent
-        )
+        previous_fingerprint = preflight["observed_fingerprint_sha256"]
+        if (
+            not isinstance(previous_fingerprint, str)
+            or not SHA256.fullmatch(previous_fingerprint)
+            or previous_fingerprint == candidate_fingerprint
+        ):
+            raise PromotionError("target-fingerprint-invalid")
+        try:
+            existing_lease = lease_store.inspect()
+        except Exception:
+            raise PromotionError("durable-lease-state-unavailable") from None
+        if existing_lease is not None and existing_lease.get("status") == "active":
+            raise PromotionError("durable-lease-reconciliation-required")
+        stage = Path(tempfile.mkdtemp(prefix="bpr-promotion-", dir=stage_parent))
         staged_files = _stage_deploy_artifacts(
-            manifest, packet_root, Path(stage.name)
+            manifest, packet_root, stage
         )
-        backup_result = adapter.create_backup(manifest)
+        backup_result = adapter.create_backup(copy.deepcopy(manifest))
         if (
             not isinstance(backup_result, dict)
-            or set(backup_result) != {"snapshot_ref", "sha256", "target_ref_sha256"}
+            or set(backup_result) != {
+                "snapshot_ref", "sha256", "target_ref_sha256", "restore_status",
+                "pre_backup_fingerprint_sha256",
+            }
             or not isinstance(backup_result.get("snapshot_ref"), str)
             or not OPAQUE_REF.fullmatch(backup_result["snapshot_ref"])
             or not isinstance(backup_result.get("sha256"), str)
             or not SHA256.fullmatch(backup_result["sha256"])
             or backup_result.get("target_ref_sha256") != target_ref
+            or backup_result.get("restore_status") != "pass"
+            or backup_result.get("pre_backup_fingerprint_sha256")
+            != previous_fingerprint
         ):
             raise PromotionError("backup-verification-failed")
+        try:
+            lease = lease_store.acquire(
+                release_ref=manifest["release_ref"],
+                run_ref=run_ref,
+                previous_fingerprint=previous_fingerprint,
+                candidate_fingerprint=candidate_fingerprint,
+            )
+        except LeaseReconciliationRequired:
+            raise PromotionError("durable-lease-reconciliation-required") from None
+        except Exception:
+            raise PromotionError("durable-lease-claim-failed") from None
+        lease.checkpoint("preflight")
+        lease.checkpoint("backup")
+        lease.checkpoint("deploy")
         deployed = True
         deploy_files = [item for item in staged_files if item["role"] == "deploy"]
-        adapter.deploy(deploy_files, manifest["artifacts"])
-        smoke = adapter.read_only_smoke(manifest)
-        _require_matching(
+        for staged, expected in zip(
+            deploy_files, manifest["artifacts"], strict=True
+        ):
+            _verify_staged_file(staged, expected)
+        adapter.deploy(
+            [dict(item) for item in deploy_files],
+            copy.deepcopy(manifest["artifacts"]),
+        )
+        for staged, expected in zip(
+            deploy_files, manifest["artifacts"], strict=True
+        ):
+            _verify_staged_file(staged, expected)
+        lease.checkpoint("smoke")
+        smoke = adapter.read_only_smoke(copy.deepcopy(manifest))
+        _require_pass_checks(
             smoke,
-            {
+            fields=frozenset((
+                "result", "mutating", "target_ref_sha256", "artifact_set_sha256",
+                "observed_fingerprint_sha256",
+            )),
+            expected={
                 "result": "pass",
                 "mutating": False,
                 "target_ref_sha256": target_ref,
                 "artifact_set_sha256": manifest["smoke"]["artifact_set_sha256"],
+                "observed_fingerprint_sha256": candidate_fingerprint,
             },
-            ("result", "mutating", "target_ref_sha256", "artifact_set_sha256"),
-            "read-only-smoke-failed",
+            checks=APPLICATION_SMOKE_CHECKS,
+            reason="read-only-smoke-failed",
+        )
+        lease_result = lease.finish(
+            observed_fingerprint=candidate_fingerprint
         )
         return {
             "decision": "completed",
             "deployment_performed": True,
             "release_ref": manifest["release_ref"],
+            "lease_generation": lease_result["generation"],
+            "lease_status": lease_result["status"],
         }
-    except Exception:
+    # An interrupt can arrive after the target has been partially changed.
+    except BaseException as error:
         if deployed:
             try:
+                lease.checkpoint("rollback")
                 rollback_files = [
                     item for item in staged_files if item["role"] == "rollback"
                 ]
-                adapter.rollback(
-                    backup_result, manifest["rollback"], rollback_files
+                if len(rollback_files) != 1:
+                    raise PromotionError("rollback-artifact-not-verified")
+                _verify_staged_file(
+                    rollback_files[0],
+                    {
+                        "name": manifest["rollback"]["artifact_name"],
+                        "digest": manifest["rollback"]["artifact_digest"],
+                        "sha256": manifest["rollback"]["artifact_sha256"],
+                    },
                 )
-            except Exception:
-                raise PromotionError("promotion-failed-rollback-failed") from None
+                rollback = adapter.rollback(
+                    copy.deepcopy(backup_result),
+                    copy.deepcopy(manifest["rollback"]),
+                    [dict(item) for item in rollback_files],
+                )
+                _require_pass_checks(
+                    rollback,
+                    fields=frozenset((
+                        "result", "target_ref_sha256", "artifact_sha256",
+                        "observed_fingerprint_sha256",
+                    )),
+                    expected={
+                        "result": "pass",
+                        "target_ref_sha256": target_ref,
+                        "artifact_sha256": manifest["rollback"]["artifact_sha256"],
+                        "observed_fingerprint_sha256": previous_fingerprint,
+                    },
+                    checks=APPLICATION_SMOKE_CHECKS,
+                    reason="rollback-verification-failed",
+                )
+                lease_result = lease.finish(
+                    observed_fingerprint=previous_fingerprint
+                )
+            except BaseException:
+                # Retain exact bytes and the active journal until reconciliation.
+                retain_stage = True
+                raise PromotionError(
+                    "promotion-failed-rollback-failed",
+                    reconciliation_ref=stage.name,
+                ) from None
             raise PromotionError("promotion-failed-rolled-back") from None
+        if lease is not None:
+            try:
+                state = lease_store.inspect()
+            except Exception:
+                state = {"status": "active"}
+            if state is not None and state.get("status") == "active":
+                retain_stage = stage is not None
+                raise PromotionError(
+                    "promotion-failed-before-deploy-lease-active",
+                    reconciliation_ref=stage.name if retain_stage else None,
+                ) from None
+        if isinstance(error, PromotionError):
+            raise
         raise PromotionError("promotion-failed-before-deploy") from None
     finally:
-        if stage is not None:
-            stage.cleanup()
+        active_error = sys.exc_info()[1]
+        cleanup_errors = []
+        if stage is not None and not retain_stage:
+            try:
+                _cleanup_private_stage(stage)
+            except Exception:
+                cleanup_errors.append("private-staging-cleanup-failed")
+        if lease is not None:
+            try:
+                lease.close()
+            except Exception:
+                cleanup_errors.append("durable-lease-close-failed")
         try:
             adapter.release_lock(lock)
         except Exception:
-            # Lock cleanup failures are surfaced without leaking adapter details.
-            raise PromotionError("release-lock-release-failed") from None
+            cleanup_errors.append("release-lock-release-failed")
+        if cleanup_errors:
+            detail = ",".join(cleanup_errors)
+            reconciliation_ref = stage.name if stage is not None else None
+            if isinstance(active_error, PromotionError):
+                active_error.cleanup_error = detail
+                if (
+                    active_error.reconciliation_ref is None
+                    and reconciliation_ref is not None
+                ):
+                    active_error.reconciliation_ref = reconciliation_ref
+            else:
+                raise PromotionError(
+                    cleanup_errors[0],
+                    reconciliation_ref=reconciliation_ref,
+                    cleanup_error=detail,
+                ) from None
 
 
 def _unique_pairs(pairs):

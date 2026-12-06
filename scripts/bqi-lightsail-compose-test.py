@@ -41,10 +41,20 @@ for name in ("compose", "qa_guard", "cart_batch_helper"):
         re.fullmatch(r"[0-9a-f]{64}", manifest["rollback_sha256"].get(name, "")) is not None,
         f"rollback hash is invalid: {name}",
     )
-    check(
-        manifest["rollback_sha256"][name] == manifest["source_sha256"][name],
-        f"rollback snapshot must preserve the currently approved runtime source: {name}",
-    )
+    if name != "compose":
+        check(
+            manifest["rollback_sha256"][name] == manifest["source_sha256"][name],
+            f"rollback must preserve the candidate's same-source contract: {name}",
+        )
+check(
+    manifest["rollback_sha256"]["compose"] != manifest["source_sha256"]["compose"],
+    "the previous Compose digest must remain accepted for rollback",
+)
+check(
+    manifest["rollback_sha256"]["compose"]
+    == "0abaa4e2ace6b6316ed4a8633a37bfb496e87730bec77b89b664e42d27202476",
+    "the prior active Compose digest changed unexpectedly",
+)
 
 check("env -i" in script, "Compose must run in an isolated environment")
 check('QA_FIXTURES_DIR="$FIXTURES"' in script, "fixture path is not set per Compose call")
@@ -54,7 +64,7 @@ check(
     and re.search(r"(?m)^\s*set\s+-a\b", script) is None,
     "Compose env must not be sourced/exported",
 )
-check('compose "$approval" --profile bootstrap config --quiet' in script, "bootstrap profile is not preflighted")
+check('compose "$approval" "$webhook_approval" --profile bootstrap config --quiet' in script, "bootstrap profile is not preflighted")
 check('python3 "$VALIDATOR"' in script, "resolved Compose validation is missing")
 check("validate_env_and_paths" in script and "validate_host_routes_and_networks" in script, "path/network preflight is incomplete")
 check("load_manifest" in script and "validate_backup" in script, "source/rollback hash preflight is incomplete")
@@ -62,6 +72,15 @@ check("rollback_from_backup" in script and "prepare_compose 0" in script, "rollb
 check('ACTION == preflight || $ACTION == deploy' in script, "preflight/deploy actions are missing")
 check("validate_backup \"$directory\"" in script and "prepare_compose 0 \"$directory/compose.yaml\"" in script, "deploy/rollback backup preflight is missing")
 check("backup=$(create_backup \"$before\")" in script, "deploy must create its own fresh rollback snapshot")
+check("readonly WEBHOOK_APPROVAL_FLAG=BQI_QA_MP_WEBHOOK_APPROVED" in script, "webhook approval variable is not pinned")
+check("readonly WEBHOOK_SECRET_FLAG=BQI_QA_MP_WEBHOOK_SECRET" in script, "webhook secret variable is not pinned")
+check("WEBHOOK_APPROVAL=0" in script, "webhook approval is not default-off")
+check('if [[ ${2:-} == --enable-webhook ]]' in script, "webhook approval is not an explicit deploy-only option")
+check('"$WEBHOOK_APPROVAL_FLAG=$webhook_approval"' in script, "Compose does not receive the explicit webhook approval")
+check('webhook_secret_override+=("$WEBHOOK_SECRET_FLAG=")' in script, "disabled webhook secret is not withheld from WordPress")
+check('"$WEBHOOK_APPROVAL_FLAG=0"' in script, "rollback does not force webhook approval off")
+check("WEBHOOK_APPROVAL_FLAG" in script[script.index("validate_env_and_paths()"):script.index("validate_host_routes_and_networks()")], "store.env can persist webhook approval")
+check('--lifecycle --webhook-approval "$webhook_approval" >/dev/null' in script, "lifecycle config does not bind the validator to the explicit webhook request")
 check('fields[0] == "default"' in script, "host-route preflight must handle the default route")
 check("rollback_baseline" in script and "validate_runtime_safety" in script, "rollback must recover a failed WordPress before live probes")
 check("external: true" not in script, "network topology belongs in versioned Compose, not an imperative side effect")

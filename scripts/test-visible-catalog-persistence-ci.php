@@ -1,0 +1,175 @@
+<?php
+if (!defined('WP_CLI') || !WP_CLI || getenv('BAKATA_CI_FIXTURES')!=='1'
+ || !in_array(wp_parse_url(home_url(),PHP_URL_HOST),['localhost','127.0.0.1'],true)) throw new RuntimeException('CI only');
+$panel=\Bakata\Core\Intelligence\VisibleCatalogPanel::class;
+global $wpdb;
+$table=$wpdb->prefix.'bakata_visible_catalog';
+if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($table)))!==null) throw new RuntimeException('Fixture table already exists');
+$before=wp_count_posts('product');
+$orders=count(wc_get_orders(['limit'=>10,'return'=>'ids']));
+$now=time();
+$at=gmdate('Y-m-d\TH:i:s',$now).'.000Z';
+$row=['external_id'=>'96','sku'=>'025216','title'=>'Producto á','display_price'=>'7.000','suggested_price'=>'17.000','display_stock'=>'0','category'=>'Otro','warehouse'=>'Bodega','store'=>'Tienda'];
+$data=['schema'=>'bakata-dropify-visible-v1','captured_at'=>$at,'rows'=>[$row]];
+$decode=static fn($d)=>$panel::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+$ck=static function(bool $ok):void {if(!$ok) throw new RuntimeException('Persistence assertion');};
+$first=$decode($data);
+$ck($panel::persist($first,1)===['inserted'=>1,'replayed'=>0]);
+$ck($panel::persist($first,1)===['inserted'=>0,'replayed'=>1]);
+$changed=$data;$changed['captured_at']=gmdate('Y-m-d\TH:i:s',$now+1).'.000Z';$changed['rows'][0]['display_price']='8.000';
+$ck($panel::persist($decode($changed),1)===['inserted'=>1,'replayed'=>0]);
+$conflict=$data;$conflict['rows'][0]['display_price']='9.000';
+$newRow=$row;$newRow['external_id']='97';array_unshift($conflict['rows'],$newRow);
+try {$panel::persist($decode($conflict),1);throw new RuntimeException('Conflict accepted');} catch(InvalidArgumentException) {}
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $table")===2);
+$ck((int)$wpdb->get_var("SELECT COUNT(DISTINCT identity) FROM $table")===1);
+$last=$wpdb->get_var("SELECT payload FROM $table ORDER BY observed_at DESC LIMIT 1");
+$ck(json_decode($last,true)['display_price']===8000);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Visible catalog persistence, replay, conflict rollback and WooCommerce invariants PASS\n";
+
+$second=$changed;$second['rows'][0]['external_id']='98';$second['rows'][0]['sku']='00098';$second['rows'][0]['title']='Candidato nuevo';$second['rows'][0]['category']='Hogar';$second['rows'][0]['warehouse']='Norte';$second['rows'][0]['display_price']='2.000';$second['rows'][0]['suggested_price']='20.000';$second['rows'][0]['display_stock']='15';
+$ck($panel::persist($decode($second),1)['inserted']===1);
+$rows=$panel::browse(['bk_sort'=>'price_low']);$ck(count($rows)===2 && (int)$rows[0]['price']===2000 && (int)$rows[1]['price']===8000);
+$ck((int)$rows[1]['price_delta']===1000 && (int)$rows[1]['stock_delta']===0 && $rows[0]['price_delta']===null);
+$ck(count($panel::browse(['bk_q'=>'025216']))===1);
+$ck(count($panel::browse(['bk_q'=>'%']))===0);
+$ck(count($panel::browse(['bk_category'=>'Hogar','bk_warehouse'=>'Norte','bk_stock'=>'positive']))===1);
+$ck(count($panel::browse(['bk_stock'=>'zero']))===1);
+$ck(count($panel::browse(['bk_stock'=>'unknown']))===0);
+$ck(count($panel::browse([],2))===0);
+$ck((int)$panel::browse(['bk_sort'=>'spread'])[0]['spread']===18000);
+$ck((int)$panel::browse(['bk_sort'=>'price_change'])[0]['price_delta']===1000);
+$third=$changed;$third['captured_at']=gmdate('Y-m-d\TH:i:s',$now+2).'.000Z';$third['rows'][0]['title']='Nombre actualizado';$third['rows'][0]['display_price']='';$third['rows'][0]['display_stock']='—';
+$ck($panel::persist($decode($third),1)['inserted']===1);
+$ck(count($panel::browse(['bk_q'=>'Producto á']))===0);
+$unknown=$panel::browse(['bk_stock'=>'unknown']);$ck(count($unknown)===1 && $unknown[0]['price']===null && $unknown[0]['stock_delta']===null);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Visible catalog filters, latest-only search, sort, null and deltas PASS\n";
+
+$observed=\Bakata\Core\Intelligence\FunnelPanel::class;
+$rows=$panel::observedPage();
+$ck(count($rows)===2);
+foreach($rows as $row) {
+    $c=$observed::observedCandidate($row,$now+3);
+    $ck($c['mode']==='observed-visible' && $c['commercial_authorized']===false && $c['currency']===null && $c['acquisition_cost_minor']===null);
+    $ck($c['payload_sha256']===hash('sha256',$row['payload']));
+    $ck($c['status']===($c['external_id']==='98'?'review':'blocked'));
+    $stale=$observed::observedCandidate($row,$now+86410);
+    $ck($stale['status']==='blocked' && in_array('stale-observation',$stale['flags'],true));
+    $future=$observed::observedCandidate($row,$now-60);
+    $ck($future['status']==='blocked' && in_array('future-observation',$future['flags'],true));
+}
+$ck(count($panel::observedPage(2))===0);
+echo "Observed funnel evidence separation and blockers PASS\n";
+
+$market=\Bakata\Core\Intelligence\ObservedMarketEvidence::class;
+$current=$panel::observedPage()[0];
+$latest=$panel::observedLatest($current['identity']);
+$ck($latest!==null && $latest['observed_at']===$current['observed_at']);
+$in=['source'=>'Tienda ejemplo','title'=>'Anuncio comparable','url'=>'https://shop.example.com/producto','price'=>'39900','availability'=>'unknown','notes'=>'Variante no confirmada'];
+$ck($market::record($latest['identity'],$latest['observed_at'],$latest['digest'],$in,1)==='saved');
+$ck($market::record($latest['identity'],$latest['observed_at'],$latest['digest'],$in,1)==='replay');
+$items=$market::entries($latest['identity']);$ck(count($items)===1);
+$ev=json_decode($items[0]['payload'],true);
+$ck($ev['price_cop']===39900 && $ev['equivalence']==='unreviewed' && $ev['provenance']==='operator-entered');
+foreach(['http://shop.example.com/a','https://shop.example.com/a?token=x','https://user:pass@shop.example.com/a','https://127.0.0.1/a'] as $url) {
+ $bad=$in;$bad['url']=$url;
+ try {$market::normalize($bad);throw new RuntimeException('Unsafe URL accepted');} catch(InvalidArgumentException) {}
+}
+try {$market::record($latest['identity'],$latest['observed_at'],str_repeat('0',64),$in,1);throw new RuntimeException('Digest mismatch accepted');} catch(InvalidArgumentException) {}
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Observed market evidence save, replay, URL and binding PASS\n";
+
+$extra=$data;$extra['rows']=[];
+for($i=200;$i<223;$i++){
+ $r=$data['rows'][0];$r['external_id']=(string)$i;$r['sku']='S-'.$i;$r['title']='Prueba paginada '.$i;$r['category']='Cocina';$r['warehouse']='Sur';$r['display_stock']=$i===200?'0':'10';$extra['rows'][]=$r;
+}
+$ck($panel::persist($decode($extra),1)['inserted']===23);
+$p1=$panel::observedSearch([],1,$now+3);$p2=$panel::observedSearch([],2,$now+3);
+$ck($p1['total']===25 && $p1['pages']===2 && count($p1['rows'])===20 && count($p2['rows'])===5);
+$ck(!array_intersect(array_column($p1['rows'],'identity'),array_column($p2['rows'],'identity')));
+$ck($panel::observedSearch([],999,$now+3)['page']===2);
+$ck($panel::observedSearch(['bk_q'=>'S-222'],1,$now+3)['total']===1);
+$ck($panel::observedSearch(['bk_q'=>'%'],1,$now+3)['total']===0);
+$ck($panel::observedSearch(['bk_status'=>'review'],1,$now+3)['total']===23);
+$ck($panel::observedSearch(['bk_status'=>'blocked'],1,$now+3)['total']===2);
+$ck($panel::observedSearch(['bk_stock'=>'unknown'],1,$now+3)['total']===1);
+$ck($panel::observedSearch(['bk_stock'=>'zero'],1,$now+3)['total']===1);
+$ck($panel::observedSearch(['bk_status'=>'review','bk_category'=>'Cocina','bk_warehouse'=>'Sur','bk_stock'=>'positive'],1,$now+3)['total']===22);
+$ck($panel::observedSearch(['bk_status'=>'review'],1,$now+86410)['total']===0);
+$ck($panel::observedSearch(['bk_status'=>'blocked'],1,$now-60)['total']===25);
+$ck((int)$panel::observedSearch(['bk_sort'=>'stock_low'],1,$now+3)['rows'][0]['stock']===0);
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Observed funnel global search, filters, status and pagination PASS\n";
+
+$request=\Bakata\Core\Intelligence\ObservedResearchRequest::class;
+$eligible=$panel::observedSearch(['bk_q'=>'00098'],1,$now+3)['rows'][0];
+$target=$panel::observedLatest($eligible['identity']);
+$ck($request::current($target['identity'],$target['observed_at'],$target['digest'])===null);
+$ck($request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+3)==='saved');
+$ck($request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+4)==='replay');
+$intent=$request::current($target['identity'],$target['observed_at'],$target['digest']);
+$ck($intent['state']==='pending_integration' && (int)$intent['requested_at']===$now+3);
+foreach([$now-60,$now+86410] as $badNow){
+ try {$request::request($target['identity'],$target['observed_at'],$target['digest'],1,$badNow);throw new RuntimeException('Invalid time accepted');} catch(InvalidArgumentException) {}
+}
+try {$request::request($target['identity'],$target['observed_at'],str_repeat('0',64),1,$now+3);throw new RuntimeException('Digest mismatch accepted');} catch(InvalidArgumentException) {}
+$held=$panel::observedSearch(['bk_stock'=>'zero'],1,$now+3)['rows'][0];
+$held=$panel::observedLatest($held['identity']);
+try {$request::request($held['identity'],$held['observed_at'],$held['digest'],1,$now+3);throw new RuntimeException('Held candidate accepted');} catch(InvalidArgumentException) {}
+$updated=$second;$updated['captured_at']=gmdate('Y-m-d\TH:i:s',$now+4).'.000Z';
+$ck($panel::persist($decode($updated),1)['inserted']===1);
+try {$request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+5);throw new RuntimeException('Stale observation accepted');} catch(InvalidArgumentException) {}
+$new=$panel::observedLatest($target['identity']);
+$ck($request::current($new['identity'],$new['observed_at'],$new['digest'])===null);
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Research intent save, replay, stale/digest/held rejection and no commercial writes PASS\n";
+
+$ck($request::snapshot($target['identity'],$now+5)===null);
+$ck($request::request($new['identity'],$new['observed_at'],$new['digest'],1,$now+5)==='saved');
+$snapshot=$request::snapshot($new['identity'],$now+5);
+$ck($snapshot!==null && $snapshot['schema']==='bakata-local-research-snapshot-v1' && $snapshot['commercial_authorized']===false && $snapshot['dispatch_authorized']===false);
+$ck($snapshot['observation_digest']===hash('sha256',$snapshot['payload']) && $snapshot['requested_at']===$now+5);
+$ck(!isset($snapshot['operator_id']));
+$ck($request::snapshot($new['identity'],$now+86410)===null);
+echo "Local research snapshot latest-only and no dispatch PASS\n";
+
+$attempt=\Bakata\Core\Intelligence\ObservedResearchAttempt::class;
+$claim=$attempt::claim($new['identity'],$snapshot['request_id'],$now+5);
+$ck($claim['snapshot']===$snapshot && $attempt::current($snapshot['request_id'])['state']==='reserved');
+try {$attempt::claim($new['identity'],$snapshot['request_id'],$now+5);throw new RuntimeException('Duplicate claim');} catch(InvalidArgumentException) {}
+try {$attempt::finish($snapshot['request_id'],str_repeat('0',64),'completed',3,1,$now+6);throw new LogicException('Wrong attempt');} catch(RuntimeException) {}
+$ck($attempt::current($snapshot['request_id'])['state']==='reserved');
+$attempt::finish($snapshot['request_id'],$claim['attempt_id'],'completed',3,1,$now+6);
+$done=$attempt::current($snapshot['request_id']);
+$ck($done['state']==='completed' && (int)$done['returned_count']===3 && (int)$done['reference_count']===1);
+try {$attempt::claim($new['identity'],$snapshot['request_id'],$now+7);throw new RuntimeException('Replay');} catch(InvalidArgumentException) {}
+$more=$panel::observedSearch(['bk_q'=>'Prueba paginada','bk_status'=>'review'],1,$now+7)['rows'];
+foreach(array_slice($more,0,3) as $i=>$row){
+ $row=$panel::observedLatest($row['identity']);
+ $ck($request::request($row['identity'],$row['observed_at'],$row['digest'],1,$now+7)==='saved');
+ $p=$request::snapshot($row['identity'],$now+7);
+ if($i===2){
+  try {$attempt::claim($row['identity'],$p['request_id'],$now+7);throw new RuntimeException('Budget exceeded');} catch(InvalidArgumentException) {}
+ }else{
+  $c=$attempt::claim($row['identity'],$p['request_id'],$now+7);
+  $attempt::finish($p['request_id'],$c['attempt_id'],'uncertain',null,null,$now+8);
+  $ck($attempt::current($p['request_id'])['state']==='uncertain');
+ }
+}
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Discovery pilot claim, terminal states and lifetime quota PASS\n";
+
+$ck($market::groundingReferences($new['identity'],$snapshot['request_id'],$now+7)===[]);
+$ref=$in;$ref['title']='Comparable vigente';
+$ck($market::record($new['identity'],$new['observed_at'],$new['digest'],$ref,1)==='saved');
+$g=$market::groundingReferences($new['identity'],$snapshot['request_id'],$now+7);
+$ck(count($g)===1 && $g[0]===['observed_at'=>$new['observed_at'],'observation_digest'=>$new['digest'],'title'=>'Comparable vigente','provenance'=>'operator-entered']);
+try {$market::groundingReferences($new['identity'],str_repeat('0',64),$now+7);throw new RuntimeException('Wrong request accepted');} catch(InvalidArgumentException) {}
+try {$market::groundingReferences($new['identity'],$snapshot['request_id'],$now+86410);throw new RuntimeException('Stale request accepted');} catch(InvalidArgumentException) {}
+echo "Grounded reference projection current-only and minimal PASS\n";

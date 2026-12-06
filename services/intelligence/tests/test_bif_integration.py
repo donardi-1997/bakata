@@ -12,10 +12,8 @@ from intelligence.bif_catalog import Candidate
 from intelligence.bif_filter import FilterPolicy
 from intelligence.bif_orchestrator import _allocate
 from intelligence.bif_ledger import FunnelLedger
-from intelligence.bif_integration import (
-    review_bundle, agent_pages, build_agent_inputs, _product_ref,
-    _verify_agent_input,
-)
+from intelligence.bif_integration import review_bundle, agent_pages, build_agent_inputs, _product_ref
+from intelligence.bif_screening import build_screening
 from test_research_local_census import NOW
 
 
@@ -51,6 +49,7 @@ class BifIntegrationTests(unittest.TestCase):
         self.complete()
         bundle = review_bundle(self.ledger, self.run, now=NOW)
         self.assertEqual(bundle, review_bundle(self.ledger, self.run, now=NOW))
+        self.assertEqual(bundle["schema"], "bakata-bif-integration-v2")
         self.assertEqual(bundle["shortlist_count"], 2)
         self.assertEqual(bundle["scanned"], 3)
         self.assertFalse(bundle["commercial_authorized"])
@@ -62,6 +61,12 @@ class BifIntegrationTests(unittest.TestCase):
             self.assertIsNone(row["commercial"]["observed_metrics"])
             self.assertIsNone(row["commercial"]["next_plan"])
             self.assertIsNone(row["score"])
+            self.assertEqual(row["screening"]["status"], "insufficient-evidence")
+            self.assertEqual(row["screening"]["rubric_version"], "int06-v1")
+            self.assertIsNone(row["screening"]["score_bps"])
+            self.assertFalse(row["screening"]["eligible_for_test"])
+            self.assertIn("unknown-costs", row["screening"]["blockers"])
+            self.assertEqual(row["screening"]["coverage_pct"], 0)
             for engine in ("operational", "marketing", "analytics"):
                 self.assertEqual(row[engine]["status"], "blocked")
 
@@ -105,9 +110,12 @@ class BifIntegrationTests(unittest.TestCase):
 
 
     @staticmethod
-    def adapter(result, page, *, run_id):
+    def adapter(result, page, *, run_id, screening_by_id=None):
         by_id={r.candidate_id:r for r in page}
-        return dict(schema="bakata-bba-run-v1",run_id=run_id,bif_filter=result.summary(),
+        screening_by_id = screening_by_id or {
+            ident: build_screening(candidate_id=ident) for ident in result.shortlist
+        }
+        return dict(schema="bakata-bba-run-v2",run_id=run_id,bif_filter=result.summary(),
             policy_ref="bif-"+result.policy_digest[:32],
             portfolio_policy=dict(available_direct_spend_minor=0,available_loss_minor=0,
                 max_supplier_loss_minor=1,max_products=1,max_per_supplier=1,
@@ -115,7 +123,8 @@ class BifIntegrationTests(unittest.TestCase):
             candidates=[dict(candidate_id=i,portfolio_ref=_product_ref(i),title=by_id[i].title[:200],
                 source_digest=by_id[i].source_digest,page_sha256=by_id[i].page_sha256,
                 quality_flags=list(by_id[i].quality_flags),stock_reported=by_id[i].stock_reported,
-                score_bps=None,score_ref=None,supplier_ref="unknown-supplier",
+                score_bps=None,score_ref=None,screening=screening_by_id[i],
+                supplier_ref="unknown-supplier",
                 category_ref="category-"+hashlib.sha256("\\n".join(sorted(by_id[i].categories)).encode()).hexdigest()[:32],
                 campaign=None,evidence_domains={n:dict(status="missing",refs=[],facts={})
                     for n in ("market","supplier","fulfillment","customer_policy")})
@@ -131,12 +140,14 @@ class BifIntegrationTests(unittest.TestCase):
             outputs=build_agent_inputs(self.ledger,self.run,now=NOW)
             self.assertEqual(sum(len(o["candidates"]) for o in outputs),2)
             self.assertEqual(len({o["run_id"] for o in outputs}),2)
-            for change in ("budget","score","identity","domain","duplicate","summary","extra","bool"):
-                def altered(result,page,*,run_id):
-                    out=copy.deepcopy(self.adapter(result,page,run_id=run_id))
+            for change in ("budget","score","screening","identity","domain","duplicate","summary","extra","bool"):
+                def altered(result,page,*,run_id,screening_by_id):
+                    out=copy.deepcopy(self.adapter(
+                        result,page,run_id=run_id,screening_by_id=screening_by_id))
                     row=out["candidates"][0]
                     if change=="budget": out["portfolio_policy"]["available_direct_spend_minor"]=1
                     elif change=="score": row["score_bps"]=9000
+                    elif change=="screening": row["screening"]["score_bps"]=9000
                     elif change=="identity": row["candidate_id"]="synthetic:dropify:7:99"
                     elif change=="domain": row["evidence_domains"]["market"]["status"]="observed"
                     elif change=="duplicate": out["candidates"].append(row.copy())
@@ -151,26 +162,48 @@ class BifIntegrationTests(unittest.TestCase):
     def test_installed_bba_adapter_if_available(self):
         try:
             from bba_runtime.bif_adapter import build_run_input
+            from bba_runtime.contracts import deterministic_decision_summary, normalize_input
         except ModuleNotFoundError:
-            self.skipTest("BBA adapter package is unavailable; run joint acceptance with both packages")
+            self.skipTest("BBA package unavailable; run joint acceptance with both packages")
         self.complete()
-        pages=agent_pages(self.ledger,self.run,now=NOW)
         outputs=build_agent_inputs(self.ledger,self.run,now=NOW)
         self.assertEqual(tuple(i["candidate_id"] for p in outputs for i in p["candidates"]),
                          self.plan.shortlist)
-        self.assertTrue(all(p["schema"]=="bakata-bba-run-v2" for p in outputs))
         self.assertTrue(all(p["portfolio_policy"]["available_direct_spend_minor"]==0 for p in outputs))
-        for output, (page_id, result, page) in zip(outputs, pages):
-            self.assertTrue(all(
-                row["screening"]["status"] == "insufficient-evidence"
-                and row["screening"]["score_bps"] is None
-                and row["campaign"] is None
-                for row in output["candidates"]
-            ))
-            altered=copy.deepcopy(output)
-            altered["candidates"][0]["screening"]["eligible_for_test"]=True
-            with self.assertRaisesRegex(ValueError, "Unexpected BBA candidate evidence"):
-                _verify_agent_input(altered,page_id,result,page)
+        for output in outputs:
+            context=normalize_input(output)
+            candidate=context["candidates"][0]
+            self.assertEqual(context["schema"],"bakata-bba-context-v2")
+            self.assertEqual(candidate["screening"]["status"],"insufficient-evidence")
+            self.assertIsNone(candidate["screening"]["score_bps"])
+            self.assertFalse(candidate["screening"]["eligible_for_test"])
+            self.assertEqual(
+                deterministic_decision_summary(context)["candidates"][0]["screening"],
+                candidate["screening"],
+            )
+            self.assertEqual(
+                deterministic_decision_summary(context)["schema"],
+                "bakata-bba-deterministic-decision-v2",
+            )
+            invalid=copy.deepcopy(output)
+            invalid["candidates"][0]["screening"]["score_bps"]=9000
+            with self.assertRaisesRegex(ValueError,"fail closed"):
+                normalize_input(invalid)
+            for field, value in (
+                    ("score_bps", 9000),
+                    ("portfolio_ref", "bif-" + "0" * 32),
+            ):
+                invalid=copy.deepcopy(output)
+                invalid["candidates"][0][field]=value
+                if field=="score_bps":
+                    invalid["candidates"][0]["score_ref"]="fixture-score"
+                with self.subTest(field=field),self.assertRaisesRegex(
+                        ValueError,"bif-screening-conflicts"):
+                    normalize_input(invalid)
+            invalid=copy.deepcopy(output)
+            invalid["candidates"][0]["evidence_domains"]["market"]["status"]="synthetic"
+            with self.assertRaisesRegex(ValueError,"bif-screening-conflicts"):
+                normalize_input(invalid)
 
 
 if __name__ == "__main__":

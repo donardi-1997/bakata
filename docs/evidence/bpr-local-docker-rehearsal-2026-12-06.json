@@ -1,0 +1,82 @@
+{
+  "schema": "bakata-bpr-local-docker-rehearsal-evidence-v1",
+  "evidence_recorded_at_utc": "2026-12-06T04:57:59.9162408Z",
+  "status": "pass",
+  "rehearsal_scope": "local-disposable-docker-desktop",
+  "docker_endpoint": "local",
+  "scope": "bakata-cd-067fe009ad4f",
+  "scope_resources_remaining_after_cleanup": false,
+  "previous_commit": "5ef32ff19fe02c620664798bc54ebdaa1fc53b37",
+  "candidate_commit": "d6aa5f589a6534dccd730fca35f2161f0908cc63",
+  "first_party_code_changed": true,
+  "previous_artifact_sha256": "0147bae9d35ad0692f9d2dd47338d6f7687034b58a29ee0f427cc3b5e7bf2517",
+  "candidate_artifact_sha256": "1504749d84057b9a8096098c8467132389fae19a271608ca58c0c6262160a28e",
+  "base_components_tree_sha256": "ce7c17c06c0bef1f74f1f212c6c7100e08492d58433fe82b091dd0d5dea00a4b",
+  "previous_runtime_tree_sha256": "c9d459a395a74f9b5fb592674f836613f5d91877267c5461c531e7d3c5861846",
+  "candidate_runtime_tree_sha256": "791a7cef97c16b4e31e46bab692fb3103a97af5ea81873987d3758716d40f09d",
+  "harness_sha256": {
+    "scripts/bpr_qa_docker_rehearsal.py": "e5bca5bc162469eaeb06aeb89bad42ed83abc285f2fc89dcc0124f4e806b81d3",
+    "scripts/bpr_qa_runtime_package.py": "9a0c8e682b1f70bdc297f14cb4843546e7dfd2c5e6fcc795565788b6e800f926",
+    "scripts/bpr_qa_docker_switch.py": "99e986515b00a773b490cebcd1755a79ae45cae36cd9ace9e80e703e85c8824c",
+    "scripts/bpr_qa_switch.py": "f80f224571e671dc57cf03215a2c7feecd4a19a2a563d0ae09a04c8e73ade25b",
+    "scripts/bpr_qa_artifact.py": "b92fe48e5a77bb60cae83128c982bd1ef0fbb75f47c186c21fc09f9ce503672a"
+  },
+  "images": {
+    "wordpress": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
+    "mariadb": "sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7",
+    "wp_cli": "sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+  },
+  "woocommerce": {
+    "version": "11.3.1",
+    "sha256": "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09",
+    "files": 5454,
+    "content_bytes": 56561940
+  },
+  "smoke": {
+    "initial_application": {
+      "wordpress": "pass",
+      "woocommerce": "pass",
+      "mariadb": "pass",
+      "bakata_core": "pass",
+      "staging_and_payments_blocked": "pass"
+    },
+    "restored_application": {
+      "wordpress": "pass",
+      "woocommerce": "pass",
+      "mariadb": "pass",
+      "bakata_core": "pass",
+      "staging_and_payments_blocked": "pass"
+    }
+  },
+  "isolated_backup_restore": {
+    "database_backup_sha256": "ffc1192b170057d2a1001e4f3c813dfbf07720a5c4c037570013194833e6d483",
+    "database_backup_bytes": 174979,
+    "database_tables_before": 64,
+    "database_tables_after_isolated_restore": 64,
+    "database_option_preserved": true,
+    "database_restore_target": "separate-volume-and-internal-network",
+    "wordpress_volume_backup_sha256": "12cafefd81120ff532f3dec1da70986bab997383f5ce8462ed7837e9051911d0",
+    "wordpress_volume_backup_bytes": 176783360,
+    "wordpress_volume_restore": "pass"
+  },
+  "switch_and_application_rollback": {
+    "previous_release_sha256": "c9d459a395a74f9b5fb592674f836613f5d91877267c5461c531e7d3c5861846",
+    "candidate_release_sha256": "791a7cef97c16b4e31e46bab692fb3103a97af5ea81873987d3758716d40f09d",
+    "injected_failure_rollback_verified": true,
+    "successful_switch_verified": true,
+    "persistent_state_verified": true,
+    "wordpress_recreated": true,
+    "active_service_rollback_proven": false
+  },
+  "network_egress": "blocked-by-internal-docker-networks",
+  "ports_published": false,
+  "deployment_authorized": false,
+  "deployment_performed": false,
+  "active_qa_accessed": false,
+  "production_accessed": false,
+  "limitations": [
+    "Artifacts were built locally from Git commits; GitHub handoff receipt/provenance was not consumed.",
+    "This is not a deployment, backup restore, or rollback test of active QA or production.",
+    "The switch rollback covers application code only; it does not restore or roll back the database."
+  ]
+}

@@ -27,8 +27,9 @@ final class WooOrderPreview
             || count($order->get_refunds()) > 0 || (float) $order->get_total_refunded() > 0) {
             throw new RuntimeException('Order is not eligible for fulfillment preview.');
         }
-        // Reject zero totals and unpaid/unsupported flows. Settlement and COD
-        // policy will be verified separately before any dispatch integration.
+        // Standard COD may be processing before cash is collected: that status
+        // is not settlement or delivery proof. Require a paid date and reject
+        // COD; this read-only preview still does not authorize supplier dispatch.
         if ((float) $order->get_total() <= 0 || $order->get_payment_method() === ''
             || $order->get_payment_method() === 'cod' || !$order->is_paid()) {
             throw new RuntimeException('Payment requires manual review.');

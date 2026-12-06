@@ -5,9 +5,10 @@ from decimal import Decimal, localcontext
 import re
 
 from .bif_market import research, _digest
-from .economics_contract import COST_FIELDS
 from .research_receipts import timestamp
 from .scoring import MAX_MINOR, UnitEconomics, RUBRIC_VERSION
+from .economics_contract import COST_FIELDS
+
 
 @dataclass(frozen=True, slots=True)
 class FixtureCosts:
