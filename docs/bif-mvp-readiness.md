@@ -3,9 +3,9 @@
 Fecha: 2026-12-05. Revisión inicial en `main` `fb05d4de73714758aa3bd70a583df9b2747b74c0`;
 revisión y rama de entrega sincronizadas con `origin/main`
 `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`.
-Las referencias a base y CI de esta sección son el baseline histórico; el
-addendum final registra el estado posterior, con `main` en
-`9f5d282b9e70b1bd3a4f2135ffa940cce3677e70`.
+Las referencias a base y CI de las secciones históricas no describen el estado
+actual; el addendum final registra el corte posterior, con `main` en
+`7cced815e80fa9ed5ff7d4c5dd39f38c71463342`.
 Los cambios desde `57310a3` tocaron BLV/BPR/pagos y evidencia de lanzamiento,
 no rutas BIF. Foundation CI #47567418474 pasó en `88ab5db`.
 Estado: **código sintético disponible; NO-GO para recomendaciones observadas o acciones comerciales**.
@@ -214,3 +214,31 @@ la revisión del 2026-12-05 y no lo presenta como productor BIF observado.
   `insufficient-evidence`: sin score, selección, recomendación de venta ni
   afirmación de demanda. No se ejecutaron consultas a Dropi/proveedores ni
   inferencias durante esta revisión.
+
+## Addendum — auditoría del productor observado y main posterior (2026-12-06)
+
+- `main` está en `7cced815e80fa9ed5ff7d4c5dd39f38c71463342`, posterior a #207
+  (`d9a4f52`), #185 (`0f36852`) y #183 (`7cced81`). El cambio #207 actualiza
+  el contrato documental BIF, pero no agrega un productor observado verificado.
+- #177 permanece OPEN/DRAFT/DIRTY con head
+  `c0508ae0b97c2a5c24bc980ebbc97ea811e161a9`. Su Full CI
+  `47587858737` corresponde a `f8ffa18`, no a ese head. En la rama de #177,
+  `lambda_handler.py` acepta `bakata-bif-observed-page-v1`, pasa contenido a
+  Bedrock y persiste resultados/memoria. `commercial_authorized=false` impide
+  una acción comercial, no la inferencia ni persistencia; `input_loader.py`
+  compara los pins declarados, pero recibos/digests de origen no autentican el
+  productor ni establecen continuidad entre páginas. La política versionada
+  tampoco concede `s3:GetObjectVersion`.
+- La guardia sintética integrada por #205 protege el `run_agents` actual antes
+  de inicializar herramientas/modelos. No valida productor observado. Si se
+  combina con el handler de #177, `memory.claim` sucede antes de alcanzar la
+  guardia, por lo que no debe tratarse como una transacción sin efectos. No
+  fusionar ni ejecutar esa rama.
+- #190 sigue siendo intención local `pending_integration`, sin fetch, worker,
+  Bedrock ni despacho automático. No se conectó BIF a Dropify ni se procesaron
+  observaciones, precios, demanda o expedientes comerciales reales. Mantener
+  score nulo y `insufficient-evidence` hasta acreditar fuente, autorización,
+  integridad/paginación, identidad y costos completos.
+- Esta actualización es estática y usa metadatos/versionado del repositorio;
+  no consultó AWS, S3, Bedrock ni proveedores, no modificó IAM/schedules y no
+  realizó operaciones de tienda.

@@ -93,10 +93,11 @@ evidence; manual and one-time runs are not counted as such.
   authenticate receipts, bind digests to source bytes, pin an S3 version or
   prove cross-page continuity. Do not open it as a parallel source contract or
   treat it as the #177 consumer.
-- Defense-in-depth branch `fix/bba-synthetic-context-only-2026-12-06` adds a
-  `run_agents` guard rejecting non-synthetic context before model/tool setup.
-  Its 51 BBA tests passed with 2 Linux-only skips and `bci fast` passed; the
-  impact plan requires Full CI. It is still uncommitted/unmerged.
+- The synthetic-only `run_agents` guard was integrated in PR #205 as
+  `be44d6b`. Its test rejects non-synthetic context before model/tool setup;
+  post-merge Foundation checks `47643188439` passed for that main SHA. This
+  protects the current orchestrator path but does not authenticate a future
+  observed-data producer or make an observed Lambda handler side-effect-free.
 - Current read-only AWS state check found the daily schedule `DISABLED` and
   zero running Step Functions executions. No schedule, IAM or runtime changes
   were made in this review.
@@ -176,3 +177,30 @@ and made only a read-only WooCommerce sample query. See
   `docs/evidence/bba-qa-boto3-root-preflight-2026-12-06.json`.
 - Costo de inferencia/proveedor/operación comercial en esta revisión: USD 0.
   SSM y GitHub Actions no están reconciliados.
+
+## Addendum — auditoría de seguridad del camino observado #177 (2026-12-06)
+
+- Estado verificado por GitHub: #177 sigue OPEN/DRAFT, head
+  `c0508ae0b97c2a5c24bc980ebbc97ea811e161a9`, base `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`,
+  `DIRTY`, sin checks en el head actual. Full CI `47587858737` corresponde a
+  `f8ffa18`, no a este head.
+- En el árbol de #177, `lambda_handler.py` acepta el contrato observado y llama
+  `run_agents` con `mode=observed`; ese árbol no contiene la guardia sintética.
+  Los campos llegan a los prompts Bedrock y se escriben resultado y memoria.
+  `commercial_authorized=false` bloquea acción comercial, no inferencia ni
+  persistencia. La rama no es un harness offline y no debe ejecutarse.
+- `input_loader.py` compara bytes con `VersionId`/SHA suministrados por el
+  evento, pero recibos/digests de origen se validan solo por forma; no existe
+  productor firmado/verificado, identidad de escritor autorizada ni continuidad
+  entre páginas. La política incluida concede `s3:GetObject`, no
+  `s3:GetObjectVersion`.
+- En `main`, el handler actual acepta solo run-v1/v2 y la guardia de #205
+  rechaza contexto no sintético antes de crear modelo/herramientas. Si se copia
+  el handler de #177, `memory.claim` ocurre antes de `run_agents`, por lo que
+  una combinación no sería libre de efectos aunque la guardia impida Bedrock.
+  `BedrockAgentRunner.run` tampoco tiene su propia guardia; el uso productivo
+  localizado es por `run_agents`.
+- No se hicieron llamadas AWS/S3/Bedrock, no se procesó evidencia observada y
+  no se modificaron IAM ni schedules. Mantener #177 bloqueado hasta disponer
+  de productor autorizado, manifiesto/recibo confiable, pin byte/version,
+  continuidad de lote y una autorización explícita para inferencia observada.
