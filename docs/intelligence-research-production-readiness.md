@@ -58,3 +58,25 @@ Required next: exact-head CI real Docker staged rehearsal, reviewed
 installation of pinned artifacts and service units, independent health
 and capacity checks, manual synthetic one-shot and cleanup verification.
 The full live egress path and live profile remain separate NO-GO gates.
+
+
+## Commit-bound tested image handoff (follow-up)
+
+The previous hosted CI destroyed the tested worker/proxy images. Do not
+rebuild on the 2 GiB storefront. The new candidate export runs after the
+successful synthetic capture and exact 0/10/20 checks, before CI cleanup.
+It stores the exact immutable worker/proxy image IDs in one compressed
+Docker archive, plus a git archive of committed service code and units.
+The MariaDB reference and its exact local image ID are recorded; the
+existing pinned database image can be reused only if its ID matches.
+
+Download the two artifacts of the SAME successful workflow run and attempt:
+`bakata-reader-synthetic-candidate` (bytes and manifest) and
+`bakata-reader-synthetic-validated-manifest` (aggregate success gate).
+Require the whole workflow completed successfully, verify MANIFEST.sha256,
+byte-identical manifests, source head/base/checkout binding and both file
+sizes/hashes with the reviewed verifier. No manual rebuilding or mutable
+tag trust. Artifacts expire after seven days; no live permission is
+conveyed by an artifact. Production transfer, safe extraction, root-owned
+installation, Docker load inspection, service verification and health checks
+remain a separate step. No provider token is in this package.
