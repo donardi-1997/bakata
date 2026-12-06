@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import time
 
-from .research_live_launcher import RuntimeBinding, _command
+from .research_live_launcher import RuntimeBinding, _command, _private_path
 from .research_live_recovery import persist_binding, _directory, _sync_directory
 from .research_live_supervisor import DockerRuntime
 
@@ -84,7 +84,7 @@ def container_args(plan,role,private):
     if role=="proxy":
         # No live flag, no upstream address, no executable override.
         return common+["--network-alias","proxy.research.invalid",
-            "--read-only","--user","65534:65534","--cap-drop","ALL",
+            "--read-only","--user","65534:65534","--group-add","33","--cap-drop","ALL",
             "--memory","192m","--cpus",".25","--pids-limit","32",
             *_mount(plan.root/"ledger.sqlite","/run/bakata-pilot/ledger.sqlite"),
             *_mount(plan.client_pki.parent/"server","/run/bakata-proxy-server"),
@@ -152,6 +152,8 @@ class StageDocker:
                 raise ValueError("Disposable DB tmpfs required")
             if role=="proxy" and (obj["HostConfig"]["ReadonlyRootfs"] is not True
                     or "ALL" not in (obj["HostConfig"]["CapDrop"] or [])
+                    or obj["HostConfig"].get("GroupAdd")!=["33"]
+                    or obj["Config"].get("User")!="65534:65534"
                     or any(v.startswith("BAKATA_RESEARCH_LIVE_PROXY=") for v in obj["Config"]["Env"] or [])):
                 raise ValueError("Proxy must remain disabled")
         return obj
@@ -210,6 +212,11 @@ def stage(state,plan,docker):
     _directory(plan.root,0,0,0o700)
     if plan.root!=state/"runs"/plan.run or (state/"current.json").exists() or (state/"current.json").is_symlink():
         raise ValueError("Existing or foreign runtime")
+    _private_path(plan.root/"ledger.sqlite",directory=False,uid=0,gid=33,mode=0o640)
+    _private_path(plan.root/"db-password",directory=False,uid=33,gid=33,mode=0o400)
+    _private_path(plan.client_pki.parent,directory=True,uid=0,gid=0,mode=0o700)
+    _private_path(plan.client_pki,directory=True,uid=0,gid=33,mode=0o750)
+    _private_path(plan.client_pki.parent/"server",directory=True,uid=0,gid=65534,mode=0o750)
     review=_intent(state,plan)
     try:
         private=docker.create("network","private",network_args(plan,"private"))
