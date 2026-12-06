@@ -1,0 +1,3 @@
+# Embudo observado: búsqueda y paginación
+
+Filtros locales globales sobre la última observación de cada identidad, antes de paginar: nombre/ID/SKU, categoría/bodega exactas, estado, stock positivo/cero/desconocido, orden por fecha, precio, stock, diferencia y cambios. 20 filas por página, total filtrado y navegación con filtros preservados. Estado calculado a una fecha de referencia por consulta, coherente con observedCandidate. Conteo y lectura son consultas sucesivas, no snapshot congelado entre páginas. Se reutiliza la consulta del catálogo sin alterar sus 50 filas por página. No se modifica el catálogo, las referencias de mercado, el flujo sintético ni WooCommerce.

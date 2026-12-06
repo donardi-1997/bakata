@@ -34,6 +34,35 @@ final class FunnelPanel
             'display_price'=>$v['display_price'],'suggested_price'=>$v['suggested_price'],'stock'=>$v['display_stock'],
             'currency'=>null,'acquisition_cost_minor'=>null,'commercial_authorized'=>false];
     }
+    private static function observedFilters(): array
+    {
+        $f=[];
+        foreach (['bk_q','bk_category','bk_warehouse','bk_status','bk_stock','bk_sort'] as $k) {
+            $v=isset($_GET[$k])&&is_string($_GET[$k])?sanitize_text_field(wp_unslash($_GET[$k])):'';
+            $f[$k]=strlen($v)<=480?$v:'';
+        }
+        if (!in_array($f['bk_status'],['review','blocked'],true)) $f['bk_status']='';
+        if (!in_array($f['bk_stock'],['positive','zero','unknown'],true)) $f['bk_stock']='';
+        if (!isset(self::OBSERVED_SORTS[$f['bk_sort']])) $f['bk_sort']='recent';
+        return $f;
+    }
+    private const OBSERVED_SORTS=['recent'=>'Más recientes','price_low'=>'Precio: menor a mayor','price_high'=>'Precio: mayor a menor','stock'=>'Mayor stock','stock_low'=>'Menor stock','spread'=>'Mayor diferencia de precios','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock'];
+    private static function observedFilterForm(array $f): void
+    {
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">';
+        foreach (['bk_q'=>'Producto, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<br><input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
+        }
+        $choices=['bk_status'=>[''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'],'bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::OBSERVED_SORTS];
+        foreach (['bk_status'=>'Estado','bk_stock'=>'Disponibilidad','bk_sort'=>'Orden'] as $k=>$label) {
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<br><select id="'.esc_attr($k).'" name="'.esc_attr($k).'">';
+            foreach ($choices[$k] as $value=>$text) echo '<option value="'.esc_attr($value).'"'.selected($f[$k],$value,false).'>'.esc_html($text).'</option>';
+            echo '</select></label>';
+        }
+        echo '<div>';
+        submit_button('Aplicar filtros','primary','bk_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></div></div></form>';
+    }
     private static function renderObserved(): void
     {
         global $wpdb;
@@ -41,9 +70,13 @@ final class FunnelPanel
         echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(admin_url('admin.php?page='.VisibleCatalogPanel::SLUG)).'">Abrir catálogo y filtros</a></p>';
         $prior=$wpdb->suppress_errors(true);
         try {
-            $rows=VisibleCatalogPanel::observedPage($page);
-            $more=count($rows)>50;
-            $rows=array_map(static fn($r)=>self::observedCandidate($r,time()),array_slice($rows,0,50));
+            $filters=self::observedFilters();
+            $now=time();
+            $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
+            $page=$result['page'];$pages=$result['pages'];
+            $rows=array_map(static fn($r)=>self::observedCandidate($r,$now),$result['rows']);
+            self::observedFilterForm($filters);
+            echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
             $labels=['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
             echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
@@ -54,9 +87,9 @@ final class FunnelPanel
             }
             if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div><p>';
-            foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n)
-                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_observed_page'=>$n],admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
-            echo 'Página '.esc_html((string)$page).'</p>';
+            foreach (['Primera'=>$page>1?1:null,'Anterior'=>$page>1?$page-1:null,'Siguiente'=>$page<$pages?$page+1:null,'Última'=>$page<$pages?$pages:null] as $label=>$n)
+                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['page'=>self::SLUG,'bk_observed_page'=>$n]),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
+            echo 'Página '.esc_html((string)$page).' de '.esc_html((string)$pages).'</p>';
         } catch (\Throwable) { echo '<p role="status">Catálogo observado no disponible.</p>'; }
         finally { $wpdb->suppress_errors($prior);echo '</section>'; }
     }
