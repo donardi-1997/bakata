@@ -452,3 +452,11 @@
   .bk-intel .bk-bcc-workspace .bk-filters input {width:100%;}
   .bk-intel .bk-bcc-thread-list {padding:.35rem;}
 }
+
+/* Compact mobile navigation, preserving 44px tap targets and full labels. */
+@media(max-width:782px){
+  .bk-intel .bk-workspace-nav{padding:.45rem .55rem;gap:.25rem;}
+  .bk-intel .bk-workspace-nav__label{margin:0 0 .1rem .35rem;line-height:1.2;}
+  .bk-intel .bk-workspace-nav__links{gap:0 .1rem;}
+  .bk-intel .bk-workspace-nav__link{padding:.25rem .45rem;min-height:44px;}
+}
