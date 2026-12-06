@@ -208,3 +208,22 @@ sigue pendiente. #156 no se fusiona ni modifica.
 ## CD-02B.4C.4 — adaptador Docker versionado (solo desechable)
 
 Foundation 47557549502 PASS y SSM fe792333-29cd-4670-bd20-93b0904b992d PASS del contrato anterior. Se versiona la lógica de recreación en scripts/bpr_qa_docker_switch.py con seis tests adicionales. Solo acepta scope bakata-cd-* y workspace temporal privado bajo /opt/bakata-qa; valida etiquetas, imágenes cacheadas exactas, red interna, volúmenes locales, identidad persistente, mounts ro, hash de árboles, credenciales sintéticas y approval=0. Elimina exclusivamente el ID de WordPress desechable verificado, nunca DB/volúmenes. El caller mantiene lock, crea y limpia recursos y marcadores. No tiene CLI, bootstrap autónomo ni adapter del QA activo. No acepta nombres de servicios live. No acredita por sí mismo la aprobación de mantenimiento ni un backup coordinado. Falta ejecutar esta versión exacta del adapter en Docker y verificar el CI; la prueba SSM anterior usó un adapter equivalente no versionado. No se modifica el workflow ni se habilita CD.
+
+## CD-02B.5 — lease durable integrado al contrato offline
+
+`scripts/bpr_durable_lease.py` aporta un journal POSIX target-scoped (directorio
+persistente `0700`, archivos `0600`, propietario y ancestros validados),
+escritura atómica/`fsync`, lock de proceso y reconciliación fail-closed. La
+transacción fixture exige ese store y un `run_ref` por intento; enlaza el
+fingerprint de preflight con el backup y confirma los fingerprints candidato o
+previo en smoke/rollback. Un journal activo tras crash o rollback ambiguo
+bloquea ejecuciones siguientes; staging exacto queda read-only para conciliación
+explícita. El lock transitorio se libera, pues la autoridad durable es el
+journal, no el descriptor `flock`.
+
+La suite usa únicamente adapters/targets fixture. No existe instalación del
+journal, almacenamiento compartido, adapter Docker/SSM, reconciliador de host,
+provenance autenticada ni ejecución QA/producción. El workflow permanece
+plan-only; cualquier wrapper, store persistente, almacenamiento de evidencia u
+operación QA requiere revisión de OC-1 y coordinación/ventana de OC-2. No usar
+esta integración como autorización de despliegue.

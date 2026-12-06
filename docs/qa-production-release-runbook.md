@@ -73,21 +73,25 @@ servicio activo ni autorización para repetirlo. OC-2 conserva el control de QA.
 Un futuro adapter transaccional inyectado deberá satisfacer un contrato
 estricto y sanitizado antes de avanzar:
 
-- **Preflight:** fingerprint exacto del target y checks en `pass` para
+- **Preflight:** `target_ref_sha256` y fingerprint del estado observado, más
+  checks en `pass` para
   `identity`, `configuration`, `permissions`, `resources`, `services` y
   `compatibility`, todos evaluados mientras se mantiene el lock.
-- **Backup fresco:** referencia opaca y SHA-256 ligados al target más
-  `restore_status=pass`; un backup no verificable detiene antes del deploy.
+- **Backup fresco:** referencia opaca y SHA-256 ligados al target, con
+  `restore_status=pass` y `pre_backup_fingerprint_sha256` idéntico a la
+  observación de preflight; un backup no verificable detiene antes del deploy.
 - **Smoke post-deploy:** no mutante, ligado al mismo target y digest del set
-  completo de artifacts; checks separados en `pass` para WordPress,
-  WooCommerce, MariaDB, Bakatá Core y seguridad.
+  completo de artifacts, con `observed_fingerprint_sha256` igual a ese digest;
+  checks separados en `pass` para WordPress, WooCommerce, MariaDB, Bakatá Core
+  y seguridad.
 - **Rollback:** SHA-256 exacto de la aplicación anterior y target más los
-  mismos checks de salud. Si rollback falla, expira o devuelve checks
-  incompletos, esta transacción omite llamar a `release_lock`; eso solo retiene
-  autoridad si el adapter implementa un lease persistente que sobreviva el
-  cierre del proceso. Un operador debe reconciliar el target y limpiar
-  explícitamente cualquier lease. No basta un `flock` cuyo FD se cierra al salir.
-  Las pruebas no conectan a un lock ni servicio real.
+  mismos checks de salud y `observed_fingerprint_sha256` igual a la huella
+  previa. El contrato fixture ahora exige un `DurableLeaseStore` target-scoped
+  más un `run_ref` único; el journal activo sobrevive el cierre del proceso y
+  bloquea nuevos intentos hasta reconciliación explícita. Ante rollback ambiguo
+  se conserva el journal y el staging read-only, y se libera el lock transitorio
+  del adapter: no basta `flock` por sí solo. El store no está instalado en QA y
+  ninguna prueba conecta un servicio real.
 
 ## Gates previos para cualquier rehearsal QA autorizada
 
@@ -159,16 +163,18 @@ solo los proyectos/volúmenes que creó. No usar `COMPOSE_PROJECT_NAME` de un
 servicio existente ni apuntar a credenciales/volúmenes del host. Esta prueba no
 lee backups S3 ni activa/reinicia servicios Lightsail.
 
-Orden mínimo de transacción futura: lock → preflight con seis gates → backup
-verificado → deploy del digest exacto → smoke por componente → confirmar
-digest/target → liberar lock. Fallo parcial o pérdida de conexión después de
-iniciar deploy: detener, no reintentar; conservar backup/evidencia, reconciliar
-estado por ID y hacer una sola reversión del artifact anterior. Si rollback es
-ambiguo/falla/no verifica salud, retener el lock, detener todo y escalar; no
-lanzar otra reversión. Las pruebas fixture BPR ejercitan checksum corrupto,
-staging con permisos amplios, preflight/config fallida, backup no restaurable,
-smoke incompleto, pérdida de conexión durante deploy/smoke y rollback fallido;
-no usan backend real.
+Orden mínimo de transacción futura: lock → preflight con seis gates y huella →
+backup verificado contra esa huella → reclamar lease durable → checkpoints →
+deploy del digest exacto → smoke por componente y huella → confirmar journal y
+liberar lock. Fallo parcial o pérdida de conexión después de iniciar deploy:
+detener, no reintentar; conservar backup/evidencia, reconciliar estado y hacer
+una sola reversión del artifact anterior. Si rollback es ambiguo/falla/no
+verifica salud, conservar el journal activo y staging read-only, liberar el lock
+transitorio para permitir inspección/reconciliación, y detener todo; no lanzar
+otra reversión. Las pruebas fixture BPR ejercitan checksum corrupto, staging con
+permisos amplios, preflight/config fallida, backup no restaurable/huella
+discordante, smoke incompleto, pérdida de conexión durante deploy/smoke y
+rollback fallido; no usan backend real.
 
 El contrato conserva el directorio staging privado si rollback falla o sus
 checks no se pueden verificar. `PromotionError.reconciliation_ref` expone solo
@@ -176,9 +182,16 @@ el basename del directorio bajo el `private_staging_root` configurado; contiene
 los artifacts exactos de deploy y rollback en modo read-only, para localizarlo
 junto al packet y la referencia del backup durante la conciliación. No borrar
 ese directorio hasta que un operador cierre la conciliación. En los caminos
-pre-deploy y rollback verificado, el staging se elimina. Esto solo preserva
-bytes locales: no hace durable el lock ni protege frente a pérdida del host;
-eso requiere un lease durable del adapter futuro.
+pre-deploy y rollback verificado, el staging se intenta eliminar. Los errores
+de cleanup se reportan en `PromotionError.cleanup_error` sin reemplazar el
+resultado/causa de deploy o rollback, y el contrato intenta cerrar el lease y
+liberar el lock transitorio aun si falló otro cleanup. Si el journal ya quedó
+terminal y falla el unlock, no se inicia otro rollback: verificar el journal y
+el target antes de cualquier reintento. El journal POSIX local conserva el
+lease tras salir el proceso, pero no replica estado ni protege frente a pérdida
+de disco o host. No hay reconciliador/adapter de host instalado; cualquier
+resolución debe basarse en una observación independiente del target y quedar
+documentada antes de limpieza explícita del staging retenido.
 
 Para una migración de schema, clasificar compatibilidad hacia atrás y forward.
 Si el artifact anterior no es compatible con la DB nueva, no hacer rollback de
