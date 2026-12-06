@@ -190,6 +190,7 @@ final class AdminPanel
         self::executive();
         self::overview();
         if (current_user_can('manage_woocommerce')) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bcc-inbox')).'">Centro de conversaciones · BCC WhatsApp</a></p>';
+        if (class_exists(\Bakata\AgentDashboard\Dashboard::class)) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bba-dashboard')).'">Monitor de agentes · BBA</a></p>';
         echo '<div class="bk-grid"><section class="bk-card">';
         DropifyDiagnostics::render();
         echo '</section><section class="bk-card">';

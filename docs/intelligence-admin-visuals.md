@@ -58,3 +58,7 @@ El centro de marketing muestra gasto, contribución total, CPA y ROAS retenidos 
 ### Conversaciones IA (BIUX-09)
 
 Bandeja BCC con lista de conversaciones y expediente seleccionado, filtros conservados al abrir chats, navegación por secciones, historial acotado y controles explícitos de modo/asignación. El modo pausado y los estados desconocidos no se presentan como IA. La cola de supervisión indica modo configurado, no actividad confirmada; distingue fallo de lectura de una cola vacía. Se mantienen límites existentes, identidades enmascaradas, nonces, capacidades, políticas de consentimiento y envío. No se incorpora envío manual ni nuevos endpoints. Se añaden contratos para presentación de modos; falta revisión visual con conversaciones representativas.
+
+### Monitor de agentes BBA (BIUX-10, alcance histórico)
+
+Se amplía el plugin independiente BBA con KPIs de informes importados, estados de revisión, última ejecución sintética, solicitudes/tokens, trazas disponibles y tarjetas de los 12 roles. Costos sin conciliar; no se infiere actividad en vivo. Historial filtrable y paginado de 25 registros, con formularios de revisión existentes. Enlace desde Intelligence si el plugin está activo. Sin nuevos endpoints, credenciales, invocaciones AWS ni modificación de autorizaciones. Sigue pendiente una proyección autorizada de ejecución y scheduler en vivo y validación visual.
