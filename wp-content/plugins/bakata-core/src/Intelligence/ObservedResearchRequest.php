@@ -1,0 +1,113 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\Intelligence;
+
+/** Local intent ledger only. No worker, dispatch, AWS access or model invocation. */
+final class ObservedResearchRequest
+{
+    private const ACTION='bakata_observed_research_request';
+    private const CAPACITY=10000;
+    private const STATE='pending_integration';
+    public static function register(): void {
+        add_action('admin_post_'.self::ACTION,[self::class,'save']);
+    }
+    private static function table(): string {
+        global $wpdb;
+        $t=$wpdb->prefix.'bakata_observed_research';
+        if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$t)) throw new \RuntimeException('Table');
+        return $t;
+    }
+    private static function exists(string $t): bool {
+        global $wpdb;
+        $exists=$wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($t)))===$t;
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $exists;
+    }
+    private static function key(string $id,string $at,string $digest): string {
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$id)||!preg_match('/\A[a-f0-9]{64}\z/D',$digest)
+            ||!preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/D',$at)) throw new \InvalidArgumentException('Observation');
+        return hash('sha256',json_encode(['observed-research-intent-v1',$id,$at,$digest],JSON_THROW_ON_ERROR));
+    }
+    public static function request(string $id,string $at,string $digest,int $actor,int $now): string {
+        global $wpdb;
+        if ($actor<1) throw new \InvalidArgumentException('Actor');
+        $key=self::key($id,$at,$digest);
+        $t=self::table();$prior=$wpdb->suppress_errors(true);$locked=false;
+        $lock='bk_research_'.substr(hash('sha256',DB_NAME.':'.$t),0,48);
+        try {
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1') throw new \RuntimeException('Busy');
+            $locked=true;
+            $row=VisibleCatalogPanel::observedLatest($id);
+            if (!$row||$row['observed_at']!==$at||!hash_equals($row['digest'],$digest)) throw new \InvalidArgumentException('Observation changed');
+            $c=FunnelPanel::observedCandidate($row,$now);
+            if ($c['status']!=='review'||$c['commercial_authorized']!==false) throw new \InvalidArgumentException('Ineligible');
+            if (!self::exists($t)) {
+                $sql="CREATE TABLE IF NOT EXISTS $t (request_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, identity CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, observed_at CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, observation_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, state VARCHAR(32) NOT NULL, requested_at BIGINT UNSIGNED NOT NULL, operator_id BIGINT UNSIGNED NOT NULL, PRIMARY KEY(request_id), KEY identity_time(identity,requested_at)) ENGINE=InnoDB ".$wpdb->get_charset_collate();
+                if ($wpdb->query($sql)===false) throw new \RuntimeException('Schema');
+            }
+            $engine=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS WHERE Name=%s',$t),ARRAY_A);
+            if (!is_array($engine)||strcasecmp((string)($engine['Engine']??''),'InnoDB')!==0) throw new \RuntimeException('Engine');
+            $existing=$wpdb->get_var($wpdb->prepare("SELECT request_id FROM $t WHERE request_id=%s",$key));
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            if ($existing===$key) return 'replay';
+            $n=$wpdb->get_var("SELECT COUNT(*) FROM $t");
+            if ($n===null||$wpdb->last_error!=='') throw new \RuntimeException('Count');
+            if ((int)$n>=self::CAPACITY) throw new \InvalidArgumentException('Capacity');
+            if ($wpdb->insert($t,['request_id'=>$key,'identity'=>$id,'observed_at'=>$at,'observation_digest'=>$digest,'state'=>self::STATE,'requested_at'=>$now,'operator_id'=>$actor],['%s','%s','%s','%s','%s','%d','%d'])!==1) throw new \RuntimeException('Write');
+            return 'saved';
+        } finally {
+            if ($locked) $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock));
+            $wpdb->suppress_errors($prior);
+        }
+    }
+    public static function current(string $id,string $at,string $digest): ?array {
+        global $wpdb;
+        $key=self::key($id,$at,$digest);$t=self::table();
+        if (!self::exists($t)) return null;
+        $r=$wpdb->get_row($wpdb->prepare("SELECT request_id,state,requested_at FROM $t WHERE request_id=%s",$key),ARRAY_A);
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        if ($r!==null&&$r['state']!==self::STATE) throw new \RuntimeException('Unknown state');
+        return $r;
+    }
+    private static function post(string $k): string {
+        if (!isset($_POST[$k])||!is_string($_POST[$k])||strlen($_POST[$k])>128) throw new \InvalidArgumentException('Input');
+        return wp_unslash($_POST[$k]);
+    }
+    public static function save(): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
+        check_admin_referer(self::ACTION);
+        $id='';
+        try {
+            $id=self::post('identity');
+            $result=self::request($id,self::post('observed_at'),self::post('digest'),get_current_user_id(),time());
+        } catch (\InvalidArgumentException|\JsonException) { $result='invalid'; }
+        catch (\Throwable) { $result='unavailable'; }
+        if (!preg_match('/\A[a-f0-9]{64}\z/D',$id)) wp_die('Candidato inválido.','',['response'=>400]);
+        wp_safe_redirect(add_query_arg('bk_request_result',$result,ObservedMarketEvidence::url($id)),303);exit;
+    }
+    public static function render(array $row,array $candidate): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) return;
+        echo '<section class="bk-card"><h2>Investigación con IA · Solicitud</h2><p>Registra una solicitud local para esta observación. La conexión con los agentes aún no está habilitada: no inicia búsqueda, inferencia ni gasto.</p>';
+        try {
+            $r=self::current($row['identity'],$row['observed_at'],$row['digest']);
+            $result=isset($_GET['bk_request_result'])&&is_string($_GET['bk_request_result'])?$_GET['bk_request_result']:'';
+            $messages=['saved'=>'Solicitud registrada; no enviada.','replay'=>'La solicitud ya existía; no se duplicó.','invalid'=>'Observación no elegible, desactualizada o cupo agotado.','unavailable'=>'No se confirmó el registro.'];
+            if (isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
+            if ($r!==null) {
+                echo '<p><strong>Pendiente de conexión BBA · No enviada</strong></p><p>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$r['requested_at'])).'<br>Solicitud: <code>'.esc_html($r['request_id']).'</code></p>';
+                if ($candidate['status']!=='review') echo '<p>Observación actualmente retenida; exige revisión antes de cualquier envío.</p>';
+            } elseif ($candidate['status']!=='review') {
+                echo '<p>Actualiza o revisa la observación antes de solicitar investigación.</p>';
+            } else {
+                echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+                foreach (['action'=>self::ACTION,'identity'=>$row['identity'],'observed_at'=>$row['observed_at'],'digest'=>$row['digest']] as $k=>$v)
+                    echo '<input type="hidden" name="'.esc_attr($k).'" value="'.esc_attr($v).'">';
+                wp_nonce_field(self::ACTION);
+                submit_button('Solicitar investigación con IA','primary','submit',false);
+                echo '</form>';
+            }
+        } catch (\Throwable) { echo '<p role="status">Solicitudes no disponibles.</p>'; }
+        finally { echo '</section>'; }
+    }
+}

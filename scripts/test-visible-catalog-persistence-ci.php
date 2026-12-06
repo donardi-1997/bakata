@@ -104,3 +104,27 @@ $ck((int)$panel::observedSearch(['bk_sort'=>'stock_low'],1,$now+3)['rows'][0]['s
 $ck(count($market::entries($latest['identity']))===1);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Observed funnel global search, filters, status and pagination PASS\n";
+
+$request=\Bakata\Core\Intelligence\ObservedResearchRequest::class;
+$eligible=$panel::observedSearch(['bk_q'=>'00098'],1,$now+3)['rows'][0];
+$target=$panel::observedLatest($eligible['identity']);
+$ck($request::current($target['identity'],$target['observed_at'],$target['digest'])===null);
+$ck($request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+3)==='saved');
+$ck($request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+4)==='replay');
+$intent=$request::current($target['identity'],$target['observed_at'],$target['digest']);
+$ck($intent['state']==='pending_integration' && (int)$intent['requested_at']===$now+3);
+foreach([$now-60,$now+86410] as $badNow){
+ try {$request::request($target['identity'],$target['observed_at'],$target['digest'],1,$badNow);throw new RuntimeException('Invalid time accepted');} catch(InvalidArgumentException) {}
+}
+try {$request::request($target['identity'],$target['observed_at'],str_repeat('0',64),1,$now+3);throw new RuntimeException('Digest mismatch accepted');} catch(InvalidArgumentException) {}
+$held=$panel::observedSearch(['bk_stock'=>'zero'],1,$now+3)['rows'][0];
+$held=$panel::observedLatest($held['identity']);
+try {$request::request($held['identity'],$held['observed_at'],$held['digest'],1,$now+3);throw new RuntimeException('Held candidate accepted');} catch(InvalidArgumentException) {}
+$updated=$second;$updated['captured_at']=gmdate('Y-m-d\TH:i:s',$now+4).'.000Z';
+$ck($panel::persist($decode($updated),1)['inserted']===1);
+try {$request::request($target['identity'],$target['observed_at'],$target['digest'],1,$now+5);throw new RuntimeException('Stale observation accepted');} catch(InvalidArgumentException) {}
+$new=$panel::observedLatest($target['identity']);
+$ck($request::current($new['identity'],$new['observed_at'],$new['digest'])===null);
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Research intent save, replay, stale/digest/held rejection and no commercial writes PASS\n";
