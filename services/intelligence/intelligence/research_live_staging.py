@@ -135,7 +135,8 @@ class StageDocker:
         if any(labels.get(k)!=v for k,v in self.plan.labels(role).items()):
             raise ValueError("Staged labels mismatch")
         if kind=="network":
-            if obj["Internal"] is not True or obj["Driver"]!="bridge":
+            if (obj["Internal"] is not True or obj["Driver"]!="bridge"
+                    or obj["Name"]!=self.plan.run+"-"+role):
                 raise ValueError("Staged network must be internal")
         else:
             expected=getattr(self.plan,role+"_image")
@@ -218,7 +219,19 @@ def stage(state,plan,docker):
         docker.call(["network","connect",egress,proxy])
         for role,ident,expected in (("database",database,{private}),("proxy",proxy,{private,egress})):
             obj=docker.verify("container",ident,role)
-            if {v["NetworkID"] for v in obj["NetworkSettings"]["Networks"].values()}!=expected:
+            # A stopped container may not yet have endpoint/NetworkID values.
+            # Resolve the configured keys to exact inspected network names/IDs,
+            # and reject any conflicting nonempty NetworkID.
+            networks={n:docker.verify("network",n,r)["Name"]
+                      for n,r in ((private,"private"),(egress,"egress")) if n in expected}
+            configured=obj["NetworkSettings"]["Networks"]
+            resolved=set()
+            for key,value in configured.items():
+                matches={n for n,name in networks.items() if key in (n,name)}
+                if len(matches)!=1 or value.get("NetworkID") not in ("",None,*matches):
+                    raise ValueError("Staged network configuration mismatch")
+                resolved.update(matches)
+            if resolved!=expected or len(configured)!=len(expected):
                 raise ValueError("Staged topology mismatch")
         binding=RuntimeBinding(plan.run,plan.until,plan.worker_image,database,plan.database_image,
             proxy,plan.proxy_image,private,egress,plan.root,plan.client_pki,review)
@@ -233,11 +246,17 @@ def stage(state,plan,docker):
 def teardown(binding,docker):
     """Cleanup exact stopped containers and networks; keep durable records."""
     runtime=DockerRuntime(binding,docker.command)
-    runtime.remove_fixed("proxy")
-    runtime.remove_workers()
-    runtime.remove_fixed("database")
-    runtime.confirm_absent()
     failures=[]
+    for role,action in (("proxy",lambda:runtime.remove_fixed("proxy")),
+                        ("workers",runtime.remove_workers),
+                        ("database",lambda:runtime.remove_fixed("database")),
+                        ("inventory",runtime.confirm_absent)):
+        try:
+            action()
+        except Exception:
+            failures.append(role)
+    if failures:
+        raise RuntimeError("Staged container cleanup unconfirmed: "+",".join(failures))
     for role,ident in (("egress",binding.egress_network),("private",binding.private_network)):
         try:
             docker.remove_network(ident,role)
