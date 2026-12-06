@@ -140,3 +140,30 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - Gasto AWS/Bedrock/proveedor: USD 0. El repositorio es público; el costo o
   cuota incremental exactos de GitHub Actions no están disponibles en el
   checkout. No se publica producto ni se autoriza primera venta.
+
+## Addendum — estado de #201 y latch de recuperación RC3
+
+- El fix BPR de #201 en `291aa19416d864c24dc2f0df91302bda11f9d862` acepta el
+  digest anterior de Compose únicamente cuando coincide exactamente con el
+  pin aprobado; hashes arbitrarios o malformados siguen rechazados. Full CI
+  `47619686729` concluyó `success` para ese SHA exacto: seis lanes paralelos y
+  `checks` aprobaron. Es evidencia de CI, no autorización de release.
+- #201 permanece draft y sin activación de webhook, sandbox, QA o producción.
+  Continúan pendientes la decisión OC-1, compatibilidad efectiva del gateway,
+  verificación de callback/firma y evidencia de restauración integral activa.
+- Revisión de #183 confirmó una brecha: el proceso RC3 libera `flock` al salir
+  aunque retenga `state/in-progress`; backup y Dropify podían seguir porque no
+  consultaban ese latch. En el worktree `bakata-rc3-marker-latch` se añadieron
+  guardas bajo lock para RC3, backup, snapshots directos y preflight Dropify;
+  el marker nunca se borra automáticamente y los fallos de recuperación lo
+  conservan. El snapshot requiere/valida el lock apropiado, incluso en el caller
+  aislado BQI QA; una identidad QA solo se acepta con rutas/entorno canónicos.
+- Pruebas locales Linux aisladas: latch BPR 8, preflight Dropify 5; `bash -n`,
+  `py_compile`, `git diff --check` y `bci fast` (76 pruebas) aprobados. No se
+  usó host ni se instalaron scripts en `/usr/local/sbin`; el worktree de #183
+  aún requiere revisión final, commit, push y Full CI exacto. Mantener #183
+  draft y no declarar efectiva la barrera en producción hasta instalación
+  coordinada y verificación de hashes por el operador.
+- No se consultó AWS ni se operó Dev, QA o producción; gasto AWS/Bedrock/
+  AgentCore/proveedor USD 0. El costo incremental de GitHub Actions no está
+  disponible en el checkout.
