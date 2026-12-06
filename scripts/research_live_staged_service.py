@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import stat
 import sys
 import time
@@ -16,9 +17,9 @@ import time
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
 from intelligence.research_live_recovery import (
-    STATE, _directory, _sync_directory, load_binding, cleanup_private_files,
+    STATE, _directory, _sync_directory, load_binding,
 )
-from intelligence.research_live_staging import StagedPlan, StageDocker, IMAGE, stage, teardown
+from intelligence.research_live_staging import StagedPlan, StageDocker, IMAGE, stage
 from intelligence.research_live_staged_boot import boot_and_doctor
 from intelligence.research_live_staged_recovery import load_intent, recover_staged
 from research_live_pki import packages
@@ -70,6 +71,8 @@ def lifecycle(state):
 
 
 def claim(state,run):
+    if not isinstance(run,str) or not re.fullmatch(r"pilot-ci-stage-[a-f0-9]{16}",run):
+        raise ValueError("Exact synthetic claim required")
     # Claim before issuing any local password or PKI. An incomplete run
     # is blocked for reconciliation, even if no Docker intent exists yet.
     if any((state/name).exists() or (state/name).is_symlink()
@@ -84,8 +87,10 @@ def claim(state,run):
 
 
 def run_once(state,images):
-    if os.geteuid()!=0:
-        raise ValueError("Trusted root controller required")
+    if (os.geteuid()!=0 or type(images) is not tuple or len(images)!=3
+            or not all(isinstance(i,str) and IMAGE.fullmatch(i) for i in images)
+            or len(set(images))!=3):
+        raise ValueError("Trusted controller and exact images required")
     with lifecycle(state):
         run="pilot-ci-stage-"+secrets.token_hex(8)
         until=int(time.time())+300
