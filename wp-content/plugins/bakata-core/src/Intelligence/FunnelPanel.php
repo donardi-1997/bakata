@@ -66,7 +66,7 @@ final class FunnelPanel
     private static function renderObserved(): void
     {
         global $wpdb;
-        $page=isset($_GET['bk_observed_page'])&&is_string($_GET['bk_observed_page'])?max(1,min(2000,(int)$_GET['bk_observed_page'])):1;
+        $page=isset($_GET['bk_observed_page'])&&is_string($_GET['bk_observed_page'])?max(1,min(5000,(int)$_GET['bk_observed_page'])):1;
         echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(admin_url('admin.php?page='.VisibleCatalogPanel::SLUG)).'">Abrir catálogo y filtros</a></p>';
         $prior=$wpdb->suppress_errors(true);
         try {
