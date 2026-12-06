@@ -1,12 +1,12 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let config=null, access=null, expires=0, generation=0;
+let config=null, access=null, expires=0, generation=0, expiryTimer=null;
 const STORE="bco-pkce-v1";
 function status(value){$("status").textContent=value;}
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
 async function login(){
   if(!config)return;
@@ -34,6 +34,7 @@ async function callback(){
   const token=await r.json();
   if(typeof token.access_token!=="string"||token.access_token.length>16384||!Number.isFinite(token.expires_in)||token.expires_in<=0||token.expires_in>3600||String(token.token_type).toLowerCase()!=="bearer")throw Error("invalid token");
   access=token.access_token;expires=Date.now()+token.expires_in*1000;
+  clearTimeout(expiryTimer);expiryTimer=setTimeout(expireIfNeeded,token.expires_in*1000+50);
   $("access").hidden=true;$("logout").hidden=false;
   await refresh();
   return true;
@@ -71,6 +72,9 @@ async function refresh(){
   }catch{if(g===generation){$("overview").hidden=true;$("environments").replaceChildren();status("Inventario no disponible.");}}
   finally{$("refresh").disabled=false;}
 }
+function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");}}
+document.addEventListener("visibilitychange",expireIfNeeded);
+window.addEventListener("pageshow",expireIfNeeded);
 function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
 $("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
 (async()=>{try{const r=await fetch("/config.json",{cache:"no-store",credentials:"omit",redirect:"error"});if(!r.ok)throw Error("config");const c=await r.json();if(!validConfig(c))throw Error("config");config=c;$("login").disabled=false;if(!await callback())status("Acceso requerido.");}catch{clearSession();status("No fue posible completar el acceso.");}})();

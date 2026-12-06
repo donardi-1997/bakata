@@ -41,3 +41,13 @@ The local dashboard remains the full read-only operations view. A later
 publisher will provide authenticated sanitized host observations and release
 history to the hosted portal without expanding the portal role to arbitrary
 SSM commands. Existing production/QA and release gates are unchanged.
+
+## Evidencia de revisión
+
+AWS CloudFormation ValidateTemplate aceptó la plantilla inicial (0300f0e8):
+cuatro parámetros, CAPABILITY_IAM. Es validación de estructura, no creación
+ni aceptación de runtime. #226 quedó fusionado en a93a93d3; la rama del portal
+incorpora los seis archivos independientes de esa etapa, sin conflictos.
+La pantalla borra inventario y token al vencer la sesión (también al volver
+a una pestaña suspendida); no guarda refresh token. La prueba real de login,
+MFA, cierre y caducidad sigue pendiente.
