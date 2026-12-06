@@ -134,3 +134,28 @@ fallo. Las pruebas de contrato no ejecutan la unidad systemd instalada;
 validar ExecStopPost, cgroup y timeout real en host revisado antes de
 cualquier activación. El supervisor del piloto live aún debe integrarse
 con la ruta de captura real, que permanece deshabilitada.
+
+
+## Ensayo de aislamiento de dos redes
+
+El laboratorio TLS de CI deja de tener el upstream en loopback del proxy.
+Crea dos bridges internal con subredes explícitas distintas, un origen
+HTTPS sintético solo en egress, el proxy en ambas redes y un cliente PHP
+de la imagen WordPress fijada solo en private. El proxy escucha 8443
+exclusivamente en su IP privada, nunca en la interfaz de egress.
+El DNS del laboratorio usa alias Docker y no tiene resolvedor externo
+(configuración --dns 127.0.0.1). El nombre real del proveedor se asigna
+a loopback del cliente; el dial del proxy se sustituye por el origen
+sintético, sin resolución ni conexión al proveedor.
+
+Comprobaciones: membresía exacta de redes e imagen, sin puertos publicados,
+ausencia de rutas por defecto IPv4/IPv6, DNS privado positivo y DNS
+cross-network negativo, TCP directo a IP del origen denegado, listener
+del proxy inaccesible desde egress, mTLS sin certificado denegado, HTTPS
+anidado autorizado y segundo túnel rechazado. No se cambia el firewall
+del host, no se hacen sondas de servicios comerciales ni de IMDS real.
+Los dos bridges son internal: esto no certifica una red egress externa,
+la política del firewall de producción, el aislamiento real del namespace
+compartido con MariaDB ni el servicio systemd instalado. El cliente PHP
+del laboratorio no ejecuta ProductsModel completo. Sigue NO-GO live
+hasta una auditoría del host y un ensayo de transporte de extremo a extremo.
