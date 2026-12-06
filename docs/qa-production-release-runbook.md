@@ -255,6 +255,11 @@ Implementado en código BPR dedicado (sin modificar `.github/workflows/ci.yml`):
    en GitHub settings; el nombre en YAML no demuestra que esté protegido. No
    consulta ni cambia el host QA, no despliega y no ejecuta preflight/backup/
    smoke/rollback.
+5. `bpr_qa_fixture_adapter.py` ensaya en memoria la secuencia y rollback
+   application-only usando exclusivamente bytes sintéticos. No es un adapter
+   host ni invoca Docker/AWS; sus gates de aplicación/DB son simulados y no
+   cuentan como smoke operativo. El runtime disposable está aislado en
+   `bpr_qa_docker_switch.py` y no se enlaza al consumidor.
 
 **Todavía pendiente antes de ejecutar o promover:** Full CI y revisión de OC-1
 para el SHA que integre estos workflows; ejecución controlada de publisher y

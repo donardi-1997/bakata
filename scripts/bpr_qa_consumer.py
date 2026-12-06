@@ -44,7 +44,7 @@ from bpr_qa_artifact import inspect as inspect_release_artifact
 REPOSITORY = "donardi-1997/bakata"
 QA_CONSUMER_WORKFLOW = ".github/workflows/bpr-qa-consumer.yml"
 QA_PLAN_SCHEMA = "bakata-bpr-qa-consumer-plan-v1"
-QA_FIXTURE_SCHEMA = "bakata-bpr-qa-fixture-acceptance-v1"
+QA_FIXTURE_SCHEMA = "bakata-bpr-qa-fixture-acceptance-v2"
 PACKAGE_MEMBERS = {
     "bakata-release.zip": 20 * 1024 * 1024,
     "provenance.json": MAX_PROVENANCE_BYTES,
@@ -321,6 +321,7 @@ def validate_qa_fixture_evidence(
             "backup",
             "smoke",
             "rollback",
+            "transaction",
         }
         or evidence.get("schema") != QA_FIXTURE_SCHEMA
         or evidence.get("environment") != "qa-fixture"
@@ -439,6 +440,40 @@ def validate_qa_fixture_evidence(
     ):
         raise ProvenanceError("qa-fixture-application-rollback-failed")
 
+    transaction = evidence["transaction"]
+    if (
+        not isinstance(transaction, dict)
+        or set(transaction)
+        != {
+            "result",
+            "target_kind",
+            "target_ref_sha256",
+            "candidate_switch_simulated",
+            "live_target_accessed",
+            "deployment_authorized",
+            "live_deployment_performed",
+            "database_restore_performed",
+            "initial_fingerprint_sha256",
+            "observed_fingerprint_sha256",
+            "database_before_sha256",
+            "database_after_sha256",
+        }
+        or transaction.get("result") != "fixture-rolled-back"
+        or transaction.get("target_kind") != "qa-fixture"
+        or transaction.get("target_ref_sha256") != target_ref_sha256
+        or transaction.get("candidate_switch_simulated") is not True
+        or transaction.get("live_target_accessed") is not False
+        or transaction.get("deployment_authorized") is not False
+        or transaction.get("live_deployment_performed") is not False
+        or transaction.get("database_restore_performed") is not False
+        or transaction.get("initial_fingerprint_sha256") != previous_fingerprint
+        or transaction.get("observed_fingerprint_sha256") != previous_fingerprint
+        or not _sha(transaction.get("database_before_sha256"))
+        or transaction.get("database_after_sha256")
+        != transaction.get("database_before_sha256")
+    ):
+        raise ProvenanceError("qa-fixture-transaction-boundary-invalid")
+
     return {
         "schema": QA_FIXTURE_SCHEMA,
         "decision": "fixture-contract-pass",
@@ -448,6 +483,8 @@ def validate_qa_fixture_evidence(
         "isolated_restore_verified": True,
         "read_only_smoke_verified": True,
         "application_rollback_verified": True,
+        "fixture_transaction_verified": True,
+        "live_target_accessed": False,
         "database_restore_performed": False,
         "deployment_authorized": False,
         "deployment_performed": False,

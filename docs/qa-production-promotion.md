@@ -290,3 +290,30 @@ Estado: nuevo consumidor sin ejecutar en `main`; retención 7 días; sin
 adapter activo. La aprobación/configuración externa del Environment,
 consolidación #180/#185, preflight real autorizado, backup/restore, smoke y
 rollback de la aplicación siguen pendientes. Producción permanece NO-GO.
+
+## CD-02B.8 — lifecycle adapter QA exclusivamente fixture
+
+`scripts/bpr_qa_fixture_adapter.py` concreta un adapter **solo en memoria**:
+admite únicamente IDs `qa-fixture-*` y bytes sintéticos. Ordena preflight,
+captura un snapshot lógico, restaura aplicación/DB/configuración/uploads en una
+copia aislada, simula el cambio de aplicación, valida checks read-only y fuerza
+una pérdida de conexión después de smoke para recorrer rollback de aplicación.
+Comprueba que la DB original no cambie y no la restaura durante rollback.
+Rechaza configuración incorrecta, restauración aislada fallida, digest
+corrupto, conexión perdida, drift de DB y rollback ambiguo; no reintenta.
+
+La evidencia v2 se valida con el consumidor fixture y declara explícitamente
+`qa-fixture`, `live_target_accessed=false`, `deployment_authorized=false` y
+`live_deployment_performed=false`. El módulo no importa ni invoca filesystem,
+Docker, red, AWS o credenciales; tampoco hay workflow que lo ejecute. Sus
+checks de WordPress/WooCommerce/MariaDB/Core son gates sintéticos por huellas,
+**no** smoke de software ejecutándose ni evidencia de QA activo. Para pruebas
+del runtime disposable sigue separado `bpr_qa_docker_switch.py`; no se ha
+conectado ese adapter al flujo activo.
+
+Validación local:
+`python -m unittest discover -s scripts -p test_bpr_qa_fixture_adapter.py -v`.
+Resultado PASS solo prueba el contrato fixture. Antes de cualquier ensayo de QA
+activo siguen obligatorios Environment/reviewers verificados, coordinación y
+ventana OC-2, backup/restore operativos y revisión OC-1; producción continúa
+NO-GO.

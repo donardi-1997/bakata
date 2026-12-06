@@ -280,6 +280,20 @@ class BprQaConsumerTests(unittest.TestCase):
                 "database_restore_performed": False,
                 "checks": {name: "pass" for name in APPLICATION_CHECKS},
             },
+            "transaction": {
+                "result": "fixture-rolled-back",
+                "target_kind": "qa-fixture",
+                "target_ref_sha256": target,
+                "candidate_switch_simulated": True,
+                "live_target_accessed": False,
+                "deployment_authorized": False,
+                "live_deployment_performed": False,
+                "database_restore_performed": False,
+                "initial_fingerprint_sha256": previous_fingerprint,
+                "observed_fingerprint_sha256": previous_fingerprint,
+                "database_before_sha256": "9" * 64,
+                "database_after_sha256": "9" * 64,
+            },
         }
 
     def test_consumer_verifies_exact_successful_handoff_and_emits_blocked_plan(self):
@@ -452,6 +466,8 @@ class BprQaConsumerTests(unittest.TestCase):
         self.assertTrue(result["isolated_restore_verified"])
         self.assertTrue(result["read_only_smoke_verified"])
         self.assertTrue(result["application_rollback_verified"])
+        self.assertTrue(result["fixture_transaction_verified"])
+        self.assertFalse(result["live_target_accessed"])
         self.assertFalse(result["database_restore_performed"])
         self.assertFalse(result["deployment_authorized"])
 
