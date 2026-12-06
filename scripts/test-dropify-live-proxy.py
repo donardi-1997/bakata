@@ -12,6 +12,7 @@ import time
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
 from research_live_pki import packages,openssl,PROXY_UID
+from research_live_staging_lab import rehearse
 
 ROOT=Path(__file__).resolve().parents[1]
 DOCKER=["docker","--host","unix:///var/run/docker.sock"]
@@ -43,6 +44,11 @@ def main():
             raise ValueError("Unexpected proxy user")
         if call(["run","--rm","--network","none",proxy_image],check=False).returncode==0:
             raise ValueError("Proxy should be disabled by default")
+        # The live-worker smoke has already pulled this exact MariaDB image.
+        database_id=output(["image","inspect","--format","{{.Id}}",
+            "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"])
+        proxy_id=output(["image","inspect","--format","{{.Id}}",proxy_image])
+        rehearse(image_id,database_id,proxy_id)
         call(["network","create","--internal",net])
         if output(["network","inspect","--format","{{.Internal}}",net])!="true":raise ValueError("Internal lab network required")
         with tempfile.TemporaryDirectory(prefix="bk-live-tls-") as name:
