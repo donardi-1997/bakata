@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import subprocess
 import tempfile
 import time
 
@@ -21,7 +22,7 @@ from intelligence.dropify_capture import policy
 from intelligence.research_credentials import SecretBinding
 from intelligence.research_live_credential_delivery import binding_ref, delivery
 from intelligence.research_live_launcher import (
-    RuntimeBinding, create_arguments, verify_created_worker, _attach,
+    RuntimeBinding, create_arguments, verify_created_worker, DOCKER, ENV, MAX_OUTPUT,
 )
 from intelligence.research_live_pilot import PilotLedger, run
 from intelligence.research_live_supervisor import DockerRuntime
@@ -41,7 +42,7 @@ class SyntheticSecretClient:
 
     def get_secret_value(self,**kwargs):
         self.calls+=1
-        if self.calls!=1 or kwargs!={"SecretId":self.binding.arn,
+        if not 1<=self.calls<=3 or kwargs!={"SecretId":self.binding.arn,
                 "VersionId":self.binding.version,"VersionStage":"AWSCURRENT"}:
             raise ValueError("Unexpected synthetic secret access")
         return {"ARN":self.binding.arn,"VersionId":self.binding.version,
@@ -68,7 +69,7 @@ def verify_lab_worker(obj,binding,scope,ca):
     normalized=copy.deepcopy(obj)
     normalized["Mounts"]=[m for m in mounts if m.get("Destination")!=expected
                             and m.get("Type")!="tmpfs"]
-    verify_created_worker(normalized,binding,scope,1)
+    verify_created_worker(normalized,binding,scope,3)
 
 
 def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
@@ -117,7 +118,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
             return ["--label","bakata.pilot.run="+RUN,"--label","bakata.pilot.role="+role,
                     "--label","bakata.pilot.until="+str(until)]
         with packages(root,RUN,until) as pki, closing(PilotLedger.initialize(
-                root/"ledger.sqlite",policy(RUN,STORE,1,1,until,"ci",binding_ref(secret)),now=now)) as ledger:
+                root/"ledger.sqlite",policy(RUN,STORE,1,3,until,"ci",binding_ref(secret)),now=now)) as ledger:
             os.chown(ledger.path,0,33)
             ledger.path.chmod(0o640)
             db=proxy=None
@@ -183,27 +184,55 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                 def invoke(scope,*,stdin,timeout):
                     # Same page command, stdin framing, ledger and three RO
                     # mounts as the real launcher, plus CI-only trust/tmpfs.
-                    args=create_arguments(binding,scope,1)
+                    args=create_arguments(binding,scope,3)
                     index=args.index(worker_image)
-                    args[index:index]=["--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
+                    args[index:index]=["--ipc","private","--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
                         *mount(ca,"/opt/bakata/wp/wp-includes/certificates/ca-bundle.crt")]
                     deadline=time.monotonic()+timeout
-                    ident=output(args,timeout=min(8,timeout))
-                    if not ID.fullmatch(ident):raise ValueError("Synthetic page identity uncertain")
+                    phase="create"
+                    ident=None
                     try:
+                        ident=output(args,timeout=min(8,timeout))
+                        if not ID.fullmatch(ident):
+                            ident=None
+                            raise ValueError("Synthetic page identity uncertain")
+                        phase="inspect"
                         obj=runtime._inspect(ident,"worker")
+                        phase="verify"
                         verify_lab_worker(obj,binding,scope,ca)
-                        return _attach(ident,stdin,deadline)
+                        phase="attach"
+                        # Lab only: preserve safe fixed diagnostics, never
+                        # emit raw argv, output, stderr, frame or exception.
+                        p=subprocess.run([*DOCKER,"start","--attach","--interactive",ident],
+                            env=ENV,input=stdin,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                            timeout=max(.001,deadline-time.monotonic()),check=False)
+                        if p.returncode or not 0<len(p.stdout)<=MAX_OUTPUT:
+                            print("Synthetic attach status: exit="+str(p.returncode)
+                                +" stdout_bytes="+str(len(p.stdout))
+                                +" page_block="+str(b"Live catalog page blocked" in p.stderr)
+                                +" connector_block="+str(b"Catalog page blocked" in p.stderr)
+                                +" php_fatal="+str(b"Fatal error" in p.stderr),flush=True)
+                            raise ValueError("Synthetic page execution failed")
+                        return p.stdout
+                    except Exception as exc:
+                        print("Synthetic page failure: phase="+phase+" type="+type(exc).__name__,flush=True)
+                        raise
                     finally:
-                        runtime._remove(ident,"worker")
+                        if ident is not None:
+                            runtime._remove(ident,"worker")
                 with closing(sqlite3.connect(root/"archive.sqlite")) as archive_db:
                     archive=BridgeArchive(archive_db)
                     launch=delivery(ledger,secret,client,invoke)
-                    summary=run(ledger,archive,launch)
+                    try:
+                        summary=run(ledger,archive,launch)
+                    except Exception:
+                        print("Synthetic capture failed: secret_reads="+str(client.calls),flush=True)
+                        raise
                     candidates=archive.candidates(store=STORE)
-                    if (summary["state"]!="terminal-page-observed" or summary["observations"]!=3
-                            or len(summary["pages"])!=1 or client.calls!=1
-                            or [r["external_id"] for r in candidates]!=["1000","1001","1002"]
+                    if (summary["state"]!="terminal-page-observed" or summary["observations"]!=23
+                            or len(summary["pages"])!=3 or client.calls!=3
+                            or [(p["page"],p["rows"]) for p in summary["pages"]]!=[(1,10),(2,10),(3,3)]
+                            or [r["external_id"] for r in candidates]!=[str(i) for i in range(1000,1023)]
                             or any(r["simple_stock"]!=5 or r["base_price"]!="7000.25" for r in candidates)
                             or any(v in json.dumps(candidates) for v in (TOKEN,"private-canary","opaque-canary"))):
                         raise ValueError("Capture projection or archive mismatch")
@@ -212,9 +241,9 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                     except ValueError:
                         pass
                     else:raise ValueError("Capture replay unexpectedly allowed")
-                    if client.calls!=1 or archive_db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]!=1:
+                    if client.calls!=3 or archive_db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]!=3:
                         raise ValueError("Unexpected repeated capture")
-                print("ProductsModel, private stdin, durable reservation, synthetic POST/TLS, 3 projected archived observations, terminal stop and replay denial PASS; provider calls zero",flush=True)
+                print("ProductsModel, private stdin, durable reservation, synthetic POST/TLS, 23 projected archived observations across offsets 0/10/20, terminal stop and replay denial PASS; provider calls zero",flush=True)
             finally:
                 if binding is not None:
                     runtime=DockerRuntime(binding)
