@@ -213,7 +213,10 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                                 +" stdout_bytes="+str(len(p.stdout))
                                 +" page_block="+str(b"Live catalog page blocked" in p.stderr)
                                 +" connector_block="+str(b"Catalog page blocked" in p.stderr)
-                                +" php_fatal="+str(b"Fatal error" in p.stderr),flush=True)
+                                +" php_fatal="+str(b"Fatal error" in p.stderr)
+                                +" strict_types_fatal="+str(b"strict_types declaration must be the very first statement" in p.stderr)
+                                +" undefined_function="+str(b"Call to undefined function" in p.stderr)
+                                +" type_error="+str(b"TypeError" in p.stderr),flush=True)
                             raise ValueError("Synthetic page execution failed")
                         return p.stdout
                     except Exception as exc:
