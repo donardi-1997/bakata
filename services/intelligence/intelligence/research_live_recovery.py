@@ -191,6 +191,8 @@ def main():
             print(json.dumps(recover_staged(plan,review,binding,StageDocker(plan)),sort_keys=True))
             return
         if binding is None:
+            if (STATE/"staged-claim").exists() or (STATE/"staged-claim").is_symlink():
+                raise ValueError("Incomplete staged preparation requires reconciliation")
             print('{"state":"no-manifest"}')
             return
         # Keep the manifest: it is evidence and must not permit replay.
