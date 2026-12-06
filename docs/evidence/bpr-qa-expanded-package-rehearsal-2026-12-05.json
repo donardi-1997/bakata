@@ -1,0 +1,60 @@
+{
+  "schema": "bakata-bpr-qa-expanded-package-rehearsal-v1",
+  "reported_at": "2026-12-05T18:13:11Z",
+  "evidence_source": "https://github.com/donardi-1997/bakata/pull/164#issuecomment-7442934398",
+  "attestation_level": "sanitized operator report; not a cryptographically signed deployment attestation",
+  "ci": {
+    "workflow": "Foundation checks",
+    "conclusion": "success",
+    "run_id": "47547265751",
+    "source_commit": "540e793bedbb3572a3141017f691ff5e7a763542",
+    "url": "https://github.com/donardi-1997/bakata/actions/runs/47547265751"
+  },
+  "artifact": {
+    "source_commit": "540e793bedbb3572a3141017f691ff5e7a763542",
+    "sha256": "2ba1fa5c377fe654a735e282d0794ee6a088149b0a47be54cd9a6d74bf5fa394",
+    "member_count": 7,
+    "members": [
+      "BPR_SOURCE_COMMIT",
+      "scripts/test-bpr-mercadopago-signature.php",
+      "scripts/test-bpr-reconciliation-policy.php",
+      "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php",
+      "wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php",
+      "wp-content/plugins/bakata-core/src/Payments/ReconciliationPolicy.php",
+      "wp-content/plugins/bakata-core/src/Webhooks/ReceiptLedger.php"
+    ],
+    "transferred_sha256_matches": true
+  },
+  "qa_rehearsal": {
+    "status": "passed",
+    "isolated_container_smoke_runs": 2,
+    "php_lint_files_per_run": 6,
+    "contracts": {
+      "mercado_pago_signature": "passed",
+      "mercado_pago_receipt": "passed",
+      "reconciliation_policy": "passed"
+    },
+    "injected_pointer_rollback": "passed",
+    "successful_same_artifact_pointer_promotion": "passed",
+    "unauthenticated_https": {
+      "status": 401,
+      "basic_auth_challenge": true
+    },
+    "candidate": {
+      "head_before_after": "6f4768dbb7b7136e374341c9caf03c71d11a57f8",
+      "dirty_entry_count_before_after": 9,
+      "dirty_status_sha256_before_after": "abfd6d311706913d8beb77bda0e0689fc17ec43aa5f0489e6e178e012b11633f",
+      "unchanged": true
+    },
+    "temporary_workspace_removed": true
+  },
+  "limitations": {
+    "active_application_deployed": false,
+    "active_wordpress_modified": false,
+    "site_or_database_backup_restore_performed": false,
+    "production_adapter_exercised": false,
+    "production_deployment_performed": false,
+    "scope": "The backup and rollback cover only a temporary pointer in isolated rehearsal storage, not the live site or database.",
+    "release_decision": "NO-GO; production destination, authenticated provenance, live adapter, active-service recovery, and independent approvals remain required."
+  }
+}

@@ -1,16 +1,27 @@
 # INT-15E — Validación operativa
 
+> **Archivo histórico:** el host antes denominado Dev se clasifica ahora como
+> producción. No ejecutar el preflight local de esta guía ni respaldos/
+> despliegues sobre un host activo sin identidad confirmada y autorización
+> owner/operator; esta documentación no prueba que los wrappers estén instalados.
+
 ## Estado de partida
 
 PR #56 integrado en main (f110fef958cb7e87bfbdfe25ef3648ca28c05d80), CI y deploy_dev 45919326230 exitosos. El despliegue conserva los volúmenes de WordPress y solo actualiza el código de Bakatá; no implica sustitución del Dropify activo ni prueba de conexión con proveedor. El ZIP 4.7.3 aportado coincide con la huella auditada.
 
-## 1. Preflight local, sin mutación
+## 1. Preflight local histórico, sin mutación (no ejecutar sobre el host activo)
 
-En el servidor de desarrollo, seleccionar explícitamente un respaldo existente (no se crea ni borra ningún backup) y el ZIP original ubicado privadamente. Desde /home/ubuntu/bakata:
+El comando original apuntaba al servidor entonces llamado desarrollo. Se
+conserva para auditoría, pero no es un procedimiento vigente de QA/producción:
+seleccionar un backup/ZIP y ejecutar código root-only en el host requiere una
+autorización y target aprobados por separado. No se ha comprobado la existencia
+ni el estado actual del script o su wrapper.
+
+Invocación histórica (solo referencia, **no ejecutar**):
 
     sudo python3 scripts/dropify-dev-preflight.py --backup /var/backups/bakata/backup-FECHA_UTC --original /ruta/privada/wc-dropi-integration.4.7.3.zip
 
-El comando exige root, directorio de respaldo privado, archivos regulares sin enlaces, manifiesto exacto de cinco archivos, fecha en las últimas 48h, SHA-256, compresión válida y commit. Ejecuta PHP CLI en el contenedor solo para inventario de huellas del plugin instalado, sin arrancar WordPress ni cargar sus credenciales. Compara todos los archivos del ZIP auditado con el árbol local y devuelve recuentos, no cuerpos, secretos, rutas de archivos individuales o datos comerciales. No verifica si el plugin está activo (comprobar por interfaz de Plugins), ni toda la seguridad del host, ni la copia S3. Ejecutarlo en ventana sin escrituras/actualizaciones concurrentes; las sumas verifican integridad, no consistencia transaccional o recuperación. El resultado live_query_ready=false es intencionado. Si el backup falla, revisar el servicio de respaldo existente, generar una copia mediante procedimiento autorizado y repetir. Antes de reemplazo, simular restauración en clon aislado según docs/infrastructure.md, con volúmenes nuevos y sin datos de cliente o credenciales reales en CI. No restaurar sobre dev activo. No afirmar restaurabilidad hasta completar el simulacro.
+El código exige root, backup privado, manifiesto/hash/compresión válidos y commit; su consulta Docker solo enumera hashes del plugin y no carga WordPress. Eso describe su implementación histórica, no evidencia de target, backup restaurable o autorización presente. No usar el prefijo `dev` para inferir que un recurso es desechable. No restaurar sobre ningún QA/producción activo.
 
 ## 2. Paquete y control de solicitudes
 

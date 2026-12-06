@@ -2,10 +2,23 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from bpr_qa_docker_switch import DockerDisposableAdapter, SwitchError, tree_digest, CONFIG
+from bpr_qa_docker_switch import (
+    CONFIG,
+    DockerDisposableAdapter,
+    SwitchError,
+    bind_source_matches,
+    tree_digest,
+)
+from bpr_qa_docker_rehearsal import _safe_archive_component
 
 
 class BprQaDockerSwitchTests(unittest.TestCase):
+    def test_verified_woocommerce_paths_allow_only_portable_safe_components(self):
+        for safe in ("woocommerce", "@woocommerce", "Inter-VariableFont_slnt,wght.woff2"):
+            self.assertTrue(_safe_archive_component(safe), safe)
+        for unsafe in ("../escape.php", ".env", "wp-config.php", "bad:name.php", "NUL.txt"):
+            self.assertFalse(_safe_archive_component(unsafe), unsafe)
+
     def test_tree_digest_changes_with_content(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path).resolve()
@@ -15,10 +28,31 @@ class BprQaDockerSwitchTests(unittest.TestCase):
             f.write_bytes(b"b")
             self.assertNotEqual(original, tree_digest(root))
 
+    def test_docker_desktop_mount_source_translation_is_exact(self):
+        expected = Path(r"C:\Temp\bakata\.cd-release-rehearsal-x\runtime\plugins\woocommerce")
+        self.assertTrue(
+            bind_source_matches(
+                "/run/desktop/mnt/host/c/Temp/bakata/.cd-release-rehearsal-x/"
+                "runtime/plugins/woocommerce",
+                expected,
+                windows_host=True,
+            )
+        )
+        self.assertFalse(
+            bind_source_matches(
+                "/run/desktop/mnt/host/c/Temp/bakata/other",
+                expected,
+                windows_host=True,
+            )
+        )
+
     def test_symlink_not_hashed(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path).resolve()
-            (root / "link").symlink_to("/etc/passwd")
+            try:
+                (root / "link").symlink_to("/etc/passwd")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation unavailable")
             with self.assertRaises(SwitchError):
                 tree_digest(root)
 

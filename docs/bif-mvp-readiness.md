@@ -3,11 +3,16 @@
 Fecha: 2026-12-05. Revisión inicial en `main` `fb05d4de73714758aa3bd70a583df9b2747b74c0`;
 revisión y rama de entrega sincronizadas con `origin/main`
 `88ab5db86eb335195b1c5f9c7aef50ca63dd49fc`.
+Las referencias a base y CI de esta sección son el baseline histórico; el
+addendum final registra el estado posterior, con `main` en
+`9f5d282b9e70b1bd3a4f2135ffa940cce3677e70`.
 Los cambios desde `57310a3` tocaron BLV/BPR/pagos y evidencia de lanzamiento,
 no rutas BIF. Foundation CI #47567418474 pasó en `88ab5db`.
 Estado: **código sintético disponible; NO-GO para recomendaciones observadas o acciones comerciales**.
-Revisión estática de repositorio y evidencias CI; no se inspeccionaron cuentas,
-hosts, archivos de datos ni configuración activa y no se hicieron consultas externas.
+La revisión inicial fue estática, sin inspección de cuentas AWS, hosts, archivos
+de datos ni configuración activa y sin consultas a proveedores. El addendum usa
+solo metadatos del repositorio y resultados de GitHub Actions; no inspecciona
+configuración operativa ni ejecuta consultas externas.
 
 ## Resultado ejecutivo
 
@@ -18,15 +23,23 @@ captura BIF real, identidad de variantes, comparables y demanda verificables,
 costos desglosados revisados y política comercial aprobada. Sin esos insumos,
 BIF correctamente deja el score nulo y el portafolio bloqueado.
 
-PR #157 (BIF) y #158 (BBA) están fusionados. PR #169 sigue draft y no está en
-`main`: añade trazabilidad a la vista sintética, no captura fuentes, calcula un
-score ni crea una recomendación observada. Full CI #47564223342 pasó en el head
-de PR #169 (`7051f9f`); Foundation checks #47565484676 pasó en `main`
-`42eafb2`. Foundation #47566194435 también pasó en el `main` vigente `57310a3`.
-El PR #169 está detrás de `main`; no se infiere integración por sus checks.
-En esta base, `docs/bif-09-dashboard.md` y `docs/bif-14b-acceptance.md` todavía
-contienen estados históricos de CI/PR; no usarlos como estado actual. La
-actualización de esos registros está propuesta en PR #169, también sin integrar.
+PR #157 (BIF) y #158 (BBA) están fusionados. Los estados de PR y CI enumerados en
+la revisión inicial de 2026-12-05 son históricos. Al corte actual del
+2026-12-06, #169, #174, #189 y #190 están integrados (#169: `4cb27a7`; #174:
+`9dff668`; #189: `89414cc`; #190: `e6faf92`). Esos cambios mejoran trazabilidad
+sintética, screening/gates, navegación del embudo local y registro de intención;
+no implementan una captura BIF observada ni una entrega automática a BBA.
+
+PR #190 agrega un registro local `pending_integration`, referencias de mercado
+ingresadas manualmente y un snapshot de preparación solo por CLI, ligados a la
+identidad, fecha y digest de una observación. No consulta esas URL, no lanza
+worker, Bedrock, AWS ni despacho, y no acredita precio, equivalencia o demanda.
+La decisión de OC-3 en #174 propone el contrato observado, pero no prueba que
+OC-5 haya aceptado/publicado un productor ni que exista identidad de escritura
+autorizada. #177 sigue OPEN/DRAFT sobre una base antigua (`88ab5db`, head
+`c0508ae`); su Full CI registrado para `f8ffa18` no valida ese head actual.
+Consultar el addendum 2026-12-06 al final de este documento para el estado de los
+gates y los límites de las integraciones.
 
 ## Inventario actual
 
@@ -35,15 +48,15 @@ actualización de esos registros está propuesta en PR #169, también sin integr
 | Captura e historial | `bif_capture.prepare_fixture` revalida recibos cerrados de INT-18; `bif_catalog.ingest_fixture` persiste en `LocalHistory`, con deduplicación, replay, conflictos y observaciones históricas. | Ambos exigen modo sintético. No hay entrada BIF observed-mode ni conexión BIF al capturador Dropify. Censo BIF: tope 100 filas. |
 | Paginación e identidad | `bif_catalog.snapshot_pages` crea una lectura SQLite consistente, hasta 10 páginas de 100; `bif_orchestrator.plan` deduplica entre páginas y asigna un cupo global de investigación. | Es paginación de historial local, no sincronización remota incremental. IDs actuales `synthetic:dropify:7:<id>`; no prueban tienda, variante ni identidad global. |
 | Filtrado | `bif_filter` aplica reglas versionadas, flags de calidad y orden operativo reproducible. El valor inicial es stock reportado mínimo 5 y cupo de investigación 20. | El orden por stock/recencia/ID es prioridad de investigación, no score de demanda, utilidad ni recomendación. La política no está calibrada comercialmente. |
-| Mercado | `bif_market` recibe `FixtureSearch`/`FixtureListing` en memoria; reutiliza `market_matching` y cuantiles. Exige evidencia acotada y no hace red. | BIF-05A es sintético. No está conectado a `market_run` ni a fuentes reales. Precio/cantidad de anuncios no prueba demanda. |
-| Fuentes comerciales existentes | `market_run` reutiliza adaptadores VTEX, Shopify y WooCommerce; guarda recibos y emparejamientos. `market_dropi` lee en modo read-only un `BridgeArchive` y limita datos a 24 h. | `market_run` aún carga candidatos JSON y costos CSV; no es el productor BIF persistente. El registro `market_sources` refleja observaciones técnicas al 2026-12-01, no permiso legal/operativo ni autorización BIF actual. Fuentes `blocked` no se eluden. |
+| Mercado | `bif_market` recibe `FixtureSearch`/`FixtureListing` en memoria; reutiliza `market_matching` y cuantiles. Exige evidencia acotada y no hace red. | BIF-05A es sintético. No está conectado a `market_run` ni a fuentes reales. PR #190 permite anotar referencias manuales, pero no las obtiene ni verifica. Precio/cantidad de anuncios no prueba demanda. |
+| Fuentes comerciales existentes | `market_run` reutiliza adaptadores VTEX, Shopify y WooCommerce; guarda recibos y emparejamientos. `market_dropi` lee en modo read-only un `BridgeArchive` y limita datos a 24 h. | `market_run` aún carga candidatos JSON y costos CSV; no es el productor BIF persistente. El registro `market_sources` refleja observaciones técnicas al 2026-12-01, no permiso legal/operativo ni autorización BIF actual. Las referencias ingresadas manualmente en #190 tampoco certifican una fuente. Fuentes `blocked` no se eluden. |
 | Economía unitaria | BIF-06A enlaza seis campos de `FixtureCosts` al digest de mercado y reutiliza `scoring.UnitEconomics`. Costos faltantes conservan `unknown`; márgenes no positivos se bloquean. | Solo fixtures COP. `other_cost_minor` agrega rubros; no hay hechos comerciales desglosados de COD, intentos fallidos, devoluciones parciales o impuestos. El `base_price` del proveedor no es COGS. |
 | Scoring | Existe `scoring.evaluate` (`int06-v1`): rentabilidad 25%, demanda 20%, fiabilidad del proveedor 15%, logística 15%, publicidad 10%, diferenciación 10% y devoluciones 5%. Requiere 100% de cobertura para un total; faltantes no se convierten en score. | BIF-06A sigue sin un score comercial. El nuevo contrato `bakata-bif-screening-v1` proyecta componentes y motivos con score nulo, cobertura 0 y `insufficient-evidence`; no fabrica observaciones ni aplica una penalización de confianza no calibrada. |
 | Precio y campaña | Reutilizables: `competitive_pricing` para cotizaciones comparables revisadas; `campaign_economics` para escenarios explícitos de venta retenida, entrega fallida y devolución, CPA por pedido colocado, gasto fijo y pérdida máxima. | Los mixes base/estrés son supuestos, no tasas observadas. El modelo de campaña usa costos agregados; requiere separar y conciliar cada cargo una sola vez. No controla publicidad real ni caja/settlement. |
 | Selección y presupuesto | `bif_portfolio` reutiliza `experiment_portfolio` y ledger presupuestario hipotético; exige score, referencias y políticas explícitos. Score ausente bloquea. | BIF no produce por sí mismo un score listo para selección. Presupuesto y caps son hipotéticos; no autorizan piloto ni reservan capital real. |
-| Experimento y aprendizaje | BIF-10/11/12 mantienen propuesta, revisión append-only, presupuesto, resultados y aprendizaje fixture; hay ledger y reconciliación con límites. | Actores y cohortes no son observados ni autenticados; no existe aceptación humana BIF-11 observada ni cohorte ICO/BAA/MKT enlazada. |
+| Experimento y aprendizaje | BIF-10/11/12 mantienen propuesta, revisión append-only, presupuesto, resultados y aprendizaje fixture; hay ledger y reconciliación con límites. #190 añade aparte una intención local ligada al digest. | La intención #190 queda `pending_integration` y solo prepara un snapshot CLI; no es aceptación humana BIF-11, worker, cola ejecutable, despacho, invocación de modelo ni cohorte ICO/BAA/MKT enlazada. Actores y cohortes comerciales no son observados ni autenticados. |
 | BBA | `bif_integration.build_agent_inputs` valida identidad, orden, policy de gasto cero, score nulo, dominios faltantes y el gate `bakata-bba-run-v2` por candidato. BBA preserva el gate en contexto/resumen `v2` y herramientas; no invoca Bedrock. | No se reconcilia texto libre de salida BBA contra una decisión económica, y los agentes no pueden autorizar operaciones. La versión `v1` sigue aceptada para compatibilidad de fixtures. |
-| Panel | La proyección privada `bakata-bif-view-v2` muestra `int06-v1`, `insufficient-evidence`, 0% de cobertura y no elegibilidad, además de prioridad de investigación y procedencia sintética. PHP conserva las formas compacta y enriquecida de `v1`, y valida las variantes `v2` con y sin la procedencia agregada. | Ni el panel ni PR #169 hacen que la evidencia sea auténtica o comercial. Aceptación de navegador BIF y despliegue/overlay siguen separados y bloqueados. |
+| Panel | La proyección privada `bakata-bif-view-v2` muestra `int06-v1`, `insufficient-evidence`, 0% de cobertura y no elegibilidad, además de prioridad de investigación y procedencia sintética. PHP conserva las formas compacta y enriquecida de `v1`, y valida las variantes `v2` con y sin la procedencia agregada. | Ni el panel ni los PR #169/#189/#190 hacen que la evidencia sea auténtica o comercial. Aceptación de navegador BIF y despliegue/overlay siguen separados y bloqueados. |
 
 No se propone duplicar `scoring`, `market_matching`, `UnitEconomics`,
 `competitive_pricing`, `campaign_economics`, `experiment_portfolio` ni los
@@ -173,5 +186,31 @@ pasó; ambos chequeos Compose pasaron. `bci affected --plan-only` pidió Full CI
 por rutas compartidas. `python scripts/bci.py fast` en el host se detuvo al faltar
 `node.exe`; el test Node equivalente pasó en contenedor. Full CI #47571774924
 pasó en seis lanes y gate `checks` para ese SHA; #174 sigue draft, sin integrar.
-Esa evidencia no valida el gate `int06-v1` descrito arriba; su Full CI para el
-head nuevo queda registrada en PR #174.
+Esa evidencia no valida el gate `int06-v1` descrito arriba. #174 se integró
+posteriormente como `9dff668`; esta sección conserva el resultado histórico de
+la revisión del 2026-12-05 y no lo presenta como productor BIF observado.
+
+## Addendum — estado al merge de #206 (2026-12-06)
+
+- PR #189 (`89414cc`) añade búsqueda, filtros y paginación sobre observaciones
+  ya presentes en el panel local. No sincroniza Dropify, no confirma cobertura
+  del proveedor ni aporta autorización para consultas.
+- PR #190 (`e6faf92`) añade una intención local y referencias manuales ligadas a
+  una observación exacta. Sus checks de PR, incluido `checks`, pasaron; esto
+  valida el comportamiento de persistencia en fixtures, no una investigación
+  comercial ejecutada. No hay cola, worker, schedule, llamada Bedrock ni
+  resultado de investigación.
+- PR #169 y #174 están integrados; el contrato `bakata-bif-screening-v1` sigue
+  siendo sintético. La propuesta `bakata-bif-observed-page-v1` aún no tiene
+  productor BIF verificado, recibos/digests ligados a bytes, continuidad entre
+  páginas ni identidad de escritura autorizada. #177 continúa OPEN/DRAFT con
+  head `c0508ae0b97c2a5c24bc980ebbc97ea811e161a9`; el Full CI histórico
+  `47587858737` corresponde a `f8ffa18`, no a ese head.
+- PR #205 integró en `main` la guardia que rechaza contextos BBA no sintéticos
+  antes de inicializar agentes; PR #206 añadió una prueba runtime offline de
+  Mercado Pago. Ninguno de los dos habilita entrada observada, investigación,
+  pagos, checkout ni actividad comercial.
+- La salida válida mientras falte evidencia autorizada y economía completa es
+  `insufficient-evidence`: sin score, selección, recomendación de venta ni
+  afirmación de demanda. No se ejecutaron consultas a Dropi/proveedores ni
+  inferencias durante esta revisión.
