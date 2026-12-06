@@ -15,7 +15,8 @@ from pathlib import Path
 REPO = "donardi-1997/bakata"
 GH = "https://github.com/" + REPO
 from bakata_ops_inventory import REGION, ENVIRONMENTS, network_summary, migration_assessment, LEGACY_DEPENDENCIES
-from bakata_ops_release_history import collect_history
+from bakata_ops_release_history import collect_history, collect_job_summaries
+from bakata_ops_journal import PRODUCTION_PROBE, parse_fields, assess
 SHA = re.compile(r"^[0-9a-f]{40}$")
 ACCOUNT = re.compile(r"^[0-9]{12}$")
 STATUSES = {"success": "Correcto", "failure": "Fallido", "error": "Error", "in_progress": "En ejecución",
@@ -145,6 +146,7 @@ def collect(profile, account):
     except (RuntimeError, TypeError, AttributeError, KeyError):
         pass
     data["release_history"], data["release_sources"] = collect_history(github)
+    data["release_jobs"] = collect_job_summaries(github, data["release_history"])
     return data
 
 # The observation command is fixed per environment. It is invoked only by
@@ -185,7 +187,7 @@ def probe_command(key, hostname):
     if not re.fullmatch(r"ip-[0-9]{1,3}(?:-[0-9]{1,3}){3}", hostname):
         raise ValueError("Host inválido")
     url = next(e[4] for e in ENVIRONMENTS if e[0] == key)
-    return f"""set -eu
+    base = f"""set -eu
 test "$(hostname -s)" = {hostname}
 cd {path}
 printf 'HOST %s\\n' "$(hostname -s)"
@@ -198,6 +200,7 @@ printf 'WP '; docker inspect --format '{{{{.State.Status}}}} {{{{if .State.Healt
 printf 'DB '; docker inspect --format '{{{{.State.Status}}}} {{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{else}}}}no-healthcheck{{{{end}}}}' {db}
 printf 'HTTP '; curl -sS --max-time 10 -o /dev/null -w '%{{http_code}}\\n' {url}/
 """
+    return base + (PRODUCTION_PROBE if key == "production" else "printf 'RELEASE_JOURNAL not-configured\\nLAST_SUCCESS unknown\\n'\n")
 
 def parse_observation(result, hostname, actual):
     if result.get("Status") != "Success" or result.get("ResponseCode") != 0:
@@ -211,7 +214,12 @@ def parse_observation(result, hostname, actual):
         if not sep or key in fields:
             return None
         fields[key] = value.strip()
-    if set(fields) != {"HOST","HEAD","TRACKED_DIRTY","RAM_KIB","RAM_AVAILABLE_KIB","DISK","WP","DB","HTTP"}:
+    required = {"HOST","HEAD","TRACKED_DIRTY","RAM_KIB","RAM_AVAILABLE_KIB","DISK","WP","DB","HTTP"}
+    optional = {"RELEASE_JOURNAL","LAST_SUCCESS"}
+    if set(fields) not in (required,required|optional):
+        return None
+    journal = parse_fields(fields, actual in ("bakata-dev-2gb","bakata-prod-2gb"))
+    if journal is None:
         return None
     if fields["HOST"] != hostname or not SHA.fullmatch(fields["HEAD"]):
         return None
@@ -234,7 +242,7 @@ def parse_observation(result, hostname, actual):
         return None
     return {"actual": actual, "sha": fields["HEAD"], "dirty": dirty, "ram_pct": round(100*(ram-available)/ram),
             "disk_pct": round(100*(disk-free)/disk), "wp": fields["WP"], "db": fields["DB"],
-            "http": http, "captured": captured.isoformat(timespec="seconds")}
+            "http": http, "captured": captured.isoformat(timespec="seconds"), **journal}
 
 def observation_fresh(observation, actual, now=None):
     if not observation or observation.get("actual") != actual or not actual:
@@ -349,18 +357,29 @@ def render(data, observations=None):
     history_html = "".join(history_rows) or '<tr><td colspan="7">No hay ejecuciones manuales reconocidas.</td></tr>'
     release_sources = data.get("release_sources", {})
     history_status = "Fuentes consultadas" if len(release_sources)==2 and all(release_sources.values()) else "Fuentes parciales o no disponibles"
+    journal_rows = []
+    for key, label, _, _, _ in ENVIRONMENTS:
+        obs = observations.get(key)
+        fresh = observation_fresh(obs, data.get("instances", {}).get(key, {}).get("actual"))
+        state, detail = assess(obs, fresh)
+        last = obs.get("last_success") if fresh else None
+        checkout = obs.get("sha") if fresh else None
+        journal_rows.append(f'<tr><td>{esc(label)}</td><td><code>{short(checkout)}</code></td><td><code>{short(last)}</code></td><td>{esc(detail)}</td><td>{pill("failure" if state=="blocked" else "success" if state=="match" else "unknown")}</td></tr>')
+    job_rows = "".join(f'<tr><td><a href="{GH}/actions/runs/{r["run_id"]}/job/{r["job_id"]}">#{r["run_id"]} · intento {r["attempt"]}</a></td><td>{esc(r["name"])}</td><td>{pill(r["state"])}</td><td>{esc(r["failed_steps"] or "—")}</td></tr>' for r in data.get("release_jobs", []))
     migration = migration_assessment(data)
     migration_rows = "".join(f'<tr><td>{esc(r["label"])}</td><td>{pill("success" if r["state"]=="verified" else "pending" if r["state"]=="pending" else "failure" if r["state"]=="blocked" else "unknown")}</td><td>{esc(r["detail"])}</td></tr>' for r in migration["checks"])
     dependencies = "".join(f"<li>{esc(item)}</li>" for item in LEGACY_DEPENDENCIES)
     return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Bakatá Control</title><style>{STYLE}</style></head><body><main class="layout">
-<header class="top"><div class="brand">bakatá / control<small>INFRAESTRUCTURA &amp; RELEASES</small></div><nav aria-label="Navegación"><a href="#ambientes">Ambientes</a><a href="#migration">Infraestructura</a><a href="#builds">Builds</a><a href="#releases">Releases</a><a href="#deploys">Despliegues</a><a href="{GH}/actions">GitHub ↗</a><a href="https://lightsail.aws.amazon.com/">AWS ↗</a></nav></header>
+<header class="top"><div class="brand">bakatá / control<small>INFRAESTRUCTURA &amp; RELEASES</small></div><nav aria-label="Navegación"><a href="#ambientes">Ambientes</a><a href="#migration">Infraestructura</a><a href="#builds">Builds</a><a href="#releases">Releases</a><a href="#journal">Operaciones</a><a href="#deploys">Despliegues</a><a href="{GH}/actions">GitHub ↗</a><a href="https://lightsail.aws.amazon.com/">AWS ↗</a></nav></header>
 <section class="hero"><div><div class="eyebrow">Centro de operaciones · solo lectura</div><h1>Tu infraestructura, en un lugar.</h1><p>Producción y pruebas · una sola base de código.</p></div><div class="meta">Captura UTC: {esc(data.get("captured"))}<br>main: <code>{short(main)}</code><br>Recarga la página para actualizar</div></section>
 <div class="statusrow">{source_html}<span>Instancias en la región: <strong>{esc(count)}</strong></span></div>
 <h2 id="ambientes">Ambientes</h2><div class="grid">{''.join(cards)}</div>
 <h2 id="migration">Normalización de infraestructura</h2><p class="subtle">Plan de migración, no autorización de ejecución. El nombre lógico no implica que AWS haya renombrado el recurso.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Preparación de migración"><table><thead><tr><th>Requisito</th><th>Estado</th><th>Detalle</th></tr></thead><tbody>{migration_rows}</tbody></table></div><section class="card"><h3>Dependencias históricas a reconciliar</h3><ul>{dependencies}</ul><p>Inventario inicial, no una lista exhaustiva ni una prueba de retiro. El cambio físico requiere una ventana de mantenimiento y validación de recuperación.</p></section>
 <h2 id="builds">Actividad de builds y workflows</h2><p class="subtle">Últimas 30 ejecuciones. CI verde, plan BPR y envío a BQI no son despliegues Lightsail confirmados.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Actividad de workflows"><table><thead><tr><th>Workflow</th><th>Tipo</th><th>Rama</th><th>Commit</th><th>Estado</th><th>UTC</th></tr></thead><tbody>{rows or '<tr><td colspan="6">No hay ejecuciones disponibles.</td></tr>'}</tbody></table></div>
 <h2 id="releases">Preparación de releases</h2><p class="subtle">{history_status}. Hasta cuatro ejecuciones manuales por workflow. El SHA solicitado se obtiene del título estructurado, no del commit del runner. Artefacto listado no significa contenido verificado ni despliegue autorizado.</p><div class="buttons"><a class="btn" href="{GH}/actions/workflows/ops-release-plan.yml">Preparar release en GitHub ↗</a><a class="btn" href="{GH}/actions/workflows/bpr-release-artifact.yml">Empaquetado BPR ↗</a></div><div class="tablewrap" tabindex="0" role="region" aria-label="Preparación de releases"><table><thead><tr><th>Etapa</th><th>Ambiente</th><th>SHA solicitado</th><th>Ejecución</th><th>Estado</th><th>Evidencia</th><th>UTC</th></tr></thead><tbody>{history_html}</tbody></table></div>
+<h2 id="journal">Registro operativo de releases</h2><p class="subtle">Marcador histórico productivo y checkout observado; no es una prueba de integridad del backup ni un recibo autenticado de despliegue. QA aún no tiene un journal integrado. Una observación vencida no se muestra como actual.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Registro operativo"><table><thead><tr><th>Ambiente</th><th>Checkout</th><th>Último éxito registrado</th><th>Conciliación</th><th>Estado de evidencia</th></tr></thead><tbody>{''.join(journal_rows)}</tbody></table></div>
+<h2>Diagnóstico de workflows de release</h2><p class="subtle">Jobs de las dos últimas ejecuciones reconocidas, intento exacto. Enlaces a logs de GitHub; no se descargan ni publican logs crudos.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Diagnóstico de workflows"><table><thead><tr><th>Run / log</th><th>Job</th><th>Estado</th><th>Pasos fallidos</th></tr></thead><tbody>{job_rows or '<tr><td colspan="4">No hay diagnósticos disponibles.</td></tr>'}</tbody></table></div>
 <h2 id="deploys">Registro de despliegues GitHub</h2><p class="subtle">Hasta seis registros recientes de ambientes conocidos. No se incluyen BQI ni recibos manuales sin registro. El estado publicado no prueba el runtime actual.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Historial de despliegues"><table><thead><tr><th>Ambiente</th><th>Commit</th><th>Estado registrado</th><th>UTC</th></tr></thead><tbody>{dep_rows or '<tr><td colspan="4">No hay registros disponibles para estos ambientes.</td></tr>'}</tbody></table></div>
 <footer>Bakatá Control · Sin tokens en el navegador · Sin botones de ejecución · Servidor local independiente de WordPress.</footer></main></body></html>"""
 

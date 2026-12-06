@@ -70,3 +70,31 @@ def collect_history(github):
             results.append(row)
     results.sort(key=lambda row:row["time"],reverse=True)
     return results,sources
+
+
+def collect_job_summaries(github, history):
+    """Only bounded, attempt-scoped job metadata; never logs or artifacts."""
+    result = []
+    for row in history[:2]:
+        rid, attempt = row.get("run_id"), row.get("attempt")
+        if not positive_int(rid) or not positive_int(attempt):
+            continue
+        try:
+            payload = github(f"actions/runs/{rid}/attempts/{attempt}/jobs?per_page=30")
+            jobs = payload["jobs"]
+            if not isinstance(jobs,list) or payload.get("total_count") != len(jobs) or len(jobs)>30:
+                continue
+            for job in jobs:
+                if (not isinstance(job,dict) or job.get("run_id") != rid or not positive_int(job.get("id"))
+                        or job.get("run_attempt") != attempt):
+                    continue
+                steps = job.get("steps", [])
+                failed = [str(s.get("name","Paso"))[:100] for s in steps[:100]
+                          if isinstance(s,dict) and s.get("conclusion")=="failure"] if isinstance(steps,list) else []
+                result.append({"run_id":rid,"attempt":attempt,"job_id":job["id"],
+                               "name":str(job.get("name","Job"))[:120],
+                               "state":job.get("conclusion") or job.get("status") or "unknown",
+                               "failed_steps":", ".join(failed[:5])})
+        except (RuntimeError, KeyError, TypeError, AttributeError, ValueError):
+            continue
+    return result
