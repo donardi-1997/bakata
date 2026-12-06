@@ -50,3 +50,7 @@ La vista de investigación existente concentra el producto, proveedor, categorí
 ### Decisiones y alertas (BIUX-07)
 
 Radar comercial: accesos por prioridad y estado, conteos limitados a la página archivada y resultados filtrados, badges semánticos y limpieza de filtros. Centro comercial: accesos por recomendación histórica, cola explícita de conflictos, filtro combinable y aviso de no proceder. Las colas son enlaces GET de solo lectura, no autorizaciones. Se mantienen procedencia, motivos, presupuesto modelado, restricciones y formularios existentes. Pruebas de escape/semántica y navegación de filtros en CI; revisión visual pendiente.
+
+### Marketing y experimentación (BIUX-08)
+
+El centro de marketing muestra gasto, contribución total, CPA y ROAS retenidos (estos dos últimos calculados únicamente con atribución pagada), desglose de resultados de pedidos y costos, y filtros de campañas/creatividades. El portafolio muestra cobertura y distribución de recomendaciones, con filtros por canal y recomendación sin agregar costos entre experimentos. El centro operativo destaca capacidad de gasto y pérdida e incidentes del presupuesto histórico. No se declaran ganadores, no se activan campañas ni se aprueban presupuestos. Pruebas de contratos y filtros añadidas; la revisión visual de publicaciones activas queda pendiente.

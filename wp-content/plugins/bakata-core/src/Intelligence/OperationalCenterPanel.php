@@ -75,11 +75,17 @@ final class OperationalCenterPanel
         if ($d['as_of']!==gmdate('Y-m-d')) echo '<p><strong>Instantánea de otra fecha UTC. No utilizar para aprobar operaciones.</strong></p>';
         $b=$d['budget'];
         $labels=['review-only-unbudgeted'=>'Sin presupuesto configurado','budget-review-ready'=>'Presupuesto para revisión','frozen-for-review'=>'Presupuesto congelado'];
-        echo '<p><strong>'.esc_html($labels[$b['status']]).'</strong> · Incidentes: '.esc_html((string)$b['breach_count']).'</p><table class="widefat striped"><thead><tr><th>Concepto</th><th>Gasto directo</th><th>Capacidad de pérdida</th></tr></thead><tbody>';
+        echo '<p>'.AdminCharts::badge($labels[$b['status']],$b['status']==='frozen-for-review'?'error':($b['status']==='review-only-unbudgeted'?'muted':'primary')).' · Incidentes: '.esc_html((string)$b['breach_count']).'</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Gasto directo disponible','value'=>CommercialCenterSnapshot::money($b['available_spend_minor']),'hint'=>'Según instantánea del presupuesto','tone'=>$b['status']==='frozen-for-review'?'warning':'primary'],
+            ['label'=>'Capacidad de pérdida restante','value'=>CommercialCenterSnapshot::money($b['available_loss_minor']),'hint'=>'Límite modelado, no saldo bancario'],
+            ['label'=>'Incidentes de presupuesto','value'=>(string)$b['breach_count'],'hint'=>'Registrados en la instantánea','tone'=>$b['breach_count']>0?'error':'muted'],
+        ]);
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-marketing-center')).'">Resultados de marketing</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-commercial-center')).'">Decisiones comerciales</a></p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Concepto</th><th>Gasto directo</th><th>Capacidad de pérdida</th></tr></thead><tbody>';
         foreach (['Límite'=>['direct_cap_minor','loss_cap_minor'],'Reservado'=>['reserved_spend_minor','reserved_loss_minor'],'Consumido'=>['consumed_spend_minor','consumed_loss_minor'],'Disponible'=>['available_spend_minor','available_loss_minor'],'Déficit'=>['spend_deficit_minor','loss_deficit_minor']] as $label=>$keys) {
             echo '<tr><th scope="row">'.esc_html($label).'</th><td>'.self::money($b[$keys[0]]).'</td><td>'.self::money($b[$keys[1]]).'</td></tr>';
         }
-        echo '</tbody></table><p>La capacidad de pérdida es un límite de riesgo modelado, no dinero disponible en una cuenta.</p><h2>Seguimiento comercial</h2>';
+        echo '</tbody></table></div><p>La capacidad de pérdida es un límite de riesgo modelado, no dinero disponible en una cuenta.</p><h2>Seguimiento comercial</h2>';
         $counts=array_fill_keys(array_keys(OperationalCenterSnapshot::STATES),0);
         foreach ($d['rows'] as $r) ++$counts[$r['state']];
         echo '<p>';

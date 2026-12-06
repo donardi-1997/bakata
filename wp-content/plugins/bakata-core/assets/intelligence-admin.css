@@ -414,3 +414,8 @@
 .bk-intel .bk-queue-link__value { font-size:1.65rem;line-height:1.2;font-variant-numeric:tabular-nums; }
 .bk-intel .bk-queue-link__hint { color:var(--bk-muted);font-size:.76rem;text-decoration:underline;text-underline-offset:3px; }
 .bk-intel .bk-review-warning { border-left:3px solid var(--bk-error);padding:.5rem .65rem;background:var(--bk-error-soft);color:var(--bk-error); }
+
+/* Experiment review details retain tables and accessible disclosure. */
+.bk-intel details.bk-card > summary { font-size: .95rem; }
+.bk-intel details.bk-card[open] > summary { margin-bottom: .85rem; }
+.bk-intel details.bk-card .widefat { margin-bottom: .75rem; }
