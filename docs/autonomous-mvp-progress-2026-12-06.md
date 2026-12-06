@@ -98,3 +98,43 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - Costo AWS/Bedrock/proveedor: USD 0 en esta revisión. El costo incremental de
   GitHub Actions no está disponible; el Full CI exacto de estas correcciones
   aún debe despacharse.
+
+## Addendum — estado posterior al merge de #199
+
+- `main` está en `bda09b302069b8da80a70d1bab0b8d76e93588fa`; #199 se integró
+  desde `bff63aff7a91eda3f5484eeff9baf3601b301f91`. Full CI exacto
+  `47613777641` aprobó ese head y el workflow de `main` `47614284566`
+  aprobó el merge. Esto integra código; no autoriza release ni operación.
+- PR draft #200 (`0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`) verifica el
+  contenido real del tar de backup QA contra el inventario, rechaza cruces de
+  dispositivo/rutas absolutas e incluye regresiones. `test_bpr_*.py` Linux:
+  91 aprobadas, 1 skip específico de Windows; `test_bpr_qa_backup_gate.py`:
+  15 aprobadas. Full CI exacto `47618247878` fue despachado y seguía en curso
+  en el último estado consultado. No se capturó ni restauró un backup activo;
+  mantener el PR draft hasta evidencia de recuperación real.
+- PR draft #201 (`e5c90c9`, rama `autonomous/mp-webhook-compose-2026-12-06`)
+  versiona el webhook solo en WordPress, apagado por defecto y sin secreto en
+  el Compose inicial. El ciclo de vida exige `deploy --enable-webhook` para
+  activarlo, no persiste la aprobación, oculta el secreto cuando está apagado
+  y apaga aprobación/secreto en rollback. Actualiza hashes del manifiesto y
+  conserva el hash exacto de Compose previo para rollback.
+- En #201: `bci fast` aprobó (76 pruebas); contrato BQI de ciclo de vida,
+  configuración Compose default-off y 26 mutaciones negativas aprobaron.
+  Validación operativa sintética y compatibilidad de Compose anterior para
+  rollback aprobaron; 7 mutaciones adicionales fueron rechazadas. Pruebas PHP
+  offline de firma, runtime, preview (33 checks) y cart guard (671 contratos)
+  aprobaron. El test que requiere WP-CLI no se ejecutó fuera de su fixture de
+  WordPress y queda para CI. La validación informa `runtime=NO-GO`.
+- `affected --plan-only` exige Full CI para ambos cambios; #201 aún no tiene
+  Full CI exacto. Ambos PR siguen draft. No se activó callback, sandbox,
+  checkout, Mercado Pago, QA ni producción; no hubo pedidos, cargos,
+  reembolsos ni llamadas AWS/proveedor.
+- Pendientes externos sin resolver: aceptación escrita de QA/OC-1, revisión de
+  compatibilidad efectiva Mercado Pago 8.11.0 con WooCommerce 11.3.1/HPOS/Blocks,
+  verificación de `notification_url` y Webhook firmado, y evidencia de
+  restauración de backup en host activo. BBA sigue bloqueado por identidad/
+  permiso `GetObjectVersion`; BIF no dispone aún de fuentes autorizadas para
+  costes, demanda y resultados financieros reales.
+- Gasto AWS/Bedrock/proveedor: USD 0. El repositorio es público; el costo o
+  cuota incremental exactos de GitHub Actions no están disponibles en el
+  checkout. No se publica producto ni se autoriza primera venta.
