@@ -27,6 +27,7 @@ from intelligence.research_live_launcher import (
     RuntimeBinding, create_arguments, verify_created_worker, DOCKER, ENV, MAX_OUTPUT,
 )
 from intelligence.research_live_pilot import PilotLedger, run
+from intelligence.research_live_resources import COMPACT_LAB, memory_args, require_capacity
 from intelligence.research_live_supervisor import DockerRuntime
 from research_live_pki import packages
 
@@ -72,9 +73,8 @@ def verify_lab_worker(obj,binding,scope,ca):
         if m.get("Type")=="tmpfs" and m.get("Destination") not in tmpfs:
             raise ValueError("Unexpected temporary mount")
     normalized=copy.deepcopy(obj)
-    normalized["Mounts"]=[m for m in mounts if m.get("Destination")!=expected
-                            and m.get("Type")!="tmpfs"]
-    verify_created_worker(normalized,binding,scope,3)
+    normalized["Mounts"]=[m for m in mounts if m.get("Destination")!=expected]
+    verify_created_worker(normalized,binding,scope,3,profile=COMPACT_LAB)
 
 
 def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
@@ -98,6 +98,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
     private,egress=[n["Id"] for n in nets]
     if private==egress or any(not ID.fullmatch(i) for i in (private,egress)):
         raise ValueError("Exact lab network IDs required")
+    require_capacity(COMPACT_LAB)
     db_name=tag+"-capture-db"
     proxy_name=tag+"-capture-proxy"
     for name in (db_name,proxy_name):
@@ -131,12 +132,14 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
             try:
                 db=output(["run","-d","--pull=never","--name",db_name,"--network",private,
                     "--dns","127.0.0.1","--add-host","api.dropi.co:"+VALIDATION_IP,
-                    "--restart=no","--log-driver","none","--memory","768m","--cpus",".5",
-                    "--tmpfs","/var/lib/mysql:rw,nosuid,nodev,size=512m,mode=0750",
+                    "--restart=no","--log-driver","none",*memory_args(COMPACT_LAB,"database"),"--cpus",".5",
+                    "--tmpfs","/var/lib/mysql:rw,nosuid,nodev,size=256m,mode=0750",
                     *labels("database"),"-e","MARIADB_DATABASE=research","-e","MARIADB_USER=research",
                     "-e","MARIADB_PASSWORD_FILE=/run/bakata-private/db-password",
                     "-e","MARIADB_RANDOM_ROOT_PASSWORD=1",
-                    *mount(pw,"/run/bakata-private/db-password"),database_image])
+                    *mount(pw,"/run/bakata-private/db-password"),database_image,
+                    "--innodb-buffer-pool-size=64M","--max-connections=12","--performance-schema=OFF",
+                    "--tmp-table-size=8M","--max-heap-table-size=8M"])
                 if not ID.fullmatch(db):raise ValueError("Database identity uncertain")
                 for _ in range(60):
                     if call(["exec",db,"healthcheck.sh","--connect","--innodb_initialized"],
@@ -149,7 +152,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                         "--read-only","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
                         "--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
                         "--user","33:33","--cap-drop","ALL","--security-opt","no-new-privileges",
-                        "--pids-limit","64","--memory","768m","--cpus",".75","--log-driver","none",
+                        "--pids-limit","64",*memory_args(COMPACT_LAB,"worker"),"--cpus",".75","--log-driver","none",
                         "-e","BAKATA_RESEARCH_LIVE_PILOT=1",*mount(pw,"/run/bakata-private/db-password")]
                 call(common+[worker_image,"bootstrap"],timeout=90)
                 if output(common+[worker_image,"doctor"],timeout=30)!="LIVE_CANDIDATE_BOOT_PASS":
@@ -169,7 +172,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                 proxy=output(["create","--pull=never","--name",proxy_name,"--network",net,
                     "--ip",private_ip,"--network-alias","proxy.research.invalid","--dns","127.0.0.1",
                     "--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
-                    "--group-add","33","--pids-limit","64","--memory","192m",
+                    "--group-add","33","--pids-limit","64",*memory_args(COMPACT_LAB,"proxy"),
                     "--restart=no",*labels("proxy"),"-e","BAKATA_CI_LIVE_PROXY_LAB=1",
                     "-e","BAKATA_CI_LAB_RUN="+RUN,"-e","BAKATA_PILOT_UNTIL="+str(until),
                     "-e","BAKATA_CI_PRIVATE_IP="+private_ip,"-e","BAKATA_CI_UPSTREAM_IP="+upstream_ip,
@@ -186,10 +189,12 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                 binding=RuntimeBinding(RUN,until,worker_image,db,database_image,
                     proxy,proxy_image,private,egress,root,pki/"client","a"*64)
                 runtime=DockerRuntime(binding)
-                for ident,image,expected in ((db,database_image,{private}),
-                                               (proxy,proxy_image,{private,egress})):
+                for ident,image,expected,role in ((db,database_image,{private},"database"),
+                                               (proxy,proxy_image,{private,egress},"proxy")):
                     obj=inspect("container",ident)
-                    if (obj["Image"]!=image or obj["State"]["Running"] is not True
+                    if (obj["HostConfig"]["Memory"]!=getattr(COMPACT_LAB,role)*1024*1024
+                            or obj["HostConfig"]["MemorySwap"]!=getattr(COMPACT_LAB,role)*1024*1024
+                            or obj["Image"]!=image or obj["State"]["Running"] is not True
                             or obj["HostConfig"]["PortBindings"] or obj["HostConfig"]["PublishAllPorts"]
                             or {v["NetworkID"] for v in obj["NetworkSettings"]["Networks"].values()}!=expected):
                         raise ValueError("Capture lab topology mismatch")
@@ -219,7 +224,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                     "--read-only","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
                     "--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
                     "--user","33:33","--cap-drop","ALL","--security-opt","no-new-privileges",
-                    "--pids-limit","64","--memory","768m","--cpus",".75","--log-driver","none",
+                    "--pids-limit","64",*memory_args(COMPACT_LAB,"worker"),"--cpus",".75","--log-driver","none",
                     "-e","BAKATA_RESEARCH_LIVE_PILOT=1",*mount(pw,"/run/bakata-private/db-password"),
                     "--entrypoint","wp",worker_image,"--path=/opt/bakata/wp","--skip-packages",
                     "--user=research_admin","eval",
@@ -236,10 +241,10 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                 def invoke(scope,*,stdin,timeout):
                     # Same page command, stdin framing, ledger and three RO
                     # mounts as the real launcher, plus CI-only trust/tmpfs.
-                    args=create_arguments(binding,scope,3)
+                    require_capacity(COMPACT_LAB,active=("database","proxy"))
+                    args=create_arguments(binding,scope,3,profile=COMPACT_LAB)
                     index=args.index(worker_image)
-                    args[index:index]=["--ipc","private","--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
-                        *mount(ca,"/opt/bakata/wp/wp-includes/certificates/ca-bundle.crt")]
+                    args[index:index]=mount(ca,"/opt/bakata/wp/wp-includes/certificates/ca-bundle.crt")
                     deadline=time.monotonic()+timeout
                     phase="create"
                     ident=None
@@ -316,6 +321,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                             raise ValueError("Archive deduplication mismatch")
                     if archive_db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]!=23:
                         raise ValueError("Archive replay changed observations")
+                print("Compact synthetic profile: 384 MiB DB + 320 MiB worker + 64 MiB proxy; no extra swap",flush=True)
                 print("ProductsModel, private stdin, durable reservation, synthetic POST/TLS, 23 projected archived observations across offsets 0/10/20, terminal stop and replay denial PASS; provider calls zero",flush=True)
             finally:
                 if binding is not None:
