@@ -72,7 +72,17 @@ def patch(name, source):
     return patch_hpos(name, patch_security(name, source))
 
 
-def build(original, output, *, catalog_only=False):
+def patch_zero_based_offset(name, source):
+    """Opt-in hypothesis: provider startData is a conventional row offset."""
+    if name == 'clasess/tables/Product_List.php':
+        return replace(source, '$startData = ($current_page * $per_page);',
+                       '$startData = (($current_page - 1) * $per_page);')
+    return source
+
+
+def build(original, output, *, catalog_only=False, zero_based_offset=False):
+    if catalog_only and zero_based_offset:
+        raise ValueError('Offset experiment is only for the normal candidate')
     if hashlib.sha256(original.read_bytes()).hexdigest() != SHA:
         raise ValueError('Only the audited Dropify 4.7.3 ZIP is supported')
     if original.resolve() == output.resolve():
@@ -88,11 +98,15 @@ def build(original, output, *, catalog_only=False):
                     changed = patch(name, text.replace('\r\n', '\n'))
                     if catalog_only:
                         changed = patch_catalog(name, changed)
+                    if zero_based_offset:
+                        changed = patch_zero_based_offset(name, changed)
                     changed = changed.replace('\n', '\r\n')
                 else:
                     changed = patch(name, text)
                     if catalog_only:
                         changed = patch_catalog(name, changed)
+                    if zero_based_offset:
+                        changed = patch_zero_based_offset(name, changed)
                 data = changed.encode('utf-8')
             entries.append((item, data))
         with zipfile.ZipFile(output, 'x', zipfile.ZIP_DEFLATED) as dst:
@@ -105,5 +119,7 @@ if __name__ == '__main__':
     parser.add_argument('original', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--catalog-only', action='store_true', help='Experimental read-only catalog build; do not install automatically')
+    parser.add_argument('--zero-based-offset', action='store_true', help='Experimental normal candidate; provider offset semantics unverified')
     args = parser.parse_args()
-    build(args.original, args.output, catalog_only=args.catalog_only)
+    build(args.original, args.output, catalog_only=args.catalog_only,
+          zero_based_offset=args.zero_based_offset)
