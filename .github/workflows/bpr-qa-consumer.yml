@@ -1,0 +1,60 @@
+name: BPR QA consume verified handoff (plan only)
+
+on:
+  workflow_run:
+    workflows: ["BPR verify release handoff"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: bpr-qa-consumer-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  consume:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    environment: bpr-qa-review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Consume the exact verified handoff and emit a blocked QA plan
+        env:
+          BPR_HANDOFF_RUN_ID: ${{ github.event.workflow_run.id }}
+          BPR_HANDOFF_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BPR_CONSUMER_RUN_ID: ${{ github.run_id }}
+          BPR_CONSUMER_RUN_ATTEMPT: ${{ github.run_attempt }}
+          BPR_CONSUMER_COMMIT: ${{ github.sha }}
+          BPR_REPOSITORY: ${{ github.repository }}
+          BPR_API_URL: ${{ github.api_url }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/bpr-qa-consumer"
+          python3 scripts/bpr_qa_consumer.py \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --repository "$BPR_REPOSITORY" \
+            --handoff-run-id "$BPR_HANDOFF_RUN_ID" \
+            --handoff-run-attempt "$BPR_HANDOFF_RUN_ATTEMPT" \
+            --consumer-run-id "$BPR_CONSUMER_RUN_ID" \
+            --consumer-run-attempt "$BPR_CONSUMER_RUN_ATTEMPT" \
+            --consumer-commit "$BPR_CONSUMER_COMMIT" \
+            --api-url "$BPR_API_URL" \
+            --output-dir "$RUNNER_TEMP/bpr-qa-consumer" \
+            | tee "$RUNNER_TEMP/bpr-qa-consumer-summary.json"
+          cat "$RUNNER_TEMP/bpr-qa-consumer-summary.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bpr-qa-consumer-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bpr-qa-consumer/qa-consumer-plan.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

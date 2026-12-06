@@ -1,0 +1,67 @@
+name: BPR release artifact
+run-name: BPR release artifact ${{ inputs.source_commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit SHA already merged into main with successful Full CI
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: bpr-release-${{ inputs.source_commit }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate source is on main and package the already-tested commit
+        env:
+          BPR_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          BPR_BUILDER_RUN_ID: ${{ github.run_id }}
+          BPR_BUILDER_RUN_ATTEMPT: ${{ github.run_attempt }}
+          BPR_BUILDER_COMMIT: ${{ github.sha }}
+          BPR_REPOSITORY: ${{ github.repository }}
+          BPR_API_URL: ${{ github.api_url }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BPR_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Source commit must be a full lowercase SHA." >&2
+            exit 2
+          fi
+          git cat-file -e "${BPR_SOURCE_COMMIT}^{commit}"
+          git merge-base --is-ancestor "$BPR_SOURCE_COMMIT" origin/main
+          mkdir -m 700 "$RUNNER_TEMP/bpr-release"
+          python3 scripts/bpr_provenance.py publish \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --repository "$BPR_REPOSITORY" \
+            --source-commit "$BPR_SOURCE_COMMIT" \
+            --builder-run-id "$BPR_BUILDER_RUN_ID" \
+            --builder-run-attempt "$BPR_BUILDER_RUN_ATTEMPT" \
+            --builder-commit "$BPR_BUILDER_COMMIT" \
+            --api-url "$BPR_API_URL" \
+            --output-dir "$RUNNER_TEMP/bpr-release" \
+            | tee "$RUNNER_TEMP/bpr-release-summary.json"
+          cat "$RUNNER_TEMP/bpr-release-summary.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bpr-release-${{ inputs.source_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bpr-release/bakata-release.zip
+            ${{ runner.temp }}/bpr-release/provenance.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

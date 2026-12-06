@@ -17,7 +17,10 @@ en el historial Git de este documento; no son receta de recuperación.
 `scripts/deploy-dev.sh` conserva el cuerpo histórico para auditoría, pero ahora
 termina inmediatamente con código 78 y no ejecuta comandos de despliegue. No lo
 instalar ni reutilizar; el wrapper que pudiera existir en un host no se
-inspeccionó ni cambió. La promoción presente solo está descrita en el
+inspeccionó ni cambió. `scripts/apply-host-hardening.sh` también termina con
+código 78 antes de cualquier operación: su configuración para `dev.bakata.store`
+queda como historial no ejecutable porque el host se clasifica como producción.
+La promoción presente solo está descrita en el
 [runbook QA→producción](qa-production-release-runbook.md) y sigue bloqueada.
 
 ## Secretos y operaciones
