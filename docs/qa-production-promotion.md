@@ -256,5 +256,37 @@ Estado: fixture-only y **sin ejecución en `main`**; los artifacts expiran a los
 7 días. La asociación se autentica consultando GitHub API y la descarga del
 artifact inmutable del run; no es attestación criptográfica SLSA/Sigstore. Aún
 falta ejecutar el flujo integrado, conservar artifacts con política/costo
-aprobados y crear un consumidor QA protegido con approval OC-2 y adapters
-aislados. `ci.yml` no se modifica y el plan/promoción existente sigue bloqueado.
+aprobados y crear un consumidor QA de despliegue con Environment/reviewers OC-2
+y adapters aislados. El consumidor plan-only de CD-02B.7 no acredita esa
+protección ni ejecuta preflight. `ci.yml` no se modifica y el plan/promoción
+existente sigue bloqueado.
+
+## CD-02B.7 — consumidor QA plan-only y contrato de aceptación fixture
+
+`.github/workflows/bpr-qa-consumer.yml` escucha únicamente la finalización
+exitosa del verificador BPR en `main` y referencia el Environment
+`bpr-qa-review`. Con permisos `actions:read`/`contents:read`, consulta la API
+por el run/attempt exacto, exige el job `verify`, descarga el artifact ligado a
+ese run y valida receipt, provenance, digest y manifiesto. No acepta un ZIP o
+JSON entregado por operador.
+
+El resultado siempre es un plan **blocked**: el consumidor no tiene OIDC,
+secretos, target ni adapter; tampoco ejecuta el preflight del host, backup,
+restore, deploy, smoke o rollback. La referencia a un Environment no prueba
+que GitHub tenga required reviewers configurados. OC-1/owner debe verificar
+esa protección en settings antes de habilitar el workflow, y OC-2 debe aprobar
+ventana antes de cualquier futura operación contra QA activo.
+
+`scripts/bpr_qa_consumer.py` añade además un contrato estrictamente
+`qa-fixture`: valida seis dimensiones de preflight, backup con restore
+confirmado en destino aislado para aplicación, DB, configuración y uploads,
+smoke read-only de WordPress/WooCommerce/MariaDB/Bakatá Core/seguridad y
+rollback solo de aplicación contra fingerprint previo. Rechaza drift,
+corrupción o restore incompleto y prohíbe que la evidencia fixture autorice
+despliegue o restaure la DB activa. Sus pruebas son contrato de datos, no
+rehearsal de un host ni evidencia QA operativa.
+
+Estado: nuevo consumidor sin ejecutar en `main`; retención 7 días; sin
+adapter activo. La aprobación/configuración externa del Environment,
+consolidación #180/#185, preflight real autorizado, backup/restore, smoke y
+rollback de la aplicación siguen pendientes. Producción permanece NO-GO.

@@ -21,6 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
+import zlib
 
 from bpr_qa_artifact import build as build_release_artifact
 from bpr_qa_artifact import inspect as inspect_release_artifact
@@ -134,6 +135,8 @@ def _validate_run_identity(run, *, workflow, run_id=None, run_attempt=None):
         raise ProvenanceError("publisher-event-invalid")
     if workflow == CI_WORKFLOW and run.get("event") not in {"push", "workflow_dispatch"}:
         raise ProvenanceError("ci-run-event-invalid")
+    if workflow == HANDOFF_WORKFLOW and run.get("event") != "workflow_run":
+        raise ProvenanceError("handoff-event-invalid")
     return run
 
 
@@ -387,7 +390,14 @@ def _read_handoff_bundle(raw: bytes) -> dict[str, bytes]:
             return result
     except ProvenanceError:
         raise
-    except (OSError, zipfile.BadZipFile, RuntimeError):
+    except (
+        OSError,
+        EOFError,
+        NotImplementedError,
+        RuntimeError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
         raise ProvenanceError("github-artifact-archive-invalid") from None
 
 
@@ -490,7 +500,15 @@ def verify_bundle(
             release_report = inspect_release_artifact(
                 path, artifact_sha, provenance["source_commit"]
             )
-        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile):
+        except (
+            OSError,
+            ValueError,
+            EOFError,
+            NotImplementedError,
+            RuntimeError,
+            zipfile.BadZipFile,
+            zlib.error,
+        ):
             raise ProvenanceError("release-artifact-content-invalid") from None
     if (
         release_report["manifest_sha256"]

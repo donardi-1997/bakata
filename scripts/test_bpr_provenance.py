@@ -477,6 +477,10 @@ class BprProvenanceTests(unittest.TestCase):
         self.assertIn("workflow_run:", handoff_source)
         self.assertIn("branches: [main]", handoff_source)
         self.assertIn("ref: ${{ github.sha }}", handoff_source)
+        self.assertIn(
+            "bpr-verified-handoff-${{ github.run_id }}-${{ github.run_attempt }}",
+            handoff_source,
+        )
         for name, source in (
             ("bpr-release-artifact.yml", publish_source),
             ("bpr-release-handoff.yml", handoff_source),

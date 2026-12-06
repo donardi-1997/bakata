@@ -249,14 +249,21 @@ Implementado en código BPR dedicado (sin modificar `.github/workflows/ci.yml`):
    éxito del publisher, descarga el artifact exacto por API, recalcula hashes,
    valida manifiesto y CI, y sube el mismo ZIP con receipt automático. No
    transfiere archivos/JSON manualmente.
+4. `bpr-qa-consumer.yml` escucha el handoff exitoso, referencia el Environment
+   `bpr-qa-review`, consulta/valida el artifact exacto y
+   emite un plan **blocked**. El Environment requiere configuración de reviewers
+   en GitHub settings; el nombre en YAML no demuestra que esté protegido. No
+   consulta ni cambia el host QA, no despliega y no ejecuta preflight/backup/
+   smoke/rollback.
 
 **Todavía pendiente antes de ejecutar o promover:** Full CI y revisión de OC-1
 para el SHA que integre estos workflows; ejecución controlada de publisher y
-verificador en `main`; retención permanente aprobada y attestación
-criptográfica independiente; workflow QA consumidor con Environment protegido,
-aprobación OC-2 y adapter aislado de preflight/backup/restore/deploy/smoke/
-rollback; y luego consumidor de producción del mismo artifact QA con approvals
-comerciales y rol/target propios. La retención actual es solo 7 días. El
+verificador/consumidor plan-only en `main`; confirmación owner-side de
+required reviewers para `bpr-qa-review`; retención permanente aprobada y
+attestación criptográfica independiente; adapter QA aislado de preflight/
+backup/restore/deploy/smoke/rollback, aprobación/ventana OC-2 y validación
+controlada. Luego hace falta un consumidor de producción del mismo artifact QA
+con approvals comerciales y rol/target propios. La retención actual es solo 7 días. El
 workflow `bpr-promotion.yml` continúa exigiendo packet comprometido y siempre
 plan-only. No se habilita infraestructura ni despliegue con este cambio.
 

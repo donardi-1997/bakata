@@ -52,7 +52,7 @@ jobs:
           cat "$RUNNER_TEMP/bpr-handoff-summary.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bpr-verified-handoff-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          name: bpr-verified-handoff-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/bpr-handoff/bakata-release.zip
             ${{ runner.temp }}/bpr-handoff/provenance.json
