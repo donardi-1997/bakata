@@ -48,6 +48,8 @@ def run_agents(
     runtime_trace: dict | None = None,
 ) -> dict:
     """Run or resume the twelve roles without replaying uncertain model work."""
+    if not isinstance(context, dict) or context.get("mode") != "synthetic":
+        raise ValueError("unsupported-context-mode")
     if len(PIPELINE_ORDER) != MAX_AGENT_COUNT:
         raise ValueError("BBA runtime requires the complete twelve-agent pipeline.")
     resolved_assignments = model_assignments(assignments)

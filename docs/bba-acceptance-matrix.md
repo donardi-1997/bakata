@@ -65,6 +65,42 @@ The recurring schedule is disabled pending automated-delivery and operational
 gates. Its earlier enabled period did not produce verifiable automatic-delivery
 evidence; manual and one-time runs are not counted as such.
 
+## Addendum — post-merge status (2026-12-06)
+
+- PR #203 is merged as `65534a26664b7fbbbbd192bb554d0c7052464206`.
+  Full CI `47638255038` passed for the exact reviewed head `7bd0234`; the
+  post-merge `Foundation checks` also passed for `65534a2`. The boto3 importer
+  and exact-version IAM template are now in `main`, but neither is deployed.
+  Read-only SSM `16b0b9f4-db9a-460c-9c73-ff9cbda7b80a` found the old wrapper
+  still installed (SHA-256
+  `fca67b1c06cffed885b7c657df6192ee35d1d830f7b9bdc62424f8e8ae1e4d83`),
+  the candidate wrapper path absent or a symlink, and nine local entries in the
+  QA candidate checkout. The selected 12/12 synthetic report is already
+  imported with pending human review; it must not be reimported as commercial
+  evidence. The exact S3 grant remains absent; no S3 read or QA mutation occurred.
+- PRs #169 and #174 merged as `4cb27a7` and `9dff668`. Owner comments
+  [#174 contract decision](https://github.com/donardi-1997/bakata/pull/174#issuecomment-7447777118)
+  and [#177 consumer commitment](https://github.com/donardi-1997/bakata/pull/177#issuecomment-7447783336)
+  define/assume `bakata-bif-observed-page-v1`, but do not establish that the
+  OC-5 producer exists, an authorized writer is available, or that source/page/
+  batch digests and receipt links are verified. The current adapter and Lambda
+  remain synthetic-only; no observed artifact was captured or delivered.
+- PR #177 remains OPEN/DRAFT/DIRTY with no checks for its current head
+  `c0508ae`. Full CI `47587858737` is scoped to `f8ffa18`, not the current head.
+  The local offline validator candidate `92395f3` is a separate partial line:
+  56 BBA tests passed (2 Linux-only skips), but it is not integrated and has no
+  Full CI. It validates digest formats and page-local limits only; it does not
+  authenticate receipts, bind digests to source bytes, pin an S3 version or
+  prove cross-page continuity. Do not open it as a parallel source contract or
+  treat it as the #177 consumer.
+- Defense-in-depth branch `fix/bba-synthetic-context-only-2026-12-06` adds a
+  `run_agents` guard rejecting non-synthetic context before model/tool setup.
+  Its 51 BBA tests passed with 2 Linux-only skips and `bci fast` passed; the
+  impact plan requires Full CI. It is still uncommitted/unmerged.
+- Current read-only AWS state check found the daily schedule `DISABLED` and
+  zero running Step Functions executions. No schedule, IAM or runtime changes
+  were made in this review.
+
 ## QA dashboard deployment
 
 The BBA-only wrapper deployed plugin archive SHA-256
