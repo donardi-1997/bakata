@@ -44,6 +44,7 @@ on:
       - 'scripts/research_live_capture_lab.py'
       - 'scripts/export-research-reader-bundle.py'
       - 'scripts/verify-research-reader-bundle.py'
+      - 'scripts/test-research-reader-bundle.py'
       - 'scripts/test-research-live-proxy-tls.php'
       - 'services/intelligence/intelligence/research_live_*.py'
       - 'services/intelligence/intelligence/research_proxy*.py'
@@ -74,6 +75,7 @@ jobs:
           php scripts/test-dropify-research-bootstrap.php ok
           php scripts/test-dropify-research-bootstrap.php missing-flag
           php scripts/test-dropify-research-bootstrap.php production
+          python3 scripts/test-research-reader-bundle.py -v
           python3 scripts/test-dropify-dev-preflight.py
           python3 scripts/verify-dropify.py /tmp/dropify-validation/original.zip
           python3 scripts/verify-dropify.py /tmp/dropify-validation/original.zip --catalog-only
