@@ -19,8 +19,11 @@ considera resuelto por HTTP 200. Las copias root-owned instaladas en
 `/usr/local/sbin` son externas al checkout Git; antes de dar por efectiva esta
 protección, el operador debe actualizarlas de forma coordinada y verificar sus
 hashes. Los fixtures sintéticos de GitHub Actions siguen tomando un lock aislado
-por run/attempt; las variables de fixture no omiten la exclusión mutua. Este
-cambio de código no realizó esa instalación ni consultó producción.
+del host efímero; sus variables no cambian el lock ni omiten la exclusión mutua.
+CI prepara el archivo canónico solo en su runner descartable. El ensayo de
+restore falla cerrado en Windows/MSYS/Cygwin porque la privacidad efectiva de
+ACL temporales y `flock` no está verificada; ejecútalo solo en Linux o en CI.
+Este cambio de código no realizó esa instalación ni consultó producción.
 
 Usar primero `--preflight`, y solo con aprobación del propietario y código del adapter verificado `--execute`, en el host fijado. No ejecutar desde una rama mutable o como script descargado sin verificar. No extender a otros commits sin revisar evidencia, esquema y compatibilidad. BPR genérico sigue bloqueado hasta completar su adaptador y cadena de release.
 

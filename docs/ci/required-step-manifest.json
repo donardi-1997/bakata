@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "955e76327457b3b4f0eca367640bad35bc5fa00a6e26d0885de3f80abc89dc5a",
+  "ci_workflow_sha256": "ef7ca4284c4a27bf7cf94cba83f5e68edb406548f3a6ef5b9ceebb55469dd872",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -32,6 +32,7 @@
     "BIF and BBA — joint offline adapter acceptance",
     "BIF funnel — private projection contract",
     "BPR immutable QA-to-production release gate",
+    "Prepare ephemeral snapshot lock",
     "BPR environment-aware payment reconciliation policy",
     "BPR Mercado Pago webhook signature contract",
     "Mercado Pago signed inbox and worker - offline payment/refund contracts",
@@ -77,5 +78,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, and the disposable MariaDB inbox test are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, and the canonical lock setup for isolated snapshot drills are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }

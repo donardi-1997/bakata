@@ -19,16 +19,6 @@ if [[ ${COMPOSE_PROJECT_NAME:-} == bakata-bqi-qa ]]; then
     exit 78
   }
   lock_path=/run/lock/bqi-qa-ops.lock
-elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted \
-        && -n ${RUNNER_TEMP:-} && -d ${RUNNER_TEMP:-} \
-        && ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]]; then
-  if [[ ${BTH_FIXTURE:-} == 1 \
-        && ${COMPOSE_PROJECT_NAME:-} == "bth-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-src" ]]; then
-    lock_path="$RUNNER_TEMP/bakata-bth-snapshot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.lock"
-  elif [[ ${BAKATA_BACKUP_RESTORE_DRILL:-} == 1 \
-          && ${COMPOSE_PROJECT_NAME:-} =~ ^bakata-drill-src-[0-9]{14}-[0-9]+$ ]]; then
-    lock_path="$RUNNER_TEMP/bakata-restore-snapshot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.lock"
-  fi
 fi
 if [[ -e /proc/self/fd/9 ]]; then
   lock_target=$(readlink /proc/self/fd/9) || {

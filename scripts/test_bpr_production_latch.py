@@ -38,7 +38,8 @@ class ProductionReleaseLatchTests(unittest.TestCase):
         docker = script.index("docker compose")
         self.assertIn('[[ $lock_target == "$lock_path" ]]', script)
         self.assertEqual(script.count("flock -n 9"), 1)
-        self.assertNotIn("fixture_runner=", script)
+        self.assertNotIn("RUNNER_TEMP", script)
+        self.assertNotIn("GITHUB_ACTIONS", script)
         self.assertLess(qa_context, marker)
         self.assertLess(lock, marker)
         self.assertLess(marker, docker)
@@ -181,7 +182,7 @@ class ProductionReleaseLatchTests(unittest.TestCase):
         os.name == "posix" and shutil.which("bash"),
         "requires Linux shell and flock",
     )
-    def test_snapshot_fixture_modes_still_serialize_on_their_lock(self):
+    def test_fixture_environment_flags_cannot_change_the_host_lock(self):
         import fcntl
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -210,7 +211,7 @@ class ProductionReleaseLatchTests(unittest.TestCase):
             fixtures = (
                 (
                     "BTH hosted fixture",
-                    "bakata-bth-snapshot-12345-1.lock",
+                    "operation.lock",
                     {
                         "BTH_FIXTURE": "1",
                         "COMPOSE_PROJECT_NAME": "bth-12345-1-src",
@@ -219,7 +220,7 @@ class ProductionReleaseLatchTests(unittest.TestCase):
                 ),
                 (
                     "restore hosted fixture",
-                    "bakata-restore-snapshot-12345-1.lock",
+                    "operation.lock",
                     {
                         "BAKATA_BACKUP_RESTORE_DRILL": "1",
                         "COMPOSE_PROJECT_NAME": "bakata-drill-src-20261206000000-99",
@@ -283,6 +284,123 @@ class ProductionReleaseLatchTests(unittest.TestCase):
                         os.close(descriptor)
                     self.assertEqual(result.returncode, 75, result.stderr)
                     self.assertFalse(docker_called.exists())
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+    def test_restore_drill_rejects_remote_docker_before_compose(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stub = root / "stub"
+            stub.mkdir()
+            docker_log = root / "docker.log"
+            docker = stub / "docker"
+            docker.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\n"
+                "case \"$1 $2\" in\n"
+                "  'context show') printf 'default\\n' ;;\n"
+                "  'context inspect') printf '%s\\n' \"$DOCKER_STUB_ENDPOINT\" ;;\n"
+                "  *) exit 97 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            docker.chmod(0o755)
+            script = root / "test-backup-restore.sh"
+            script.write_text(
+                source("scripts/test-backup-restore.sh"),
+                encoding="utf-8",
+                newline="\n",
+            )
+            env = os.environ.copy()
+            env["PATH"] = str(stub) + os.pathsep + env.get("PATH", "")
+            env["DOCKER_LOG"] = str(docker_log)
+            env["DOCKER_STUB_ENDPOINT"] = "ssh://production.example"
+            env["BAKATA_BACKUP_RESTORE_DRILL"] = "1"
+            env.pop("DOCKER_HOST", None)
+            env.pop("DOCKER_CONTEXT", None)
+            remote_context = subprocess.run(
+                ["bash", str(script)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(remote_context.returncode, 78, remote_context.stderr)
+            self.assertIn("requires a local Docker endpoint", remote_context.stderr)
+            self.assertEqual(
+                docker_log.read_text(encoding="utf-8").splitlines(),
+                [
+                    "context show",
+                    "context inspect --format {{.Endpoints.docker.Host}} default",
+                ],
+            )
+
+            docker_log.unlink()
+            env["DOCKER_STUB_ENDPOINT"] = "npipe:////./pipe/docker_engine"
+            windows_pipe = subprocess.run(
+                ["bash", str(script)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(windows_pipe.returncode, 78, windows_pipe.stderr)
+            self.assertIn("requires a local Docker endpoint", windows_pipe.stderr)
+            self.assertEqual(
+                docker_log.read_text(encoding="utf-8").splitlines(),
+                [
+                    "context show",
+                    "context inspect --format {{.Endpoints.docker.Host}} default",
+                ],
+            )
+
+            docker_log.unlink()
+            env["DOCKER_HOST"] = "tcp://production.example:2376"
+            overridden_endpoint = subprocess.run(
+                ["bash", str(script)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(overridden_endpoint.returncode, 78)
+            self.assertIn("refuses Docker endpoint overrides", overridden_endpoint.stderr)
+            self.assertFalse(docker_log.exists())
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+    def test_restore_drill_refuses_msys_before_docker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stub = root / "stub"
+            stub.mkdir()
+            docker_called = root / "docker-called"
+            docker = stub / "docker"
+            docker.write_text(
+                "#!/bin/sh\nprintf called > \"$DOCKER_CALLED\"\nexit 99\n",
+                encoding="utf-8",
+            )
+            docker.chmod(0o755)
+            script_text = source("scripts/test-backup-restore.sh").replace(
+                "${OSTYPE:-}", "${RESTORE_TEST_OSTYPE:-}"
+            )
+            script = root / "test-backup-restore.sh"
+            script.write_text(script_text, encoding="utf-8", newline="\n")
+            env = os.environ.copy()
+            env["PATH"] = str(stub) + os.pathsep + env.get("PATH", "")
+            env["DOCKER_CALLED"] = str(docker_called)
+            env["BAKATA_BACKUP_RESTORE_DRILL"] = "1"
+            env["RESTORE_TEST_OSTYPE"] = "msys"
+            env.pop("DOCKER_HOST", None)
+            env.pop("DOCKER_CONTEXT", None)
+            result = subprocess.run(
+                ["bash", str(script)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 78, result.stderr)
+            self.assertIn("requires Linux", result.stderr)
+            self.assertFalse(docker_called.exists())
 
     @unittest.skipUnless(
         os.name == "posix" and shutil.which("bash") and shutil.which("flock"),
@@ -349,7 +467,6 @@ class ProductionReleaseLatchTests(unittest.TestCase):
                 os.close(descriptor)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertTrue(docker_called.is_file())
-
 
 if __name__ == "__main__":
     unittest.main()

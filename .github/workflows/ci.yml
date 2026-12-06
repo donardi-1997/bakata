@@ -273,6 +273,10 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store configuration
         run: cp .env.example .env
+      - name: Prepare ephemeral snapshot lock
+        run: |
+          sudo install -d -m 0755 /run/lock
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /run/lock/bakata-deploy.lock
       - name: Backup consistency and isolated restore drill
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
@@ -978,6 +982,10 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store configuration
         run: cp .env.example .env
+      - name: Prepare ephemeral snapshot lock
+        run: |
+          sudo install -d -m 0755 /run/lock
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /run/lock/bakata-deploy.lock
       - name: Backup consistency and isolated restore drill
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'

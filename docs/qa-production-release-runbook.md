@@ -147,8 +147,9 @@ post-deploy.
 
 La prueba de restauración sintética aprobada usa `scripts/test-backup-restore.sh`
 con dos proyectos Compose desechables, volúmenes separados, DB/files/config
-aleatorios y pedido WooCommerce sintético. Para repetirla en un entorno local
-aislado y autorizado:
+aleatorios y pedido WooCommerce sintético. Para repetirla en Linux con Docker
+local, `flock` y acceso al lock canónico `/run/lock/bakata-deploy.lock`, de
+forma aislada y autorizada:
 
 ```sh
 BAKATA_BACKUP_RESTORE_DRILL=1 bash scripts/test-backup-restore.sh
@@ -158,6 +159,9 @@ El script requiere opt-in explícito, árbol Git limpio y nombres únicos; elimi
 solo los proyectos/volúmenes que creó. No usar `COMPOSE_PROJECT_NAME` de un
 servicio existente ni apuntar a credenciales/volúmenes del host. Esta prueba no
 lee backups S3 ni activa/reinicia servicios Lightsail.
+Windows Git Bash/MSYS y Cygwin se rechazan porque la privacidad ACL del temporal
+y `flock` no están verificados; usa el runner Linux de CI, que prepara el lock
+canónico en el host descartable.
 
 Orden mínimo de transacción futura: lock → preflight con seis gates → backup
 verificado → deploy del digest exacto → smoke por componente → confirmar

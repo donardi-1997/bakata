@@ -59,6 +59,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/bth-browser
+      - name: Prepare ephemeral snapshot lock
+        run: |
+          sudo install -d -m 0755 /run/lock
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" /dev/null /run/lock/bakata-deploy.lock
       - name: Run synthetic harness only
         env:
           BTH_FIXTURE: '1'
