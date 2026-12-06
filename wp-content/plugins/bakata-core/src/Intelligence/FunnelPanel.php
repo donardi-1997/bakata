@@ -45,14 +45,14 @@ final class FunnelPanel
             $more=count($rows)>50;
             $rows=array_map(static fn($r)=>self::observedCandidate($r,time()),array_slice($rows,0,50));
             $labels=['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
-            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th></tr></thead><tbody>';
+            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
                 echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.esc_html($r['status']==='review'?'Por investigar':'Retener').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
-                echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td></tr>';
+                echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td><a class="button" href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Investigar producto</a></td></tr>';
             }
-            if (!$rows) echo '<tr><td colspan="5">Sin candidatos observados en esta página.</td></tr>';
+            if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div><p>';
             foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n)
                 if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_observed_page'=>$n],admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
@@ -62,7 +62,8 @@ final class FunnelPanel
     }
     public static function render(): void {
         if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); return; }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Embudo de inteligencia','Vista sintética de solo lectura. No autoriza venta, pruebas comerciales ni inversión.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Embudo de inteligencia','Candidatos reales e investigación de evidencia. La publicación sintética es independiente. No autoriza venta ni inversión.');
+        if (isset($_GET['bk_research'])) { ObservedMarketEvidence::render(); echo '</div>'; return; }
         self::renderObserved();
         echo '<h2>Publicación sintética (independiente)</h2>';
         if (!FunnelPublishedView::enabled()) { echo '<p>Publicación privada no configurada.</p></div>'; return; }
