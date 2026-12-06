@@ -62,9 +62,20 @@ try {
     $proxy=new BakataLiveCatalogProxy();
     $proxy->install();
     unset($token);
+    // A connector denial may exit through WP_CLI::error rather than throw.
+    // Expose only fixed, non-secret progress bits on failure, not WP_Error
+    // text, request arguments, body, destination or credential.
+    $completed=false;
+    register_shutdown_function(static function() use ($gate,$proxy,&$completed): void {
+        if (!$completed) {
+            fwrite(STDERR,'Live page checkpoint: admission='.($gate->admitted()===1?'1':'0')
+                .' proxy='.($proxy->used()?'1':'0').PHP_EOL);
+        }
+    });
     $args=[$run,$store,$page];
     require '/opt/bakata/dropify-capture-page.php';
     if ($gate->admitted()!==1 || !$proxy->used()) throw new RuntimeException('No single admitted proxy request.');
+    $completed=true;
 } catch (Throwable $e) {
     WP_CLI::error('Live catalog page blocked or uncertain; never retry automatically.');
 }
