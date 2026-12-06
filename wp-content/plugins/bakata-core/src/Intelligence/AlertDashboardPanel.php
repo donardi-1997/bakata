@@ -102,6 +102,15 @@ final class AlertDashboardPanel
         echo '</p>';
         $stateTones=['open'=>'error','acknowledged'=>'warning','resolved'=>'success'];
         $priorityTones=['review-first'=>'error','review'=>'warning','informational'=>'muted'];
+        $link=static fn(array $filters):string=>add_query_arg(array_merge(['page'=>self::SLUG],$filters),admin_url('admin.php'));
+        $urgent=count(array_filter($data['rows'],static fn($r)=>$r['state']==='open' && $r['priority']==='review-first'));
+        echo '<section class="bk-card"><h3>Colas de revisión</h3><p class="bk-muted">Atajos para filtrar la página archivada; no cambian el estado de las alertas.</p>'
+            .AdminCharts::queueLinks('Colas de alertas',[
+                ['label'=>'Abiertas prioritarias','value'=>$urgent,'url'=>$link(['bk_state'=>'open','bk_priority'=>'review-first']),'tone'=>$urgent>0?'error':'muted'],
+                ['label'=>'Todas las abiertas','value'=>$data['counts']['open'],'url'=>$link(['bk_state'=>'open']),'tone'=>'warning'],
+                ['label'=>'Reconocidas','value'=>$data['counts']['acknowledged'],'url'=>$link(['bk_state'=>'acknowledged']),'tone'=>'primary'],
+                ['label'=>'Resueltas','value'=>$data['counts']['resolved'],'url'=>$link(['bk_state'=>'resolved']),'tone'=>'muted'],
+            ]).'</section>';
         $states=[]; foreach (AlertDashboardSnapshot::STATES as $state=>$label) { $states[]=['label'=>$label,'value'=>$data['counts'][$state],'tone'=>$stateTones[$state]]; }
         $priorities=[];
         foreach (AlertDashboardSnapshot::PRIORITIES as $key=>$label) {
@@ -116,7 +125,8 @@ final class AlertDashboardPanel
         $state=self::param('bk_state'); $priority=self::param('bk_priority'); $query=substr(self::param('bk_q'),0,120);
         if (!isset(AlertDashboardSnapshot::STATES[$state])) { $state=''; }
         if (!isset(AlertDashboardSnapshot::PRIORITIES[$priority])) { $priority=''; }
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        $rows=AlertDashboardSnapshot::filter($data['rows'],$state,$priority,$query);
+        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
         echo '<label for="bk-alert-query">Buscar producto o SKU</label> <input id="bk-alert-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"> ';
         foreach (['bk_state'=>['Estado',AlertDashboardSnapshot::STATES,$state],'bk_priority'=>['Prioridad',AlertDashboardSnapshot::PRIORITIES,$priority]] as $name=>$v) {
             echo '<label for="'.esc_attr($name).'">'.esc_html($v[0]).'</label> <select id="'.esc_attr($name).'" name="'.esc_attr($name).'"><option value="">Todas</option>';
@@ -124,8 +134,7 @@ final class AlertDashboardPanel
             echo '</select> ';
         }
         submit_button('Filtrar alertas','secondary','bk_alert_filter',false);
-        echo '</form><h2>Alertas observadas</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th scope="col">Producto</th><th scope="col">Señal</th><th scope="col">Prioridad</th><th scope="col">Estado archivado</th><th scope="col">Evidencia</th></tr></thead><tbody>';
-        $rows=AlertDashboardSnapshot::filter($data['rows'],$state,$priority,$query);
+        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a></form><h2>Alertas observadas</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($data['rows'])).' alertas de esta página.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto</th><th scope="col">Señal</th><th scope="col">Prioridad</th><th scope="col">Estado archivado</th><th scope="col">Evidencia</th></tr></thead><tbody>';
         foreach ($rows as $r) {
             echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>ID: '.esc_html($r['external_id']).' · SKU: '.esc_html($r['sku']).'</td><td>'.esc_html(AlertDashboardSnapshot::CODES[$r['code']]);
             if ($r['field']!==null) {
@@ -133,7 +142,7 @@ final class AlertDashboardPanel
                 echo '<br>'.esc_html($labels[$r['field']]).': '.esc_html(self::field($r['previous'])).' → '.esc_html(self::field($r['current']));
             }
             if ($r['change_pct']!==null) { echo '<br>'.esc_html($r['change_pct']).'%'; }
-            echo '</td><td>'.esc_html(AlertDashboardSnapshot::PRIORITIES[$r['priority']]).'</td><td>'.esc_html(AlertDashboardSnapshot::STATES[$r['state']]).'</td>';
+            echo '</td><td>'.AdminCharts::badge(AlertDashboardSnapshot::PRIORITIES[$r['priority']],$priorityTones[$r['priority']]).'</td><td>'.AdminCharts::badge(AlertDashboardSnapshot::STATES[$r['state']],$stateTones[$r['state']]).'</td>';
             echo '<td><details><summary>Ver procedencia</summary><p>Captura UTC: '.esc_html($r['captured_at']).'<br>Anterior: '.esc_html(self::field($r['previous_at'])).'<br>Primera detección: '.esc_html($r['first_seen']).'</p><p>ID: <code>'.esc_html($r['signal_id']).'</code><br>Alerta SHA-256: <code>'.esc_html($r['alert_sha256']).'</code><br>Último evento: <code>'.esc_html($r['latest_event_sha256']).'</code></p>';
             foreach (['current_pages'=>'Páginas actuales','previous_pages'=>'Páginas anteriores'] as $k=>$label) {
                 echo '<p>'.esc_html($label).'</p><ul>';

@@ -145,6 +145,11 @@ try {
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert.equal(await page.locator('table.widefat tbody script').count(),0);
   await page.getByText('Fixture <script>unsafe</script>',{exact:true}).first().waitFor();
+  const alertQueues=page.getByRole('navigation',{name:'Colas de alertas'});
+  assert.equal(await alertQueues.getByRole('link').count(),4);
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='open'&&u.searchParams.get('bk_priority')==='review-first'),alertQueues.getByRole('link',{name:/Abiertas prioritarias/}).click()]);
+  assert.equal(await page.locator('#bk_priority').inputValue(),'review-first');
+  await page.getByRole('link',{name:'Limpiar filtros',exact:true}).click();
   await page.locator('#bk_state').selectOption('resolved');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='resolved'),page.locator('#bk_alert_filter').click()]);
   assert.equal(await page.locator('table.widefat tbody tr').count(),1);
@@ -162,6 +167,11 @@ try {
   assert.equal(await page.locator('table.widefat tbody tr').count(),1);
   assert((await page.locator('table.widefat tbody').innerText()).includes('COP 250.000,00'));
   assert((await page.locator('table.widefat tbody').innerText()).includes('Escalar'));
+  const decisionQueues=page.getByRole('navigation',{name:'Colas de decisiones'});
+  assert.equal(await decisionQueues.getByRole('link').count(),6);
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_conflict')==='1'),decisionQueues.getByRole('link',{name:/Conflictos de revisión/}).click()]);
+  assert.equal(await page.locator('#bk-center-conflict').inputValue(),'1');
+  await page.getByRole('link',{name:'Limpiar filtros',exact:true}).click();
   await page.locator('#bk-center-action').selectOption('hold');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='hold'),page.locator('#bk_center_filter').click()]);
   await page.getByText('No hay productos para estos filtros.').waitFor();

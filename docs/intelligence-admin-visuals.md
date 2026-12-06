@@ -46,3 +46,7 @@ La portada presenta tres KPIs del archivo local (identidades distintas, observac
 ### Expediente de producto (BIUX-06)
 
 La vista de investigación existente concentra el producto, proveedor, categoría, bodega, precios observados, stock, captura colombiana, historial, bloqueos legibles, referencias manuales e investigación IA. Los conteos distinguen la observación actual (fecha y digest exactos) de otras observaciones. Los costos, margen, CPA y demanda permanecen sin verificar; no se generan estimaciones ni se modifican las autorizaciones. Se mantienen los formularios, nonces, rutas y contratos. Se añade prueba de escape, vínculo exacto de evidencia y ausencia de aprobación comercial en la prueba de persistencia desechable.
+
+### Decisiones y alertas (BIUX-07)
+
+Radar comercial: accesos por prioridad y estado, conteos limitados a la página archivada y resultados filtrados, badges semánticos y limpieza de filtros. Centro comercial: accesos por recomendación histórica, cola explícita de conflictos, filtro combinable y aviso de no proceder. Las colas son enlaces GET de solo lectura, no autorizaciones. Se mantienen procedencia, motivos, presupuesto modelado, restricciones y formularios existentes. Pruebas de escape/semántica y navegación de filtros en CI; revisión visual pendiente.
