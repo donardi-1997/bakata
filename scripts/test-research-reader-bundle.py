@@ -16,7 +16,7 @@ class BundleTests(unittest.TestCase):
         self.tmp=TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)
-        self.manifest={"schema":"bakata-reader-synthetic-bundle-v1","checkout":"a"*40,
+        self.manifest={"schema":"bakata-reader-synthetic-bundle-v2","checkout":"a"*40,
             "head":"b"*40,"base":"c"*40,"run_id":"123","attempt":"1",
             "images":{k:"sha256:"+v*64 for k,v in zip(("worker","database","proxy"),"abc")},
             "database_reference":module.DB_REF,"provider_calls":0,"scope":"synthetic-only",
