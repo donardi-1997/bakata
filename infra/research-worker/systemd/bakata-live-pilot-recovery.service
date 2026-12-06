@@ -4,7 +4,8 @@
 Description=Bakata live research pilot interrupted-run recovery
 Requires=docker.service
 After=docker.service local-fs.target
-ConditionPathExists=/var/lib/bakata-research/live-pilot/current.json
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/current.json
+ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-intent.json
 StartLimitIntervalSec=300
 StartLimitBurst=2
 
