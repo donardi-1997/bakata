@@ -190,6 +190,13 @@ final class VisibleCatalogPanel
         if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $rows;
     }
+    public static function observedPage(int $page=1): array
+    {
+        global $wpdb;
+        $exists=self::exists(self::table());
+        if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+        return $exists?self::browse([], $page):[];
+    }
     private static function filters(): array
     {
         $f=[];
@@ -231,7 +238,7 @@ final class VisibleCatalogPanel
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
-        echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a></p>';
+        echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
         echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. No hay paginación automática ni consultas adicionales por el botón.</p>';
         echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
         $prior=$wpdb->suppress_errors(true);
