@@ -1,0 +1,24 @@
+name: Bakatá Control validation
+on:
+  pull_request:
+    paths:
+      - 'scripts/bakata_ops_dashboard.py'
+      - 'scripts/test_bakata_ops_dashboard.py'
+      - '.github/workflows/ops-control-validation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/bakata_ops_dashboard.py'
+      - 'scripts/test_bakata_ops_dashboard.py'
+      - '.github/workflows/ops-control-validation.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_bakata_ops_dashboard.py
