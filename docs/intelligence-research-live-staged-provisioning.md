@@ -79,3 +79,27 @@ y reinicio del host aún requieren integración con el servicio systemd.
 La nueva ejecución CI debe aprobar antes de considerar verificado el
 arranque tmpfs. La aprobación anterior solo corresponde al head anterior
 y al ensayo create-only.
+
+
+## Recuperación de recursos antes de publicar el manifiesto
+
+La intención v2 incluye la ruta exacta de PKI y el hash vincula el binding.
+Al recuperar, bajo el lock y después de detener al creador, el inventario
+filtrado por run se comprueba por IDs completos, roles únicos, nombres,
+etiquetas, imágenes y configuración. Sin current.json solo se aceptan
+DB/proxy detenidos en created y redes internal; nunca un worker inesperado.
+La recuperación elimina primero contenedores, luego redes por ID y
+finalmente archivos privados conocidos tras verificar ausencia. Conserva
+ledger e intención. Con manifiesto válido, verifica su coincidencia con
+la intención y utiliza teardown por IDs; las redes ausentes se aceptan
+solo tras inventario exitoso. No sustituye documentos v1 ni manifiestos
+parciales: quedan bloqueados para revisión manual.
+
+La unidad systemd de recuperación se ejecutaría al existir cualquiera
+de los dos documentos. No se instala ni habilita aquí.
+El ensayo Docker hosted inyecta una BaseException justo antes de publicar
+el binding, evitando el rollback normal, y luego comprueba recuperación
+y repetición de limpieza. No equivale a SIGKILL ni reinicio real.
+Una observación de ausencia no excluye una creación tardía posterior:
+mantener NO-GO hasta verificar cgroup, daemon quiescente, reboot real,
+servicio de captura y auditoría de egress en entorno autorizado.
