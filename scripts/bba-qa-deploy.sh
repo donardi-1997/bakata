@@ -750,8 +750,14 @@ bucket, key, version_id, destination, expected_owner = sys.argv[1:]
 max_bytes = 131072
 session = boto3.Session(region_name="us-east-1")
 identity = session.client("sts").get_caller_identity()
-if identity.get("Account") != expected_owner:
-    raise SystemExit("AWS identity is outside the authorized account")
+caller_arn = identity.get("Arn")
+expected_arn_prefix = (
+    f"arn:aws:sts::{expected_owner}:assumed-role/BakataQaSSMRole/"
+)
+if (identity.get("Account") != expected_owner
+        or not isinstance(caller_arn, str)
+        or not caller_arn.startswith(expected_arn_prefix)):
+    raise SystemExit("AWS identity is outside the authorized QA role")
 
 request = {
     "Bucket": bucket,

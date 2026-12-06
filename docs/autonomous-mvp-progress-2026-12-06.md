@@ -136,3 +136,21 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   SSM y GitHub Actions siguen sin reconciliarse. No se ejecutaron pedidos,
   cobros, publicaciones ni despachos; no se consultaron datos de
   clientes/proveedores.
+
+## Addendum — root boto3 preflight y grant de versión única (2026-12-06)
+
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó en la
+  instancia QA que `root` importa `boto3 1.34.46` y obtiene identidad
+  `BakataQaSSMRole` en la cuenta autorizada `765761474007`.
+- La simulación IAM, con el contexto `s3:VersionId` exacto, sigue en
+  `implicitDeny` para `s3:GetObjectVersion` sobre
+  `runs/qa/bba-synthetic-full-v3-20261205T053000Z/result.json`. El reporte
+  existente completó 12/12 agentes, exige aprobación humana,
+  `commercial_authorized=false` y `actions_taken=[]`; no se repetirá Bedrock.
+  No se hizo HEAD/GET, lectura del body, cambio IAM ni mutación QA.
+- El candidato `infra/bba/qa-dashboard-import-access.json` propone un grant
+  temporal por clave y `s3:VersionId` exactos, solo `s3:GetObjectVersion`.
+  Requiere change set revisado, simulación positiva/negativa y borrar la pila
+  después de importar; no está desplegado. PR #203 sigue abierto.
+- Gasto incremental Bedrock/proveedor/comercio: USD 0. El comando SSM y GitHub
+  Actions no están reconciliados.

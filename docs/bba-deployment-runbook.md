@@ -60,17 +60,24 @@ call a supplier or dispatch. All commercial adapters remain absent/disabled.
 
 Before plugin activation, keep the exact BBA plugin artifact and BBA-specific
 option/activation snapshot privately under `/var/backups/bba-qa/<backup-id>`.
-Use `deploy <archive> <sha256>` for plugin release. Import completed reports
-from their immutable result object with
+Use `deploy <archive> <sha256>` for plugin release. Before importing a report,
+verify `boto3` under root and the exact QA host STS role, then use
+`infra/bba/qa-dashboard-import-access.json` to grant `s3:GetObjectVersion` for
+one exact result key and its exact `s3:VersionId`. Review a CloudFormation
+change set that adds only `BbaQaPinnedReportReadPolicy`; do not grant the whole
+`runs/qa/*` prefix. The template has an account guard. Delete the temporary
+access stack and verify the role policy is gone after success, failure,
+rollback, or abandonment when no further read is required; never leave the
+grant attached indefinitely.
+
+Import an accepted completed synthetic report from its immutable version with
 `sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh import-s3 <run-id> <result-version-id>`.
-This reads only the fixed BBA bucket/key after checking the QA-host AWS account,
-the pinned version and expected BBA export metadata; it requires pre-existing
-least-privilege `s3:GetObjectVersion` on `runs/qa/*`, does not copy JSON between
-machines, and does not enable recurrence. The dashboard stores the exact result
-key/version alongside the validated report. Use
-`status` for a read-only check and `rollback <backup-id>` for scoped rollback.
-A whole-database restore is not part of this procedure because it could
-overwrite unrelated QA payment work.
+The wrapper checks the QA-host AWS account, pinned version, expected bucket
+owner and BBA export metadata; it does not copy JSON between machines or enable
+recurrence. The dashboard stores the exact result key/version beside the
+validated report. Use `status` for a read-only check and `rollback <backup-id>`
+for scoped rollback. A whole-database restore is not part of this procedure
+because it could overwrite unrelated QA payment work.
 
 ## Cost, errors and cleanup
 

@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+import json
 import sys
 import tempfile
 import types
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 RUNTIME_TEMPLATE = REPOSITORY / "infra" / "bba" / "runtime.yaml"
+IMPORT_ACCESS_TEMPLATE = REPOSITORY / "infra" / "bba" / "qa-dashboard-import-access.json"
 MEMORY_MODULE = REPOSITORY / "services" / "bba" / "bba_runtime" / "memory.py"
 WRAPPER = REPOSITORY / "scripts" / "bba-qa-deploy.sh"
 S3_IMPORT_ROUTE = WRAPPER.read_text(encoding="utf-8").split(
@@ -125,6 +127,7 @@ class BotoS3ImportTests(unittest.TestCase):
         destination,
         *,
         account=AWS_ACCOUNT,
+        caller_arn=None,
         body_bytes=b"{}",
         head_changes=None,
         get_changes=None,
@@ -155,7 +158,11 @@ class BotoS3ImportTests(unittest.TestCase):
                 self.services.append(service)
                 if service == "sts":
                     return types.SimpleNamespace(
-                        get_caller_identity=lambda: {"Account": account}
+                        get_caller_identity=lambda: {
+                            "Account": account,
+                            "Arn": caller_arn
+                            or f"arn:aws:sts::{AWS_ACCOUNT}:assumed-role/BakataQaSSMRole/qa-test",
+                        }
                     )
                 if service == "s3":
                     return s3
@@ -222,6 +229,22 @@ class BotoS3ImportTests(unittest.TestCase):
             self.assertEqual(trace["s3"].head_calls, [])
             self.assertEqual(trace["s3"].get_calls, [])
             self.assertFalse((Path(temp_dir) / "report.json").exists())
+
+    def test_rejects_wrong_role_in_authorized_account_before_any_s3_request(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            destination = Path(temp_dir) / "report.json"
+            trace = {}
+            with self.assertRaises(SystemExit):
+                self._execute_import(
+                    destination,
+                    caller_arn=(
+                        "arn:aws:sts::765761474007:assumed-role/OtherQaRole/session"
+                    ),
+                    trace=trace,
+                )
+            self.assertEqual(trace["s3"].head_calls, [])
+            self.assertEqual(trace["s3"].get_calls, [])
+            self.assertFalse(destination.exists())
 
     def test_rejects_invalid_metadata_on_both_head_and_get(self):
         invalid_metadata = (
@@ -315,6 +338,57 @@ class BotoS3ImportTests(unittest.TestCase):
             destination = Path(temp_dir) / "report.json"
             self._execute_import(destination, body_bytes=b"x")
             self.assertEqual(destination.read_bytes(), b"x")
+
+
+class QaDashboardImportAccessTemplateTests(unittest.TestCase):
+    def test_grant_is_limited_to_one_qa_object_version_and_role(self):
+        template = json.loads(IMPORT_ACCESS_TEMPLATE.read_text(encoding="utf-8"))
+
+        self.assertEqual(set(template["Resources"]), {"BbaQaPinnedReportReadPolicy"})
+        self.assertEqual(
+            template["Conditions"]["InAuthorizedQaAccount"],
+            {"Fn::Equals": [{"Ref": "AWS::AccountId"}, "765761474007"]},
+        )
+        resource = template["Resources"]["BbaQaPinnedReportReadPolicy"]
+        self.assertEqual(resource["Type"], "AWS::IAM::Policy")
+        self.assertEqual(resource["Condition"], "InAuthorizedQaAccount")
+        properties = resource["Properties"]
+        self.assertEqual(
+            set(properties),
+            {"PolicyName", "Roles", "PolicyDocument"},
+        )
+        self.assertEqual(properties["PolicyName"], "BbaQaPinnedReportRead")
+        self.assertEqual(properties["Roles"], ["BakataQaSSMRole"])
+        statements = properties["PolicyDocument"]["Statement"]
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(
+            statements[0],
+            {
+                "Sid": "ReadOnlyOnePinnedBbaQaReportVersion",
+                "Effect": "Allow",
+                "Action": "s3:GetObjectVersion",
+                "Resource": {
+                    "Fn::Sub": (
+                        "arn:${AWS::Partition}:s3:::"
+                        "bakata-bba-qa-data-765761474007-us-east-1/"
+                        "runs/qa/${RunId}/result.json"
+                    )
+                },
+                "Condition": {
+                    "StringEquals": {
+                        "s3:VersionId": {"Ref": "ResultVersionId"}
+                    }
+                },
+            },
+        )
+        self.assertEqual(
+            set(template["Parameters"]),
+            {"RunId", "ResultVersionId"},
+        )
+        self.assertEqual(
+            template["Outputs"]["AuthorizedAccountMatch"]["Value"],
+            {"Fn::If": ["InAuthorizedQaAccount", "true", "false"]},
+        )
 
 
 if __name__ == "__main__":
