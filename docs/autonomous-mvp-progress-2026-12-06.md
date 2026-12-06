@@ -167,3 +167,11 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - No se consultó AWS ni se operó Dev, QA o producción; gasto AWS/Bedrock/
   AgentCore/proveedor USD 0. El costo incremental de GitHub Actions no está
   disponible en el checkout.
+
+## Addendum - verificación pública de Mercado Pago WooCommerce 8.11.0
+
+- Fuentes oficiales revisadas el 2026-12-06: [plugin y changelog de WordPress.org](https://wordpress.org/plugins/woocommerce-mercadopago/), [paquete 8.11.0](https://plugins.svn.wordpress.org/woocommerce-mercadopago/tags/8.11.0/woocommerce-mercadopago.php), [release de Mercado Pago](https://github.com/mercadopago/cart-woocommerce/releases/tag/v8.11.0) y [WooCommerce 11.3.1](https://developer.woocommerce.com/2026/11/19/woocommerce-11-3-1/).
+- 8.11.0 declara compatibilidad HPOS y Checkout Blocks, pero su encabezado solo indica `WC tested up to: 11.0.1`; no hay evidencia oficial de prueba para la combinación exacta WooCommerce 11.3.1 + HPOS + Blocks. No se infiere incompatibilidad, pero el gate QA permanece HOLD.
+- La `notification_url` que envía el plugin puede prevalecer sobre la URL global de la integración. El código público distingue IPN para Basic/Checkout Pro y Webhooks para otros flujos. Mercado Pago documenta firma `x-signature` para Webhooks y ausencia de firma validable para IPN; en la ruta de Webhook 8.11.0 consultada no se encontró verificación visible de esa firma. Esto se registra como falta de evidencia para el requisito de callback firmado, no como vulnerabilidad confirmada.
+- Próximo gate comercial: prueba únicamente en sandbox QA de la matriz exacta, inspeccionar la URL efectiva enviada, verificar rechazo de firma inválida antes de mutar pedidos y comprobar reintentos idempotentes. No crear cobros/pedidos reales ni activar checkout; requiere además los gates OC-1/aceptación QA previos.
+- Gasto AWS/Bedrock/AgentCore/proveedor: USD 0; no se accedió a cuentas ni se operó la tienda.
