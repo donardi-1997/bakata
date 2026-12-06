@@ -59,3 +59,30 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             authorized_client("bakata",session_factory=Mock(side_effect=[source,limited]),config=None)
         limited.client.assert_called_once()
+
+    def test_grounding_projection(self):
+        p=packet()
+        refs=[{"observed_at":p["observed_at"],"observation_digest":p["observation_digest"],"title":"Termo acero 500 ml","provenance":"operator-entered"}]
+        runner=Mock(return_value=Mock(stdout=json.dumps(refs)))
+        wp=RemoteWordPress("a"*40,runner=runner)
+        self.assertEqual(wp.grounding(p,NOW),refs)
+        self.assertIn("ObservedMarketEvidence::groundingReferences",runner.call_args.args[0][-1])
+        refs[0]["observation_digest"]="0"*64
+        runner.return_value.stdout=json.dumps(refs)
+        with self.assertRaises(ValueError):
+            wp.grounding(p,NOW)
+
+    def test_model_role_is_separate(self):
+        from intelligence.agentcore_sso_operator import MODEL_ROLE, SESSION_NAME
+        source,limited,sts,sts_limited,model=[Mock() for _ in range(5)]
+        source.client.return_value=sts
+        sts.get_caller_identity.return_value={"Account":ACCOUNT,"Arn":SSO_PREFIX+"operator"}
+        expected=f"arn:aws:sts::{ACCOUNT}:assumed-role/{MODEL_ROLE}/{SESSION_NAME}"
+        sts.assume_role.return_value={"AssumedRoleUser":{"Arn":expected},"Credentials":{"AccessKeyId":"x","SecretAccessKey":"y","SessionToken":"z"}}
+        sts_limited.get_caller_identity.return_value={"Account":ACCOUNT,"Arn":expected}
+        limited.client.side_effect=[sts_limited,model]
+        result=authorized_client("bakata",session_factory=Mock(side_effect=[source,limited]),config=None,model=True)
+        self.assertIs(result,model)
+        self.assertEqual(sts.assume_role.call_args.kwargs["RoleArn"],f"arn:aws:iam::{ACCOUNT}:role/{MODEL_ROLE}")
+        self.assertEqual(limited.client.call_args.args[0],"bedrock-runtime")
+        model.converse.assert_not_called()

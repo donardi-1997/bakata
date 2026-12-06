@@ -35,6 +35,13 @@ def phrase(value):
         raise ValueError("invalid phrase")
     return value
 
+def preserves_measures(original, candidate):
+    wanted, offered = measures(original), measures(candidate)
+    return wanted.keys() <= offered.keys() and all(
+        all(any(abs(x-y)<=0.1*max(x,y) for y in offered[k]) for x in values)
+        for k,values in wanted.items()
+    ) and not _conflict(wanted, offered)
+
 def options_for(snapshot, references, *, now):
     row = validate(snapshot, now)
     options = [phrase(row["title"])]
@@ -47,7 +54,7 @@ def options_for(snapshot, references, *, now):
                 or ref["provenance"]!="operator-entered"):
             raise ValueError("unbound reference")
         candidate = phrase(ref["title"])
-        if _conflict(measures(options[0]),measures(candidate)):
+        if not preserves_measures(options[0],candidate):
             continue
         if candidate not in options:
             options.append(candidate)
@@ -75,7 +82,7 @@ def verify_plan(snapshot, plan, *, now):
             or options[0]!=phrase(row["title"])
             or type(idx) is not int or not 0<=idx<len(options)
             or plan["candidate"]!=options[idx]
-            or any(_conflict(measures(options[0]),measures(v)) for v in options)):
+            or any(not preserves_measures(options[0],v) for v in options)):
         raise ValueError("invalid choice")
     # Internal trusted planner output; not a signature or provenance attestation.
     return plan

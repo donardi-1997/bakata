@@ -41,7 +41,7 @@ class QueryTests(unittest.TestCase):
 
     def test_no_references_or_conflicting_measure_no_inference(self):
         p=packet();model=Mock()
-        for refs in ([],[reference(p,"Termo acero 1 L")]):
+        for refs in ([],[reference(p,"Termo acero 1 L")],[reference(p,"Termo acero")]):
             result=choose(p,refs,now=NOW,converse=model,enabled=True)
             self.assertEqual(result["candidate"],"termo acero 500 ml")
         model.assert_not_called()
