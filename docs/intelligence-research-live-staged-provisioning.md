@@ -57,3 +57,25 @@ check agregado. El workflow se habilita para el PR apilado específico.
   de cerrar los gates anteriores.
 
 No hay cambios en producción, QA, AWS ni proveedor.
+
+
+## Arranque sintético y doctor (extensión del PR #217)
+
+Una vez publicada la identidad exacta y comprobadas ambas redes internal,
+el ensayo arranca exclusivamente la DB tmpfs. Espera healthcheck de MariaDB
+con plazo monotónico y de pared, crea dos workers efímeros por ID e imagen
+fijados y verifica sus argumentos, montajes, namespace y configuración
+antes de iniciar bootstrap y doctor. El proxy permanece created, sin
+escuchar; no hay reserva de página ni token. Se exige el marcador exacto
+LIVE_CANDIDATE_BOOT_PASS y salida cero. Los workers se eliminan por ID
+verificado y el finally del ensayo reconcilia contenedores, redes y
+archivos temporales. Se conservan los registros durante la comprobación.
+
+El ensayo hosted amplía el presupuesto sintético del run a 300 s, con
+límite de 180 s para el arranque y límites por operación. Seis pruebas
+adicionales comprueban modos, identidad, almacenamiento, red, manifiesto
+y expiración. No es el supervisor de producción: SIGKILL, creación tardía
+y reinicio del host aún requieren integración con el servicio systemd.
+La nueva ejecución CI debe aprobar antes de considerar verificado el
+arranque tmpfs. La aprobación anterior solo corresponde al head anterior
+y al ensayo create-only.
