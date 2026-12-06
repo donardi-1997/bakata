@@ -72,6 +72,14 @@ try {
   await page.locator('#bk_operational_clear').click();
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
   await page.goto(url);
+  const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
+  assert.equal(await workspace.getByRole('link').count(),11);
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
+  await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
+  await page.setViewportSize({width:1440,height:900});
   await page.getByRole('heading',{name:'Diagnóstico local de Dropify'}).waitFor();
   await page.getByText('No se detectó el conector en la ruta estándar.').waitFor();
   await page.getByRole('heading',{name:'Sin evaluaciones cargadas'}).waitFor();

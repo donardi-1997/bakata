@@ -48,6 +48,14 @@ check(C::badge($evil,'error')==='<span class="bk-badge bk-tone-error">&lt;script
 check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>'),'header');
 check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::money(90000)==='$900','money');
 
+// Navigation uses fixed slugs, one current page and escaped URL attributes.
+$nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
+check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');
+check(substr_count($nav,'<a ')===11,'all registered workspace pages');
+check(str_contains($nav,'page=bakata-funnel&amp;x=&quot;test&quot;'),'navigation URL escaping');
+check(C::navigation('unknown',static fn(string $slug):string=>$slug)==='','unknown page has no navigation');
+xml($nav);
+
 // Unique ids across charts on one page.
 preg_match_all('/id="(bk-[a-z]+-\d+)-t"/',$ranges.$flow.$donut,$m);
 check(count($m[1])===count(array_unique($m[1])),'unique chart ids');

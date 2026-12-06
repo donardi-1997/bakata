@@ -30,3 +30,11 @@ Fecha: 2026-12-01. Alcance: solo presentación en wp-admin; no cambia contratos,
 - `scripts/test-admin-charts.php` (en CI): escape de HTML hostil, proporciones, descarte de datos inválidos, accesibilidad SVG, marcado bien formado e IDs únicos.
 - Cadenas de contrato de todos los paneles y lint PHP sin cambios de comportamiento.
 - Revisión en navegador local (8081) con datos reales del radar de mercado y fixtures de CI en los demás paneles: 0 errores de consola; la QA conserva `table.widefat` y los encabezados que verifica.
+
+## Workspace UX (2026-12-06)
+
+La navegación compartida agrupa los 11 paneles por flujo: descubrir, decidir y operar, crecer y medir. La página activa se identifica por texto y `aria-current="page"`; no requiere JavaScript. Se mantiene el menú de WordPress y las URLs existentes. La portada incorpora el embudo y analítica, y diferencia explícitamente la vista previa simulada de los candidatos reales.
+
+Los tokens de marca permanecen; se ajustan jerarquía, densidad, grids adaptables, formularios, foco, tablas, gráficos, estados vacíos y controles de conversación. La hoja se carga solo en las páginas existentes. Las tablas con contenedor conservan desplazamiento horizontal en pantallas pequeñas; no se ocultan columnas. Los gráficos de rangos conservan ancho mínimo para no reducir las etiquetas a tamaños ilegibles.
+
+Validación propuesta: test PHP de navegación y escape; prueba Playwright de 11 enlaces, estado activo y ancho móvil a 390 px; capturas en el reporte de CI. Revisar visualmente todos los módulos con datos representativos antes de promover. No cambia permisos, nonces, contratos, datos, ni operaciones comerciales.
