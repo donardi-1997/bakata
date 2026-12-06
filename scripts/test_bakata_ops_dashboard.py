@@ -65,5 +65,31 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(ops.observe_hosts("bakata","111111111111"),{})
             self.assertEqual(aws.call_count,1)
 
+    def test_network_binding(self):
+        instances=ops.select_instances([instance("bakata-dev-2gb"),instance("bakata-qa-2gb","qa")])
+        addresses=[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.10"},
+                   {"name":"bakata-qa-ip","isAttached":True,"attachedTo":"bakata-qa-2gb"}]
+        network=ops.network_summary(instances,addresses)
+        self.assertEqual(network["production"]["state"],"verified")
+        self.assertNotIn("203.0.113.10",str(network))
+        self.assertEqual(ops.network_summary(instances,addresses+[dict(addresses[0],name="bakata-prod-ip")])["production"]["state"],"ambiguous")
+        self.assertEqual(ops.network_summary(instances,[dict(addresses[0],attachedTo="bakata-qa-2gb")])["production"]["state"],"ambiguous")
+
+    def test_migration_never_authorizes(self):
+        instances=ops.select_instances([instance("bakata-prod-2gb","production"),instance("bakata-qa-2gb","qa")])
+        network=ops.network_summary(instances,[{"name":"bakata-prod-ip","isAttached":True,"attachedTo":"bakata-prod-2gb"},
+                                                {"name":"bakata-qa-ip","isAttached":True,"attachedTo":"bakata-qa-2gb"}])
+        data={"instances":instances,"network":network,"sources":{"aws":True},"instance_count":2,"snapshots":{"production":{"count":10}}}
+        plan=ops.migration_assessment(data)
+        self.assertEqual(plan["status"],"plan-only")
+        self.assertEqual(sum(r["state"]=="verified" for r in plan["checks"]),7)
+        self.assertEqual(sum(r["state"]=="pending" for r in plan["checks"]),4)
+        self.assertEqual(ops.migration_assessment(dict(data,instance_count=3))["checks"][0]["state"],"blocked")
+        self.assertEqual(ops.migration_assessment({})["checks"][0]["state"],"unknown")
+        page=ops.render(data)
+        self.assertIn("Normalización de infraestructura",page)
+        self.assertIn("Restauración independiente",page)
+        self.assertNotIn("<form",page)
+
 if __name__ == "__main__":
     unittest.main()

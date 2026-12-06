@@ -14,11 +14,7 @@ from pathlib import Path
 
 REPO = "donardi-1997/bakata"
 GH = "https://github.com/" + REPO
-REGION = "us-east-1"
-ENVIRONMENTS = (
-    ("production", "Producción", "bakata-prod-2gb", ("bakata-dev-2gb", "bakata-prod-2gb"), "https://bakata.store"),
-    ("qa", "Pruebas", "bakata-qa-2gb", ("bakata-qa-2gb",), "https://qa.bakata.store"),
-)
+from bakata_ops_inventory import REGION, ENVIRONMENTS, network_summary, migration_assessment, LEGACY_DEPENDENCIES
 SHA = re.compile(r"^[0-9a-f]{40}$")
 ACCOUNT = re.compile(r"^[0-9]{12}$")
 STATUSES = {"success": "Correcto", "failure": "Fallido", "error": "Error", "in_progress": "En ejecución",
@@ -95,7 +91,7 @@ def deployment_summary(row, statuses):
 def collect(profile, account):
     data = {"captured": stamp(), "instances": {}, "runs": [], "deployments": [], "main": None,
             "sources": {"aws": False, "github": False, "deployments": False, "snapshots": False},
-            "instance_count": None, "snapshots": {}}
+            "instance_count": None, "snapshots": {}, "network": {}}
     try:
         identity = aws(profile, "sts", "get-caller-identity")
         if identity.get("Account") != account:
@@ -107,6 +103,12 @@ def collect(profile, account):
     except (RuntimeError, TypeError, AttributeError):
         pass
     if data["sources"]["aws"]:
+        try:
+            addresses = aws(profile, "lightsail", "get-static-ips")["staticIps"]
+            data["network"] = network_summary(data["instances"], addresses)
+            data["sources"]["network"] = True
+        except (RuntimeError, TypeError, AttributeError, KeyError):
+            data["sources"]["network"] = False
         try:
             snapshots = aws(profile, "lightsail", "get-instance-snapshots").get("instanceSnapshots", [])
             for key, _, _, aliases, _ in ENVIRONMENTS:
@@ -331,14 +333,18 @@ def render(data, observations=None):
     main = data.get("main")
     rows = "".join(f'<tr><td><a href="{GH}/actions/runs/{r["id"]}">{esc(r["name"])}</a></td><td>{esc(r["kind"])}</td><td>{esc(r["branch"])}</td><td><code>{short(r["sha"])}</code></td><td>{pill(r["state"])}</td><td>{esc(r["time"])}</td></tr>' for r in data.get("runs", []))
     dep_rows = "".join(f'<tr><td>{esc("Producción" if r["environment"]=="production" else "Pruebas")}</td><td><code>{short(r["sha"])}</code></td><td>{pill(r["state"])}</td><td>{esc(r["time"])}</td></tr>' for r in data.get("deployments", []))
-    source_html = "".join(f'<span>{esc(label)}: <strong>{"Disponible" if source.get(key) else "No disponible"}</strong></span>' for key,label in (("aws","AWS Lightsail"),("github","GitHub Actions"),("deployments","Registro GitHub"),("snapshots","Snapshots AWS")))
+    source_html = "".join(f'<span>{esc(label)}: <strong>{"Disponible" if source.get(key) else "No disponible"}</strong></span>' for key,label in (("aws","AWS Lightsail"),("github","GitHub Actions"),("deployments","Registro GitHub"),("snapshots","Snapshots AWS"),("network","IP estática")))
     count = data.get("instance_count")
+    migration = migration_assessment(data)
+    migration_rows = "".join(f'<tr><td>{esc(r["label"])}</td><td>{pill("success" if r["state"]=="verified" else "pending" if r["state"]=="pending" else "failure" if r["state"]=="blocked" else "unknown")}</td><td>{esc(r["detail"])}</td></tr>' for r in migration["checks"])
+    dependencies = "".join(f"<li>{esc(item)}</li>" for item in LEGACY_DEPENDENCIES)
     return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Bakatá Control</title><style>{STYLE}</style></head><body><main class="layout">
-<header class="top"><div class="brand">bakatá / control<small>INFRAESTRUCTURA &amp; RELEASES</small></div><nav aria-label="Navegación"><a href="#ambientes">Ambientes</a><a href="#builds">Builds</a><a href="#deploys">Despliegues</a><a href="{GH}/actions">GitHub ↗</a><a href="https://lightsail.aws.amazon.com/">AWS ↗</a></nav></header>
+<header class="top"><div class="brand">bakatá / control<small>INFRAESTRUCTURA &amp; RELEASES</small></div><nav aria-label="Navegación"><a href="#ambientes">Ambientes</a><a href="#migration">Infraestructura</a><a href="#builds">Builds</a><a href="#deploys">Despliegues</a><a href="{GH}/actions">GitHub ↗</a><a href="https://lightsail.aws.amazon.com/">AWS ↗</a></nav></header>
 <section class="hero"><div><div class="eyebrow">Centro de operaciones · solo lectura</div><h1>Tu infraestructura, en un lugar.</h1><p>Producción y pruebas · una sola base de código.</p></div><div class="meta">Captura UTC: {esc(data.get("captured"))}<br>main: <code>{short(main)}</code><br>Recarga la página para actualizar</div></section>
 <div class="statusrow">{source_html}<span>Instancias en la región: <strong>{esc(count)}</strong></span></div>
 <h2 id="ambientes">Ambientes</h2><div class="grid">{''.join(cards)}</div>
+<h2 id="migration">Normalización de infraestructura</h2><p class="subtle">Plan de migración, no autorización de ejecución. El nombre lógico no implica que AWS haya renombrado el recurso.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Preparación de migración"><table><thead><tr><th>Requisito</th><th>Estado</th><th>Detalle</th></tr></thead><tbody>{migration_rows}</tbody></table></div><section class="card"><h3>Dependencias históricas a reconciliar</h3><ul>{dependencies}</ul><p>Inventario inicial, no una lista exhaustiva ni una prueba de retiro. El cambio físico requiere una ventana de mantenimiento y validación de recuperación.</p></section>
 <h2 id="builds">Actividad de builds y workflows</h2><p class="subtle">Últimas 30 ejecuciones. CI verde, plan BPR y envío a BQI no son despliegues Lightsail confirmados.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Actividad de workflows"><table><thead><tr><th>Workflow</th><th>Tipo</th><th>Rama</th><th>Commit</th><th>Estado</th><th>UTC</th></tr></thead><tbody>{rows or '<tr><td colspan="6">No hay ejecuciones disponibles.</td></tr>'}</tbody></table></div>
 <h2 id="deploys">Registro de despliegues GitHub</h2><p class="subtle">Hasta seis registros recientes de ambientes conocidos. No se incluyen BQI ni recibos manuales sin registro. El estado publicado no prueba el runtime actual.</p><div class="tablewrap" tabindex="0" role="region" aria-label="Historial de despliegues"><table><thead><tr><th>Ambiente</th><th>Commit</th><th>Estado registrado</th><th>UTC</th></tr></thead><tbody>{dep_rows or '<tr><td colspan="4">No hay registros disponibles para estos ambientes.</td></tr>'}</tbody></table></div>
 <footer>Bakatá Control · Sin tokens en el navegador · Sin botones de ejecución · Servidor local independiente de WordPress.</footer></main></body></html>"""

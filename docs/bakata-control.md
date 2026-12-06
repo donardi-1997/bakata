@@ -92,3 +92,18 @@ La validación específica pasó; Foundation rechazó el workflow nuevo por falt
  de concurrencia compatible con BCI. Se añade el grupo por PR y run ID para
  cancelar únicamente validaciones obsoletas del mismo PR, nunca ejecuciones
  de main. No se relajan checks ni permisos.
+
+## BCO-03 — normalización e inventario canónico (plan-only)
+
+La fuente de nombres lógicos, alias físicos, nombres de IP y etiquetas deseadas
+se centraliza en scripts/bakata_ops_inventory.py. El tablero consulta las IP
+estáticas por API y exige asociación única al recurso identificado, sin exponer
+la IP. Muestra por separado identidad, nombre físico, etiqueta y asociación.
+Un tercer recurso en la región impide aprobar el requisito de dos instancias;
+no se propone eliminar automáticamente recursos ajenos. Incluso con todos los
+nombres correctos, el plan conserva bloqueados los requisitos de restauración,
+conciliación de dependencias, ventana y retirada. No es un gate ejecutable ni
+un permiso para migrar. El inventario de dependencias es inicial, no exhaustivo.
+
+El PR #222 fue fusionado como de85bfb0 tras los ocho checks exitosos del head
+3e31b879. BCO-03 no cambia AWS, DNS, IAM, código activo, ni datos de QA.

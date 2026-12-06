@@ -6,12 +6,14 @@ on:
   pull_request:
     paths:
       - 'scripts/bakata_ops_dashboard.py'
+      - 'scripts/bakata_ops_inventory.py'
       - 'scripts/test_bakata_ops_dashboard.py'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/bakata_ops_dashboard.py'
+      - 'scripts/bakata_ops_inventory.py'
       - 'scripts/test_bakata_ops_dashboard.py'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
