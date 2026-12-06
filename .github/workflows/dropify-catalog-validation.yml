@@ -41,6 +41,7 @@ on:
       - 'scripts/research_live_staging_lab.py'
       - 'scripts/research-live-proxy-lab.py'
       - 'scripts/research-live-upstream-lab.py'
+      - 'scripts/research_live_capture_lab.py'
       - 'scripts/test-research-live-proxy-tls.php'
       - 'services/intelligence/intelligence/research_live_*.py'
       - 'services/intelligence/intelligence/research_proxy*.py'
@@ -100,7 +101,7 @@ jobs:
   catalog-wordpress:
     needs: catalog-prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
