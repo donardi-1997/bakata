@@ -12,10 +12,16 @@ from intelligence.research_live_pilot import PilotLedger
 from intelligence.research_live_recovery import load_binding, cleanup_private_files
 from intelligence.research_live_staging import StagedPlan, StageDocker, stage, teardown
 from research_live_pki import packages
+from intelligence.research_live_staged_recovery import load_intent, recover_staged
+from unittest.mock import patch
 from intelligence.research_live_staged_boot import boot_and_doctor
 
 
-def rehearse(worker_image,database_image,proxy_image):
+class SimulatedInterruption(BaseException):
+    pass
+
+
+def rehearse(worker_image,database_image,proxy_image,*,interrupt=False):
     if (os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true"
             or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"):
         raise ValueError("Disposable hosted rehearsal only")
@@ -42,6 +48,30 @@ def rehearse(worker_image,database_image,proxy_image):
                 pw.chmod(0o400)
                 plan=StagedPlan(run,until,worker_image,database_image,proxy_image,root,pki/"client")
                 docker=StageDocker(plan)
+                if interrupt:
+                    # Bypass the ordinary Exception rollback at the exact
+                    # pre-publication boundary; not a real process kill.
+                    try:
+                        with patch("intelligence.research_live_staging.persist_binding",
+                                   side_effect=SimulatedInterruption()):
+                            stage(state,plan,docker)
+                    except SimulatedInterruption:
+                        pass
+                    else:
+                        raise RuntimeError("Interruption injection missed")
+                    if load_binding(state) is not None:
+                        raise RuntimeError("Unexpected published binding")
+                    saved_plan,review=load_intent(state)
+                    if saved_plan!=plan:
+                        raise RuntimeError("Staged recovery intent mismatch")
+                    for _ in range(2):
+                        result=recover_staged(saved_plan,review,None,StageDocker(saved_plan))
+                        if result["state"]!="staged-reconciled":
+                            raise RuntimeError("Orphan recovery result mismatch")
+                    if pw.exists() or pki.exists() or ledger.status()["state"]!="ready":
+                        raise RuntimeError("Orphan recovery evidence mismatch")
+                    print("Pre-manifest interruption: exact Docker resource reconciliation and repeated cleanup PASS",flush=True)
+                    return
                 binding=stage(state,plan,docker)
                 try:
                     if load_binding(state)!=binding:
