@@ -267,6 +267,11 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                                 +" strict_types_fatal="+str(b"strict_types declaration must be the very first statement" in p.stderr)
                                 +" undefined_function="+str(b"Call to undefined function" in p.stderr)
                                 +" type_error="+str(b"TypeError" in p.stderr),flush=True)
+                            checkpoints=re.findall(rb"^Live page checkpoint: admission=([01]) proxy=([01])\r?$",p.stderr,re.MULTILINE)
+                            if len(checkpoints)==1:
+                                admission,proxy_used=checkpoints[0]
+                                print("Synthetic connector checkpoints: admission="+admission.decode()
+                                      +" proxy="+proxy_used.decode(),flush=True)
                             raise ValueError("Synthetic page execution failed")
                         return p.stdout
                     except Exception as exc:
