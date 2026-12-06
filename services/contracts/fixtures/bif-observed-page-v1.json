@@ -1,0 +1,73 @@
+{
+  "fixture_metadata": {
+    "fixture_only": true,
+    "not_commercial_evidence": true,
+    "purpose": "Shared BIF producer/BBA consumer contract fixture"
+  },
+  "artifact": {
+    "schema": "bakata-bif-observed-page-v1",
+    "mode": "observed",
+    "producer": "BIF",
+    "source_contract": "bakata-dropify-bridge-v1",
+    "store_id": "store-fixture-01",
+    "batch_id": "fixture-batch-001",
+    "batch_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "captured_at": "2026-12-05T22:00:00Z",
+    "state": "terminal-page-observed",
+    "pages_archived": 1,
+    "row_count": 1,
+    "page_size": 20,
+    "offset": 0,
+    "next_offset": null,
+    "coverage_verified": false,
+    "provider_total_verified": false,
+    "global_snapshot": false,
+    "provider_queries": 0,
+    "commercial_authorized": false,
+    "rows": [
+      {
+        "candidate_id": "observed:dropify:store-fixture-01:fixture-001",
+        "external_id": "fixture-001",
+        "title": "Muestra sintética de contrato; no es un producto observado",
+        "sku": "SKU-FIXTURE",
+        "type": "simple",
+        "categories": [
+          "fixture-only"
+        ],
+        "warehouse": null,
+        "base_price_reported": "1000.00",
+        "suggested_price_reported": null,
+        "price_currency": null,
+        "stock_reported": null,
+        "captured_at": "2026-12-05T22:00:00Z",
+        "first_seen": "2026-12-05T22:00:00Z",
+        "last_seen": "2026-12-05T22:00:00Z",
+        "observation_count": 1,
+        "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "page_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "receipt_ref": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "quality_flags": [
+          "fixture-only",
+          "currency-unverified",
+          "stock-unknown"
+        ],
+        "screening": {
+          "status": "insufficient-evidence",
+          "score_bps": null,
+          "coverage_pct": 0,
+          "missing_fields": [
+            "costs",
+            "demand"
+          ],
+          "blockers": [
+            "fixture-only",
+            "missing-costs",
+            "no-observed-demand"
+          ],
+          "eligible_for_test": false,
+          "commercial_authorized": false
+        }
+      }
+    ]
+  }
+}

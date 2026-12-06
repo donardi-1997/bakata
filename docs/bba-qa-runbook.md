@@ -2,9 +2,9 @@
 
 This runbook applies only to the BBA-owned resources in AWS account
 `765761474007`, region `us-east-1`. It does not authorize a production or Dev
-deployment or a commercial action. The QA daily schedule may run report-only
-agent work independently of human review; publishing, price changes, ads and
-other sensitive operations remain gated by explicit human authorization.
+deployment or a commercial action. The QA daily schedule is currently
+`DISABLED`; any future recurring operation is report-only and still requires
+human review before a commercial decision.
 
 The deployed BBA Lambda has no repository checkout or shell, so it cannot run
 the local BCI CLI. OpenCode/Codex/BBA development agents working in a checkout
@@ -83,7 +83,8 @@ and is not needed for routine BBA acceptance.
    UTC instant. Do not change the daily schedule as part of this isolated
    acceptance run.
 3. Confirm the execution used the new schedule-derived run ID and completes all
-   twelve roles. Require the report's `source_snapshot` key, S3 `VersionId` and
+   twelve roles. Record selected and actually used model IDs, including any
+   bounded fallback. Require the report's `source_snapshot` key, S3 `VersionId` and
    SHA-256 to exactly match the selected fixture; stop if they differ. Preserve
    the execution ARN, sanitized request IDs, per-model token totals, status, and
    result S3 version in evidence. Verify twelve DynamoDB agent checkpoints,
@@ -93,10 +94,14 @@ and is not needed for routine BBA acceptance.
 4. Confirm the one-time schedule was deleted. Check sanitized CloudWatch
    metadata and the runtime/scheduler alarms only; do not export prompts,
    raw model output, credentials, or customer data.
-5. If the run is partial or an invocation is ambiguous, do not replay the same
-   run ID or retry a billed model request. Review the checkpoint and sanitized
-   failure reason first. A new bounded acceptance attempt requires a new run ID
-   and one-time schedule.
+5. A duplicate delivery while a run is active or after it finished is rejected
+   before Bedrock. If the runtime records an interrupted/stale run, checkpoint
+   recovery accepts only the same run ID and exact input digest, reuses completed
+   checkpoints, blocks an agent whose outcome is uncertain, and stops after
+   three total attempts. Do not create a new run ID as a recovery shortcut or
+   manually retry a timeout/ambiguous Bedrock call. For a terminal partial result,
+   inspect checkpoints and sanitized errors first; any new acceptance attempt
+   requires an explicit operator decision and a fresh run ID/input snapshot.
 6. Record real token usage and request IDs. Keep `cost_usd=null` until an
    account/model billing export supports an evidenced monetary total.
 7. The runtime prompt supplies each role's exact tool allowlist. An
@@ -107,18 +112,35 @@ and is not needed for routine BBA acceptance.
    evidence calls may still execute); repeated invalid batches fail closed.
    Never increase turn, request or tool limits to force a complete run.
 
-## Optional QA dashboard import
+## QA dashboard import from the versioned result
 
-After a synthetic run completes all twelve roles, the report may be imported
-through the reviewed `scripts/bba-qa-deploy.sh` wrapper at
-`/opt/bakata-qa/bba/scripts/bba-qa-deploy.sh` on the authorized QA host. Build
-an archive containing only `bakata-agent-dashboard/`, pass the archive SHA-256
-and the full synthetic result JSON to the wrapper's `deploy` command, and retain
-the generated backup ID. The wrapper enforces the QA identity, Basic Auth,
-database health, exclusive lock, preflight, private backup, report validation,
-read-only WooCommerce check and automatic rollback. Do not use direct
-`wp option update`, SQL, or an unguarded plugin copy. If postflight fails, use
-the recorded BBA backup ID with the wrapper's `rollback` command.
+After a synthetic run completes all twelve roles, import its exact versioned S3
+result on the authorized QA host without copying a JSON file between machines:
+
+```sh
+sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh \
+  import-s3 <run-id> <s3-result-version-id>
+```
+
+The wrapper derives only `runs/qa/<run-id>/result.json` in the fixed BBA QA
+bucket, checks the host AWS identity/account, S3 `VersionId`, BBA export
+metadata, encryption marker, input digest and 128 KiB size bound, then validates
+the synthetic report and saves private copies of the exact S3 body and the
+dashboard projection in a BBA-only backup. The dashboard projection carries
+the source S3 key/version for review. The wrapper leaves review `pending`, runs a read-only
+WooCommerce postflight, and automatically restores BBA state on failure. Retain
+the generated backup ID; use the wrapper's `rollback <backup-id>` on a reviewed
+recovery. Do not use direct `wp option update`, SQL or an unguarded plugin copy.
+
+This path requires an already-authorized QA-host AWS identity with
+`s3:GetObjectVersion` limited to the existing BBA `runs/qa/*` result prefix.
+This change does not grant or broaden that access, deploy to QA, or create a
+delivery service. If the existing host identity cannot read the pinned object,
+stop and request a separately reviewed least-privilege authorization; do not
+work around it by moving raw JSON through chat or temporary public storage.
+Initial plugin deployment can still use the existing BBA-only `deploy` command.
+The S3 import is an operator handoff, not proof of automatic report delivery to
+WordPress; end-to-end recurring dashboard delivery remains a pilot gate.
 
 The Bakatá Agents panel keeps each run's review state independently. A new
 scheduled report starts `pending` but does not block another scheduled run;
@@ -134,6 +156,14 @@ The current `inputs/qa/current.json` is explicitly tagged synthetic and
 `commercial-authorized=false`. Daily QA executions using it validate the
 runtime, persistence and dashboard contract only; they do not constitute
 commercial research or a basis for publishing, pricing or ad spend.
+
+The offline consumer for `bakata-bif-observed-page-v1` is not authorization to
+run it through Bedrock or Scheduler. Before any observed-input acceptance, OC-5
+must publish the immutable producer artifact and manifest, verify source/receipt
+hash semantics and page continuity, and provide an already-authorized
+versioned-S3 path. OC-1 must coordinate the overlapping BIF PRs. Until then,
+use only the shared fixture in offline tests; keep the recurring schedule
+`DISABLED`, do not alter IAM/QA, and do not perform a live inference.
 
 ## Rollback and cleanup
 

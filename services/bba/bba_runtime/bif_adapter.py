@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from intelligence.bif_screening import build_screening, validate_screening
+
 DEFAULT_PORTFOLIO_POLICY = {
     "available_direct_spend_minor": 0,
     "available_loss_minor": 0,
@@ -29,12 +31,14 @@ def build_run_input(
     *,
     run_id: str,
     portfolio_policy: dict | None = None,
+    screening_by_id: dict | None = None,
 ) -> dict:
     """Bind one BIF-filtered page to BBA without inventing commercial evidence.
 
     BIF's current implementation is synthetic-only. The adapter rejects any
     different mode, duplicate identity, stale/mismatched page digest, or page
-    that does not exactly cover the filter's shortlist.
+    that does not exactly cover the filter's shortlist. Every v2 candidate
+    carries a validated insufficiency gate; it never receives a synthetic score.
     """
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", run_id):
         raise ValueError("Invalid BBA run ID.")
@@ -59,6 +63,14 @@ def build_run_input(
         by_id[candidate_id] = candidate
     if not isinstance(summary.get("shortlist"), list) or set(summary["shortlist"]) - set(by_id):
         raise ValueError("BIF shortlist is outside its candidate page.")
+    if screening_by_id is None:
+        screening_by_id = {
+            candidate_id: build_screening(candidate_id=candidate_id)
+            for candidate_id in summary["shortlist"]
+        }
+    if (type(screening_by_id) is not dict
+            or set(screening_by_id) != set(summary["shortlist"])):
+        raise ValueError("BIF screening must exactly cover the shortlist.")
 
     decisions = {
         decision.candidate_id: decision for decision in filter_result.decisions
@@ -84,6 +96,9 @@ def build_run_input(
             or not isinstance(candidate.title, str)
         ):
             raise ValueError("BIF candidate provenance is invalid.")
+        screening = validate_screening(
+            screening_by_id[candidate_id], candidate_id=candidate_id
+        )
         rows.append({
             "candidate_id": candidate_id,
             "portfolio_ref": "bif-" + hashlib.sha256(candidate_id.encode()).hexdigest()[:32],
@@ -94,6 +109,7 @@ def build_run_input(
             "stock_reported": candidate.stock_reported,
             "score_bps": None,
             "score_ref": None,
+            "screening": screening,
             "supplier_ref": "unknown-supplier",
             "category_ref": _category_ref(candidate),
             "campaign": None,
@@ -105,7 +121,7 @@ def build_run_input(
             },
         })
     return {
-        "schema": "bakata-bba-run-v1",
+        "schema": "bakata-bba-run-v2",
         "run_id": run_id,
         "bif_filter": summary,
         "candidates": rows,

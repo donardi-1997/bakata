@@ -6,12 +6,12 @@ import json
 
 TOOL_SPECS = {
     "list_shortlisted_candidates": {
-        "description": "Devuelve la página BIF sintética ya aprobada para investigación, nunca cobertura completa.",
+        "description": "Devuelve solo la página BIF recibida para investigación; nunca acredita cobertura completa.",
         "properties": {},
         "required": [],
     },
     "get_candidate_evidence": {
-        "description": "Devuelve referencias, flags y hechos sintéticos entregados para un candidato.",
+        "description": "Devuelve referencias, flags y atributos reportados por BIF; lo reportado no equivale a verificación comercial.",
         "properties": {"candidate_id": {"type": "string"}},
         "required": ["candidate_id"],
     },
@@ -26,7 +26,7 @@ TOOL_SPECS = {
         "required": ["candidate_id"],
     },
     "read_stock": {
-        "description": "Lee únicamente el stock reportado en la captura sintética, no inventario actual.",
+        "description": "Lee únicamente el stock reportado y fechado por BIF; null es desconocido, no cero ni disponibilidad actual.",
         "properties": {"candidate_id": {"type": "string"}},
         "required": ["candidate_id"],
     },
@@ -139,15 +139,40 @@ def agent_report_tool_config(*, strict: bool) -> dict:
             "agent_id": {"type": "string", "description": "Exact machine identifier for this role."},
             "status": {"type": "string", "enum": ["recommendation", "blocked"]},
             "summary": {"type": "string", "description": "Short factual summary, at most 180 characters."},
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "statement": {"type": "string"},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["statement", "evidence_refs"],
+                    "additionalProperties": False,
+                },
+            },
+            "hypotheses": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "statement": {"type": "string"},
+                        "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["statement", "evidence_refs"],
+                    "additionalProperties": False,
+                },
+            },
             "evidence_refs": {"type": "array", "items": {"type": "string"}},
-            "unknowns": {"type": "array", "items": {"type": "string"}},
+            "missing_data": {"type": "array", "items": {"type": "string"}},
             "recommendation": {"type": "string", "description": "Human-review-only next step, at most 220 characters."},
             "human_approval_required": {"type": "boolean"},
             "actions_taken": {"type": "array", "items": {"type": "string"}},
         },
         "required": [
-            "run_id", "agent_id", "status", "summary", "evidence_refs",
-            "unknowns", "recommendation", "human_approval_required", "actions_taken",
+            "run_id", "agent_id", "status", "summary", "facts", "hypotheses",
+            "evidence_refs", "missing_data", "recommendation",
+            "human_approval_required", "actions_taken",
         ],
         "additionalProperties": False,
     }
@@ -205,7 +230,7 @@ class ReadOnlyToolbox:
         ]
 
     def _candidate_projection(self, candidate: dict) -> dict:
-        return {
+        result = {
             "candidate_id": candidate["candidate_id"],
             "portfolio_ref": candidate["portfolio_ref"],
             "title": candidate["title"],
@@ -227,6 +252,14 @@ class ReadOnlyToolbox:
             },
             "citation_guide": self._citation_guide(candidate),
         }
+        if "screening" in candidate:
+            result["screening"] = candidate["screening"]
+        observed = self.context.get("observed_records", {}).get(
+            candidate["candidate_id"]
+        )
+        if observed is not None:
+            result["reported_observation"] = observed
+        return result
 
     def _with_citation_guide(self, result: dict, candidate: dict) -> dict:
         return {**result, "citation_guide": self._citation_guide(candidate)}
@@ -239,8 +272,9 @@ class ReadOnlyToolbox:
             raise ValueError("Tool arguments do not match the declared schema.")
 
         if name == "list_shortlisted_candidates":
-            return {
+            result = {
                 "scope": "candidate-page",
+                "mode": self.context["mode"],
                 "coverage_verified": False,
                 "commercial_authorized": False,
                 "candidates": [{
@@ -253,8 +287,15 @@ class ReadOnlyToolbox:
                     "citation_guide": self._citation_guide(
                         item, refs=item["evidence_refs"]
                     ),
+                    **({
+                        "screening": item["screening"]
+                    } if "screening" in item else {}),
                 } for item in self.context["candidates"]],
             }
+            if self.context["mode"] == "observed":
+                result["batch_digest"] = self.context["bif_filter"]["batch_digest"]
+                result["captured_at"] = self.context["bif_filter"]["captured_at"]
+            return result
         if name == "get_policy_limits":
             return {
                 "policy_ref": self.context["policy_ref"],
@@ -269,11 +310,25 @@ class ReadOnlyToolbox:
                     "agent_id": agent_id,
                     "status": report["status"],
                     "summary": report["summary"][:240],
+                    "facts": [{
+                        **claim,
+                        "evidence_refs": [
+                            self.ref_alias_map.get(ref, ref)
+                            for ref in claim["evidence_refs"]
+                        ],
+                    } for claim in report["facts"][:4]],
+                    "hypotheses": [{
+                        **claim,
+                        "evidence_refs": [
+                            self.ref_alias_map.get(ref, ref)
+                            for ref in claim["evidence_refs"]
+                        ],
+                    } for claim in report["hypotheses"][:4]],
                     "evidence_refs": [
                         self.ref_alias_map.get(ref, ref)
                         for ref in report["evidence_refs"][:8]
                     ],
-                    "unknowns": report["unknowns"][:8],
+                    "missing_data": report["missing_data"][:4],
                 } for agent_id, report in list(self.reports.items())[-11:]],
                 "citation_guide": self._citation_guide_for_refs(
                     ref
@@ -301,12 +356,21 @@ class ReadOnlyToolbox:
             ]
             return self._with_citation_guide(result, candidate)
         if name == "read_stock":
-            return self._with_citation_guide({
+            observation = self.context.get("observed_records", {}).get(candidate_id)
+            result = {
                 "candidate_id": candidate_id,
                 "stock_reported": candidate["stock_reported"],
-                "source": "synthetic-bif-capture",
+                "source": "observed-bif" if observation else "synthetic-bif-capture",
                 "current_inventory_verified": False,
-            }, candidate)
+                "status": (
+                    "unknown" if candidate["stock_reported"] is None
+                    else "reported-not-currently-verified"
+                ),
+            }
+            if observation:
+                result["observed_at"] = observation["last_seen"]
+                result["receipt_ref"] = observation["receipt_ref"]
+            return self._with_citation_guide(result, candidate)
         if name == "calculate_unit_economics":
             return self._with_citation_guide(
                 self.economics[candidate_id], candidate
