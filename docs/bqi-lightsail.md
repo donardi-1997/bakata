@@ -220,11 +220,19 @@ sudo /opt/bakata-qa/candidate/scripts/bqi-lightsail-compose.sh rollback /var/bac
 `deploy` runs the same preflight, creates and validates a fresh root-only
 rollback snapshot, and then recreates only WordPress. `rollback` uses the same
 Compose/environment/profile/hash checks, restores the snapshot and recreates
-WordPress with sandbox approval explicitly `0`. `deploy` supplies explicit
-approval `1` only to WordPress. Every Compose process gets an isolated
+WordPress with sandbox and webhook approvals explicitly `0`. `deploy` supplies
+sandbox approval `1` only to WordPress. Webhook approval remains `0` unless the
+operator passes `--enable-webhook`; that one-shot flag cannot be stored in
+`store.env`, the webhook secret is withheld from WordPress unless enabled, and
+rollback always disables it. When enabled, the external webhook secret must be
+present in root-only `store.env` and satisfy the validator's 32–4096-byte bound.
+Every Compose process gets an isolated
 `env -i`, including `QA_FIXTURES_DIR=/opt/bakata-qa/fixtures`; no operator
 exports or `store.env` approval flag are required. Do not invoke ad hoc
 `docker compose` lifecycle commands for this active QA project.
+
+Only after separate written approval, replace the ordinary `deploy` command
+with `deploy --enable-webhook`; never run both commands as a sequence.
 
 The preflight is read-only. It rejects missing/unsafe paths, wrong permissions,
 missing Compose variables, unexpected services/profiles/images/mounts or
