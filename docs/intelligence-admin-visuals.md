@@ -66,3 +66,7 @@ Se amplía el plugin independiente BBA con KPIs de informes importados, estados 
 ### Embudo interactivo (BIUX-05, segunda iteración)
 
 Colas por elegibilidad conservan filtros; enlaces al expediente y regreso conservan criterios y página en navegación GET. El listado muestra estados de investigación vinculados al digest y captura exactos, con consultas por lote de hasta 20 candidatos y 20 intentos. Se diferencia solicitud no enviada, intento reservado sin confirmar, finalizado pendiente de revisión, incierto, sin solicitud y lectura no disponible. Conteos exclusivos de la página mostrada. Se valida el digest de observaciones consultadas. Sin dispatch, reintentos ni nuevas acciones comerciales. La conservación de filtros tras POST no forma parte de esta iteración.
+
+### Validación integral (BIUX-11, primera iteración)
+
+El workflow de administración paralelo y su variante serial siembran fixtures exclusivamente en WordPress/MariaDB desechables, con guardas WP-CLI, entorno CI y host local. Playwright comprueba permisos de suscriptor, tabla/tarjetas, historial, filtro de embudo, expediente con solicitud registrada y retorno de filtros, conversación pausada, escape de texto, ausencia de cambios automáticos por onchange, foco y rechazo de POST sin nonce. Capturas móvil de catálogo/expediente/BCC y escritorio BCC se incluyen en el artefacto existente. Sin llamadas externas, mensajes reales ni escrituras WooCommerce. Pendientes: confirmar CI del head, inspeccionar capturas y cubrir publicaciones activas de marketing/BBA.

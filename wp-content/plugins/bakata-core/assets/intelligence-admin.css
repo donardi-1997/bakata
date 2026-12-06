@@ -441,3 +441,14 @@
 .bk-intel .bk-funnel-research-summary {display:flex;flex-wrap:wrap;gap:.55rem;margin:.65rem 0 1rem;}
 .bk-intel .bk-funnel-research-summary span {padding:.45rem .65rem;border:1px solid var(--bk-border);border-radius:7px;background:var(--bk-background);font-size:.8rem;}
 .bk-intel .bk-funnel-research-summary strong {font-variant-numeric:tabular-nums;}
+
+/* Keep keyboard-focusable controls and detail anchors clear on narrow screens. */
+.bk-intel :is(.bk-bcc-thread-list,.bk-bcc-history) {scroll-padding: .5rem;}
+.bk-intel .bk-bcc-thread:focus-visible {outline-offset:-3px;}
+.bk-intel :is(#bk-bcc-inbox,#bk-bcc-supervision,#bk-bcc-operations,#bk-bcc-privacy) {scroll-margin-top:5rem;}
+@media(max-width:782px){
+  .bk-intel .bk-detail-nav a {min-height:44px;}
+  .bk-intel .bk-bcc-workspace .bk-filters label {min-width:0;max-width:100%;}
+  .bk-intel .bk-bcc-workspace .bk-filters input {width:100%;}
+  .bk-intel .bk-bcc-thread-list {padding:.35rem;}
+}

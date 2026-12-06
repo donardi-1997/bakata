@@ -559,6 +559,8 @@ jobs:
           export BAKATA_CI_INTELLIGENCE_PASSWORD="$(openssl rand -hex 24)"
           echo "::add-mask::$BAKATA_CI_INTELLIGENCE_PASSWORD"
           docker compose run --rm -T cli wp user create ci-bakata-intelligence-reader intelligence-reader@example.test --role=subscriber --user_pass="$BAKATA_CI_INTELLIGENCE_PASSWORD" --porcelain
+          php -l scripts/intelligence-ux-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/intelligence-ux-fixtures-ci.php)"
           node --check qa/intelligence-admin.mjs
           node qa/intelligence-admin.mjs
       - name: Upload browser QA evidence
@@ -1326,6 +1328,8 @@ jobs:
           export BAKATA_CI_INTELLIGENCE_PASSWORD="$(openssl rand -hex 24)"
           echo "::add-mask::$BAKATA_CI_INTELLIGENCE_PASSWORD"
           docker compose run --rm -T cli wp user create ci-bakata-intelligence-reader intelligence-reader@example.test --role=subscriber --user_pass="$BAKATA_CI_INTELLIGENCE_PASSWORD" --porcelain
+          php -l scripts/intelligence-ux-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/intelligence-ux-fixtures-ci.php)"
           node --check qa/intelligence-admin.mjs
           node qa/intelligence-admin.mjs
       - name: Upload browser QA evidence
