@@ -5,7 +5,7 @@ dedicated scheduler ledger, history database and per-slot census files live in
 one trusted local directory. A claim is durable before the import side effect.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import re
@@ -104,7 +104,21 @@ class LocalSchedule:
                          self.ledger._put(self.key,s,updated))
         return self.status()
 
-    def tick(self,*,clock=time.time):
+    @contextmanager
+    def _census_input(self,name,managed):
+        if managed is None:
+            with closing(LocalReceipts(self.root/(name+".sqlite"))) as r:
+                yield LocalCensus(r,name)
+        else:
+            from .research_local_managed_censuses import ManagedCensuses
+            if type(managed) is not ManagedCensuses:
+                raise ValueError("Managed synthetic registry required")
+            with managed.active(name) as census:
+                if census.status()["state"]!="terminal-page-observed":
+                    raise ValueError("Verified terminal managed census required")
+                yield census
+
+    def tick(self,*,clock=time.time,managed=None):
         now=timestamp(int(clock()))
         s=self.status()
         if s["state"]!="ready":
@@ -117,10 +131,10 @@ class LocalSchedule:
         name=self._name(s)
         path=self.root/(name+".sqlite")
         # Missing input does not authorize a capture; remain ready within grace.
-        if not path.exists() and not path.is_symlink():
+        if managed is None and not path.exists() and not path.is_symlink():
             return s
-        with closing(LocalReceipts(path)) as receipts, closing(LocalHistory(self.root/"history.sqlite")) as history:
-            verified=verified_round(LocalCensus(receipts,name),now=now)
+        with self._census_input(name,managed) as census, closing(LocalHistory(self.root/"history.sqlite")) as history:
+            verified=verified_round(census,now=now)
             _,digest,first,last,_=verified
             if first<s["due"] or last>now:
                 raise ValueError("Census must belong to this slot, not stale evidence")
