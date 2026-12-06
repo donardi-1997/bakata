@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "ef7ca4284c4a27bf7cf94cba83f5e68edb406548f3a6ef5b9ceebb55469dd872",
+  "ci_workflow_sha256": "7c1eb1356e63d7b53cb9fb02bc99448b9df06a21ee6eebf351179bee8b2c9ec3",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -71,6 +71,7 @@
     "Experiment sales — isolated WooCommerce read-only export",
     "Webhook receipts — isolated MariaDB uniqueness tests",
     "Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests",
+    "Mercado Pago reconciler — pinned plugin runtime correlation contract",
     "Dropify offline tools — syntax and quarantine callbacks",
     "Dropify credential vault — authenticated encryption",
     "Dropify reservation — concurrent isolated MariaDB claimants"
@@ -78,5 +79,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, and the canonical lock setup for isolated snapshot drills are required steps. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, and the canonical lock setup for isolated snapshot drills are required steps. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }

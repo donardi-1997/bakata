@@ -440,6 +440,60 @@ jobs:
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
+      - name: Mercado Pago reconciler — pinned plugin runtime correlation contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_zip="$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          denials="$RUNNER_TEMP/mp-reconciler-denials.log"
+          php -l scripts/test-mp-webhook-reconciler-runtime.php
+          php -l scripts/test-mp-webhook-reconciler-runtime-bootstrap.php
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$plugin_zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py "$plugin_zip"
+          : > "$denials"
+          chmod 666 "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$PWD/scripts/test-mp-webhook-reconciler-runtime-bootstrap.php:/tmp/mp-reconciler-runtime-bootstrap.php:ro" \
+            cli wp eval '
+          $destination = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (file_exists($destination)
+              || (!is_dir(WPMU_PLUGIN_DIR) && !wp_mkdir_p(WPMU_PLUGIN_DIR))
+              || !copy("/tmp/mp-reconciler-runtime-bootstrap.php", $destination)) {
+              throw new RuntimeException("Could not install the temporary offline test guard.");
+          }
+          '
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$plugin_zip:/tmp/woocommerce-mercadopago.8.11.0.zip:ro" \
+            cli sh -eu -c '
+          destination=wp-content/plugins/woocommerce-mercadopago
+          test ! -e "$destination"
+          unzip -q /tmp/woocommerce-mercadopago.8.11.0.zip -d wp-content/plugins
+          test -f "$destination/woocommerce-mercadopago.php"
+          '
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RECONCILER_RUNTIME_FIXTURE=1 \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval "$(tail -n +2 scripts/test-mp-webhook-reconciler-runtime.php)"
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval '
+          $guard = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (!is_file($guard) || !unlink($guard)) {
+              throw new RuntimeException("Could not remove the temporary offline test guard.");
+          }
+          '
+          test ! -s "$denials"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1151,6 +1205,60 @@ jobs:
       - name: Dropify reservation — concurrent isolated MariaDB claimants
         run: |
           docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
+      - name: Mercado Pago reconciler — pinned plugin runtime correlation contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_zip="$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          denials="$RUNNER_TEMP/mp-reconciler-denials.log"
+          php -l scripts/test-mp-webhook-reconciler-runtime.php
+          php -l scripts/test-mp-webhook-reconciler-runtime-bootstrap.php
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$plugin_zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py "$plugin_zip"
+          : > "$denials"
+          chmod 666 "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$PWD/scripts/test-mp-webhook-reconciler-runtime-bootstrap.php:/tmp/mp-reconciler-runtime-bootstrap.php:ro" \
+            cli wp eval '
+          $destination = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (file_exists($destination)
+              || (!is_dir(WPMU_PLUGIN_DIR) && !wp_mkdir_p(WPMU_PLUGIN_DIR))
+              || !copy("/tmp/mp-reconciler-runtime-bootstrap.php", $destination)) {
+              throw new RuntimeException("Could not install the temporary offline test guard.");
+          }
+          '
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$plugin_zip:/tmp/woocommerce-mercadopago.8.11.0.zip:ro" \
+            cli sh -eu -c '
+          destination=wp-content/plugins/woocommerce-mercadopago
+          test ! -e "$destination"
+          unzip -q /tmp/woocommerce-mercadopago.8.11.0.zip -d wp-content/plugins
+          test -f "$destination/woocommerce-mercadopago.php"
+          '
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RECONCILER_RUNTIME_FIXTURE=1 \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval "$(tail -n +2 scripts/test-mp-webhook-reconciler-runtime.php)"
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval '
+          $guard = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (!is_file($guard) || !unlink($guard)) {
+              throw new RuntimeException("Could not remove the temporary offline test guard.");
+          }
+          '
+          test ! -s "$denials"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

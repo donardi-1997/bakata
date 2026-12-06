@@ -33,3 +33,36 @@ El nuevo diagnóstico de Bakatá Intelligence lee el encabezado del plugin local
 Verificar versión desde Plugins > Plugins instalados > Dropify; después del CI/despliegue, consultar diagnóstico local. Si coincide con original, suspender automatización/importación/despacho y evaluar correcciones acumuladas en sandbox aislado. Revisar registros y exposición de tokens de forma privada; no enviar capturas de la página Tokens, atributos data-item, HTML completo ni registros sin redacción. Rotar el token cuando se disponga de un conector seguro y se haya coordinado continuidad; no realizar rotación automática ni desactivar el conector sin autorización. No instalar el ZIP recibido ni sustituir archivos de la tienda en esta fase.
 
 No se construye lector SQL de un catálogo inexistente ni un segundo cliente directo de la API privada. El exportador explícito de filas visibles es temporal; no hace consultas adicionales. El adaptador automatizado futuro requiere versión confirmada, autorización de acceso recurrente, controles TLS/secretos y un contrato revisado para leer resultados del conector existente o una exportación autorizada. Corregir o confirmar paginación antes de declarar cobertura. No asumir que se pueden capturar 9999 productos reales.
+
+## Revisión de fuentes oficiales — 2026-12-06
+
+La revisión pública de fuentes oficiales mantiene el estado **NO-GO**; no
+demuestra incompatibilidad, solo que la compatibilidad y la paginación no están
+acreditadas:
+
+- [Integraciones de Dropi](https://dropi.co/integraciones) y
+  [Logística inteligente](https://dropi.co/logistica-inteligente) describen la
+  integración general, pero no publican semántica de `startData`, si es offset
+  o número de página, orden estable, `pageSize`, duplicados/huecos o condición
+  terminal. La raíz de [api.dropi.co](https://api.dropi.co) solo identifica la
+  API; no se encontró un contrato público versionado.
+- La [ficha oficial de Dropify en WordPress.org](https://wordpress.org/plugins/wc-dropi-integration/)
+  lista versión 4.7.3 (modificada 2026-07-16), declara WordPress 5.2.3+ y
+  “Tested up to 6.8.13”, advierte que no se probó con las tres versiones
+  mayores más recientes y no declara versión de WooCommerce probada. No acredita
+  la pila WP 7.1.5/WC 11.3.1.
+- [WordPress 7.1.5](https://wordpress.org/documentation/wordpress-version/version-7-1-5/)
+  se publicó el 2026-11-18.
+  [WooCommerce 11.3.1](https://developer.woocommerce.com/2026/11/19/woocommerce-11-3-1/)
+  se publicó el 2026-11-19. La nota oficial de
+  [WooCommerce 11.3](https://developer.woocommerce.com/2026/10/21/woocommerce-11-3-mcp/)
+  da contexto sobre el mínimo de WordPress para Woo core, no certifica el plugin
+  Dropify.
+- PR #182 cambia la aritmética solo con el flag opt-in
+  `--zero-based-offset`; sus siete casos son locales, no prueban el servidor y
+  el workflow actual no ejecuta ese flag. Mantener draft y flag desactivado
+  hasta obtener documentación oficial/versionada y añadir la variante al CI.
+  Cualquier prueba remota posterior requiere sandbox/alcance autorizado.
+
+No hubo login, llamadas API, consultas de catálogo, instalación del ZIP ni
+contacto con el proveedor durante esta revisión.
