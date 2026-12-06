@@ -206,3 +206,23 @@ reingesta idempotente de los bytes guardados y sus hashes sin otra solicitud.
 
 Esta corrección sigue pendiente de CI exacto; no equivale a una causa raíz
 confirmada ni habilita el piloto real.
+
+
+## Corrección de compatibilidad WP-CLI eval-file
+
+El run 47677284792 llegó al attach tras superar la inspección y leer
+una credencial sintética; registró php_fatal=True y cero POST aceptados.
+Se reprodujo localmente el error de compilación de PHP al evaluar
+`'?>'. $source` cuando source declara strict_types. La implementación
+live-catalog-page.php conserva strict_types y se carga mediante require
+desde el nuevo live-catalog-entry.php, compatible con eval-file.
+El Dockerfile y el generador de contexto incluyen ambos archivos.
+
+Pruebas: regresión offline de compilación y denegación de argumentos
+inválidos; ensayo real WP-CLI con ledger ready, antes de reserva, proxy
+o entrega del secreto, que debe denegar limpiamente sin fatal.
+Se añaden categorías cerradas de diagnóstico sintético, sin mostrar
+stderr bruto. El fallo exacto del run anterior no fue registrado,
+así que la hipótesis de causa raíz requiere confirmación en CI.
+No cambia la aprobación, el límite de tres páginas ni la política
+de transporte/credenciales live. No hay activación real.
