@@ -109,10 +109,11 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   contenido real del tar de backup QA contra el inventario, rechaza cruces de
   dispositivo/rutas absolutas e incluye regresiones. `test_bpr_*.py` Linux:
   91 aprobadas, 1 skip específico de Windows; `test_bpr_qa_backup_gate.py`:
-  15 aprobadas. Full CI exacto `47618247878` fue despachado y seguía en curso
-  en el último estado consultado. No se capturó ni restauró un backup activo;
-  mantener el PR draft hasta evidencia de recuperación real.
-- PR draft #201 (`e5c90c9`, rama `autonomous/mp-webhook-compose-2026-12-06`)
+  15 aprobadas. Full CI `47618247878` concluyó `success` para el SHA exacto
+  `0a8ace00c4ebd41f8bf4f0aeeee3ca4e4aaab8a4`. No se capturó ni restauró un
+  backup activo; mantener el PR draft hasta evidencia de recuperación real.
+- PR draft #201 (commit de código `e5c90c9`, rama
+  `autonomous/mp-webhook-compose-2026-12-06`)
   versiona el webhook solo en WordPress, apagado por defecto y sin secreto en
   el Compose inicial. El ciclo de vida exige `deploy --enable-webhook` para
   activarlo, no persiste la aprobación, oculta el secreto cuando está apagado
@@ -125,8 +126,9 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   offline de firma, runtime, preview (33 checks) y cart guard (671 contratos)
   aprobaron. El test que requiere WP-CLI no se ejecutó fuera de su fixture de
   WordPress y queda para CI. La validación informa `runtime=NO-GO`.
-- `affected --plan-only` exige Full CI para ambos cambios; #201 aún no tiene
-  Full CI exacto. Ambos PR siguen draft. No se activó callback, sandbox,
+- `affected --plan-only` clasifica ambos cambios como `shared`; antes de
+  integrar se requiere Full CI para el SHA exacto final, incluido este addendum.
+  Ambos PR siguen draft. No se activó callback, sandbox,
   checkout, Mercado Pago, QA ni producción; no hubo pedidos, cargos,
   reembolsos ni llamadas AWS/proveedor.
 - Pendientes externos sin resolver: aceptación escrita de QA/OC-1, revisión de
