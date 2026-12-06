@@ -42,7 +42,9 @@ class QueryTests(unittest.TestCase):
     def test_no_references_or_conflicting_measure_no_inference(self):
         p=packet();model=Mock()
         for refs in ([],[reference(p,"Termo acero 1 L")],[reference(p,"Termo acero")],
-                     [reference(p,"Batería inalámbrica para taladro")]):
+                     [reference(p,"Batería inalámbrica para taladro")],
+                     [reference(p,"Termo acero 500 ml 2 piezas")],
+                     [reference(p,"Termo acero 500 ml 1 L")]):
             result=choose(p,refs,now=NOW,converse=model,enabled=True)
             self.assertEqual(result["candidate"],"termo acero 500 ml")
         model.assert_not_called()
@@ -55,6 +57,39 @@ class QueryTests(unittest.TestCase):
         forged={"schema":"bakata-grounded-query-choice-v1","request_id":p["request_id"],
                 "observation_digest":p["observation_digest"],"candidate":"termo acero 500 ml",
                 "options":["limpia vaso","termo acero 500 ml"],"selected":1,"commercial_authorized":False}
+        with self.assertRaises(ValueError):
+            verify_plan(p,forged,now=NOW)
+
+    def test_extra_measure_value_cannot_be_added_to_variant(self):
+        p=packet();reference_row=reference(p,"Termo acero 500 ml 1 L")
+        result=choose(p,[reference_row],now=NOW,converse=Mock(),enabled=True)
+        self.assertEqual(result["candidate"],"termo acero 500 ml")
+        forged={"schema":"bakata-grounded-query-choice-v1","request_id":p["request_id"],
+                "observation_digest":p["observation_digest"],"candidate":"termo acero 500 ml 1 l",
+                "options":["termo acero 500 ml","termo acero 500 ml 1 l"],
+                "selected":1,"commercial_authorized":False}
+        with self.assertRaises(ValueError):
+            verify_plan(p,forged,now=NOW)
+
+    def test_count_variants_are_exact_not_physical_tolerance(self):
+        from intelligence.market_matching import same_measure_dimensions
+        self.assertFalse(same_measure_dimensions("Termo acero 500 ml 10 piezas",
+                                                "Termo acero 500 ml 11 piezas"))
+        self.assertFalse(same_measure_dimensions("Termo acero 2x500ml",
+                                                "Termo acero 500 ml"))
+        self.assertTrue(same_measure_dimensions("Termo acero 2x500ml",
+                                               "Termo acero 2 x 500 ml"))
+
+    def test_unobserved_variant_dimension_cannot_be_selected_or_forged(self):
+        p=packet();model=Mock(return_value=response('{"selected":1}'))
+        result=choose(p,[reference(p,"Termo acero 500 ml 2 piezas")],
+                      now=NOW,converse=model,enabled=True)
+        self.assertEqual(result["candidate"],"termo acero 500 ml")
+        model.assert_not_called()
+        forged={"schema":"bakata-grounded-query-choice-v1","request_id":p["request_id"],
+                "observation_digest":p["observation_digest"],"candidate":"termo acero 500 ml 2 piezas",
+                "options":["termo acero 500 ml","termo acero 500 ml 2 piezas"],
+                "selected":1,"commercial_authorized":False}
         with self.assertRaises(ValueError):
             verify_plan(p,forged,now=NOW)
 

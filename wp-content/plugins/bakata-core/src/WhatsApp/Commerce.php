@@ -36,22 +36,48 @@ final class OrderActions
 {
     public function __construct(private OrderGateway $orders,private Store $store,private Config $config) {}
     public function summary(int $orderId): ?array { return $this->orders->get($orderId); }
+
+    private function existingCodEventResult(array $event,array $order,int $orderId,int $contactId,bool $writesAllowed): array
+    {
+        if((int)($event['order_id']??0)!==$orderId
+            ||($event['kind']??null)!=='cod_confirmed'
+            ||(int)($event['contact_id']??0)!==$contactId) {
+            return ['ok'=>false,'reason'=>'dedupe_conflict'];
+        }
+        $state=$event['detail']['state']??null;
+        if($state==='completed'&&($order['status']??null)==='processing')return ['ok'=>true,'duplicate'=>true,'simulated'=>false];
+        if($state==='simulated'&&!$writesAllowed
+            &&in_array($order['status']??null,['pending','on-hold'],true))return ['ok'=>true,'duplicate'=>true,'simulated'=>true];
+        if($state==='in_progress')return ['ok'=>false,'reason'=>'confirmation_in_progress','retryable'=>false,'simulated'=>false];
+        if($state===null)return ['ok'=>false,'reason'=>'legacy_event_uncertain','simulated'=>false];
+        return ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
+    }
+
     public function confirmCod(int $orderId,int $contactId,string $dedupe): array
     {
         $o=$this->orders->get($orderId);if(!$o)return ['ok'=>false,'reason'=>'order_not_found'];
         if(($o['payment_method']??null)!=='cod')return ['ok'=>false,'reason'=>'payment_method_not_cod'];
-        if($this->store->hasOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId))return ['ok'=>true,'duplicate'=>true];
+        $writesAllowed=$this->config->orderWritesAllowed();
+        $event=$this->store->orderEventByDedupeKey($dedupe);
+        if($event!==null)return $this->existingCodEventResult($event,$o,$orderId,$contactId,$writesAllowed);
         if(!in_array($o['status'],['pending','on-hold'],true))return ['ok'=>false,'reason'=>'status_not_confirmable'];
-        if(!$this->store->orderEvent($dedupe,$orderId,'cod_confirmed',$contactId)) {
-            return $this->store->hasOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId)
-                ? ['ok'=>true,'duplicate'=>true] : ['ok'=>false,'reason'=>'dedupe_conflict'];
+        $claimDetail=['state'=>$writesAllowed?'in_progress':'simulated'];
+        if(!$this->store->orderEvent($dedupe,$orderId,'cod_confirmed',$contactId,$claimDetail)) {
+            $event=$this->store->orderEventByDedupeKey($dedupe);
+            return $event!==null
+                ? $this->existingCodEventResult($event,$o,$orderId,$contactId,$writesAllowed)
+                : ['ok'=>false,'reason'=>'dedupe_conflict'];
         }
-        if(!$this->config->orderWritesAllowed()) { $this->store->audit('customer','order.confirm.preview','order',(string)$orderId);return ['ok'=>true,'simulated'=>true,'status'=>$o['status']]; }
+        if(!$writesAllowed) { $this->store->audit('customer','order.confirm.preview','order',(string)$orderId);return ['ok'=>true,'simulated'=>true,'status'=>$o['status']]; }
         $this->orders->requestStatus($orderId,'processing');
         $after=$this->orders->get($orderId);
-        if($after&&($after['status']??null)==='processing')return ['ok'=>true,'simulated'=>false];
+        if($after&&($after['status']??null)==='processing') {
+            return $this->store->completeOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId)
+                ? ['ok'=>true,'simulated'=>false]
+                : ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
+        }
         if($after&&($after['status']??null)===$o['status']
-            &&$this->store->forgetOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId)) {
+            &&$this->store->forgetOrderEvent($dedupe,$orderId,'cod_confirmed',$contactId,['state'=>'in_progress'])) {
             return ['ok'=>false,'reason'=>'status_update_failed','retryable'=>true,'simulated'=>false];
         }
         return ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];

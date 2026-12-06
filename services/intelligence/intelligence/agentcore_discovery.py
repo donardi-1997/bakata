@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 from .observed_market import validate
-from .market_matching import normalize, tokens, match, PROBABLE
+from .market_matching import normalize, tokens, match, PROBABLE, same_measure_dimensions
 from .market_sources import SOURCES, BLOCKED
 
 REGION = "us-east-1"
@@ -43,6 +43,8 @@ def relevant(title, host, path, candidate, alias):
     if not (host.endswith(".co") or host in LOCAL_HOSTS):
         return False
     if CATEGORY_PATH.search(path) or not PRODUCT_PATH.search(path):
+        return False
+    if not same_measure_dimensions(candidate, title):
         return False
     if alias:
         # Defining characteristics must all appear in the result title.

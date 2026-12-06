@@ -78,3 +78,12 @@ class AgentCoreTests(unittest.TestCase):
             {"title":"Termo acero 500 ml","url":"https://www.falabella.com.co/product/3"}]})
         result=discover(packet(),now=NOW,invoke=invoke,enabled=True)
         self.assertEqual(len(result["references"]),1)
+
+    def test_unobserved_variant_dimension_is_not_a_relevant_reference(self):
+        invoke=Mock(return_value={"results":[
+            {"title":"Termo acero 500 ml 2 piezas",
+             "url":"https://www.falabella.com.co/product/count"},
+            {"title":"Termo acero 500 ml 1 L",
+             "url":"https://www.falabella.com.co/product/multi-size"}]})
+        result=discover(packet(),now=NOW,invoke=invoke,enabled=True)
+        self.assertEqual(result["references"],[])

@@ -41,9 +41,10 @@ Este documento registra el estado del trabajo al corte de integración del PR
 
 Inventario GitHub consultado el 2026-12-06:
 
-- #177 continúa draft, head `c0508ae0`, en conflicto con `main`, sin checks vigentes en su head actual. No fusionar ni repetir su corrida BBA parcial.
+- #177 continúa draft, head `c0508ae0`, en conflicto con `main`, sin checks vigentes en su head actual. No fusionar ni repetir su corrida BBA parcial. La revisión local recomienda rescatar solo fixtures/contratos offline; el preflight anterior observó cuenta AWS distinta a la autorizada y falta evidencia/permiso `GetObjectVersion`.
 - #179 y #180 continúan draft, apilados sobre ramas BPR/BLV; el inventario actual no presenta checks en sus heads.
-- #182, #183 y #185 continúan draft y detrás de `main`; sus checks paralelos y `checks` están verdes en sus respectivos heads, pero esto no levanta el draft ni sustituye CI del SHA integrado.
+- #182, #183 y #185 continúan draft y detrás de `main`; sus checks verdes son de heads previos. La revisión de #182 confirma que el cálculo de offset es aritméticamente correcto solo si el contrato remoto es base-cero, todavía no verificado; su workflow tampoco prueba el flag nuevo. Mantener desactivado y draft hasta cubrirlo en CI y verificar contrato autorizado.
+- #185 está bloqueado además por decisión OC-1 pendiente sobre implementación de lease duplicada con #180. Su CI es del SHA antiguo, no demuestra recuperación/backup en host activo y no autoriza rebase, QA ni producción. Mantener ambos drafts intactos hasta resolver el orden.
 - Al corte, #199 era el único PR creado en este tramo; no se cambiaron otros PR. La rama publicada contenía los cambios en revisión y este registro.
 - No se modificó AWS, QA ni producción.
 
@@ -54,3 +55,46 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
 - Gasto AWS/Bedrock/AgentCore/proveedor: USD 0 en este tramo; sin llamadas externas comerciales.
 - GitHub Actions: dos despachos Full CI (#47608170618 y #47608597929) y un workflow de PR (#47608582018); el cargo/cuota incremental no está disponible en este checkout.
 - Siguiente paso: cerrar la revisión técnica independiente de #199; si no hay hallazgos, integrar solo el código ya validado. Luego avanzar con la aceptación de gateway en sandbox QA, sin cargos reales. Mantener cualquier despliegue bloqueado por sus gates independientes.
+
+## Addendum — corte previo a commit/Full CI de las correcciones de #199
+
+- En el head documental `feb8aa1`, Full CI `47609782045` y el workflow de PR
+  `47609765707` concluyeron exitosamente para el SHA exacto
+  `feb8aa1d6cc5a1017208e07e10ad84a18f4caec1`; esos resultados no cubren las
+  correcciones locales descritas abajo.
+- BIF ahora rechaza dimensiones/valores medidos no observados en el candidato,
+  incluido conteo de paquetes; cubre singular/plural y formas `2-pack`,
+  `pack x 2` y `set de 2`. El matcher ordinario requiere la misma dimensión y
+  los mismos valores medidos en comparación uno-a-uno; no compara un listing que
+  omita medida o cantidad conocida. Multiplicadores `2 x 500 ml`, `2x500ml` y
+  `500 ml x 2` conservan la cantidad; un número de medida después de `pack` no
+  se confunde con unidades del paquete. `1.000` y `1,000` unidades se interpretan
+  como 1000, y conteos fraccionarios inválidos fallan cerrados. Conteos discretos
+  exigen igualdad entera exacta; tolerancia 10% queda solo para medidas físicas.
+- COD: duplicados `in_progress` nunca informan éxito, incluso si `processing`
+  ya es visible; únicamente la llamada propietaria puede completar el claim al
+  regresar y confirmar el estado. El adaptador Woo real sigue rechazando
+  `processing`. Fallos comprobados sin cambio liberan su claim; lectura incierta
+  o evento legacy sin detalle queda bloqueado para conciliación manual, sin
+  expiración automática que pudiera solapar procesos.
+- Regresiones focales locales: matching 9, grounded query 10, AgentCore
+  discovery 8 y contratos COD PHP aprobados. `bci fast` aprobó (76 pruebas
+  BCI, inventarios, diseño, CSS y Compose); PHP 8.3 lint y pruebas BCC offline
+  aprobaron; el test Woo runtime se ejecuta solo en `store_runtime` CI.
+- La ejecución agregada de todos los tests Intelligence directamente en
+  Windows no es compatible con este host (`fcntl`, `sqlite3.setlimit`, OpenSSL
+  Unix y expectativas POSIX de permisos/newlines). Se conserva como limitación
+  de entorno; las suites afectadas de este cambio sí pasaron focalmente y CI
+  Linux es el gate autoritativo.
+- La revisión independiente final COD concluyó sin bloqueos: no se expiran
+  claims ambiguos por tiempo y no se reporta éxito de un duplicado mientras la
+  llamada propietaria siga en curso. Revisiones BIF hallaron brechas de
+  parser/matching; se añadieron regresiones, incluida la distinción entre
+  `pack 500 ml` y cantidad 500, y la revisión independiente final del matcher
+  concluyó sin bloqueos. `affected --plan-only` clasifica el conjunto como
+  `shared`, por lo que Full CI y sus seis lanes son obligatorios.
+  El árbol local todavía requiere commit, push, Full CI exacto y checks nuevos
+  de PR antes de cambiar el draft o integrar. No se operó AWS, QA ni producción.
+- Costo AWS/Bedrock/proveedor: USD 0 en esta revisión. El costo incremental de
+  GitHub Actions no está disponible; el Full CI exacto de estas correcciones
+  aún debe despacharse.

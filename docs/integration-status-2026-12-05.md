@@ -1,5 +1,9 @@
 # Integration status and MVP blockers
 
+> Historical inventory captured on 2026-12-05. It is superseded by the
+> 2026-12-06 GitHub state and `docs/autonomous-mvp-progress-2026-12-06.md`;
+> do not use the PR counts or `main` SHA below as current state.
+
 **Refreshed:** 2026-12-05, after the current GitHub inventory checks, local
 #178 documentation merge and publication of draft integration PR #181. The
 authoritative `main` baseline remains the

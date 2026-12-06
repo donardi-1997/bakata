@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 from .observed_market import validate, unique, canonical, digest
-from .market_matching import normalize, tokens, measures, match, PROBABLE, _conflict
+from .market_matching import normalize, tokens, match, PROBABLE, same_measure_dimensions
 
 MODEL = "openai.gpt-oss-20b-1:0"
 MAX_REFS = 3
@@ -45,11 +45,7 @@ def phrase(value):
     return value
 
 def preserves_measures(original, candidate):
-    wanted, offered = measures(original), measures(candidate)
-    return wanted.keys() <= offered.keys() and all(
-        all(any(abs(x-y)<=0.1*max(x,y) for y in offered[k]) for x in values)
-        for k,values in wanted.items()
-    ) and not _conflict(wanted, offered)
+    return same_measure_dimensions(original, candidate)
 
 def options_for(snapshot, references, *, now):
     row = validate(snapshot, now)
