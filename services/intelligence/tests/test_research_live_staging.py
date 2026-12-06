@@ -9,6 +9,7 @@ import unittest
 
 from intelligence.research_live_staging import (
     StagedPlan, StageDocker, network_args, container_args, stage, teardown,
+    verify_compact_network, verify_compact_container, DB_TMPFS, DB_OPTIONS,
 )
 
 
@@ -25,6 +26,8 @@ class PlanTests(unittest.TestCase):
         for role in ("private","egress"):
             args=network_args(p,role)
             self.assertIn("--internal",args)
+            self.assertIn("--ipv6=false",args)
+            self.assertIn("com.docker.network.bridge.gateway_mode_ipv4=isolated",args)
             self.assertEqual(args[:2],["network","create"])
         db=container_args(p,"database","d"*64)
         proxy=container_args(p,"proxy","d"*64)
@@ -33,11 +36,33 @@ class PlanTests(unittest.TestCase):
             self.assertNotIn("--publish",args)
             self.assertNotIn("--privileged",args)
             self.assertIn("--pull=never",args)
+        self.assertEqual(db[db.index("--memory")+1],"384m")
+        self.assertEqual(db[db.index("--memory-swap")+1],"384m")
+        self.assertEqual(proxy[proxy.index("--memory")+1],"64m")
+        self.assertEqual(proxy[proxy.index("--memory-swap")+1],"64m")
+        self.assertEqual(db[db.index("--tmpfs")+1],DB_TMPFS)
+        self.assertEqual(tuple(db[-len(DB_OPTIONS):]),DB_OPTIONS)
         self.assertIn("--tmpfs",db)
         self.assertIn("MARIADB_PASSWORD_FILE=/run/bakata-private/db-password",db)
         self.assertFalse(any(v.startswith("MARIADB_PASSWORD=") for v in db))
         self.assertIn("--read-only",proxy)
         self.assertFalse(any(v.startswith("BAKATA_RESEARCH_LIVE_PROXY=") for v in proxy))
+
+    def test_compact_inspection_contract(self):
+        net={"Internal":True,"Driver":"bridge","EnableIPv6":False,
+             "Options":{"com.docker.network.bridge.gateway_mode_ipv4":"isolated"}}
+        verify_compact_network(net)
+        for change in ({"EnableIPv6":True},{"Options":{}},{"Internal":False}):
+            with self.assertRaises(ValueError):verify_compact_network(dict(net,**change))
+        for role,limit in (("database",384),("proxy",64)):
+            obj={"HostConfig":{"Memory":limit*1024*1024,"MemorySwap":limit*1024*1024,
+                    "Privileged":False,"IpcMode":"private","Dns":["127.0.0.1"],
+                    "Tmpfs":{"/var/lib/mysql":DB_TMPFS.split(":",1)[1]}},
+                 "Config":{"Cmd":list(DB_OPTIONS)}}
+            verify_compact_container(obj,role)
+            for key,value in (("Memory",0),("MemorySwap",-1),("Dns",[]),("Privileged",True)):
+                bad=dict(obj,HostConfig=dict(obj["HostConfig"],**{key:value}))
+                with self.assertRaises(ValueError):verify_compact_container(bad,role)
 
     def test_reject_live_scope_and_unpinned_image(self):
         p=plan()

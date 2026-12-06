@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from research_live_staged_service import claim, lifecycle, read_images, run_once
@@ -41,6 +42,17 @@ class ServiceTests(unittest.TestCase):
             (state/"current.json").symlink_to(state/"missing")
             with self.assertRaises(ValueError):claim(state,"pilot-ci-stage-0123456789abcdef")
             self.assertFalse((state/"staged-claim").exists())
+
+    @unittest.skipUnless(os.geteuid()==0,"root ownership integration")
+    def test_insufficient_capacity_does_not_spend_claim(self):
+        with TemporaryDirectory() as d:
+            state=Path(d).resolve()
+            images=tuple("sha256:"+v*64 for v in "abc")
+            with patch("research_live_staged_service.require_capacity",side_effect=ValueError("low memory")) as gate:
+                with self.assertRaises(ValueError):run_once(state,images)
+            gate.assert_called_once()
+            self.assertFalse((state/"staged-claim").exists())
+            self.assertFalse((state/"runs").exists())
 
     @unittest.skipUnless(os.geteuid()==0,"root ownership integration")
     def test_lock_contention(self):

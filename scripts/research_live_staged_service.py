@@ -16,7 +16,7 @@ import time
 
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
-from intelligence.research_live_resources import STANDARD, require_capacity
+from intelligence.research_live_resources import COMPACT_LAB, require_capacity
 from intelligence.research_live_recovery import (
     STATE, _directory, _sync_directory, load_binding,
 )
@@ -93,7 +93,7 @@ def run_once(state,images):
             or len(set(images))!=3):
         raise ValueError("Trusted controller and exact images required")
     with lifecycle(state):
-        require_capacity(STANDARD)
+        require_capacity(COMPACT_LAB)
         run="pilot-ci-stage-"+secrets.token_hex(8)
         until=int(time.time())+300
         claim(state,run)

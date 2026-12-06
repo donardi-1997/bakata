@@ -27,3 +27,34 @@ and availability must be rechecked before a bounded synthetic rehearsal.
 - No approved real credential in Secrets Manager under bakata/ in us-east-1.
   Provision via an authorized secure channel, never in Git, chat, or SSM command text.
 - Full production synthetic rehearsal before any real provider request.
+
+
+## Compact profile evidence and installable synthetic service
+
+Snapshot `bakata-prod-pre-reader-20261206` confirmed available (60 GB).
+PR #219 merged at `ec429b51b00d0827b73d2d7a61597317965cd73c`.
+Hosted run 47683417041: all eleven jobs succeeded; actual ProductsModel
+capture at 384/320/64 MiB, no extra swap, 23 archived observations and
+offsets 0/10/20. No supplier requests. Foundation and credential checks
+also succeeded at the same PR head.
+
+Production re-inspection: 1087 MiB available, 49 GB disk free, no
+pilot installation or candidate images, Python 3.12 and OpenSSL 3 present,
+store containers healthy. This snapshot of headroom is not a guarantee.
+
+This follow-up adapts the existing one-shot synthetic service, not the
+live launcher, to the tested compact profile. New staged networks use
+internal, IPv6-disabled, isolated IPv4 gateway mode, as verified on the
+production daemon by the earlier minimal probe. DB and proxy have exact
+hard memory and no extra swap limits, IPC private and loopback DNS.
+Database tuning matches the approved compact capture lab. New staged
+creation and pre-start checks validate these settings; existing identity
+checks for cleanup remain compatible with earlier staged evidence.
+Recheck available memory before claiming, starting DB and starting either
+bootstrap or doctor worker. Insufficient memory before claim preserves
+the one-shot opportunity. The proxy stays stopped. No capture or token.
+
+Required next: exact-head CI real Docker staged rehearsal, reviewed
+installation of pinned artifacts and service units, independent health
+and capacity checks, manual synthetic one-shot and cleanup verification.
+The full live egress path and live profile remain separate NO-GO gates.
