@@ -1,4 +1,4 @@
-"""Assemble a minimal fixture-only Docker context from validated public artifacts."""
+"""Assemble separate minimal fixture or live-candidate contexts from public artifacts."""
 import argparse
 import hashlib
 from pathlib import Path, PurePosixPath
@@ -25,7 +25,11 @@ def extract(archive,dest,expected_root):
         source.extractall(dest)
 
 
-def prepare(original,candidate,woo,dest,expected):
+def prepare(original,candidate,woo,dest,expected,*,variant='fixture',woo_sha256=None):
+    if variant not in ('fixture','live'):
+        raise ValueError('Unknown research image variant')
+    if variant=='live' and (not isinstance(woo_sha256,str) or hashlib.sha256(woo.read_bytes()).hexdigest()!=woo_sha256):
+        raise ValueError('Explicit WooCommerce archive digest required')
     # Rebuild the candidate locally from the audited distribution. The ZIP bytes
     # are deterministic for the same input and builder; reject a different build.
     from importlib import import_module
@@ -44,9 +48,15 @@ def prepare(original,candidate,woo,dest,expected):
     plugins.mkdir()
     extract(candidate,plugins,"wc-dropi-integration")
     extract(woo,plugins,"woocommerce")
-    for name in ("Dockerfile","wp-config.php","run-fixture.sh","validate-request.php","catalog-egress-policy.php"):
-        shutil.copyfile(ROOT/"infra/research-worker"/name,dest/name)
-    shutil.copyfile(ROOT/"tools/dropify-quarantine/sandbox-fixture.php",dest/"sandbox-fixture.php")
+    if variant=='fixture':
+        for name in ("Dockerfile","wp-config.php","run-fixture.sh","validate-request.php","catalog-egress-policy.php"):
+            shutil.copyfile(ROOT/"infra/research-worker"/name,dest/name)
+        shutil.copyfile(ROOT/"tools/dropify-quarantine/sandbox-fixture.php",dest/"sandbox-fixture.php")
+    else:
+        for name in ("live-catalog-http-gate.php","live-catalog-page.php","live-catalog-bootstrap.php",
+                     "catalog-egress-policy.php","live-wp-config.php","run-live.sh"):
+            shutil.copyfile(ROOT/"infra/research-worker"/name,dest/name)
+        shutil.copyfile(ROOT/"infra/research-worker/live.Dockerfile",dest/"Dockerfile")
     shutil.copyfile(ROOT/"scripts/dropify-capture-page.php",dest/"dropify-capture-page.php")
 
 
@@ -55,5 +65,7 @@ if __name__=="__main__":
     for name in ("original","candidate","woo","dest"):
         p.add_argument(name,type=Path)
     p.add_argument("--candidate-sha256",required=True)
+    p.add_argument("--variant",choices=("fixture","live"),default="fixture")
+    p.add_argument("--woo-sha256")
     a=p.parse_args()
-    prepare(a.original,a.candidate,a.woo,a.dest,a.candidate_sha256)
+    prepare(a.original,a.candidate,a.woo,a.dest,a.candidate_sha256,variant=a.variant,woo_sha256=a.woo_sha256)
