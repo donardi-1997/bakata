@@ -272,6 +272,12 @@ try {
   assert.equal(await page.locator('.bk-am-agent').count(),12);
   await page.getByText('Sin conciliar',{exact:true}).waitFor();
   assert(await page.locator('.bk-am-agents').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'BBA agent cards fit mobile');
+  assert(await page.locator('.bk-am').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'entire BBA workspace fits mobile');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),'BBA document fits mobile viewport');
+  assert.equal(await page.locator('.bk-am-table-scroll[tabindex="0"]').count(),4);
+  for(const region of await page.locator('.bk-am-table-scroll').all()) {
+    assert(await region.evaluate(el=>el.scrollWidth>el.clientWidth),'wide table scrolls within its own keyboard-focusable region');
+  }
   await page.screenshot({path:new URL('intelligence-bba-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
   await page.locator('select[name="bba_review"]').selectOption('rejected');

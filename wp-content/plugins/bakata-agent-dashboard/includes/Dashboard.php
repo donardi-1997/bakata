@@ -1197,7 +1197,7 @@ final class Dashboard
         echo '<p><strong>' . esc_html__('Aprobación humana requerida; ninguna aprobación en este panel ejecuta acciones comerciales.', 'bakata-agent-dashboard') . '</strong></p>';
         echo '<h3>' . esc_html__('Cálculo determinista IC-01 (supuestos explícitos)', 'bakata-agent-dashboard') . '</h3>';
         echo '<p>' . esc_html__('Modo sintético; estos escenarios no son costos, demanda, stock actual ni autorización de gasto.', 'bakata-agent-dashboard') . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Candidato', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado económico', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Supuesto', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('CAC máximo conservador (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Utilidad neta base / estrés (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Pérdida de estrés (COP)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Candidato', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado económico', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Supuesto', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('CAC máximo conservador (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Utilidad neta base / estrés (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Pérdida de estrés (COP)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['decision_summary']['candidates'] as $candidate) {
             $economics = $candidate['economics'];
             $base = $economics['scenarios']['base']['expected_net_test_floor_minor'] ?? null;
@@ -1205,9 +1205,9 @@ final class Dashboard
             $loss = $economics['scenarios']['stress']['worst_case_test_loss_minor'] ?? null;
             echo '<tr><td>' . esc_html($candidate['title'] . ' (' . $candidate['candidate_id'] . ')') . '</td><td>' . esc_html($economics['status']) . '</td><td>' . esc_html($economics['assumption_ref'] ?? 'no disponible') . '</td><td>' . esc_html($economics['max_cac_minor'] === null ? 'no calculable' : (string) $economics['max_cac_minor']) . '</td><td>' . esc_html($base === null || $stress === null ? 'no calculable' : (string) $base . ' / ' . (string) $stress) . '</td><td>' . esc_html($loss === null ? 'no calculable' : (string) $loss) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
         echo '<h3>' . esc_html__('Trazabilidad y consumo por agente', 'bakata-agent-dashboard') . '</h3>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelos / fallback', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Latencia / reintentos', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelos / fallback', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Latencia / reintentos', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['telemetry'] as $event) {
             $trace = implode(', ', $event['request_ids']);
             if (isset($event['error_code'])) {
@@ -1224,8 +1224,8 @@ final class Dashboard
             }
             echo '<tr><td>' . esc_html($event['agent_id']) . '</td><td>' . esc_html(implode(', ', $models)) . '</td><td>' . esc_html($event['status']) . '</td><td>' . esc_html((string) $event['request_count'] . ' / ' . (string) $event['tool_call_count']) . '</td><td>' . esc_html((string) $event['input_tokens'] . ' / ' . (string) $event['output_tokens']) . '</td><td>' . esc_html($latency) . '</td><td>' . esc_html($trace) . '</td></tr>';
         }
-        echo '</tbody></table>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hechos con evidencia', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hipótesis', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Datos faltantes', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Siguiente paso (revisión humana)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '</tbody></table></div>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hechos con evidencia', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hipótesis', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Datos faltantes', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Siguiente paso (revisión humana)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['reports'] as $row) {
             $facts = [];
             foreach ($row['facts'] ?? [] as $claim) {
@@ -1238,7 +1238,7 @@ final class Dashboard
             $missingData = $row['missing_data'] ?? $row['unknowns'] ?? [];
             echo '<tr><td>' . esc_html($row['agent_id']) . '</td><td>' . esc_html($row['status']) . '</td><td>' . esc_html($row['summary']) . '</td><td>' . esc_html(implode('; ', $facts)) . '</td><td>' . esc_html(implode('; ', $hypotheses)) . '</td><td>' . esc_html(implode(', ', $missingData)) . '</td><td>' . esc_html($row['recommendation']) . '</td></tr>';
         }
-        echo '</tbody></table></div>';
+        echo '</tbody></table></div></div>';
     }
 
     private static function boundedInteger(mixed $value, int $min, int $max): bool
@@ -1277,7 +1277,7 @@ final class Dashboard
     {
         echo '<h2>' . esc_html__('Historial de informes y decisiones humanas', 'bakata-agent-dashboard') . '</h2>';
         echo '<p>' . esc_html__('Los informes pendientes no bloquean nuevas ejecuciones. Revisado o rechazado solo registra una decisión humana; nunca equivale a autorización comercial.', 'bakata-agent-dashboard') . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Run ID', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado de ejecución', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Agentes completados', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Revisión humana', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Importado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Acción', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Run ID', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado de ejecución', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Agentes completados', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Revisión humana', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Importado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Acción', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         if (!$history) echo '<tr><td colspan="6">No hay informes para estos filtros.</td></tr>';
         foreach (array_reverse($history, true) as $runId => $entry) {
             $report = $entry['report'];
@@ -1307,7 +1307,7 @@ final class Dashboard
                 echo '<tr><td colspan="6">' . esc_html__('Informe archivado; digest: ' . $archive['input_digest']) . '</td></tr>';
             }
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
     }
 
     private function renderReviewForm(array $report): void
