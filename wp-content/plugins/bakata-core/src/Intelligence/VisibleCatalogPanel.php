@@ -133,9 +133,12 @@ final class VisibleCatalogPanel
     ];
     public static function browse(array $filters,int $page=1): array
     {
+        return self::query($filters,max(1,min(2000,$page)),50,null,false);
+    }
+    private static function query(array $filters,int $page,int $size,?int $now,bool $count): array
+    {
         global $wpdb;
         $table=self::table();
-        $page=max(1,min(2000,$page));
         $where=[];$args=[];
         foreach (['bk_q','bk_category','bk_warehouse'] as $key) {
             $v=$filters[$key]??'';
@@ -154,6 +157,16 @@ final class VisibleCatalogPanel
         if ($stock==='positive') $where[]='stock > 0';
         elseif ($stock==='zero') $where[]='stock = 0';
         elseif ($stock==='unknown') $where[]='stock IS NULL';
+        // Match observedCandidate's second-resolution time and explicit null semantics.
+        if ($now!==null) {
+            $status=$filters['bk_status']??'';
+            if (in_array($status,['review','blocked'],true)) {
+                $eligible='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
+                $where[]=$status==='review'?$eligible:'NOT '.$eligible;
+                $args[]=gmdate('Y-m-d\TH:i:s',$now-86400).'.000Z';
+                $args[]=gmdate('Y-m-d\TH:i:s',$now).'.999Z';
+            }
+        }
         $sort=$filters['bk_sort']??'recent';
         $orders=[
             'recent'=>'observed_at DESC',
@@ -161,6 +174,7 @@ final class VisibleCatalogPanel
             'price_high'=>'price IS NULL, price DESC',
             'spread'=>'spread IS NULL, spread DESC',
             'stock'=>'stock IS NULL, stock DESC',
+            'stock_low'=>'stock IS NULL, stock ASC',
             'price_change'=>'price_delta IS NULL, ABS(price_delta) DESC',
             'stock_change'=>'stock_delta IS NULL, ABS(stock_delta) DESC',
         ];
@@ -184,11 +198,30 @@ final class VisibleCatalogPanel
             FROM latest l LEFT JOIN $table p ON p.identity=l.identity AND p.observed_at=l.previous_at
         ), metrics AS (
             SELECT *,suggested-price spread,price-previous_price price_delta,stock-previous_stock stock_delta FROM vals
-        ) SELECT * FROM metrics".($where?' WHERE '.implode(' AND ',$where):'')." ORDER BY $order,identity ASC LIMIT 51 OFFSET %d";
-        $args[]=($page-1)*50;
-        $rows=$wpdb->get_results($wpdb->prepare($sql,...$args),ARRAY_A);
+        ) SELECT ".($count?'COUNT(*) AS total':'*')." FROM metrics".($where?' WHERE '.implode(' AND ',$where):'');
+        if (!$count) {
+            $sql.=" ORDER BY $order,identity ASC LIMIT %d OFFSET %d";
+            $args[]=$size+1;$args[]=($page-1)*$size;
+        }
+        $rows=$wpdb->get_results($args?$wpdb->prepare($sql,...$args):$sql,ARRAY_A);
         if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $rows;
+    }
+    public static function observedSearch(array $filters,int $page,int $now): array
+    {
+        global $wpdb;
+        if (!self::exists(self::table())) {
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return ['total'=>0,'page'=>1,'pages'=>1,'rows'=>[]];
+        }
+        $size=20;
+        $counts=self::query($filters,1,$size,$now,true);
+        if (!isset($counts[0]['total'])) throw new \RuntimeException('Count');
+        $total=(int)$counts[0]['total'];
+        $pages=max(1,(int)ceil($total/$size));
+        $page=max(1,min($pages,$page));
+        return ['total'=>$total,'page'=>$page,'pages'=>$pages,
+            'rows'=>array_slice(self::query($filters,$page,$size,$now,false),0,$size)];
     }
     public static function observedLatest(string $identity): ?array
     {
