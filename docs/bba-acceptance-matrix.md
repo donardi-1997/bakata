@@ -204,3 +204,7 @@ and made only a read-only WooCommerce sample query. See
   no se modificaron IAM ni schedules. Mantener #177 bloqueado hasta disponer
   de productor autorizado, manifiesto/recibo confiable, pin byte/version,
   continuidad de lote y una autorización explícita para inferencia observada.
+
+## Aclaración de integración — 2026-12-06
+
+Los cortes y estados de PR anteriores son históricos, no instrucciones vigentes de ejecución. En la base `7f241386d20d474394cb27676fe82fe635b18724`, #201 se fusionó como `6132d53b` con CI exitoso y webhook desactivado por defecto; #177 se fusionó como `7f241386` después de reducir su alcance a validación offline del contrato observado (sin Lambda/S3/Bedrock, sin alterar #205). Ver `docs/bba-observed-contract-offline-2026-12-06.md`. Las alertas de la auditoría del antiguo handler observado se conservan como evidencia de la versión revisada, no describen el código integrado. #180 se cerró tras comprobar su inclusión en #185. #182 sigue pendiente de contrato remoto. El CI anterior de #208, 47652129573, aprobó seis lanes y checks; el nuevo candidato requiere CI exacto. Ninguna integración constituye autorización de deploy, inferencia observada, publicación ni cobro. Los bloqueos operativos de BPR, pagos y procedencia siguen abiertos.

@@ -17,9 +17,12 @@ readonly DB_CONTAINER=bakata-lightsail-qa-db-1
 readonly QA_PRIVATE=bakata-lightsail-qa_qa_private
 readonly QA_EGRESS=bakata-qa-egress
 readonly APPROVAL_FLAG=BQI_QA_MP_SANDBOX_APPROVED
+readonly WEBHOOK_APPROVAL_FLAG=BQI_QA_MP_WEBHOOK_APPROVED
+readonly WEBHOOK_SECRET_FLAG=BQI_QA_MP_WEBHOOK_SECRET
 
 ACTION=${1:-preflight}
-BACKUP=${2:-}
+BACKUP=
+WEBHOOK_APPROVAL=0
 COMPOSE_PATH=$COMPOSE_SOURCE
 ROLLBACK_BACKUP=
 ROLLBACK_ARMED=0
@@ -34,11 +37,24 @@ fail() {
 ip -4 -o addr show | grep -Fq '172.26.4.126/' || fail 'expected QA host address is absent'
 [[ $(realpath "$0") == "$ROOT/scripts/bqi-lightsail-compose.sh" ]] || fail 'script is not installed at the versioned QA path'
 [[ $ACTION == preflight || $ACTION == deploy || $ACTION == rollback-check || $ACTION == rollback ]] \
-    || fail 'usage: bqi-lightsail-compose.sh {preflight|deploy|rollback-check BACKUP_DIR|rollback BACKUP_DIR}'
-[[ $ACTION == rollback-check || $ACTION == rollback || -z $BACKUP ]] \
-    || fail 'backup directory is only valid for rollback'
-[[ $ACTION == preflight || $ACTION == deploy || -n $BACKUP ]] \
-    || fail "$ACTION requires a root-only backup directory"
+    || fail 'usage: bqi-lightsail-compose.sh {preflight|deploy [--enable-webhook]|rollback-check BACKUP_DIR|rollback BACKUP_DIR}'
+case $ACTION in
+    preflight)
+        [[ $# -le 1 ]] || fail 'preflight does not accept arguments'
+        ;;
+    deploy)
+        [[ $# -le 2 ]] || fail 'deploy accepts at most --enable-webhook'
+        if [[ ${2:-} == --enable-webhook ]]; then
+            WEBHOOK_APPROVAL=1
+        elif [[ -n ${2:-} ]]; then
+            fail 'deploy accepts only the explicit --enable-webhook option'
+        fi
+        ;;
+    rollback-check|rollback)
+        [[ $# -eq 2 ]] || fail "$ACTION requires a root-only backup directory"
+        BACKUP=$2
+        ;;
+esac
 
 exec 9>/run/lock/bakata-lightsail-qa.lock
 flock -n 9 || fail 'another QA lifecycle action holds the host lock'
@@ -117,9 +133,14 @@ load_manifest() {
 }
 
 compose() {
-    local approval=$1
-    shift
+    local approval=$1 webhook_approval=$2
+    local -a webhook_secret_override=()
+    shift 2
     [[ $approval == 0 || $approval == 1 ]] || fail 'invalid explicit QA approval value'
+    [[ $webhook_approval == 0 || $webhook_approval == 1 ]] || fail 'invalid explicit webhook approval value'
+    if [[ $webhook_approval == 0 ]]; then
+        webhook_secret_override+=("$WEBHOOK_SECRET_FLAG=")
+    fi
 
     # Isolated env: Compose never depends on exports left by another session.
     env -i \
@@ -127,6 +148,8 @@ compose() {
         HOME=/root \
         QA_FIXTURES_DIR="$FIXTURES" \
         "$APPROVAL_FLAG=$approval" \
+        "$WEBHOOK_APPROVAL_FLAG=$webhook_approval" \
+        "${webhook_secret_override[@]}" \
         docker compose \
             --project-name "$PROJECT" \
             --project-directory "$COMPOSE_DIR" \
@@ -151,8 +174,8 @@ validate_env_and_paths() {
         grep -Eq "^[[:space:]]*${variable}[[:space:]]*=" "$STORE_ENV" \
             || fail "required Compose variable is absent: $variable"
     done
-    ! grep -Eq "^[[:space:]]*${APPROVAL_FLAG}[[:space:]]*=" "$STORE_ENV" \
-        || fail 'explicit approval must not be persisted in store.env'
+    ! grep -Eq "^[[:space:]]*(${APPROVAL_FLAG}|${WEBHOOK_APPROVAL_FLAG})[[:space:]]*=" "$STORE_ENV" \
+        || fail 'explicit approval flags must not be persisted in store.env'
 }
 
 validate_host_routes_and_networks() {
@@ -294,22 +317,26 @@ prepare_compose() {
     local approval=$1
     local file=${2:-$COMPOSE_SOURCE}
     local verify_runtime=${3:-yes}
+    local webhook_approval=${4:-0}
     COMPOSE_PATH=$file
 
     validate_env_and_paths
     load_manifest
     validate_host_routes_and_networks
 
-    compose "$approval" config --quiet
-    compose "$approval" --profile bootstrap config --quiet
+    compose "$approval" "$webhook_approval" config --quiet
+    compose "$approval" "$webhook_approval" --profile bootstrap config --quiet
     local default_services bootstrap_services
-    default_services=$(compose "$approval" config --services | sort)
-    bootstrap_services=$(compose "$approval" --profile bootstrap config --services | sort)
+    default_services=$(compose "$approval" "$webhook_approval" config --services | sort)
+    bootstrap_services=$(compose "$approval" "$webhook_approval" --profile bootstrap config --services | sort)
     [[ $default_services == $'db\nwordpress' ]] || fail 'unexpected default Compose services'
     [[ $bootstrap_services == $'cli\ndb\nwordpress' ]] || fail 'bootstrap profile is missing or has unexpected services'
-    compose 0 --profile bootstrap config --format json \
-        | python3 "$VALIDATOR" --root "$ROOT" --fixtures "$FIXTURES" >/dev/null
-    compose 1 config --quiet
+    compose 0 0 --profile bootstrap config --format json \
+        | python3 "$VALIDATOR" --root "$ROOT" --fixtures "$FIXTURES" \
+            --lifecycle --webhook-approval 0 >/dev/null
+    compose "$approval" "$webhook_approval" --profile bootstrap config --format json \
+        | python3 "$VALIDATOR" --root "$ROOT" --fixtures "$FIXTURES" \
+            --lifecycle --webhook-approval "$webhook_approval" >/dev/null
 
     if [[ $verify_runtime == yes ]]; then
         validate_runtime_safety
@@ -324,7 +351,7 @@ prepare_compose() {
 }
 
 validate_backup() {
-    local directory=$1 key file expected actual
+    local directory=$1 key file expected rollback actual
     [[ $directory == "$BACKUPS/"* && ! -L $directory && -d $directory ]] \
         || fail 'backup must be a real directory under /var/backups/bakata-qa'
     [[ $(realpath "$directory") == "$directory" ]] || fail 'backup path must be canonical'
@@ -337,9 +364,11 @@ validate_backup() {
         esac
         secure_path "$file" file
         [[ $(stat -c '%a' "$file") == 600 ]] || fail "backup file must be mode 0600: $key"
-        expected=$(manifest_value rollback_sha256 "$key")
+        expected=$(manifest_value source_sha256 "$key")
+        rollback=$(manifest_value rollback_sha256 "$key")
         actual=$(sha256_lf "$file")
-        [[ $actual == "$expected" ]] || fail "rollback backup hash mismatch: $key"
+        [[ $actual == "$expected" || $actual == "$rollback" ]] \
+            || fail "rollback backup hash mismatch: $key"
     done
     secure_path "$directory/preflight.txt" file
     [[ $(stat -c '%a' "$directory/preflight.txt") == 600 ]] || fail 'backup preflight record must be mode 0600'
@@ -370,7 +399,8 @@ rollback_from_backup() {
     install_backup_sources "$directory"
     prepare_compose 0 "$COMPOSE_SOURCE" no
     env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
-        QA_FIXTURES_DIR="$FIXTURES" "$APPROVAL_FLAG=0" \
+        QA_FIXTURES_DIR="$FIXTURES" "$APPROVAL_FLAG=0" "$WEBHOOK_APPROVAL_FLAG=0" \
+        "$WEBHOOK_SECRET_FLAG=" \
         docker compose --project-name "$PROJECT" --project-directory "$COMPOSE_DIR" \
             --env-file "$STORE_ENV" --file "$COMPOSE_SOURCE" \
             up -d --no-deps --force-recreate --wait --wait-timeout 120 wordpress
@@ -383,10 +413,11 @@ assert b["wp_volume"] == a["wp_volume"]
 assert b["db_networks"] == a["db_networks"]
 assert a["wp_id"] != "missing" and (b["wp_id"] == "missing" or b["wp_id"] != a["wp_id"])
 PY
-    docker exec "$WP_CONTAINER" sh -c 'test "$BQI_QA_MP_SANDBOX_APPROVED" = 0' \
+    docker exec "$WP_CONTAINER" sh -c \
+        'test "$BQI_QA_MP_SANDBOX_APPROVED" = 0 && test "${BQI_QA_MP_WEBHOOK_APPROVED:-0}" = 0' \
         || fail 'rollback did not recreate WordPress fail-closed'
     validate_runtime_safety
-    printf 'rollback=PASS backup=%s approval=0 db_and_networks_preserved=yes egress_persisted=yes\n' "$directory"
+    printf 'rollback=PASS backup=%s approvals=0 db_and_networks_preserved=yes egress_persisted=yes\n' "$directory"
 }
 
 create_backup() {
@@ -417,19 +448,24 @@ create_backup() {
 
 deploy() {
     local before after backup
-    prepare_compose 1
+    local -a webhook_secret_override=()
+    if [[ $WEBHOOK_APPROVAL == 0 ]]; then
+        webhook_secret_override+=("$WEBHOOK_SECRET_FLAG=")
+    fi
+    prepare_compose 1 "$COMPOSE_SOURCE" yes "$WEBHOOK_APPROVAL"
     [[ $(sha256_lf "$COMPOSE_DIR/mu-plugins/qa-guard.php") == "$(manifest_value source_sha256 qa_guard)" ]] \
         || fail 'deploy requires the desired QA Guard source'
     before=$(runtime_snapshot) || fail 'unable to capture pre-deploy runtime identity'
     backup=$(create_backup "$before")
     validate_backup "$backup"
     prepare_compose 0 "$backup/compose.yaml"
-    prepare_compose 1 "$COMPOSE_SOURCE"
+    prepare_compose 1 "$COMPOSE_SOURCE" yes "$WEBHOOK_APPROVAL"
     ROLLBACK_BACKUP=$backup
     ROLLBACK_ARMED=1
 
     env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
-        QA_FIXTURES_DIR="$FIXTURES" "$APPROVAL_FLAG=1" \
+        QA_FIXTURES_DIR="$FIXTURES" "$APPROVAL_FLAG=1" "$WEBHOOK_APPROVAL_FLAG=$WEBHOOK_APPROVAL" \
+        "${webhook_secret_override[@]}" \
         docker compose --project-name "$PROJECT" --project-directory "$COMPOSE_DIR" \
             --env-file "$STORE_ENV" --file "$COMPOSE_SOURCE" \
             up -d --no-deps --force-recreate --wait --wait-timeout 120 wordpress
@@ -442,18 +478,21 @@ assert b["db_id"] == a["db_id"] and b["db_volume"] == a["db_volume"]
 assert b["wp_volume"] == a["wp_volume"] and b["wp_networks"] == a["wp_networks"]
 assert b["db_networks"] == a["db_networks"] and b["wp_id"] != a["wp_id"]
 PY
-    docker exec "$WP_CONTAINER" sh -c 'test "$BQI_QA_MP_SANDBOX_APPROVED" = 1' \
-        || fail 'approved deployment flag is missing from the new WordPress process'
+    docker exec "$WP_CONTAINER" sh -c \
+        'test "$BQI_QA_MP_SANDBOX_APPROVED" = 1 && test "$BQI_QA_MP_WEBHOOK_APPROVED" = "$1"' \
+        sh "$WEBHOOK_APPROVAL" \
+        || fail 'explicit approval state is missing from the new WordPress process'
     validate_runtime_safety
     {
         printf 'deployment=PASS\n'
         printf 'runtime_after=%s\n' "$after"
         printf 'approval=1\n'
+        printf 'webhook_approval=%s\n' "$WEBHOOK_APPROVAL"
         printf 'postflight_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } > "$backup/postflight.txt"
     chmod 0600 "$backup/postflight.txt"
     ROLLBACK_ARMED=0
-    printf 'deploy=PASS backup=%s wp_recreated=yes db_and_networks_preserved=yes approval_not_persisted=yes egress_persisted=yes\n' "$backup"
+    printf 'deploy=PASS backup=%s wp_recreated=yes db_and_networks_preserved=yes approvals_not_persisted=yes egress_persisted=yes\n' "$backup"
 }
 
 on_exit() {
