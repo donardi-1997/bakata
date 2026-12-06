@@ -1,0 +1,72 @@
+import importlib.util
+import json
+import pathlib
+import unittest
+
+spec=importlib.util.spec_from_file_location("broker",pathlib.Path(__file__).with_name("research_dropi_credential_broker.py"))
+m=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+ACCOUNT="123456789012"
+ARN="arn:aws:secretsmanager:us-east-1:"+ACCOUNT+":secret:"+m.NAME+"-AbCd12"
+VERSION="a"*32
+
+class Missing(Exception):
+    response={"Error":{"Code":"ResourceNotFoundException"}}
+
+class Fake:
+    def __init__(self):self.meta=None;self.calls=[]
+    def describe_secret(self,**kw):
+        self.calls.append(("describe",kw))
+        if self.meta is None:raise Missing()
+        return self.meta
+    def create_secret(self,**kw):
+        self.calls.append(("create",kw))
+        self.meta={"ARN":ARN,"Name":m.NAME,"Description":kw["Description"],"VersionIdsToStages":{kw["ClientRequestToken"]:["AWSCURRENT"]}}
+        return {"ARN":ARN,"Name":m.NAME,"VersionId":kw["ClientRequestToken"]}
+    def put_secret_value(self,**kw):
+        self.calls.append(("put",kw))
+        self.meta["VersionIdsToStages"]={kw["ClientRequestToken"]:["AWSCURRENT"]}
+        return {"ARN":ARN,"Name":m.NAME,"VersionId":kw["ClientRequestToken"]}
+
+def req(op="save",store="7",**kw):
+    d={"schema":m.REQUEST,"op":op,"store_id":store}
+    if op=="save":d.update(token="synthetic-credential",replace=False,request_id=VERSION)
+    d.update(kw)
+    return m.decode(json.dumps(d).encode()+b"\n")
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.client=Fake();self.b=m.Broker(self.client,ACCOUNT)
+    def test_create_status_replace(self):
+        self.assertEqual(self.b.execute(req("status")),"missing")
+        self.assertEqual(self.b.execute(req()),"saved")
+        self.assertEqual(self.b.execute(req("status")),"configured")
+        self.assertEqual(self.b.execute(req()),"exists")
+        self.assertEqual(self.b.execute(req(store="8",replace=True)),"store-mismatch")
+        self.assertEqual(self.b.execute(req(replace=True,request_id="b"*32)),"saved")
+        writes=[(op,v) for op,v in self.client.calls if op!="describe"]
+        self.assertEqual([op for op,v in writes],["create","put"])
+        self.assertEqual(json.loads(writes[0][1]["SecretString"]),{"schema":"bakata-dropify-research-secret-v1","store_id":"7","token":"synthetic-credential"})
+        self.assertEqual(writes[1][1]["SecretId"],ARN)
+        self.assertEqual(writes[1][1]["VersionStages"],["AWSCURRENT"])
+    def test_scope(self):
+        for changes in ({"store":"0"},{"store":"0007"},{"token":"two words"},{"token":"x"*1001},{"replace":1},{"request_id":"x"},{"extra":"secret"}):
+            with self.assertRaises(ValueError):req(**changes)
+        with self.assertRaises(ValueError):req("status",token="x")
+        with self.assertRaises(ValueError):m.decode(b'{"schema":"x","schema":"y"}\n')
+        self.assertEqual(self.b.execute(req(replace=True)),"missing")
+    def test_wrong_metadata(self):
+        self.b.execute(req())
+        self.client.meta["RotationEnabled"]=True
+        self.assertEqual(self.b.execute(req(replace=True)),"uncertain")
+        self.client.meta["RotationEnabled"]=False
+        self.client.meta["ARN"]=ARN.replace(ACCOUNT,"000000000000")
+        self.assertEqual(self.b.execute(req("status")),"uncertain")
+        self.assertEqual(len([x for x in self.client.calls if x[0]=="create"]),1)
+    def test_ambiguous_create_no_retry(self):
+        def fail(**kw):raise RuntimeError("synthetic-token")
+        self.client.create_secret=fail
+        self.assertEqual(self.b.execute(req()),"uncertain")
+
+if __name__=="__main__":unittest.main()
