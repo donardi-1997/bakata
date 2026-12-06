@@ -154,3 +154,73 @@ Persisten los gates comerciales: checkout QA sin medio de pago confirmado; Merca
   después de importar; no está desplegado. PR #203 sigue abierto.
 - Gasto incremental Bedrock/proveedor/comercio: USD 0. El comando SSM y GitHub
   Actions no están reconciliados.
+
+## Corte posterior a #203 — 2026-12-06T10:31Z
+
+Esta sección supersede los estados de PR anteriores; los bloques previos se
+conservan como snapshots históricos.
+
+### Integración BBA / control
+
+- PR #203 se integró por merge commit `65534a26664b7fbbbbd192bb554d0c7052464206`
+  el 2026-12-06 a las 10:29 UTC. Full CI autoritativo `47638255038` pasó con
+  `checks` y los seis lanes para el SHA revisado exacto
+  `7bd02342d45fe6171a20b06d0e82c7d2655e7c48`. `bci fast` local pasó (76 pruebas)
+  y `affected --plan-only` clasificó el cambio como compartido/Full CI;
+  la suite BBA pasó 50 pruebas, con 2 integraciones Linux omitidas en Windows.
+  JSON, `bash -n`, `--help` y `aws cloudformation validate-template` pasaron.
+  El `Foundation checks` del merge SHA `65534a2` estaba `in_progress` en el
+  corte (run `47638668935`).
+- #199 y #202 ya estaban integrados; el segundo quedó en `3233dcb` y su Full CI
+  `47634742613` pasó para `d29f28c743ece9dd15da7f5b6494628ff886f605`. La base
+  de PR #203 incluía #202.
+- El importador candidato usa boto3 bajo root, exige la cuenta y el ARN asumido
+  `BakataQaSSMRole`, fija bucket/clave/VersionId y limita el body. El JSON CFN
+  solo adjunta `s3:GetObjectVersion` al rol QA, por cuenta, clave y versión
+  exactas; las pruebas fijan principal, sentencia, parámetros y patrones sin
+  `/` ni comodines. La plantilla pasó validación CFN.
+- SSM de solo lectura `8919056d-0515-421e-b956-444a435a3105` confirmó
+  `boto3 1.34.46` bajo root y la identidad QA esperada. El rol instalado todavía
+  devuelve `implicitDeny` para el objeto elegido. La simulación no adjunta la
+  política candidata y permite la versión exacta (`allowed`), pero niega otra
+  (`implicitDeny`); SHA-256 del documento resuelto
+  `76361337e8f87bca7b4e6b3daaa8cb05503dac587cca12ecd0285a3966ec48e8`.
+  El stack de acceso y ese nombre de política estaban ausentes.
+- **No se desplegó** el wrapper ni la pila IAM; no hubo HEAD/GET, lectura de
+  body S3, importación ni mutación QA. El reporte que se considera es el
+  artefacto ya existente, fixture-only, 12/12 agentes,
+  `commercial_authorized=false`, `execution_enabled=false` y sin acciones; no
+  se repitió Bedrock. La UI BBA lo etiqueta sintético y limita “revisado” a una
+  decisión humana, sin autorización comercial.
+
+### Estado del embudo y PRs abiertos
+
+- La aceptación de pagos permanece **NO-GO**: Mercado Pago 8.11.0 declara
+  WooCommerce hasta 11.0.1 frente a 11.3.1; falta prueba runtime del
+  reconciliador, Blocks/HPOS, callback/firma y verificar el
+  `notification_url`/relay. Se trabaja una prueba offline; no se habilitó
+  gateway ni se crearon pagos.
+- Dropify #182 sigue draft/behind. CI anterior pasó, pero el offset de
+  `startData` y la compatibilidad con la versión instalada siguen sin confirmar
+  por el proveedor. Una búsqueda pública devolvió material de terceros, no
+  evidencia autoritativa; no se llamó la API ni se hizo consulta de catálogo.
+- #177 continúa draft con conflicto (`DIRTY`) y sin checks actuales; su
+  integración BIF→BBA observada todavía no tiene contrato de productor aprobado.
+  #201 y #183 son drafts/behind; #185 draft/behind. No se activó producción,
+  checkout, fulfillment ni Dropi. La auditoría independiente de #177 sigue en
+  curso.
+- La entrega manual RC3 en producción que registra PR #183 no fue ejecutada en
+  este tramo. La consulta de solo lectura de SSM
+  `984622c7-22a7-4877-a50f-9f6697b226d0` devolvió `Success`, código 0; no se
+  lanzó comando nuevo ni se modificó producción.
+
+### Costos y efectos
+
+- Cost Explorer para 2026-12-05 devolvió costos `UnblendedCost` agregados a
+  toda la cuenta, suma **USD 1.1793992666** (incluye Bedrock USD 0.18186326,
+  SSM USD 0.052 y otros servicios). No puede atribuirse a esta sesión ni al
+  piloto BBA. La consulta del 2026-12-06 no devolvió aún datos: no se interpreta
+  como USD 0. Los costos de GitHub Actions y los cargos del día siguen sin
+  reconciliarse con el límite incremental de USD 50.
+- En este tramo no hubo inferencias Bedrock, consultas a proveedores, pedidos,
+  cobros, publicaciones ni despachos; tampoco se consultaron datos de clientes.
