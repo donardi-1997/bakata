@@ -156,6 +156,9 @@ def main():
                     print("Synthetic upstream accepted offsets: "+str(observed),flush=True)
                 if observed!=[0,10,20]:
                     raise ValueError("Exact upstream request count or order mismatch")
+        if os.environ.get("BAKATA_EXPORT_READER_BUNDLE")=="1":
+            subprocess.run([sys.executable,str(ROOT/"scripts/export-research-reader-bundle.py"),
+                image_id,database_id,proxy_id],cwd=ROOT,check=True,timeout=260)
     finally:
         call(["rm","-fv",client,proxy,origin],check=False)
         call(["network","rm",net,outnet],check=False)
