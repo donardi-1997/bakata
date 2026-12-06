@@ -54,3 +54,7 @@ Radar comercial: accesos por prioridad y estado, conteos limitados a la página 
 ### Marketing y experimentación (BIUX-08)
 
 El centro de marketing muestra gasto, contribución total, CPA y ROAS retenidos (estos dos últimos calculados únicamente con atribución pagada), desglose de resultados de pedidos y costos, y filtros de campañas/creatividades. El portafolio muestra cobertura y distribución de recomendaciones, con filtros por canal y recomendación sin agregar costos entre experimentos. El centro operativo destaca capacidad de gasto y pérdida e incidentes del presupuesto histórico. No se declaran ganadores, no se activan campañas ni se aprueban presupuestos. Pruebas de contratos y filtros añadidas; la revisión visual de publicaciones activas queda pendiente.
+
+### Conversaciones IA (BIUX-09)
+
+Bandeja BCC con lista de conversaciones y expediente seleccionado, filtros conservados al abrir chats, navegación por secciones, historial acotado y controles explícitos de modo/asignación. El modo pausado y los estados desconocidos no se presentan como IA. La cola de supervisión indica modo configurado, no actividad confirmada; distingue fallo de lectura de una cola vacía. Se mantienen límites existentes, identidades enmascaradas, nonces, capacidades, políticas de consentimiento y envío. No se incorpora envío manual ni nuevos endpoints. Se añaden contratos para presentación de modos; falta revisión visual con conversaciones representativas.
