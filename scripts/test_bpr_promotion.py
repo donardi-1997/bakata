@@ -14,8 +14,12 @@ from bpr_promotion import (
     PromotionError,
     build_plan,
     _cleanup_private_stage,
-    execute_transaction,
+    execute_transaction as _execute_transaction,
     verify_packet_files,
+)
+from bpr_durable_lease import (
+    DurableLeaseStore,
+    LeaseReconciliationRequired,
 )
 from bpr_release_gate import artifact_set_sha256
 from test_bpr_release_gate import (
@@ -30,6 +34,8 @@ from test_bpr_release_gate import (
 
 ARTIFACT_BYTES = b"immutable QA artifact fixture\n"
 ROLLBACK_ARTIFACT_BYTES = b"previous immutable release fixture\n"
+PREVIOUS_FINGERPRINT = "e" * 64
+RUN_REF = "github:actions/12345/attempt/1"
 
 
 def write_packet(root: Path):
@@ -73,6 +79,10 @@ class FakeAdapter:
         preflight_checks=None, backup_restore_status="pass", smoke_checks=None,
         deploy_error=None, smoke_error=None, rollback_error=None,
         rollback_checks=None, mutate_preflight_input=False,
+        backup_error=None, backup_fingerprint=PREVIOUS_FINGERPRINT,
+        smoke_fingerprint=None, rollback_fingerprint=PREVIOUS_FINGERPRINT,
+        preflight_fingerprint=PREVIOUS_FINGERPRINT, mutate_staged=False,
+        release_lock_error=None,
     ):
         self.events = []
         self.smoke_mutating = smoke_mutating
@@ -85,6 +95,13 @@ class FakeAdapter:
         self.rollback_error = rollback_error
         self.rollback_checks = rollback_checks
         self.mutate_preflight_input = mutate_preflight_input
+        self.backup_error = backup_error
+        self.backup_fingerprint = backup_fingerprint
+        self.smoke_fingerprint = smoke_fingerprint
+        self.rollback_fingerprint = rollback_fingerprint
+        self.preflight_fingerprint = preflight_fingerprint
+        self.mutate_staged = mutate_staged
+        self.release_lock_error = release_lock_error
         self.rollback_attempts = 0
         self.application_state = "previous"
 
@@ -99,6 +116,7 @@ class FakeAdapter:
         return {
             "status": self.preflight_status,
             "target_ref_sha256": self.target_ref_sha256,
+            "observed_fingerprint_sha256": self.preflight_fingerprint,
             "checks": {
                 name: self.preflight_checks.get(name, "pass")
                 for name in (
@@ -110,11 +128,14 @@ class FakeAdapter:
 
     def create_backup(self, manifest):
         self.events.append(("backup",))
+        if self.backup_error is not None:
+            raise self.backup_error
         return {
             "snapshot_ref": "backup:fixture:created-at-runtime",
             "sha256": "d" * 64,
             "target_ref_sha256": self.target_ref_sha256,
             "restore_status": self.backup_restore_status,
+            "pre_backup_fingerprint_sha256": self.backup_fingerprint,
         }
 
     def deploy(self, files, expected_artifacts):
@@ -122,6 +143,11 @@ class FakeAdapter:
             self.asserted_deploy_file(staged, expected)
         self.events.append(("deploy", len(files), len(expected_artifacts)))
         self.application_state = "partially-promoted"
+        if self.mutate_staged:
+            path = files[0]["path"]
+            path.chmod(0o600)
+            path.write_bytes(b"tampered after staging\n")
+            path.chmod(0o400)
         if self.deploy_error is not None:
             raise self.deploy_error
 
@@ -145,6 +171,10 @@ class FakeAdapter:
             "mutating": self.smoke_mutating,
             "target_ref_sha256": self.target_ref_sha256,
             "artifact_set_sha256": manifest["smoke"]["artifact_set_sha256"],
+            "observed_fingerprint_sha256": (
+                self.smoke_fingerprint
+                or manifest["smoke"]["artifact_set_sha256"]
+            ),
             "checks": self.smoke_checks or {
                 name: "pass"
                 for name in (
@@ -174,6 +204,7 @@ class FakeAdapter:
             "result": "pass",
             "target_ref_sha256": self.target_ref_sha256,
             "artifact_sha256": rollback_manifest["artifact_sha256"],
+            "observed_fingerprint_sha256": self.rollback_fingerprint,
             "checks": self.rollback_checks or {
                 name: "pass"
                 for name in (
@@ -185,6 +216,99 @@ class FakeAdapter:
 
     def release_lock(self, lock):
         self.events.append(("unlock", lock))
+        if self.release_lock_error is not None:
+            raise self.release_lock_error
+
+
+class FakeLeaseHandle:
+    def __init__(self, store, generation, previous_fingerprint, candidate_fingerprint):
+        self.store = store
+        self.generation = generation
+        self.previous_fingerprint = previous_fingerprint
+        self.candidate_fingerprint = candidate_fingerprint
+        self.phase = "claimed"
+        self.closed = False
+
+    def checkpoint(self, phase):
+        allowed = {
+            "claimed": {"preflight"},
+            "preflight": {"backup"},
+            "backup": {"deploy"},
+            "deploy": {"smoke", "rollback"},
+            "smoke": {"rollback"},
+            "rollback": set(),
+        }
+        if phase not in allowed[self.phase]:
+            raise AssertionError("invalid fixture lease transition")
+        self.phase = phase
+        self.store.state["phase"] = phase
+        self.store.events.append(("checkpoint", phase))
+
+    def finish(self, *, observed_fingerprint):
+        if (
+            observed_fingerprint == self.candidate_fingerprint
+            and self.phase == "smoke"
+        ):
+            status = "completed"
+        elif (
+            observed_fingerprint == self.previous_fingerprint
+            and self.phase == "rollback"
+        ):
+            status = "rolled-back"
+        else:
+            raise LeaseReconciliationRequired("lease-target-state-ambiguous")
+        self.store.state.update({
+            "status": status,
+            "observed_fingerprint": observed_fingerprint,
+        })
+        self.store.events.append(("finish", status, observed_fingerprint))
+        self.close()
+        return {
+            "generation": self.generation,
+            "status": status,
+        }
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.store.events.append(("close",))
+
+
+class FakeLeaseStore:
+    def __init__(self, target_ref):
+        self.target_ref = target_ref
+        self.events = []
+        self.state = None
+
+    def inspect(self):
+        return dict(self.state) if self.state is not None else None
+
+    def acquire(
+        self, *, release_ref, run_ref, previous_fingerprint, candidate_fingerprint
+    ):
+        if self.state is not None and self.state["status"] == "active":
+            raise LeaseReconciliationRequired("lease-reconciliation-required")
+        generation = 1 if self.state is None else self.state["generation"] + 1
+        self.state = {
+            "release_ref": release_ref,
+            "run_ref": run_ref,
+            "generation": generation,
+            "status": "active",
+            "phase": "claimed",
+            "previous_fingerprint": previous_fingerprint,
+            "candidate_fingerprint": candidate_fingerprint,
+            "observed_fingerprint": None,
+        }
+        self.events.append(("acquire", run_ref))
+        return FakeLeaseHandle(
+            self, generation, previous_fingerprint, candidate_fingerprint
+        )
+
+
+def execute_fixture_transaction(manifest, packet_root, adapter, **kwargs):
+    kwargs.setdefault("lease_store", FakeLeaseStore(adapter.target_ref_sha256))
+    kwargs.setdefault("run_ref", RUN_REF)
+    return _execute_transaction(manifest, packet_root, adapter, **kwargs)
 
 
 class PromotionPlanTests(unittest.TestCase):
@@ -340,7 +464,7 @@ class PromotionPlanTests(unittest.TestCase):
             manifest = write_packet(root)
             adapter = FakeAdapter()
             with self.assertRaisesRegex(PromotionError, "execution-disabled"):
-                execute_transaction(manifest, root, adapter, now=NOW)
+                execute_fixture_transaction(manifest, root, adapter, now=NOW)
         self.assertEqual(adapter.events, [])
 
     def test_execution_requires_private_staging_before_lock(self):
@@ -351,10 +475,102 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "private-staging-directory-not-configured"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest, root, adapter, execution_enabled=True, now=NOW
                 )
         self.assertEqual(adapter.events, [])
+
+    def test_execution_requires_target_scoped_durable_lease_before_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter()
+            with self.assertRaisesRegex(
+                PromotionError, "durable-lease-not-configured"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=None,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(adapter.events, [])
+
+    def test_execution_rejects_lease_for_another_target_before_lock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter()
+            with self.assertRaisesRegex(
+                PromotionError, "durable-lease-target-mismatch"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=FakeLeaseStore("a" * 64),
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(adapter.events, [])
+
+    def test_execution_rejects_invalid_or_missing_attempt_reference_before_lock(self):
+        for run_ref in (None, "../attempt", " ", "x" * 193):
+            with self.subTest(run_ref=run_ref), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "packet"
+                manifest = write_packet(root)
+                adapter = FakeAdapter()
+                with self.assertRaisesRegex(
+                    PromotionError, "durable-lease-configuration-invalid"
+                ):
+                    execute_fixture_transaction(
+                        manifest,
+                        root,
+                        adapter,
+                        execution_enabled=True,
+                        private_staging_root=make_private_stage_root(root),
+                        lease_store=FakeLeaseStore(adapter.target_ref_sha256),
+                        run_ref=run_ref,
+                        now=NOW,
+                    )
+                self.assertEqual(adapter.events, [])
+
+    def test_existing_active_lease_blocks_before_backup_or_deploy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter()
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            stale = lease_store.acquire(
+                release_ref=manifest["release_ref"],
+                run_ref="github:actions/previous/attempt/1",
+                previous_fingerprint=PREVIOUS_FINGERPRINT,
+                candidate_fingerprint=manifest["smoke"]["artifact_set_sha256"],
+            )
+            stale.close()
+            with self.assertRaisesRegex(
+                PromotionError, "durable-lease-reconciliation-required"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(
+            [event[0] for event in adapter.events],
+            ["lock", "preflight", "unlock"],
+        )
 
     def test_shared_or_packet_local_staging_is_rejected_before_lock(self):
         for inside_packet in (False, True):
@@ -376,7 +592,7 @@ class PromotionPlanTests(unittest.TestCase):
                     else "private-staging-permissions-invalid"
                 )
                 with self.assertRaisesRegex(PromotionError, expected):
-                    execute_transaction(
+                    execute_fixture_transaction(
                         manifest,
                         root,
                         adapter,
@@ -399,7 +615,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "private-staging-ancestor-permissions-invalid"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -415,21 +631,249 @@ class PromotionPlanTests(unittest.TestCase):
             manifest = write_packet(root)
             stage_root = make_private_stage_root(root)
             adapter = FakeAdapter()
-            result = execute_transaction(
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            result = execute_fixture_transaction(
                 manifest,
                 root,
                 adapter,
                 execution_enabled=True,
                 private_staging_root=stage_root,
+                lease_store=lease_store,
+                run_ref=RUN_REF,
                 now=NOW,
             )
             self.assertEqual(list(stage_root.iterdir()), [])
         self.assertEqual(result["decision"], "completed")
         self.assertTrue(result["deployment_performed"])
+        self.assertEqual(result["lease_generation"], 1)
+        self.assertEqual(result["lease_status"], "completed")
         self.assertEqual(
             [event[0] for event in adapter.events],
             ["lock", "preflight", "backup", "deploy", "smoke", "unlock"],
         )
+        self.assertEqual(
+            [event[0] for event in lease_store.events],
+            [
+                "acquire", "checkpoint", "checkpoint", "checkpoint",
+                "checkpoint", "finish", "close",
+            ],
+        )
+        self.assertEqual(
+            lease_store.state["observed_fingerprint"],
+            manifest["smoke"]["artifact_set_sha256"],
+        )
+
+    def test_backup_must_attest_the_preflight_fingerprint_before_lease(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(backup_fingerprint="a" * 64)
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            with self.assertRaisesRegex(
+                PromotionError, "backup-verification-failed"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(lease_store.events, [])
+        self.assertEqual(
+            [event[0] for event in adapter.events],
+            ["lock", "preflight", "backup", "unlock"],
+        )
+
+    def test_release_lock_error_does_not_undo_verified_lease_completion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(release_lock_error=OSError("fixture lock close"))
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            with self.assertRaisesRegex(
+                PromotionError, "release-lock-release-failed"
+            ) as failure:
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(lease_store.state["status"], "completed")
+        self.assertEqual(adapter.rollback_attempts, 0)
+        self.assertEqual(
+            failure.exception.cleanup_error,
+            "release-lock-release-failed",
+        )
+
+    def test_cleanup_error_does_not_mask_verified_rollback_or_skip_unlock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(
+                deploy_error=ConnectionError("fixture deploy connection loss")
+            )
+            with patch(
+                "bpr_promotion._cleanup_private_stage",
+                side_effect=PermissionError("fixture cleanup failure"),
+            ):
+                with self.assertRaisesRegex(
+                    PromotionError, "promotion-failed-rolled-back"
+                ) as failure:
+                    execute_fixture_transaction(
+                        manifest,
+                        root,
+                        adapter,
+                        execution_enabled=True,
+                        private_staging_root=make_private_stage_root(root),
+                        now=NOW,
+                    )
+        self.assertEqual(
+            failure.exception.cleanup_error,
+            "private-staging-cleanup-failed",
+        )
+        self.assertEqual(adapter.application_state, "previous")
+        self.assertEqual(adapter.rollback_attempts, 1)
+        self.assertEqual(adapter.events[-1][0], "unlock")
+
+    def test_preflight_fingerprint_must_be_sha256_and_differ_from_candidate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(preflight_fingerprint="not-a-sha")
+            with self.assertRaisesRegex(
+                PromotionError, "target-fingerprint-invalid"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    now=NOW,
+                )
+        self.assertEqual(
+            [event[0] for event in adapter.events],
+            ["lock", "preflight", "unlock"],
+        )
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "getuid"),
+        "durable lease integration uses POSIX flock and ownership checks",
+    )
+    def test_transaction_persists_verified_success_in_durable_journal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter()
+            lease_root = Path(temporary) / "lease-state"
+            lease_root.mkdir(mode=0o700)
+            os.chmod(lease_root, 0o700)
+            lease_store = DurableLeaseStore(
+                lease_root,
+                adapter.target_ref_sha256,
+                required_uid=os.getuid(),
+            )
+            result = execute_fixture_transaction(
+                manifest,
+                root,
+                adapter,
+                execution_enabled=True,
+                private_staging_root=make_private_stage_root(root),
+                lease_store=lease_store,
+                run_ref=RUN_REF,
+                now=NOW,
+            )
+            journal = lease_store.inspect()
+        self.assertEqual(result["lease_status"], "completed")
+        self.assertEqual(result["lease_generation"], 1)
+        self.assertEqual(journal["status"], "completed")
+        self.assertEqual(
+            journal["observed_fingerprint"],
+            manifest["smoke"]["artifact_set_sha256"],
+        )
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "getuid"),
+        "durable lease integration uses POSIX flock and ownership checks",
+    )
+    def test_ambiguous_rollback_keeps_durable_lease_and_readonly_stage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
+            adapter = FakeAdapter(
+                deploy_error=ConnectionError("fixture connection loss"),
+                rollback_error=TimeoutError("fixture rollback timeout"),
+            )
+            lease_root = Path(temporary) / "lease-state"
+            lease_root.mkdir(mode=0o700)
+            os.chmod(lease_root, 0o700)
+            lease_store = DurableLeaseStore(
+                lease_root,
+                adapter.target_ref_sha256,
+                required_uid=os.getuid(),
+            )
+            with self.assertRaisesRegex(
+                PromotionError, "promotion-failed-rollback-failed"
+            ) as failure:
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=stage_root,
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+            journal = lease_store.inspect()
+            retained = stage_root / failure.exception.reconciliation_ref
+            self.assertEqual(journal["status"], "active")
+            self.assertEqual(journal["phase"], "rollback")
+            self.assertNotIn("token_sha256", journal)
+            self.assertTrue(retained.is_dir())
+            self.assertTrue(
+                all(path.stat().st_mode & 0o222 == 0 for path in retained.iterdir())
+            )
+
+            retry = FakeAdapter()
+            with self.assertRaisesRegex(
+                PromotionError, "durable-lease-reconciliation-required"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    retry,
+                    execution_enabled=True,
+                    private_staging_root=stage_root,
+                    lease_store=lease_store,
+                    run_ref="github:actions/12345/attempt/2",
+                    now=NOW,
+                )
+            self.assertEqual(
+                [event[0] for event in retry.events],
+                ["lock", "preflight", "unlock"],
+            )
+            with self.assertRaises(LeaseReconciliationRequired):
+                lease_store.reconcile(
+                    observed_fingerprint="3" * 64,
+                    operator_ref="operator:fixture",
+                )
+            reconciled = lease_store.reconcile(
+                observed_fingerprint=manifest["smoke"]["artifact_set_sha256"],
+                operator_ref="operator:fixture",
+            )
+            self.assertEqual(reconciled["status"], "reconciled-completed")
+            _cleanup_private_stage(retained)
 
     def test_mutating_smoke_triggers_rollback_before_releasing_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -437,7 +881,7 @@ class PromotionPlanTests(unittest.TestCase):
             manifest = write_packet(root)
             adapter = FakeAdapter(smoke_mutating=True)
             with self.assertRaisesRegex(PromotionError, "promotion-failed-rolled-back"):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -458,7 +902,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rolled-back"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -473,6 +917,25 @@ class PromotionPlanTests(unittest.TestCase):
             ["lock", "preflight", "backup", "deploy", "rollback", "unlock"],
         )
 
+    def test_adapter_cannot_change_staged_artifact_and_report_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(mutate_staged=True)
+            with self.assertRaisesRegex(
+                PromotionError, "promotion-failed-rolled-back"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    now=NOW,
+                )
+        self.assertEqual(adapter.application_state, "previous")
+        self.assertEqual(adapter.rollback_attempts, 1)
+
     def test_interrupted_partial_deploy_attempts_one_rollback(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
@@ -481,7 +944,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rolled-back"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -504,7 +967,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rolled-back"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -519,6 +982,61 @@ class PromotionPlanTests(unittest.TestCase):
             ["lock", "preflight", "backup", "deploy", "smoke", "rollback", "unlock"],
         )
 
+    def test_wrong_smoke_fingerprint_triggers_rollback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            adapter = FakeAdapter(smoke_fingerprint="9" * 64)
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            with self.assertRaisesRegex(
+                PromotionError, "promotion-failed-rolled-back"
+            ):
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=make_private_stage_root(root),
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+        self.assertEqual(adapter.application_state, "previous")
+        self.assertEqual(
+            lease_store.state["status"],
+            "rolled-back",
+        )
+
+    def test_wrong_rollback_fingerprint_keeps_lease_active_for_reconciliation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "packet"
+            manifest = write_packet(root)
+            stage_root = make_private_stage_root(root)
+            adapter = FakeAdapter(
+                smoke_error=TimeoutError("fixture smoke timeout"),
+                rollback_fingerprint="9" * 64,
+            )
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
+            with self.assertRaisesRegex(
+                PromotionError, "promotion-failed-rollback-failed"
+            ) as failure:
+                execute_fixture_transaction(
+                    manifest,
+                    root,
+                    adapter,
+                    execution_enabled=True,
+                    private_staging_root=stage_root,
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
+                    now=NOW,
+                )
+            self.assert_retained_reconciliation_stage(
+                stage_root, failure, manifest
+            )
+        self.assertEqual(lease_store.state["status"], "active")
+        self.assertEqual(lease_store.state["phase"], "rollback")
+        self.assertEqual(adapter.rollback_attempts, 1)
+
     def test_ambiguous_rollback_failure_is_not_retried(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
@@ -528,23 +1046,28 @@ class PromotionPlanTests(unittest.TestCase):
                 deploy_error=ConnectionError("fixture deploy connection loss"),
                 rollback_error=TimeoutError("fixture rollback timeout"),
             )
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
             with self.assertRaisesRegex(
-                PromotionError, "promotion-failed-rollback-failed-lock-retained"
+                PromotionError, "promotion-failed-rollback-failed"
             ) as failure:
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
                     execution_enabled=True,
                     private_staging_root=stage_root,
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
                     now=NOW,
                 )
             self.assert_retained_reconciliation_stage(stage_root, failure, manifest)
+            self.assertEqual(lease_store.state["status"], "active")
+            self.assertEqual(lease_store.state["phase"], "rollback")
         self.assertEqual(adapter.rollback_attempts, 1)
         self.assertEqual(adapter.application_state, "partially-promoted")
         self.assertEqual(
             [event[0] for event in adapter.events],
-            ["lock", "preflight", "backup", "deploy", "rollback-failed"],
+            ["lock", "preflight", "backup", "deploy", "rollback-failed", "unlock"],
         )
 
     def test_failed_preflight_check_blocks_each_target_contract_gate(self):
@@ -557,9 +1080,9 @@ class PromotionPlanTests(unittest.TestCase):
                 manifest = write_packet(root)
                 adapter = FakeAdapter(preflight_checks={check: "fail"})
                 with self.assertRaisesRegex(
-                    PromotionError, "promotion-failed-before-deploy"
+                    PromotionError, "target-preflight-failed"
                 ):
-                    execute_transaction(
+                    execute_fixture_transaction(
                         manifest,
                         root,
                         adapter,
@@ -579,9 +1102,9 @@ class PromotionPlanTests(unittest.TestCase):
             stage_root = make_private_stage_root(root)
             adapter = FakeAdapter(backup_restore_status="blocked")
             with self.assertRaisesRegex(
-                PromotionError, "promotion-failed-before-deploy"
+                PromotionError, "backup-verification-failed"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -612,7 +1135,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rolled-back"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -627,7 +1150,7 @@ class PromotionPlanTests(unittest.TestCase):
             ["lock", "preflight", "backup", "deploy", "smoke", "rollback", "unlock"],
         )
 
-    def test_unverified_rollback_keeps_release_lock_for_reconciliation(self):
+    def test_unverified_rollback_preserves_lease_and_releases_transient_lock(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
@@ -636,22 +1159,27 @@ class PromotionPlanTests(unittest.TestCase):
                 smoke_error=TimeoutError("fixture smoke timeout"),
                 rollback_checks={"wordpress": "fail"},
             )
+            lease_store = FakeLeaseStore(adapter.target_ref_sha256)
             with self.assertRaisesRegex(
-                PromotionError, "promotion-failed-rollback-failed-lock-retained"
+                PromotionError, "promotion-failed-rollback-failed"
             ) as failure:
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
                     execution_enabled=True,
                     private_staging_root=stage_root,
+                    lease_store=lease_store,
+                    run_ref=RUN_REF,
                     now=NOW,
                 )
             self.assert_retained_reconciliation_stage(stage_root, failure, manifest)
+            self.assertEqual(lease_store.state["status"], "active")
+            self.assertEqual(lease_store.state["phase"], "rollback")
         self.assertEqual(adapter.rollback_attempts, 1)
         self.assertEqual(
             [event[0] for event in adapter.events],
-            ["lock", "preflight", "backup", "deploy", "smoke", "rollback"],
+            ["lock", "preflight", "backup", "deploy", "smoke", "rollback", "unlock"],
         )
 
     def test_adapter_cannot_mutate_transaction_manifest(self):
@@ -665,7 +1193,7 @@ class PromotionPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 PromotionError, "promotion-failed-rolled-back"
             ):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -681,8 +1209,8 @@ class PromotionPlanTests(unittest.TestCase):
             root = Path(temporary) / "packet"
             manifest = write_packet(root)
             adapter = FakeAdapter(preflight_status="blocked")
-            with self.assertRaisesRegex(PromotionError, "promotion-failed-before-deploy"):
-                execute_transaction(
+            with self.assertRaisesRegex(PromotionError, "target-preflight-failed"):
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -702,7 +1230,7 @@ class PromotionPlanTests(unittest.TestCase):
             adapter = FakeAdapter()
             adapter.target_ref_sha256 = "a" * 64
             with self.assertRaisesRegex(PromotionError, "adapter-target-mismatch"):
-                execute_transaction(
+                execute_fixture_transaction(
                     manifest,
                     root,
                     adapter,
@@ -727,19 +1255,42 @@ class PromotionPlanTests(unittest.TestCase):
         self.assertNotIn("environment: production", workflow)
         self.assertIn("scripts/bpr_promotion.py", workflow)
 
-    def test_retired_dev_deploy_script_refuses_before_any_operation(self):
-        script = Path(__file__).resolve().parents[1] / "scripts" / "deploy-dev.sh"
+    def _assert_retired_shell_script(self, script: Path, message: str):
+        source = script.read_text(encoding="utf-8")
+        if os.name == "nt":
+            exit_at = source.index("exit 78")
+            shell_setup_at = source.index("set -euo pipefail")
+            self.assertLess(exit_at, shell_setup_at)
+            self.assertIn(f"echo '{message}' >&2", source[:exit_at])
+            self.assertNotRegex(
+                source[:exit_at],
+                r"(?m)^\s*(?:install|cp|rm|systemctl|nginx|ufw|docker|git)\b",
+            )
+            return
         result = subprocess.run(
-            ["bash", str(script)],
+            ["bash", "-c", source],
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertEqual(result.returncode, 78)
         self.assertEqual(result.stdout, "")
-        self.assertEqual(
-            result.stderr,
-            "Legacy Dev deploy is retired; refusing to run.\n",
+        self.assertEqual(result.stderr, message + "\n")
+
+    def test_retired_dev_deploy_script_refuses_before_any_operation(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "deploy-dev.sh"
+        self._assert_retired_shell_script(
+            script, "Legacy Dev deploy is retired; refusing to run."
+        )
+
+    def test_retired_dev_host_hardening_script_refuses_before_any_operation(self):
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "scripts"
+            / "apply-host-hardening.sh"
+        )
+        self._assert_retired_shell_script(
+            script, "Legacy Dev host hardening is retired; refusing to run."
         )
 
 

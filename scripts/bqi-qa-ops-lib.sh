@@ -47,7 +47,7 @@ bqi_backup_locked() {
     export COMPOSE_FILE="$BQI_ROOT/infra/bqi/compose.yaml"
     export COMPOSE_ENV_FILES="$BQI_ENV"
     export COMPOSE_PROJECT_NAME=bakata-bqi-qa
-    bash scripts/consistent-compose-snapshot.sh "$stage"
+    bash scripts/consistent-compose-snapshot.sh "$stage" 9>&9
   )
   git -C "$BQI_ROOT" rev-parse HEAD > "$stage/git-commit"
   dpkg-query -W -f='${Package}\t${Version}\n' docker.io docker-compose-v2 nginx certbot ufw awscli \
