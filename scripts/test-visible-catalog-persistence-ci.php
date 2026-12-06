@@ -137,3 +137,30 @@ $ck($snapshot['observation_digest']===hash('sha256',$snapshot['payload']) && $sn
 $ck(!isset($snapshot['operator_id']));
 $ck($request::snapshot($new['identity'],$now+86410)===null);
 echo "Local research snapshot latest-only and no dispatch PASS\n";
+
+$attempt=\Bakata\Core\Intelligence\ObservedResearchAttempt::class;
+$claim=$attempt::claim($new['identity'],$snapshot['request_id'],$now+5);
+$ck($claim['snapshot']===$snapshot && $attempt::current($snapshot['request_id'])['state']==='reserved');
+try {$attempt::claim($new['identity'],$snapshot['request_id'],$now+5);throw new RuntimeException('Duplicate claim');} catch(InvalidArgumentException) {}
+try {$attempt::finish($snapshot['request_id'],str_repeat('0',64),'completed',3,1,$now+6);throw new LogicException('Wrong attempt');} catch(RuntimeException) {}
+$ck($attempt::current($snapshot['request_id'])['state']==='reserved');
+$attempt::finish($snapshot['request_id'],$claim['attempt_id'],'completed',3,1,$now+6);
+$done=$attempt::current($snapshot['request_id']);
+$ck($done['state']==='completed' && (int)$done['returned_count']===3 && (int)$done['reference_count']===1);
+try {$attempt::claim($new['identity'],$snapshot['request_id'],$now+7);throw new RuntimeException('Replay');} catch(InvalidArgumentException) {}
+$more=$panel::observedSearch(['bk_q'=>'Prueba paginada','bk_status'=>'review'],1,$now+7)['rows'];
+foreach(array_slice($more,0,3) as $i=>$row){
+ $row=$panel::observedLatest($row['identity']);
+ $ck($request::request($row['identity'],$row['observed_at'],$row['digest'],1,$now+7)==='saved');
+ $p=$request::snapshot($row['identity'],$now+7);
+ if($i===2){
+  try {$attempt::claim($row['identity'],$p['request_id'],$now+7);throw new RuntimeException('Budget exceeded');} catch(InvalidArgumentException) {}
+ }else{
+  $c=$attempt::claim($row['identity'],$p['request_id'],$now+7);
+  $attempt::finish($p['request_id'],$c['attempt_id'],'uncertain',null,null,$now+8);
+  $ck($attempt::current($p['request_id'])['state']==='uncertain');
+ }
+}
+$ck(count($market::entries($latest['identity']))===1);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Discovery pilot claim, terminal states and lifetime quota PASS\n";

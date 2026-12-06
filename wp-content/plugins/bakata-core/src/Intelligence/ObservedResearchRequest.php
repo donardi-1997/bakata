@@ -101,14 +101,15 @@ final class ObservedResearchRequest
     }
     public static function render(array $row,array $candidate): void {
         if (!current_user_can(AdminPanel::CAPABILITY)) return;
-        echo '<section class="bk-card"><h2>Investigación con IA · Solicitud</h2><p>Registra una solicitud local para esta observación. La conexión con los agentes aún no está habilitada: no inicia búsqueda, inferencia ni gasto.</p>';
+        echo '<section class="bk-card"><h2>Investigación con IA · Solicitud</h2><p>Registra una solicitud local para esta observación. El botón no inicia una búsqueda por sí solo. El piloto de descubrimiento requiere un operador CLI autorizado; no ejecuta modelos ni autoriza venta.</p>';
         try {
             $r=self::current($row['identity'],$row['observed_at'],$row['digest']);
             $result=isset($_GET['bk_request_result'])&&is_string($_GET['bk_request_result'])?$_GET['bk_request_result']:'';
             $messages=['saved'=>'Solicitud registrada; no enviada.','replay'=>'La solicitud ya existía; no se duplicó.','invalid'=>'Observación no elegible, desactualizada o cupo agotado.','unavailable'=>'No se confirmó el registro.'];
             if (isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
             if ($r!==null) {
-                echo '<p><strong>Pendiente de conexión BBA · No enviada</strong></p><p>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$r['requested_at'])).'<br>Solicitud: <code>'.esc_html($r['request_id']).'</code></p>';
+                echo '<p>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$r['requested_at'])).'<br>Solicitud: <code>'.esc_html($r['request_id']).'</code></p>';
+                ObservedResearchAttempt::render($r['request_id']);
                 if ($candidate['status']!=='review') echo '<p>Observación actualmente retenida; exige revisión antes de cualquier envío.</p>';
             } elseif ($candidate['status']!=='review') {
                 echo '<p>Actualiza o revisa la observación antes de solicitar investigación.</p>';
