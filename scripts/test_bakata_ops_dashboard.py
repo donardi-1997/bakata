@@ -1,0 +1,69 @@
+import unittest
+import datetime as dt
+from unittest.mock import patch
+import bakata_ops_dashboard as ops
+
+def instance(name, tag="development"):
+    return {"name": name, "tags": [{"key":"Project","value":"bakata"},{"key":"Environment","value":tag}],
+            "location":{"regionName":"us-east-1"}, "state":{"name":"running"}, "isStaticIp":True}
+
+class ControlTests(unittest.TestCase):
+    def test_two_aliases(self):
+        result = ops.select_instances([instance("bakata-dev-2gb"), instance("bakata-qa-2gb","qa")])
+        self.assertEqual(set(result), {"production","qa"})
+        self.assertEqual(result["production"]["actual"], "bakata-dev-2gb")
+        self.assertEqual(result["qa"]["tag"], "qa")
+    def test_ambiguity_fails_closed(self):
+        result = ops.select_instances([instance("bakata-dev-2gb"), instance("bakata-prod-2gb")])
+        self.assertEqual(result["production"]["state"],"unknown")
+        self.assertIsNone(result["production"]["actual"])
+    def test_account_guard(self):
+        with patch.object(ops,"aws",return_value={"Account":"000000000000"}) as aws, patch.object(ops,"github",side_effect=RuntimeError):
+            data=ops.collect("bakata","111111111111")
+        self.assertFalse(data["sources"]["aws"])
+        self.assertEqual(aws.call_count,1)
+    def test_classification(self):
+        row={"id":1,"path":".github/workflows/qa-deploy.yml","conclusion":"success","head_sha":"a"*40}
+        self.assertEqual(ops.run_summary(row)["kind"],"BQI · no Lightsail")
+        self.assertIsNone(ops.deployment_summary({"environment":"bqi-qa-deploy","sha":"a"*40},[]))
+        self.assertEqual(ops.deployment_summary({"environment":"production","sha":"a"*40},[])["state"],"unknown")
+    def test_escape_and_no_fabricated_runtime(self):
+        data={"instances":ops.select_instances([instance("bakata-dev-2gb")]),"runs":[ops.run_summary({"id":7,"name":"<script>alert(1)</script>","head_sha":"a"*40,"conclusion":"success"})]}
+        page=ops.render(data)
+        self.assertIn("&lt;script&gt;",page)
+        self.assertNotIn("<script>",page)
+        self.assertIn("Commit activo en servidor</dt><dd>Sin verificar",page)
+        self.assertIn("bakata-prod-2gb",page)
+        self.assertIn("https://qa.bakata.store/wp-admin/",page)
+        self.assertNotIn("<form",page)
+    def test_wrong_project(self):
+        row=instance("bakata-prod-2gb"); row["tags"]=[]
+        self.assertIsNone(ops.select_instances([row])["production"]["actual"])
+
+    def test_host_binding(self):
+        rows=[dict(instance("bakata-dev-2gb"),privateIpAddress="172.26.1.7")]
+        managed=[{"InstanceId":"mi-"+"a"*17,"ComputerName":"ip-172-26-1-7.ec2.internal","PingStatus":"Online"}]
+        self.assertEqual(ops.host_targets(rows,managed)["production"][1],"ip-172-26-1-7")
+        self.assertEqual(ops.host_targets(rows,managed*2),{})
+        self.assertEqual(ops.host_targets(rows,[dict(managed[0],PingStatus="ConnectionLost")]),{})
+    def test_observation_and_expiry(self):
+        raw="HOST ip-172-26-1-7\nHEAD "+"a"*40+"\nTRACKED_DIRTY 0\nRAM_KIB 100\nRAM_AVAILABLE_KIB 60\nDISK 100 85\nWP running healthy\nDB running healthy\nHTTP 200\n"
+        result={"Status":"Success","ResponseCode":0,"StandardOutputContent":raw,"ExecutionEndDateTime":"2026-12-06T22:00:00Z"}
+        o=ops.parse_observation(result,"ip-172-26-1-7","bakata-dev-2gb")
+        self.assertEqual((o["ram_pct"],o["disk_pct"]),(40,15))
+        now=dt.datetime(2026,12,6,22,5,tzinfo=dt.timezone.utc)
+        self.assertTrue(ops.observation_fresh(o,"bakata-dev-2gb",now))
+        self.assertFalse(ops.observation_fresh(o,"bakata-prod-2gb",now))
+        self.assertFalse(ops.observation_fresh(o,"bakata-dev-2gb",now+dt.timedelta(minutes=20)))
+        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw+"HTTP 200\n"),"ip-172-26-1-7","bakata-dev-2gb"))
+        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw.replace("RAM_AVAILABLE_KIB 60","RAM_AVAILABLE_KIB 101")),"ip-172-26-1-7","bakata-dev-2gb"))
+    def test_probe_is_fixed(self):
+        self.assertIn("git status --porcelain --untracked-files=no",ops.probe_command("qa","ip-172-26-4-126"))
+        with self.assertRaises(ValueError):
+            ops.probe_command("qa","invalid;command")
+        with patch.object(ops,"aws",return_value={"Account":"000000000000"}) as aws:
+            self.assertEqual(ops.observe_hosts("bakata","111111111111"),{})
+            self.assertEqual(aws.call_count,1)
+
+if __name__ == "__main__":
+    unittest.main()
