@@ -319,3 +319,90 @@ conservan como snapshots históricos.
   publicación, pedidos, cobros ni acceso a datos de clientes en este corte.
   Costos de GitHub Actions/AWS siguen sin atribución completa; no se afirma
   gasto incremental cero ni reconciliación del límite de USD 50.
+
+## Corte posterior a #183 y revisiones de seguridad — 2026-12-06
+
+- `main` quedó en `7cced815e80fa9ed5ff7d4c5dd39f38c71463342`. PR #207 se integró
+  como `d9a4f52`, #185 como `0f36852` y #183 como `7cced81`. Foundation checks
+  pasaron para #185 (`47646580810`) y #183 (`47647758025`). Los checks de PR
+  observados para el head #183 `ef7b47f` también pasaron
+  (Foundation `47647409442`, BQI `47647409431`, BTH `47647409443`, Dropify
+  `47647409389`). Estos resultados no validan una operación de producción.
+- Revisión estática de #185 sobre el head `81e862e` encontró riesgos altos en
+  la conciliación que puede completar sin smoke verificado, falta de punteros
+  durables a backup/staging tras crash y falta de vínculo independiente entre
+  bytes empaquetados y el commit fuente probado. También encontró replay posible
+  de una referencia antigua tras una más reciente. Sus workflows revisados son
+  de solo lectura y no proporcionan un escritor de producción; no desplegar.
+- Revisión estática de #183 sobre el head exacto `ef7b47f` encontró que el
+  script manual `scripts/deploy-production-rc3.sh` no fija/rechaza overrides de
+  Docker context/host/Compose, no hace `fsync` de backup antes del switch y
+  revierte código pero no DB. Además, no valida las copias de comandos latch
+  instaladas en el host y no prueba transacción completa con fallos inyectados.
+  El script se integró con #183, pero permanece **NO-GO para ejecución**. Los
+  checks de PR exitosos no sustituyen la revisión del objetivo ni autorización
+  operativa.
+- La descripción de #183 afirma un despliegue manual RC3 y cita el comando SSM
+  `984622c7-22a7-4877-a50f-9f6697b226d0`; no se verificó de forma independiente.
+  `aws sts get-caller-identity` falló porque el token SSO expiró; no se renovó
+  ni se ejecutó otro comando remoto. El último SHA de producción confirmado por
+  el operador sigue siendo `49f338d`; el estado posterior permanece
+  **desconocido**, no se infiere del texto del PR.
+- #177 sigue OPEN/DRAFT con head `c0508ae`, base `88ab5db` y conflicto. En su
+  árbol el handler acepta páginas observadas, pasa sus campos a Bedrock y
+  persiste resultado/memoria; `commercial_authorized=false` no bloquea
+  inferencia. Los pins y recibos no autentican productor/bytes, no hay cadena
+  entre páginas y la política declarada no concede `s3:GetObjectVersion`.
+  En `main`, #205 sí bloquea modos no sintéticos en `run_agents`; si se copia el
+  handler de #177, este reclama memoria antes de alcanzar esa guardia. No
+  fusionar ni ejecutar el camino observado.
+- #201 continúa OPEN/DRAFT en `5101db3`, detrás de `main` (`7cced81`). La
+  revisión confirmó webhook opt-in y secreto omitido por defecto, pero un
+  deploy ordinario aprueba checkout sandbox y el código no autentica por sí
+  solo que la credencial sea de prueba. Sus checks pertenecen al head anterior;
+  no habilitar ni desplegar.
+- #182 sigue NO-GO por falta de contrato oficial/versionado de `startData`;
+  #180 está supersedido por #185. No se hicieron consultas Dropi, pagos,
+  pedidos, importaciones ni despliegues en este corte.
+- Inventario de PR abiertos consultado en GitHub: #177 `DIRTY` sin checks de su
+  head; #201 y #182 están `BEHIND` pero mergeable, en draft, con checks del
+  head exacto exitosos (17 y 15 check runs, respectivamente; `serial_*`
+  skipped). Para #182 esos resultados no resuelven el contrato/compatibilidad
+  Dropify; para #201 no habilitan checkout, callback ni uso de credenciales.
+  No se halló otro PR abierto específico de proveedor. Requieren sincronizar
+  con `main` y revisión nueva antes de cualquier decisión.
+- GitHub Actions ejecutó Full CI `47644476377` para el SHA exacto de #207 y
+  Foundation post-merge `47644946234`; también corrieron gates de PR y
+  Foundation posteriores. El coste de GitHub Actions/AWS no está atribuido ni
+  reconciliado contra USD 50. No se hicieron inferencias Bedrock, llamadas de
+  proveedor ni operaciones comerciales en este corte.
+- Para este cambio documental, `python scripts/bci.py fast` pasó completo
+  (76 pruebas y validaciones, incluyendo Compose) con Node `22.23.5`
+  temporal, descargado desde `nodejs.org` y verificado con el SHA-256 oficial
+  `4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3`;
+  no se instaló en el sistema ni se agregó al repositorio. `affected
+  --plan-only` clasificó las cuatro rutas como documentación y recomendó la
+  suite advisory `offline_contracts`. `git diff --check` pasó. No se despachó
+  Full CI ni se integraron estos cambios.
+
+## Regresión de visibilidad para borrador BIF (2026-12-06)
+
+- Rama `test/approved-draft-storefront-invisibility-2026-12-06`, commit de
+  código `9f8397a` (más este registro): extiende la fixture desechable de
+  borrador aprobado para verificar, mediante GET anónimo y solo a loopback,
+  que el producto siga oculto en detalle/permalink y ausente de la colección
+  Store API de su categoría. Se cubre la frontera borrador→escaparate sin
+  publicar, agregar al carrito, crear pedidos, cobrar ni llamar proveedores.
+- `python scripts/bci.py fast` pasó (76 tests y Compose); también pasó
+  `py_compile` de la fixture y `git diff --check`. El host Windows no tiene
+  daemon Docker ni PHP; no se ejecutó el runtime WooCommerce. Un intento de
+  generar la fixture Python completa en Windows se detuvo por su dependencia
+  Linux-only `fcntl`; no es un resultado de CI. `affected --plan-only` clasifica
+  los cambios como compartidos y exige Full CI de seis lanes antes de integrar.
+- No se despachó Full CI desde este host ni se integró el cambio. Falta la
+  evidencia remota para el SHA final; mantenerlo sin merge hasta comprobar que
+  la suite desechable de WooCommerce ejecuta las lecturas públicas y pasa.
+
+## Aclaración de integración — 2026-12-06
+
+Los cortes y estados de PR anteriores son históricos, no instrucciones vigentes de ejecución. En la base `7f241386d20d474394cb27676fe82fe635b18724`, #201 se fusionó como `6132d53b` con CI exitoso y webhook desactivado por defecto; #177 se fusionó como `7f241386` después de reducir su alcance a validación offline del contrato observado (sin Lambda/S3/Bedrock, sin alterar #205). Ver `docs/bba-observed-contract-offline-2026-12-06.md`. Las alertas de la auditoría del antiguo handler observado se conservan como evidencia de la versión revisada, no describen el código integrado. #180 se cerró tras comprobar su inclusión en #185. #182 sigue pendiente de contrato remoto. El CI anterior de #208, 47652129573, aprobó seis lanes y checks; el nuevo candidato requiere CI exacto. Ninguna integración constituye autorización de deploy, inferencia observada, publicación ni cobro. Los bloqueos operativos de BPR, pagos y procedencia siguen abiertos.
