@@ -62,7 +62,7 @@ def verify_image_archive(path, images):
                 records=json.load(archive.extractfile(entry),object_pairs_hook=unique)
             elif entry.size<=1024*1024:
                 # Docker classic and OCI-compatible saves use config digest filenames.
-                match=re.fullmatch(r"(?:blobs/sha256/)?([0-9a-f]{64})(?:\\.json)?",name)
+                match=re.fullmatch(r"(?:blobs/sha256/)?([0-9a-f]{64})(?:[.]json)?",name)
                 if match and "sha256:"+match.group(1) in expected:
                     raw=archive.extractfile(entry).read()
                     ident="sha256:"+hashlib.sha256(raw).hexdigest()
