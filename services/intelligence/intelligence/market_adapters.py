@@ -13,7 +13,7 @@ import json
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from .listing import gtin
-from .market_sources import MarketSource
+from .market_sources import MarketSource, USABLE
 from .store_probe import Blocked, PoliteFetcher
 
 MAX_RESULTS = 10
@@ -226,6 +226,8 @@ CATALOG_PAGES = 4
 
 def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchResult]:
     """Whole small public catalogue (≤ CATALOG_PAGES × 250 products), stopping at the first short page."""
+    if source.status != USABLE:
+        raise ValueError("Source is not usable")
     results = []
     for page in range(1, CATALOG_PAGES + 1):
         url = f"https://{source.host}/products.json?limit=250&page={page}"
@@ -251,6 +253,8 @@ def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchRe
 
 
 def search(source: MarketSource, query: str, fetcher: PoliteFetcher) -> SearchResult:
+    if source.status != USABLE:
+        raise ValueError("Source is not usable")
     query = " ".join(str(query).split())[:100]
     if not query:
         raise ValueError("Empty query")

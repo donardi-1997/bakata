@@ -26,12 +26,12 @@ class Tests(unittest.TestCase):
             calls.append(url)
             if url.endswith("robots.txt"):
                 return Response(200,"text/plain",b"User-agent: *\nAllow: /\n")
-            body=[dict(productId="1",productName="Termo acero 500 ml",link="https://www.olimpica.com/termo/p",
+            body=[dict(productId="1",productName="Termo acero 500 ml",link="https://www.pepeganga.com/termo/p",
                        items=[dict(sellers=[dict(commertialOffer=dict(Price=39900,IsAvailable=True))])]),
-                  dict(productId="2",productName="Termo acero 1 l",link="https://www.olimpica.com/otro/p",items=[])]
+                  dict(productId="2",productName="Termo acero 1 l",link="https://www.pepeganga.com/otro/p",items=[])]
             return Response(200,"application/json",json.dumps(body).encode())
         fetcher=PoliteFetcher(open=fixture,clock=lambda:0,sleep=lambda _:None,max_requests=2)
-        result=collect(packet(),["olimpica"],now=NOW,searcher=lambda s,q:search(s,q,fetcher))
+        result=collect(packet(),["pepeganga"],now=NOW,searcher=lambda s,q:search(s,q,fetcher))
         self.assertEqual(len(calls),2)
         r=result["receipts"][0]
         self.assertEqual((r["status"],r["returned"],len(r["matches"])),("ok",2,1))
@@ -45,16 +45,16 @@ class Tests(unittest.TestCase):
         searcher=Mock()
         for key,value in [("payload","{}"),("dispatch_authorized",True),("request_id","0"*64),("requested_at",NOW+1)]:
             bad=packet();bad[key]=value
-            with self.assertRaises(ValueError): collect(bad,["olimpica"],now=NOW,searcher=searcher)
-        for sources in [["homecenter"],["mercadolibre"],["olimpica","olimpica"],["hogarizado"]]:
+            with self.assertRaises(ValueError): collect(bad,["pepeganga"],now=NOW,searcher=searcher)
+        for sources in [["homecenter"],["mercadolibre"],["olimpica"],["pepeganga","pepeganga"],["hogarizado"]]:
             with self.assertRaises(ValueError): collect(packet(),sources,now=NOW,searcher=searcher)
-        with self.assertRaises(ValueError): collect(packet(),["olimpica"],now=NOW+86401,searcher=searcher)
+        with self.assertRaises(ValueError): collect(packet(),["pepeganga"],now=NOW+86401,searcher=searcher)
         searcher.assert_not_called()
     def test_empty_vs_blocked(self):
         from intelligence.market_adapters import SearchResult,search_url
         def result(s,q):
             status="blocked" if s.source=="easy" else "ok"
             return SearchResult(s.source,q,search_url(s,q),status,"fixture",None if status=="blocked" else "a"*64,())
-        out=collect(packet(),["easy","olimpica"],now=NOW,searcher=result)
+        out=collect(packet(),["easy","pepeganga"],now=NOW,searcher=result)
         self.assertEqual([r["status"] for r in out["receipts"]],["blocked","ok"])
         self.assertFalse(out["coverage_verified"])
