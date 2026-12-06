@@ -149,7 +149,7 @@ final class VisibleCatalogPanel
             if ($history) {
                 $sql=$wpdb->prepare("SELECT identity,observed_at,payload FROM `$table` WHERE identity=%s ORDER BY observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
             } else {
-                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload FROM `$table` t JOIN (SELECT identity,MAX(observed_at) at FROM `$table` GROUP BY identity) l ON l.identity=t.identity AND l.at=t.observed_at ORDER BY t.observed_at DESC,t.identity LIMIT 51 OFFSET %d",$offset);
+                $sql=$wpdb->prepare("SELECT t.identity,t.observed_at,t.payload FROM `$table` t JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$table` GROUP BY identity) l ON l.identity=t.identity AND l.latest_at=t.observed_at ORDER BY t.observed_at DESC,t.identity LIMIT 51 OFFSET %d",$offset);
             }
             $rows=$wpdb->get_results($sql,ARRAY_A);
             if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
