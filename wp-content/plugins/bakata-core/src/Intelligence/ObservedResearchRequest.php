@@ -69,6 +69,19 @@ final class ObservedResearchRequest
         if ($r!==null&&$r['state']!==self::STATE) throw new \RuntimeException('Unknown state');
         return $r;
     }
+    /** Local worker preparation only; not a BBA input or a dispatch API. */
+    public static function snapshot(string $id,int $now): ?array {
+        if (!defined('WP_CLI') || !WP_CLI) throw new \RuntimeException('CLI only');
+        $row=VisibleCatalogPanel::observedLatest($id);
+        if (!$row) return null;
+        $intent=self::current($id,$row['observed_at'],$row['digest']);
+        if (!$intent || (int)$intent['requested_at']>$now
+            || FunnelPanel::observedCandidate($row,$now)['status']!=='review') return null;
+        return ['schema'=>'bakata-local-research-snapshot-v1','request_id'=>$intent['request_id'],
+            'identity'=>$id,'observed_at'=>$row['observed_at'],'observation_digest'=>$row['digest'],
+            'requested_at'=>(int)$intent['requested_at'],'payload'=>$row['payload'],
+            'commercial_authorized'=>false,'dispatch_authorized'=>false];
+    }
     private static function post(string $k): string {
         if (!isset($_POST[$k])||!is_string($_POST[$k])||strlen($_POST[$k])>128) throw new \InvalidArgumentException('Input');
         return wp_unslash($_POST[$k]);
