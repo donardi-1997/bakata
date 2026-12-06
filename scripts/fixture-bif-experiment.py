@@ -4,15 +4,18 @@ Never generates a commercial decision. Independent approved-draft fixture is
 produced by fixture-approved-draft.py and exercises the positive path.
 """
 import hashlib
+from http.client import HTTPConnection
 import secrets
 import subprocess
 import sys
 import json
 import os
+import re
 from contextlib import ExitStack, closing
 from pathlib import Path
 import tempfile
 import time
+from urllib.parse import urlencode, urlsplit
 
 from intelligence.bif_catalog import ingest_fixture
 from intelligence.bif_filter import FilterPolicy
@@ -32,6 +35,26 @@ from test_research_local_census import raw
 
 if os.environ.get("BAKATA_CI_FIXTURES") != "1":
     raise SystemExit("CI fixture required")
+
+
+def local_store_get(path):
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        raise ValueError("Invalid local storefront path")
+    connection = HTTPConnection("127.0.0.1", 8080, timeout=10)
+    try:
+        connection.request("GET", path, headers={
+            "Host": "localhost:8080",
+            "Accept": "application/json, text/html",
+            "Cache-Control": "no-cache",
+        })
+        response = connection.getresponse()
+        body = response.read(1024 * 1024 + 1)
+        if len(body) > 1024 * 1024:
+            raise RuntimeError("Local storefront response exceeded the fixture limit")
+        return response.status, body
+    finally:
+        connection.close()
+
 
 now = int(time.time())
 with ExitStack() as stack:
@@ -100,6 +123,50 @@ with ExitStack() as stack:
         if len(lines) != 1 or len(lines[0]) > 8192:
             raise RuntimeError("Exactly one bounded CI intent required")
         receipt = json.loads(lines[0])
+        product_id_lines = [line.removeprefix("BAKATA_CI_DRAFT_PRODUCT_ID=")
+                            for line in process.stdout.splitlines()
+                            if line.startswith("BAKATA_CI_DRAFT_PRODUCT_ID=")]
+        permalink_lines = [line.removeprefix("BAKATA_CI_DRAFT_PERMALINK=")
+                           for line in process.stdout.splitlines()
+                           if line.startswith("BAKATA_CI_DRAFT_PERMALINK=")]
+        if (len(product_id_lines) != 1
+                or re.fullmatch(r"[1-9][0-9]{0,9}", product_id_lines[0]) is None):
+            raise RuntimeError("Exactly one fixture product ID required")
+        if len(permalink_lines) != 1:
+            raise RuntimeError("Exactly one fixture product permalink required")
+        product_id = int(product_id_lines[0])
+        permalink = urlsplit(permalink_lines[0])
+        if (permalink.scheme != "http" or permalink.hostname not in {"localhost", "127.0.0.1"}
+                or permalink.port != 8080 or permalink.username is not None
+                or permalink.password is not None or permalink.fragment):
+            raise RuntimeError("Draft permalink escaped the isolated storefront")
+
+        # Read-only anonymous requests prove the fixture draft is absent from
+        # public product detail, category catalog, and its direct permalink.
+        # WooCommerce 11.3.1 ProductsById returns 404 unless publicly viewable.
+        api_status, _ = local_store_get(
+            f"/wp-json/wc/store/v1/products/{product_id}")
+        if api_status != 404:
+            raise RuntimeError("Unpublished fixture draft is visible in Store API")
+        approved_plan = json.loads(os.environ["BAKATA_CI_APPROVED_DRAFT"])["plan"]
+        category_id = approved_plan["category_id"]
+        if type(category_id) is not int or category_id <= 0:
+            raise RuntimeError("Invalid isolated fixture category")
+        catalog_status, catalog_body = local_store_get(
+            "/wp-json/wc/store/v1/products?" +
+            urlencode({"category": str(category_id), "per_page": "100"}))
+        if catalog_status != 200:
+            raise RuntimeError("Isolated Store API category read failed")
+        catalog = json.loads(catalog_body)
+        if not isinstance(catalog, list) or catalog:
+            raise RuntimeError("Unpublished fixture draft is visible in category catalog")
+        permalink_path = permalink.path or "/"
+        if permalink.query:
+            permalink_path += "?" + permalink.query
+        permalink_status, _ = local_store_get(permalink_path)
+        if permalink_status != 404:
+            raise RuntimeError("Unpublished fixture draft permalink is publicly reachable")
+
         # Exact challenge/preview binding and replay protection. Trusted child
         # process output only, not an HTTP bearer credential.
         recorded = persist_fixture_intent(reviews, ledger, run, (assumption,),
@@ -120,7 +187,7 @@ with ExitStack() as stack:
             else:
                 raise RuntimeError("Fixture intent replay accepted")
             assert len(reopened.history(ident)) == 1
-        print("BIF CI identity intent persisted once; independent Woo draft assertions passed.")
+        print("BIF CI identity intent persisted once; fixture draft is absent from public Store API and permalink.")
     else:
         raise SystemExit("Unsupported fixture mode")
 

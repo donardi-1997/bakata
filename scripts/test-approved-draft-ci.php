@@ -105,4 +105,6 @@ try {
     approved_ck((int)wc_get_product_id_by_sku($product->get_sku())===$id && $counts()===$after);
 } finally { wp_set_current_user($previous); }
 if (isset($roundtrip)) echo 'BAKATA_BIF_CI_INTENT='.json_encode($roundtrip,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES)."\n";
+echo "BAKATA_CI_DRAFT_PRODUCT_ID=".$id."\n";
+echo "BAKATA_CI_DRAFT_PERMALINK=".get_permalink($id)."\n";
 echo "Ledger-derived approved draft remains inert in isolated WooCommerce.\n";
