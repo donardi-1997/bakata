@@ -151,6 +151,18 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                 call(common+[worker_image,"bootstrap"],timeout=90)
                 if output(common+[worker_image,"doctor"],timeout=30)!="LIVE_CANDIDATE_BOOT_PASS":
                     raise ValueError("Synthetic doctor failed")
+                # Real WP-CLI eval-file regression, before any reservation,
+                # secret read or running proxy. Must reach PHP's controlled
+                # denial, rather than a compiler fatal or shell failure.
+                denied=call(common+["-e","BAKATA_PILOT_RUN="+RUN,
+                    "-e","BAKATA_PILOT_STORE="+STORE,"-e","BAKATA_PILOT_LAST=3",
+                    "-e","BAKATA_PILOT_UNTIL="+str(until),
+                    *mount(ledger.path,"/run/bakata-pilot/ledger.sqlite"),
+                    worker_image,"page",RUN,STORE,"1","0"*32],timeout=20,check=False)
+                if (denied.returncode==0 or "Live catalog page blocked or uncertain" not in denied.stderr
+                        or "Fatal error" in denied.stderr or ledger.status()["state"]!="ready"):
+                    raise ValueError("Real WP-CLI entry did not deny missing reservation cleanly")
+                print("WP-CLI live page entry: controlled missing-reservation denial PASS",flush=True)
                 proxy=output(["create","--pull=never","--name",proxy_name,"--network",net,
                     "--ip",private_ip,"--network-alias","proxy.research.invalid","--dns","127.0.0.1",
                     "--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
