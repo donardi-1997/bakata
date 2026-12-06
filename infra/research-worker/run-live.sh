@@ -39,7 +39,7 @@ case "$mode" in
     test -f /run/bakata-pilot/ledger.sqlite
     test ! -L /run/bakata-pilot/ledger.sqlite
     export BAKATA_LIVE_PAGE_MODE=1
-    exec wp --path=/opt/bakata/wp --skip-packages --user=research_admin eval-file /opt/bakata/live-catalog-page.php "$@"
+    exec wp --path=/opt/bakata/wp --skip-packages --user=research_admin eval-file /opt/bakata/live-catalog-entry.php "$@"
     ;;
   *) exit 1 ;;
 esac
