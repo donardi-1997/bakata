@@ -5,7 +5,7 @@ concurrency:
 on:
   pull_request:
     # Validate the staged provisioning PR against its immediate stacked base.
-    branches: [main, 'feat/bif-live-pilot-host-recovery']
+    branches: [main, 'feat/bif-live-pilot-host-recovery', 'feat/bif-compact-staged-service']
     paths:
       - 'scripts/*dropify*'
       - 'scripts/benchmark-dropify-catalog.py'
@@ -42,6 +42,8 @@ on:
       - 'scripts/research-live-proxy-lab.py'
       - 'scripts/research-live-upstream-lab.py'
       - 'scripts/research_live_capture_lab.py'
+      - 'scripts/export-research-reader-bundle.py'
+      - 'scripts/verify-research-reader-bundle.py'
       - 'scripts/test-research-live-proxy-tls.php'
       - 'services/intelligence/intelligence/research_live_*.py'
       - 'services/intelligence/intelligence/research_proxy*.py'
@@ -101,7 +103,7 @@ jobs:
   catalog-wordpress:
     needs: catalog-prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +124,27 @@ jobs:
         run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
       - name: Build and boot separate live candidate without provider credential or egress
         if: matrix.variant == 'live-reader'
+        env:
+          BAKATA_EXPORT_READER_BUNDLE: '1'
         run: bash scripts/test-dropify-live-worker.sh /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip /tmp/dropify-validation/woocommerce.zip
+      - name: Verify tested candidate bytes and CI identity
+        if: matrix.variant == 'live-reader'
+        run: python3 scripts/verify-research-reader-bundle.py /tmp/bakata-reader-candidate --bind-ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.variant == 'live-reader'
+        with:
+          name: bakata-reader-synthetic-candidate
+          path: /tmp/bakata-reader-candidate/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.variant == 'live-reader'
+        with:
+          name: bakata-reader-candidate-manifest
+          path: /tmp/bakata-reader-candidate/manifest.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Install and activate normal offset candidate with synthetic WooCommerce draft CRUD
         if: matrix.variant == 'normal-offset'
         run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-normal-offset.zip /tmp/dropify-validation/woocommerce.zip normal-offset
@@ -194,6 +216,23 @@ jobs:
           test "$WORDPRESS" = success
           test "$RECEIPTS" = success
           test "$RESEARCH" = success
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: bakata-reader-candidate-manifest
+          path: /tmp/bakata-reader-release
+      - name: Validate manifest after every required lane succeeds
+        run: |
+          python3 scripts/verify-research-reader-bundle.py /tmp/bakata-reader-release --manifest-only --bind-ci
+          (cd /tmp/bakata-reader-release && sha256sum manifest.json > MANIFEST.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bakata-reader-synthetic-validated-manifest
+          path: /tmp/bakata-reader-release/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dropify-catalog-ci-inputs
