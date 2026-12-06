@@ -34,6 +34,11 @@ final class FunnelPanel
             'display_price'=>$v['display_price'],'suggested_price'=>$v['suggested_price'],'stock'=>$v['display_stock'],
             'currency'=>null,'acquisition_cost_minor'=>null,'commercial_authorized'=>false];
     }
+    /** Shared human-readable labels for observed candidate blockers. */
+    public static function observedFlagLabels(): array
+    {
+        return ['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
+    }
     private static function observedFilters(): array
     {
         $f=[];
@@ -83,7 +88,7 @@ final class FunnelPanel
                 ['label'=>'Por investigar','value'=>(string)$review,'hint'=>'Solo esta página','tone'=>'primary'],
                 ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>'Solo esta página','tone'=>'warning'],
             ]);
-            $labels=['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
+            $labels=self::observedFlagLabels();
             echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');

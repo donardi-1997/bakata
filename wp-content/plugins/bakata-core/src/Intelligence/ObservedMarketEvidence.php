@@ -119,6 +119,53 @@ final class ObservedMarketEvidence
         if (!preg_match('/\A[a-f0-9]{64}\z/D',$id)) wp_die('Candidato inválido.','',['response'=>400]);
         wp_safe_redirect(add_query_arg('bk_result',$result,self::url($id)),303);exit;
     }
+    /** Counts only references bound to the exact observation. No implied market equivalence. */
+    public static function referenceSummary(array $row,array $entries): array
+    {
+        $current=0;
+        foreach ($entries as $entry) {
+            if ($entry['observed_at']===$row['observed_at'] && hash_equals($row['digest'],$entry['observation_digest'])) ++$current;
+        }
+        return ['current'=>$current,'historical'=>count($entries)-$current];
+    }
+
+    /** Pure presentation of an observed candidate. Missing facts remain explicitly unknown. */
+    public static function productOverview(array $row,array $c,array $entries): string
+    {
+        $references=self::referenceSummary($row,$entries);
+        $number=static fn($n):string=>$n===null?'Desconocido':number_format($n,0,',','.');
+        $labels=FunnelPanel::observedFlagLabels();
+        $local=(new \DateTimeImmutable($c['observed_at']))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
+        $held=$c['status']!=='review';
+        $h='<section class="bk-card bk-product-detail" aria-label="Ficha integral de producto"><div class="bk-section-heading"><div><p class="bk-eyebrow-dark">EXPEDIENTE COMERCIAL · OBSERVACIÓN LOCAL</p><h2>'.esc_html($c['title']).'</h2>'
+            .'<p class="bk-muted">ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']!==''?$c['sku']:'Sin dato').'</p></div>'
+            .AdminCharts::badge($held?'Retener para revisión':'Por investigar',$held?'warning':'primary').'</div>';
+        $h.=AdminCharts::kpis([
+            ['label'=>'Precio mostrado','value'=>$number($c['display_price']),'hint'=>'Moneda no certificada'],
+            ['label'=>'Precio sugerido','value'=>$number($c['suggested_price']),'hint'=>'No es precio de venta aprobado'],
+            ['label'=>'Stock reportado','value'=>$number($c['stock']),'hint'=>'No garantiza disponibilidad','tone'=>$c['stock']===null?'muted':($c['stock']===0?'warning':'primary')],
+            ['label'=>'Referencias actuales','value'=>(string)$references['current'],'hint'=>'Sin equivalencia confirmada'],
+        ]);
+        $h.='<dl class="bk-detail-facts">';
+        foreach (['Tienda'=>$c['store'],'Categoría'=>$c['category'],'Bodega'=>$c['warehouse'],'Captura Colombia'=>$local] as $label=>$value) {
+            $h.='<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value!==''?$value:'Sin dato').'</dd></div>';
+        }
+        $h.='</dl><div class="bk-product__actions"><a class="button" href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$c['identity']],admin_url('admin.php'))).'">Historial del producto</a></div></section>';
+        $h.='<div class="bk-grid"><section class="bk-card"><h3>Preparación comercial</h3>'.AdminCharts::badge('Sin autorización comercial','warning')
+            .'<p>'.($held?'Actualiza o revisa la observación antes de solicitar investigación.':'Completa y valida evidencia antes de decidir una prueba.').'</p>'
+            .'<ul class="bk-evidence-checklist">';
+        foreach ($c['flags'] as $flag) {
+            $h.='<li><span class="bk-evidence-checklist__mark" aria-hidden="true">!</span><span>'.esc_html($labels[$flag]??$flag).'</span></li>';
+        }
+        $h.='</ul></section><section class="bk-card"><h3>Rentabilidad y demanda</h3><dl class="bk-detail-facts">';
+        foreach (['Costo de adquisición','Costo de envío','Margen / contribución','CPA de equilibrio','Demanda validada'] as $label) {
+            $h.='<div><dt>'.esc_html($label).'</dt><dd>Sin verificar</dd></div>';
+        }
+        $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada.</p></section></div>';
+        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
+        return $h;
+    }
+
     public static function render(): void {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
@@ -130,24 +177,28 @@ final class ObservedMarketEvidence
             if (!$row) { echo '<p>Candidato no encontrado.</p>'; return; }
             $c=FunnelPanel::observedCandidate($row,time());
             $entries=self::entries($id);
+            echo self::productOverview($row,$c,$entries);
             ObservedResearchRequest::render($row,$c);
-            echo '<section class="bk-card"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
+            echo '<section class="bk-card" id="bk-product-add-reference"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
             $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];
             $result=isset($_GET['bk_result'])&&is_string($_GET['bk_result'])?$_GET['bk_result']:'';
             if(isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
-            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+            echo '<form class="bk-reference-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
             foreach (['action'=>self::ACTION,'identity'=>$id,'observed_at'=>$row['observed_at'],'digest'=>$row['digest']] as $k=>$value)
                 echo '<input type="hidden" name="'.esc_attr($k).'" value="'.esc_attr($value).'">';
             wp_nonce_field(self::ACTION);
             echo '<p><label>Fuente / tienda <input required name="source" maxlength="100"></label></p><p><label>Nombre del anuncio <input required name="title" maxlength="300" class="regular-text"></label></p><p><label>URL pública HTTPS, sin parámetros <input required type="url" name="url" maxlength="1000" class="regular-text"></label></p><p><label>Precio observado COP (opcional, entero sin separadores) <input type="number" min="1" max="1000000000" name="price"></label></p><p><label>Disponibilidad informada <select name="availability"><option value="unknown">Desconocida</option><option value="available">Disponible</option><option value="unavailable">Agotado</option></select></label></p><p><label>Notas de comparación, tamaño, modelo o variante<br><textarea name="notes" maxlength="1000" rows="3" class="large-text"></textarea></label></p>';
             submit_button('Guardar referencia de mercado');
-            echo '</form></section><section class="bk-card"><h2>Referencias registradas ('.esc_html((string)count($entries)).')</h2><p>La fecha es la del registro manual, no una certificación de la consulta externa.</p><table class="widefat striped"><thead><tr><th>Fuente / anuncio</th><th>Precio COP</th><th>Disponibilidad</th><th>Observación vinculada</th><th>Equivalencia y notas</th></tr></thead><tbody>';
+            $summary=self::referenceSummary($row,$entries);
+            echo '</form></section><section class="bk-card" id="bk-product-references"><h2>Referencias registradas ('.esc_html((string)count($entries)).')</h2><p>La fecha es la del registro manual, no una certificación de la consulta externa.</p>'
+                .AdminCharts::kpis([['label'=>'Vinculadas a captura actual','value'=>(string)$summary['current'],'hint'=>'Sin equivalencia confirmada'],['label'=>'Históricas','value'=>(string)$summary['historical'],'hint'=>'Corresponden a otras observaciones','tone'=>'muted']])
+                .'<div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Fuente / anuncio</th><th>Precio COP</th><th>Disponibilidad</th><th>Observación vinculada</th><th>Equivalencia y notas</th></tr></thead><tbody>';
             foreach ($entries as $entry) {
                 $v=json_decode($entry['payload'],true,12,JSON_THROW_ON_ERROR);
                 echo '<tr><td>'.esc_html($v['source'].' · '.$v['title']).'<br><a href="'.esc_url($v['url'],['https']).'" target="_blank" rel="noopener noreferrer">Abrir referencia</a></td><td>'.esc_html($v['price_cop']===null?'Desconocido':number_format($v['price_cop'],0,',','.')).'</td><td>'.esc_html(['unknown'=>'Desconocida','available'=>'Disponible','unavailable'=>'Agotado'][$v['availability']]).'</td><td>'.esc_html($entry['observed_at']).'<br>'.esc_html($entry['observed_at']===$row['observed_at']&&hash_equals($entry['observation_digest'],$row['digest'])?'Actual':'Anterior').'<br>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$entry['recorded_at'])).'</td><td>Sin confirmar<br>'.esc_html($v['notes']).'</td></tr>';
             }
             if (!$entries) echo '<tr><td colspan="5">Sin referencias todavía.</td></tr>';
-            echo '</tbody></table></section>';
+            echo '</tbody></table></div></section>';
         } catch (\Throwable) { echo '<p role="status">Expediente no disponible.</p>'; }
         finally { $wpdb->suppress_errors($prior); }
     }

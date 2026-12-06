@@ -173,3 +173,18 @@ $ck(count($g)===1 && $g[0]===['observed_at'=>$new['observed_at'],'observation_di
 try {$market::groundingReferences($new['identity'],str_repeat('0',64),$now+7);throw new RuntimeException('Wrong request accepted');} catch(InvalidArgumentException) {}
 try {$market::groundingReferences($new['identity'],$snapshot['request_id'],$now+86410);throw new RuntimeException('Stale request accepted');} catch(InvalidArgumentException) {}
 echo "Grounded reference projection current-only and minimal PASS\n";
+
+/* Dossier summary: exact observation binding, no synthetic profitability and escaped text. */
+$entries=$market::entries($new['identity']);
+$ck($market::referenceSummary($new,$entries)===['current'=>1,'historical'=>0]);
+$older=$entries[0];$older['observation_digest']=str_repeat('0',64);
+$ck($market::referenceSummary($new,[$entries[0],$older])===['current'=>1,'historical'=>1]);
+$c=$observed::observedCandidate($new,$now+7);
+$c['title']='<script>hostile</script>';
+$markup=$market::productOverview($new,$c,[$entries[0],$older]);
+$ck(!str_contains($markup,'<script>') && str_contains($markup,'&lt;script&gt;'));
+$ck(str_contains($markup,'Sin autorización comercial') && str_contains($markup,'Sin verificar'));
+$ck(str_contains($markup,'Moneda sin verificar') && str_contains($markup,'Historial del producto'));
+$ck(str_contains($markup,'#bk-product-research') && str_contains($markup,'#bk-product-references'));
+$ck($market::referenceSummary($new,[])===['current'=>0,'historical'=>0]);
+echo "Observed product dossier presentation and evidence binding PASS\n";

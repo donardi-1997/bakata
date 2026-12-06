@@ -42,3 +42,7 @@ Validación propuesta: test PHP de navegación y escape; prueba Playwright de 11
 ### Resumen ejecutivo y catálogo (BIUX-03/04)
 
 La portada presenta tres KPIs del archivo local (identidades distintas, observaciones y última captura en Colombia). Un fallo de lectura no se representa como cero. Se prioriza un enlace a catálogo o embudo según existan observaciones, sin consultas externas. La vista de catálogo permite elegir tabla o tarjetas, conserva filtros y paginación de 50 registros y ofrece acceso a investigación e historial. No hay imágenes en el contrato visible-v1; no se inventan ni se cargan recursos remotos. Se mantienen precio y stock como observaciones, no costos, disponibilidad garantizada ni moneda certificada. El embudo añade conteos de la página separados del total filtrado. Validación visual y de tarjetas con datos representativos pendiente.
+
+### Expediente de producto (BIUX-06)
+
+La vista de investigación existente concentra el producto, proveedor, categoría, bodega, precios observados, stock, captura colombiana, historial, bloqueos legibles, referencias manuales e investigación IA. Los conteos distinguen la observación actual (fecha y digest exactos) de otras observaciones. Los costos, margen, CPA y demanda permanecen sin verificar; no se generan estimaciones ni se modifican las autorizaciones. Se mantienen los formularios, nonces, rutas y contratos. Se añade prueba de escape, vínculo exacto de evidencia y ausencia de aprobación comercial en la prueba de persistencia desechable.
