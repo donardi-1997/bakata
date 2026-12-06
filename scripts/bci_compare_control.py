@@ -9,8 +9,8 @@ import re
 import sys
 
 PARALLEL_LANES = (
-    "offline_contracts", "backup_restore", "store_runtime",
-    "browser_admin", "browser_catalog", "browser_commerce",
+    "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
 )
 SERIAL_LANES = tuple("serial_" + name for name in PARALLEL_LANES)
 PARALLEL_JOBS = set(PARALLEL_LANES) | {"checks"}
@@ -104,7 +104,7 @@ def compare(payload):
         jobs[job["name"]] = job
     expected = PARALLEL_JOBS | SERIAL_JOBS
     if set(jobs) != expected:
-        raise ValueError("control run must contain exactly both six-lane phases and their gates")
+        raise ValueError("control run must contain exactly both eight-lane phases and their gates")
 
     for index, serial_name in enumerate(SERIAL_LANES):
         predecessor = "checks" if index == 0 else SERIAL_LANES[index - 1]
@@ -113,11 +113,11 @@ def compare(payload):
     if _time(jobs["checks"]["started_at"]) < max(
         _time(jobs[name]["completed_at"]) for name in PARALLEL_LANES
     ):
-        raise ValueError("parallel checks gate started before all six lanes completed")
+        raise ValueError("parallel checks gate started before all eight lanes completed")
     if _time(jobs["serial_control_gate"]["started_at"]) < max(
         _time(jobs[name]["completed_at"]) for name in SERIAL_LANES
     ):
-        raise ValueError("serial gate started before all six serial lanes completed")
+        raise ValueError("serial gate started before all eight serial lanes completed")
 
     parallel = _phase(PARALLEL_LANES, "checks", jobs)
     serial = _phase(SERIAL_LANES, "serial_control_gate", jobs)

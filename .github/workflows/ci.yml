@@ -281,8 +281,8 @@ jobs:
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
         run: bash scripts/test-backup-restore.sh
-  store_runtime:
-    # Preserve scheduler snapshot and ordered WooCommerce/browser fixture dependencies.
+  intelligence_runtime:
+    # Independent intelligence runtime, no commercial DB.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -350,6 +350,222 @@ jobs:
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intelligence-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean up
+        if: always()
+        run: docker compose -f services/intelligence/compose.yaml --profile jobs down -v
+  store_runtime:
+    # Generate scheduler snapshot locally; keep ordered WooCommerce fixtures.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Validate CI-only BuildKit cache configuration
+        run: docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml config --quiet
+      - name: Intelligence jobs — persistent offline scheduler smoke
+        id: build_scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f services/intelligence/compose.yaml --profile jobs config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml --profile jobs build --progress=plain scheduler 2>&1 | tee "$RUNNER_TEMP/bci-build-scheduler.log"
+          scheduler_cache_layers="$(grep -Ec ' CACHED      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Smoke test
+        run: |
+          docker compose run --rm -T cli wp core is-installed
+          docker compose run --rm -T cli wp plugin is-active woocommerce
+          docker compose run --rm -T cli wp plugin is-active bakata-core
+          docker compose run --rm -T cli wp theme is-active bakata
+          curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
+          grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
+          grep -F 'design-system.css' /tmp/bakata-home.html
+          grep -F 'bk-store-header' /tmp/bakata-home.html
+          grep -F 'logo-horizontal.svg' /tmp/bakata-home.html
+          grep -F 'name="post_type" value="product"' /tmp/bakata-home.html
+          grep -F 'fonts.css' /tmp/bakata-home.html
+          grep -F 'class="bk-hero"' /tmp/bakata-home.html
+          grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
+          grep -F 'hero-editorial.webp' /tmp/bakata-home.html
+      - name: BCC WordPress WooCommerce runtime E2E
+        run: |
+          docker compose run --rm -T \
+            -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify \
+            -e BAKATA_BCC_APP_SECRET=runtime-secret \
+            cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"
+          grep -F 'hero.css' /tmp/bakata-home.html
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/images/hero-editorial.webp -o /tmp/bakata-hero.webp
+          test "$(git hash-object /tmp/bakata-hero.webp)" = '0148bd8d5d3fe350c65e37833549b72f66680909'
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/fonts/inter.woff2 -o /tmp/bakata-inter.woff2
+          test "$(git hash-object /tmp/bakata-inter.woff2)" = '5a8d3e72ad7ffb62af3b146e1b1f54ab5813a212'
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/css/design-system.css -o /tmp/bakata-design-system.css
+          grep -F -- '--bk-primary: #1F3A37' /tmp/bakata-design-system.css
+      - name: Draft import — isolated WooCommerce CRUD and safety tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-draft-import-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-draft-import-ci.php)"
+      - name: Intelligence draft bridge — isolated WooCommerce approval and import
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-intelligence-draft-ci.php
+          export BAKATA_CI_INTELLIGENCE_SNAPSHOT="$(cat /tmp/bakata-job-result.json)"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_INTELLIGENCE_SNAPSHOT cli wp eval "$(tail -n +2 scripts/test-intelligence-draft-ci.php)"
+      - name: Intelligence approved draft — ledger to inert WooCommerce fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+          PYTHONPATH: services/intelligence:services/intelligence/tests
+        run: |
+          export BAKATA_DRAFT_REVIEWER="$(docker compose run --rm -T cli wp user list --role=administrator --field=ID | head -n 1)"
+          export BAKATA_DRAFT_CATEGORY="$(docker compose run --rm -T cli wp term create product_cat 'CI Approved Draft Category' --slug=ci-approved-draft-category --porcelain)"
+          export BAKATA_CI_APPROVED_DRAFT="$(python3 scripts/fixture-approved-draft.py)"
+          php -l scripts/test-approved-draft-ci.php
+          python3 scripts/fixture-bif-experiment.py --review-roundtrip
+      - name: Intelligence Dropify — isolated read-only WooCommerce reconciliation
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-intelligence-dropify-ci.php
+          export BAKATA_CI_INTELLIGENCE_SNAPSHOT="$(cat /tmp/bakata-job-result.json)"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_INTELLIGENCE_SNAPSHOT cli wp eval "$(tail -n +2 scripts/test-intelligence-dropify-ci.php)"
+      - name: Order preview — isolated WooCommerce CRUD tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-order-preview-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-order-preview-ci.php)"
+      - name: Experiment sales — isolated WooCommerce read-only export
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-experiment-sales-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-experiment-sales-ci.php)"
+      - name: Webhook receipts — isolated MariaDB uniqueness tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-webhook-ledger-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-webhook-ledger-ci.php)"
+      - name: Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-mp-webhook-queue-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
+      - name: Dropify reservation — concurrent isolated MariaDB claimants
+        run: |
+          docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
+      - name: Mercado Pago reconciler — pinned plugin runtime correlation contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_zip="$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          denials="$RUNNER_TEMP/mp-reconciler-denials.log"
+          php -l scripts/test-mp-webhook-reconciler-runtime.php
+          php -l scripts/test-mp-webhook-reconciler-runtime-bootstrap.php
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$plugin_zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py "$plugin_zip"
+          : > "$denials"
+          chmod 666 "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$PWD/scripts/test-mp-webhook-reconciler-runtime-bootstrap.php:/tmp/mp-reconciler-runtime-bootstrap.php:ro" \
+            cli wp eval '
+          $destination = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (file_exists($destination)
+              || (!is_dir(WPMU_PLUGIN_DIR) && !wp_mkdir_p(WPMU_PLUGIN_DIR))
+              || !copy("/tmp/mp-reconciler-runtime-bootstrap.php", $destination)) {
+              throw new RuntimeException("Could not install the temporary offline test guard.");
+          }
+          '
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$plugin_zip:/tmp/woocommerce-mercadopago.8.11.0.zip:ro" \
+            cli sh -eu -c '
+          destination=wp-content/plugins/woocommerce-mercadopago
+          test ! -e "$destination"
+          unzip -q /tmp/woocommerce-mercadopago.8.11.0.zip -d wp-content/plugins
+          test -f "$destination/woocommerce-mercadopago.php"
+          '
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RECONCILER_RUNTIME_FIXTURE=1 \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval "$(tail -n +2 scripts/test-mp-webhook-reconciler-runtime.php)"
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval '
+          $guard = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (!is_file($guard) || !unlink($guard)) {
+              throw new RuntimeException("Could not remove the temporary offline test guard.");
+          }
+          '
+          test ! -s "$denials"
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then
+            docker compose logs --tail=100
+          else
+            echo 'Store environment not initialized; no store logs to collect.'
+          fi
+      - name: Clean up
+        if: always()
+        run: |
+          status=0
+          if [[ -f .env ]]; then
+            docker compose down -v || status=1
+          else
+            echo 'Store environment not initialized; skipping store teardown.'
+          fi
+          docker compose -f services/intelligence/compose.yaml --profile jobs down -v || status=1
+          exit "$status"
+ "$RUNNER_TEMP/bci-build-scheduler.log" || true)"
+          echo "cached_layers=$scheduler_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-scheduler","cached_build_steps":%s}\n' "$scheduler_cache_layers" > qa/reports/bci-build-scheduler.json
+          printf 'BCI_CACHE buildkit scheduler_cached_layers=%s\n' "$scheduler_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler enqueue ci-fixture --due 0
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler run-once
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler list | python3 -c 'import sys,json; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["status"]=="succeeded" and rows[0]["attempts"]==1'
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler result ci-fixture > /tmp/bakata-job-result.json
+          python3 -c 'import json; s=json.load(open("/tmp/bakata-job-result.json")); assert s["mode"]=="fixture" and s["rows"][0]["score_bp"]==7777'
+      - name: Record BuildKit scheduler cache hit
+        if: steps.build_scheduler.outputs.cached_layers != '0'
+        run: echo 'BCI_CACHE buildkit scheduler=hit' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record BuildKit scheduler cache miss
+        if: steps.build_scheduler.outputs.cached_layers == '0'
+        run: echo 'BCI_CACHE buildkit scheduler=miss' >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Bootstrap local store
@@ -676,7 +892,67 @@ jobs:
         if: always()
         run: docker compose down -v
   browser_commerce:
-    # Shop, product, cart, checkout and account fixtures run on their own DB/user boundary.
+    # Cart and checkout share their fresh product/coupon fixtures.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Install isolated browser QA tools
+        uses: ./.github/actions/bci-qa-dependencies
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Prepare public storefront configuration
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          docker compose run --rm -T cli wp option update woocommerce_coming_soon no
+          test "$(docker compose run --rm -T cli wp option get woocommerce_coming_soon)" = "no"
+      - name: Prepare published shipping-policy fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/footer-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/footer-fixtures-ci.php)"
+      - name: Browser QA — cart quantities, coupon and removal
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/cart-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node --check qa/cart.mjs
+          node qa/cart.mjs
+      - name: Browser QA — Colombian checkout before submission
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/checkout-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
+          node --check qa/checkout.mjs
+          node --check qa/checkout-accessibility.mjs
+          node qa/checkout-accessibility.mjs
+          node qa/checkout.mjs
+          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then docker compose logs --tail=100; fi
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
+  browser_product_account:
+    # Product browsing and account isolation on a fresh DB/user boundary.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -716,25 +992,6 @@ jobs:
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/product-fixtures-ci.php)"
           node --check qa/product.mjs
           node qa/product.mjs
-      - name: Browser QA — cart quantities, coupon and removal
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/cart-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
-          node --check qa/cart.mjs
-          node qa/cart.mjs
-      - name: Browser QA — Colombian checkout before submission
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/checkout-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
-          node --check qa/checkout.mjs
-          node --check qa/checkout-accessibility.mjs
-          node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -751,7 +1008,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-product-account-qa-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa/reports/
           if-no-files-found: warn
           retention-days: 7
@@ -764,7 +1021,7 @@ jobs:
         run: docker compose down -v
   checks:
     # Stable required-check name; fail closed on failed, skipped or cancelled jobs.
-    needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]
+    needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1044,8 +1301,8 @@ jobs:
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
         run: bash scripts/test-backup-restore.sh
-  serial_store_runtime:
-    # Preserve scheduler snapshot and ordered WooCommerce/browser fixture dependencies.
+  serial_intelligence_runtime:
+    # Independent intelligence runtime, no commercial DB.
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
     needs: [serial_backup_restore]
     runs-on: ubuntu-24.04
@@ -1115,6 +1372,224 @@ jobs:
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serial-intelligence-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean up
+        if: always()
+        run: docker compose -f services/intelligence/compose.yaml --profile jobs down -v
+  serial_store_runtime:
+    # Generate scheduler snapshot locally; keep ordered WooCommerce fixtures.
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
+    needs: [serial_intelligence_runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Validate CI-only BuildKit cache configuration
+        run: docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml config --quiet
+      - name: Intelligence jobs — persistent offline scheduler smoke
+        id: build_scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f services/intelligence/compose.yaml --profile jobs config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml --profile jobs build --progress=plain scheduler 2>&1 | tee "$RUNNER_TEMP/bci-build-scheduler.log"
+          scheduler_cache_layers="$(grep -Ec ' CACHED      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Smoke test
+        run: |
+          docker compose run --rm -T cli wp core is-installed
+          docker compose run --rm -T cli wp plugin is-active woocommerce
+          docker compose run --rm -T cli wp plugin is-active bakata-core
+          docker compose run --rm -T cli wp theme is-active bakata
+          curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
+          grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
+          grep -F 'design-system.css' /tmp/bakata-home.html
+          grep -F 'bk-store-header' /tmp/bakata-home.html
+          grep -F 'logo-horizontal.svg' /tmp/bakata-home.html
+          grep -F 'name="post_type" value="product"' /tmp/bakata-home.html
+          grep -F 'fonts.css' /tmp/bakata-home.html
+          grep -F 'class="bk-hero"' /tmp/bakata-home.html
+          grep -F 'class="bk-button bk-hero__cta"' /tmp/bakata-home.html
+          grep -F 'hero-editorial.webp' /tmp/bakata-home.html
+      - name: BCC WordPress WooCommerce runtime E2E
+        run: |
+          docker compose run --rm -T \
+            -e BAKATA_BCC_VERIFY_TOKEN=runtime-verify \
+            -e BAKATA_BCC_APP_SECRET=runtime-secret \
+            cli wp eval "$(tail -n +2 scripts/test-bcc-runtime.php)"
+          grep -F 'hero.css' /tmp/bakata-home.html
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/images/hero-editorial.webp -o /tmp/bakata-hero.webp
+          test "$(git hash-object /tmp/bakata-hero.webp)" = '0148bd8d5d3fe350c65e37833549b72f66680909'
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/fonts/inter.woff2 -o /tmp/bakata-inter.woff2
+          test "$(git hash-object /tmp/bakata-inter.woff2)" = '5a8d3e72ad7ffb62af3b146e1b1f54ab5813a212'
+          curl --fail --silent --show-error http://localhost:8080/wp-content/themes/bakata/assets/css/design-system.css -o /tmp/bakata-design-system.css
+          grep -F -- '--bk-primary: #1F3A37' /tmp/bakata-design-system.css
+      - name: Draft import — isolated WooCommerce CRUD and safety tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-draft-import-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-draft-import-ci.php)"
+      - name: Intelligence draft bridge — isolated WooCommerce approval and import
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-intelligence-draft-ci.php
+          export BAKATA_CI_INTELLIGENCE_SNAPSHOT="$(cat /tmp/bakata-job-result.json)"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_INTELLIGENCE_SNAPSHOT cli wp eval "$(tail -n +2 scripts/test-intelligence-draft-ci.php)"
+      - name: Intelligence approved draft — ledger to inert WooCommerce fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+          PYTHONPATH: services/intelligence:services/intelligence/tests
+        run: |
+          export BAKATA_DRAFT_REVIEWER="$(docker compose run --rm -T cli wp user list --role=administrator --field=ID | head -n 1)"
+          export BAKATA_DRAFT_CATEGORY="$(docker compose run --rm -T cli wp term create product_cat 'CI Approved Draft Category' --slug=ci-approved-draft-category --porcelain)"
+          export BAKATA_CI_APPROVED_DRAFT="$(python3 scripts/fixture-approved-draft.py)"
+          php -l scripts/test-approved-draft-ci.php
+          python3 scripts/fixture-bif-experiment.py --review-roundtrip
+      - name: Intelligence Dropify — isolated read-only WooCommerce reconciliation
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-intelligence-dropify-ci.php
+          export BAKATA_CI_INTELLIGENCE_SNAPSHOT="$(cat /tmp/bakata-job-result.json)"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_CI_INTELLIGENCE_SNAPSHOT cli wp eval "$(tail -n +2 scripts/test-intelligence-dropify-ci.php)"
+      - name: Order preview — isolated WooCommerce CRUD tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-order-preview-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-order-preview-ci.php)"
+      - name: Experiment sales — isolated WooCommerce read-only export
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-experiment-sales-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-experiment-sales-ci.php)"
+      - name: Webhook receipts — isolated MariaDB uniqueness tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-webhook-ledger-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-webhook-ledger-ci.php)"
+      - name: Mercado Pago webhook inbox - isolated MariaDB dedupe, lease and retry tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/test-mp-webhook-queue-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-mp-webhook-queue-ci.php)"
+      - name: Dropify reservation — concurrent isolated MariaDB claimants
+        run: |
+          docker compose run --rm -T --no-deps -e BAKATA_CI_FIXTURES=1 -v "$PWD:/bakata-ci:ro" --entrypoint sh cli /bakata-ci/scripts/test-dropify-reservation-ci.sh
+      - name: Mercado Pago reconciler — pinned plugin runtime correlation contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          plugin_zip="$RUNNER_TEMP/woocommerce-mercadopago.8.11.0.zip"
+          denials="$RUNNER_TEMP/mp-reconciler-denials.log"
+          php -l scripts/test-mp-webhook-reconciler-runtime.php
+          php -l scripts/test-mp-webhook-reconciler-runtime-bootstrap.php
+          curl --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' \
+            https://downloads.wordpress.org/plugin/woocommerce-mercadopago.8.11.0.zip \
+            --output "$plugin_zip"
+          python3 scripts/bqi-lightsail-mp-artifact.py "$plugin_zip"
+          : > "$denials"
+          chmod 666 "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$PWD/scripts/test-mp-webhook-reconciler-runtime-bootstrap.php:/tmp/mp-reconciler-runtime-bootstrap.php:ro" \
+            cli wp eval '
+          $destination = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (file_exists($destination)
+              || (!is_dir(WPMU_PLUGIN_DIR) && !wp_mkdir_p(WPMU_PLUGIN_DIR))
+              || !copy("/tmp/mp-reconciler-runtime-bootstrap.php", $destination)) {
+              throw new RuntimeException("Could not install the temporary offline test guard.");
+          }
+          '
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            -v "$plugin_zip:/tmp/woocommerce-mercadopago.8.11.0.zip:ro" \
+            cli sh -eu -c '
+          destination=wp-content/plugins/woocommerce-mercadopago
+          test ! -e "$destination"
+          unzip -q /tmp/woocommerce-mercadopago.8.11.0.zip -d wp-content/plugins
+          test -f "$destination/woocommerce-mercadopago.php"
+          '
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RECONCILER_RUNTIME_FIXTURE=1 \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval "$(tail -n +2 scripts/test-mp-webhook-reconciler-runtime.php)"
+          test ! -s "$denials"
+          docker compose run --rm -T \
+            -e BAKATA_MP_RUNTIME_DENIAL_LOG=/tmp/mp-reconciler-denials.log \
+            -v "$denials:/tmp/mp-reconciler-denials.log" \
+            cli wp eval '
+          $guard = WPMU_PLUGIN_DIR . "/000-mp-reconciler-runtime-ci.php";
+          if (!is_file($guard) || !unlink($guard)) {
+              throw new RuntimeException("Could not remove the temporary offline test guard.");
+          }
+          '
+          test ! -s "$denials"
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serial-store-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then
+            docker compose logs --tail=100
+          else
+            echo 'Store environment not initialized; no store logs to collect.'
+          fi
+      - name: Clean up
+        if: always()
+        run: |
+          status=0
+          if [[ -f .env ]]; then
+            docker compose down -v || status=1
+          else
+            echo 'Store environment not initialized; skipping store teardown.'
+          fi
+          docker compose -f services/intelligence/compose.yaml --profile jobs down -v || status=1
+          exit "$status"
+ "$RUNNER_TEMP/bci-build-scheduler.log" || true)"
+          echo "cached_layers=$scheduler_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-scheduler","cached_build_steps":%s}\n' "$scheduler_cache_layers" > qa/reports/bci-build-scheduler.json
+          printf 'BCI_CACHE buildkit scheduler_cached_layers=%s\n' "$scheduler_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler enqueue ci-fixture --due 0
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler run-once
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler list | python3 -c 'import sys,json; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["status"]=="succeeded" and rows[0]["attempts"]==1'
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler result ci-fixture > /tmp/bakata-job-result.json
+          python3 -c 'import json; s=json.load(open("/tmp/bakata-job-result.json")); assert s["mode"]=="fixture" and s["rows"][0]["score_bp"]==7777'
+      - name: Record BuildKit scheduler cache hit
+        if: steps.build_scheduler.outputs.cached_layers != '0'
+        run: echo 'BCI_CACHE buildkit scheduler=hit' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record BuildKit scheduler cache miss
+        if: steps.build_scheduler.outputs.cached_layers == '0'
+        run: echo 'BCI_CACHE buildkit scheduler=miss' >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Bootstrap local store
@@ -1445,9 +1920,71 @@ jobs:
         if: always()
         run: docker compose down -v
   serial_browser_commerce:
-    # Shop, product, cart, checkout and account fixtures run on their own DB/user boundary.
+    # Cart and checkout share their fresh product/coupon fixtures.
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
     needs: [serial_browser_catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Install isolated browser QA tools
+        uses: ./.github/actions/bci-qa-dependencies
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Prepare public storefront configuration
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          docker compose run --rm -T cli wp option update woocommerce_coming_soon no
+          test "$(docker compose run --rm -T cli wp option get woocommerce_coming_soon)" = "no"
+      - name: Prepare published shipping-policy fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/footer-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/footer-fixtures-ci.php)"
+      - name: Browser QA — cart quantities, coupon and removal
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/cart-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node --check qa/cart.mjs
+          node qa/cart.mjs
+      - name: Browser QA — Colombian checkout before submission
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/checkout-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
+          node --check qa/checkout.mjs
+          node --check qa/checkout-accessibility.mjs
+          node qa/checkout-accessibility.mjs
+          node qa/checkout.mjs
+          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serial-browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then docker compose logs --tail=100; fi
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
+  serial_browser_product_account:
+    # Product browsing and account isolation on a fresh DB/user boundary.
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
+    needs: [serial_browser_commerce]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1487,25 +2024,6 @@ jobs:
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/product-fixtures-ci.php)"
           node --check qa/product.mjs
           node qa/product.mjs
-      - name: Browser QA — cart quantities, coupon and removal
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/cart-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
-          node --check qa/cart.mjs
-          node qa/cart.mjs
-      - name: Browser QA — Colombian checkout before submission
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/checkout-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
-          node --check qa/checkout.mjs
-          node --check qa/checkout-accessibility.mjs
-          node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1522,7 +2040,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: serial-browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          name: serial-browser-product-account-qa-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa/reports/
           if-no-files-found: warn
           retention-days: 7
@@ -1535,7 +2053,7 @@ jobs:
         run: docker compose down -v
   serial_control_gate:
     if: ${{ always() && github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
-    needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]
+    needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce, serial_browser_product_account]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

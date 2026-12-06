@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "7c1eb1356e63d7b53cb9fb02bc99448b9df06a21ee6eebf351179bee8b2c9ec3",
+  "ci_workflow_sha256": "76135c39fe9ab3b76c02c5102041d20efdf5d9388434f1bbbef0897542c81dea",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -79,5 +79,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, and the canonical lock setup for isolated snapshot drills are required steps. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, and the canonical lock setup for isolated snapshot drills are required steps. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates. Dec 6: split intelligence runtime and browser product/account into independent lanes; scheduler producer regenerated locally for Woo consumer, no cross-runner snapshot. All original required step names retained; serial control mirrors eight lanes."
 }
