@@ -58,10 +58,13 @@ try {
     global $wpdb;
     bakata_live_credential_provision($wpdb,$store,$token,(int)$page);
     $gate->arm($scope,$token,$verify);
+    require_once '/opt/bakata/live-catalog-proxy.php';
+    $proxy=new BakataLiveCatalogProxy();
+    $proxy->install();
     unset($token);
     $args=[$run,$store,$page];
     require '/opt/bakata/dropify-capture-page.php';
-    if ($gate->admitted()!==1) throw new RuntimeException('No single admitted request.');
+    if ($gate->admitted()!==1 || !$proxy->used()) throw new RuntimeException('No single admitted proxy request.');
 } catch (Throwable $e) {
     WP_CLI::error('Live catalog page blocked or uncertain; never retry automatically.');
 }

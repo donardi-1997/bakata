@@ -53,7 +53,7 @@ def prepare(original,candidate,woo,dest,expected,*,variant='fixture',woo_sha256=
             shutil.copyfile(ROOT/"infra/research-worker"/name,dest/name)
         shutil.copyfile(ROOT/"tools/dropify-quarantine/sandbox-fixture.php",dest/"sandbox-fixture.php")
     else:
-        for name in ("live-catalog-http-gate.php","live-catalog-page.php","live-catalog-bootstrap.php","live-catalog-credential.php",
+        for name in ("live-catalog-http-gate.php","live-catalog-page.php","live-catalog-bootstrap.php","live-catalog-credential.php","live-catalog-proxy.php",
                      "catalog-egress-policy.php","live-wp-config.php","run-live.sh"):
             shutil.copyfile(ROOT/"infra/research-worker"/name,dest/name)
         shutil.copyfile(ROOT/"infra/research-worker/live.Dockerfile",dest/"Dockerfile")
