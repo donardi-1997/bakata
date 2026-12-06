@@ -159,3 +159,32 @@ la política del firewall de producción, el aislamiento real del namespace
 compartido con MariaDB ni el servicio systemd instalado. El cliente PHP
 del laboratorio no ejecuta ProductsModel completo. Sigue NO-GO live
 hasta una auditoría del host y un ensayo de transporte de extremo a extremo.
+
+
+## Captura sintética integral de ProductsModel
+
+El nuevo ensayo hosted utiliza la misma imagen WordPress/Dropify ya
+construida, otra DB tmpfs y otro ledger independiente. Después del ensayo
+TLS se retira el cliente y el proxy anteriores y se crea un proxy nuevo
+para el run fijo pilot-ci-capture. El origen HTTPS permanece únicamente en
+la segunda red interna. No se solicita DNS público: el host del proveedor
+se mapea a una IP de documentación sin ruta externa. La CA del origen
+sintético se monta solo para esta ejecución sobre el bundle WP; no se
+incorpora a la imagen ni a la ruta live. Verificación TLS permanece activa.
+
+Se ejecuta bootstrap/doctor, después el comando real page, con el frame
+stdin producido por delivery y un cliente de secretos sintético que exige
+ARN/versión/stage exactos y una sola lectura. El ledger reserva antes de
+entregar el canario. El test valida los mounts extra de laboratorio antes
+de reutilizar verify_created_worker; no llama a preflight live ni modifica
+la política de producción. El origen verifica POST, cabecera canario y
+cuerpo exacto del conector, devuelve tres productos ficticios. Se exige
+proyección de IDs, precio, stock y archivo BridgeArchive, ausencia de
+campos privados, parada por página parcial y rechazo de replay. Cleanup
+por identidad y evidencia del ledger en directorio desechable.
+
+Pendiente CI exacto: pueden aparecer incompatibilidades reales del hook
+http_api_curl, validación de URL de WordPress, mounts o CA. El ensayo no
+es autorización real, no prueba paginación múltiple ni acceso a Secrets
+Manager, no publica candidatos al catálogo comercial y no prueba la red
+de producción. El launcher live conserva su propia preflight sin cambios.
