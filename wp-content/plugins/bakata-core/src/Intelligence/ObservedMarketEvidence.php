@@ -84,6 +84,23 @@ final class ObservedMarketEvidence
         if (!is_array($r)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $r;
     }
+    /** Read-only, CLI-only projection of current manual reference titles. */
+    public static function groundingReferences(string $id,string $request,int $now): array {
+        if (!defined('WP_CLI') || !WP_CLI) throw new \RuntimeException('CLI only');
+        $packet=ObservedResearchRequest::snapshot($id,$now);
+        if (!$packet || !hash_equals($packet['request_id'],$request)) throw new \InvalidArgumentException('Stale request');
+        $out=[];$seen=[];
+        foreach (self::entries($id) as $entry) {
+            if ($entry['observed_at']!==$packet['observed_at'] || !hash_equals($packet['observation_digest'],$entry['observation_digest'])) continue;
+            $v=json_decode($entry['payload'],true,12,JSON_THROW_ON_ERROR);
+            if (($v['provenance']??null)!=='operator-entered' || ($v['equivalence']??null)!=='unreviewed' || !is_string($v['title']??null)) throw new \RuntimeException('Reference provenance');
+            if (isset($seen[$v['title']])) continue;
+            $seen[$v['title']]=true;
+            $out[]=['observed_at'=>$entry['observed_at'],'observation_digest'=>$entry['observation_digest'],'title'=>$v['title'],'provenance'=>'operator-entered'];
+            if (count($out)===3) break;
+        }
+        return $out;
+    }
     private static function post(string $k): string {
         if (!isset($_POST[$k])||!is_string($_POST[$k])||strlen($_POST[$k])>5000) throw new \InvalidArgumentException('Input');
         return wp_unslash($_POST[$k]);

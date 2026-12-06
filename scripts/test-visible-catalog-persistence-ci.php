@@ -164,3 +164,12 @@ foreach(array_slice($more,0,3) as $i=>$row){
 $ck(count($market::entries($latest['identity']))===1);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Discovery pilot claim, terminal states and lifetime quota PASS\n";
+
+$ck($market::groundingReferences($new['identity'],$snapshot['request_id'],$now+7)===[]);
+$ref=$in;$ref['title']='Comparable vigente';
+$ck($market::record($new['identity'],$new['observed_at'],$new['digest'],$ref,1)==='saved');
+$g=$market::groundingReferences($new['identity'],$snapshot['request_id'],$now+7);
+$ck(count($g)===1 && $g[0]===['observed_at'=>$new['observed_at'],'observation_digest'=>$new['digest'],'title'=>'Comparable vigente','provenance'=>'operator-entered']);
+try {$market::groundingReferences($new['identity'],str_repeat('0',64),$now+7);throw new RuntimeException('Wrong request accepted');} catch(InvalidArgumentException) {}
+try {$market::groundingReferences($new['identity'],$snapshot['request_id'],$now+86410);throw new RuntimeException('Stale request accepted');} catch(InvalidArgumentException) {}
+echo "Grounded reference projection current-only and minimal PASS\n";
