@@ -15,6 +15,15 @@ if(is_readable('/proc/net/ipv6_route')){
         if(($fields[0]??'')===str_repeat('0',32) && ($fields[1]??'')==='00') ck(($fields[9]??'')==='lo');
     }
 }
+// DNS and numeric TCP reachability across the two isolated bridges.
+$upstream=getenv('BAKATA_CI_UPSTREAM_IP');
+$private=getenv('BAKATA_CI_PRIVATE_IP');
+ck(filter_var($upstream,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)!==false);
+ck(filter_var($private,FILTER_VALIDATE_IP,FILTER_FLAG_IPV4)!==false);
+ck(gethostbyname('proxy.research.invalid')===$private);
+ck(gethostbyname('upstream.research.invalid')==='upstream.research.invalid');
+$direct=@stream_socket_client('tcp://'.$upstream.':9443',$errno,$errstr,2);
+if(is_resource($direct)){fclose($direct);ck(false);}
 $url='https://api.dropi.co/integrations/products/index';
 $opts=BakataLiveCatalogProxy::options('/run/bakata-proxy-client');
 function request($url,$opts){
@@ -31,4 +40,4 @@ ck(request($url,$bad)[0]===false);
 ck(request($url,$opts)===['synthetic-tls-ok',200]);
 // Second tunnel for same reserved page is denied.
 ck(request($url,$opts)[0]===false);
-echo "Nested TLS, mTLS client denial, direct route denial and no replay PASS; provider calls zero.\n";
+echo "Two isolated bridges, scoped DNS, numeric TCP denial, nested TLS, mTLS client denial and no replay PASS; provider calls zero.\n";
