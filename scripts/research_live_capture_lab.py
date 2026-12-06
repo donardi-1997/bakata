@@ -33,6 +33,9 @@ from research_live_pki import packages
 RUN="pilot-ci-capture"
 STORE="7"
 TOKEN="ci-only-token-canary"
+# Validation-only sentinel, identical to the proxy lab policy sentinel.
+# Never dial this IP: the shared reader namespace has only its closed bridge.
+VALIDATION_IP="8.8.8.8"
 ID=re.compile(r"[0-9a-f]{64}")
 IMAGE=re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -127,7 +130,7 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
             binding=None
             try:
                 db=output(["run","-d","--pull=never","--name",db_name,"--network",private,
-                    "--dns","127.0.0.1","--add-host","api.dropi.co:192.0.2.1",
+                    "--dns","127.0.0.1","--add-host","api.dropi.co:"+VALIDATION_IP,
                     "--restart=no","--log-driver","none","--memory","768m","--cpus",".5",
                     "--tmpfs","/var/lib/mysql:rw,nosuid,nodev,size=512m,mode=0750",
                     *labels("database"),"-e","MARIADB_DATABASE=research","-e","MARIADB_USER=research",
@@ -190,11 +193,46 @@ def rehearse_capture(*,call,output,repo,tag,net,outnet,private_ip,upstream_ip,
                             or obj["HostConfig"]["PortBindings"] or obj["HostConfig"]["PublishAllPorts"]
                             or {v["NetworkID"] for v in obj["NetworkSettings"]["Networks"].values()}!=expected):
                         raise ValueError("Capture lab topology mismatch")
-                # The shared DB namespace must have no IPv4 default route.
+                # The shared DB namespace must have exactly its connected
+                # private IPv4 route, and no usable IPv6 default route. The
+                # validation-only sentinel is never a dial destination.
                 routes=output(["exec",db,"cat","/proc/net/route"])
-                if any(len(row)>1 and row[1]=="00000000" for row in
-                       (line.split() for line in routes.splitlines())):
-                    raise ValueError("Unexpected DB namespace default route")
+                destinations=[]
+                for line in routes.splitlines()[1:]:
+                    fields=line.split()
+                    if len(fields)<11:raise ValueError("Malformed DB route")
+                    network=ipaddress.IPv4Address(bytes.fromhex(fields[1])[::-1])
+                    mask=ipaddress.IPv4Address(bytes.fromhex(fields[7])[::-1])
+                    if fields[2]!="00000000":
+                        raise ValueError("Unexpected gateway in DB namespace")
+                    destinations.append(ipaddress.IPv4Network((str(network),str(mask))))
+                if destinations!=[ipaddress.IPv4Network("10.250.217.0/24")]:
+                    raise ValueError("Unexpected DB namespace route")
+                routes6=output(["exec",db,"sh","-c","if test -r /proc/net/ipv6_route; then cat /proc/net/ipv6_route; fi"])
+                if any(len(row)>=10 and row[0]=="0"*32 and row[1]=="00" and row[9]!="lo"
+                       for row in (line.split() for line in routes6.splitlines())):
+                    raise ValueError("Unexpected DB namespace IPv6 route")
+                # Exercise WordPress's actual URL validation before reservation.
+                # The synthetic host resolves to the policy sentinel via hosts,
+                # but only the private mTLS proxy may reach the local upstream.
+                probe=output(["run","--rm","--pull=never","--network","container:"+db,
+                    "--read-only","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+                    "--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
+                    "--user","33:33","--cap-drop","ALL","--security-opt","no-new-privileges",
+                    "--pids-limit","64","--memory","768m","--cpus",".75","--log-driver","none",
+                    "-e","BAKATA_RESEARCH_LIVE_PILOT=1",*mount(pw,"/run/bakata-private/db-password"),
+                    "--entrypoint","wp",worker_image,"--path=/opt/bakata/wp","--skip-packages",
+                    "--user=research_admin","eval",
+                    '$u="https://api.dropi.co/integrations/products/index"; '
+                    'if(gethostbyname("api.dropi.co")!=="8.8.8.8" || wp_http_validate_url($u)!==$u '
+                    '|| wp_http_validate_url("https://192.0.2.1/integrations/products/index")!==false '
+                    '|| gethostbyname("proxy.research.invalid")!=="'+private_ip+'" '
+                    '|| !is_wp_error(wp_remote_post($u,["timeout"=>1]))) '
+                    'throw new RuntimeException("Synthetic URL validation mismatch"); '
+                    'echo "URL_VALIDATION_PASS";'],timeout=20)
+                if probe!="URL_VALIDATION_PASS" or ledger.status()["state"]!="ready":
+                    raise ValueError("Synthetic URL validation preflight failed")
+                print("Real WordPress URL validation, TEST-NET denial and unarmed HTTP denial PASS",flush=True)
                 def invoke(scope,*,stdin,timeout):
                     # Same page command, stdin framing, ledger and three RO
                     # mounts as the real launcher, plus CI-only trust/tmpfs.
