@@ -7,7 +7,9 @@ import secrets
 import time
 
 from .research_live_recovery import load_binding
-from .research_live_staging import StageDocker, ID
+from .research_live_staging import StageDocker, ID, verify_compact_network, verify_compact_container
+from .research_live_resources import COMPACT_LAB, memory_args, require_capacity
+from .research_live_launcher import WORKER_TMPFS
 from .research_live_supervisor import DockerRuntime
 
 
@@ -17,11 +19,11 @@ def worker_args(binding, plan, mode, attempt):
             or binding.run!=plan.run or binding.worker_image!=plan.worker_image):
         raise ValueError("Synthetic bootstrap/doctor scope required")
     return ["create","--pull=never","--name","bk-pilot-page-"+attempt,
-        "--network","container:"+binding.database,"--restart=no","--read-only",
+        "--network","container:"+binding.database,"--restart=no","--read-only","--ipc","private",
         "--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
         "--tmpfs","/var/www/html:rw,nosuid,nodev,noexec,size=16m,mode=0755",
         "--user","33:33","--cap-drop","ALL","--security-opt","no-new-privileges",
-        "--pids-limit","64","--memory","768m","--cpus",".75","--log-driver","none",
+        "--pids-limit","64",*memory_args(COMPACT_LAB,"worker"),"--cpus",".75","--log-driver","none",
         *plan.label_args("worker"),"--label","bakata.pilot.attempt="+attempt,
         "--mount","type=bind,src="+str(binding.root/"db-password")+
             ",dst=/run/bakata-private/db-password,readonly",
@@ -41,8 +43,18 @@ def _check_worker(obj,binding,plan,mode,attempt):
             or host["CapAdd"] or "ALL" not in (host["CapDrop"] or [])
             or host["PortBindings"] or host["PublishAllPorts"]
             or host["LogConfig"]["Type"]!="none"
+            or host.get("Memory")!=COMPACT_LAB.worker*1024*1024
+            or host.get("MemorySwap")!=COMPACT_LAB.worker*1024*1024
+            or host.get("NanoCpus")!=750000000 or host.get("PidsLimit")!=64
+            or host.get("IpcMode")!="private" or (host.get("Tmpfs") or {})!=WORKER_TMPFS
+            or host.get("PidMode") not in ("",None) or host.get("Devices") or host.get("DeviceRequests")
+            or not any(v in ("no-new-privileges","no-new-privileges:true") for v in (host.get("SecurityOpt") or []))
             or host["RestartPolicy"]["Name"] not in ("","no")):
         raise ValueError("Synthetic worker inspection mismatch")
+    temporary=[m for m in obj["Mounts"] if m.get("Type")=="tmpfs"]
+    if (any(m.get("Destination") not in WORKER_TMPFS for m in temporary)
+            or len({m.get("Destination") for m in temporary})!=len(temporary)):
+        raise ValueError("Unexpected bootstrap temporary mount")
     mounts=[m for m in obj["Mounts"] if m.get("Type")!="tmpfs"]
     if (len(mounts)!=1 or mounts[0].get("Type")!="bind"
             or mounts[0].get("Source")!=str(binding.root/"db-password")
@@ -72,10 +84,11 @@ def boot_and_doctor(state,binding,docker,*,clock=time.time,monotonic=time.monoto
         return left
 
     def check_db():
-        docker.verify("network",binding.private_network,"private")
-        docker.verify("network",binding.egress_network,"egress")
-        docker.verify("container",binding.proxy,"proxy")  # must stay stopped
+        verify_compact_network(docker.verify("network",binding.private_network,"private"))
+        verify_compact_network(docker.verify("network",binding.egress_network,"egress"))
+        verify_compact_container(docker.verify("container",binding.proxy,"proxy"),"proxy")  # must stay stopped
         obj=runtime._inspect(binding.database,"database")
+        verify_compact_container(obj,"database")
         if (obj["State"]["Status"]!="running" or obj["State"]["Running"] is not True
                 or {v["NetworkID"] for v in obj["NetworkSettings"]["Networks"].values()}!={binding.private_network}
                 or "/var/lib/mysql" not in (obj["HostConfig"]["Tmpfs"] or {})
@@ -84,10 +97,11 @@ def boot_and_doctor(state,binding,docker,*,clock=time.time,monotonic=time.monoto
 
     # No start before both networks, containers and the manifest are verified.
     budget(5)
-    docker.verify("network",binding.private_network,"private")
-    docker.verify("network",binding.egress_network,"egress")
-    docker.verify("container",binding.proxy,"proxy")
-    docker.verify("container",binding.database,"database")
+    require_capacity(COMPACT_LAB)
+    verify_compact_network(docker.verify("network",binding.private_network,"private"))
+    verify_compact_network(docker.verify("network",binding.egress_network,"egress"))
+    verify_compact_container(docker.verify("container",binding.proxy,"proxy"),"proxy")
+    verify_compact_container(docker.verify("container",binding.database,"database"),"database")
     docker.call(["container","start",binding.database],timeout=budget(15))
     while True:
         check_db()
@@ -100,6 +114,7 @@ def boot_and_doctor(state,binding,docker,*,clock=time.time,monotonic=time.monoto
 
     for mode,maximum in (("bootstrap",90),("doctor",30)):
         check_db()
+        require_capacity(COMPACT_LAB,active=("database",))
         attempt=nonce()
         ident=docker.call(worker_args(binding,plan,mode,attempt),timeout=budget(10))
         if not ID.fullmatch(ident):
@@ -107,6 +122,7 @@ def boot_and_doctor(state,binding,docker,*,clock=time.time,monotonic=time.monoto
         obj=runtime._inspect(ident,"worker")
         try:
             _check_worker(obj,binding,plan,mode,attempt)
+            require_capacity(COMPACT_LAB,active=("database",))
             output=docker.call(["container","start","--attach",ident],timeout=budget(maximum))
             budget(1)
             obj=runtime._inspect(ident,"worker")
