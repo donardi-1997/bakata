@@ -436,3 +436,8 @@
 .bk-intel .bk-bcc-detail .bk-control-bar .description {flex-basis:100%;}
 .bk-intel .bk-bcc-detail .bk-bcc-message {min-width:0;}
 @media(max-width:1050px){.bk-intel .bk-bcc-workspace.has-detail {grid-template-columns:1fr;}.bk-intel .bk-bcc-thread-list {max-height:24rem;}}
+
+.bk-intel .bk-detail-nav a[aria-current="page"] {background:var(--bk-primary-soft);color:var(--bk-primary);border-radius:6px;text-decoration:none;}
+.bk-intel .bk-funnel-research-summary {display:flex;flex-wrap:wrap;gap:.55rem;margin:.65rem 0 1rem;}
+.bk-intel .bk-funnel-research-summary span {padding:.45rem .65rem;border:1px solid var(--bk-border);border-radius:7px;background:var(--bk-background);font-size:.8rem;}
+.bk-intel .bk-funnel-research-summary strong {font-variant-numeric:tabular-nums;}

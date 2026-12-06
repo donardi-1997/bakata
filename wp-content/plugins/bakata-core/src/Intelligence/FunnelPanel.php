@@ -15,6 +15,7 @@ final class FunnelPanel
     /** Local observations are evidence for review, never synthetic fixtures or approval. */
     public static function observedCandidate(array $row,int $now): array
     {
+        if (isset($row['digest'])&&!hash_equals($row['digest'],hash('sha256',$row['payload']))) throw new \RuntimeException('Observation digest');
         $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
         $at=new \DateTimeImmutable($row['observed_at']);
         $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
@@ -39,7 +40,7 @@ final class FunnelPanel
     {
         return ['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
     }
-    private static function observedFilters(): array
+    public static function observedFilters(): array
     {
         $f=[];
         foreach (['bk_q','bk_category','bk_warehouse','bk_status','bk_stock','bk_sort'] as $k) {
@@ -50,6 +51,26 @@ final class FunnelPanel
         if (!in_array($f['bk_stock'],['positive','zero','unknown'],true)) $f['bk_stock']='';
         if (!isset(self::OBSERVED_SORTS[$f['bk_sort']])) $f['bk_sort']='recent';
         return $f;
+    }
+    public static function observedPageNumber(): int
+    {
+        return isset($_GET['bk_observed_page'])&&is_string($_GET['bk_observed_page'])?max(1,min(5000,(int)$_GET['bk_observed_page'])):1;
+    }
+    public static function returnUrl(): string
+    {
+        return add_query_arg(array_merge(self::observedFilters(),['page'=>self::SLUG,'bk_observed_page'=>self::observedPageNumber()]),admin_url('admin.php'));
+    }
+    public static function researchPresentation(?array $request,?array $attempt,bool $available=true): array
+    {
+        if (!$available) return ['label'=>'Estado no disponible','tone'=>'muted'];
+        if ($request===null) return ['label'=>'Sin solicitud','tone'=>'muted'];
+        if ($attempt===null) return ['label'=>'Solicitud registrada · no enviada','tone'=>'primary'];
+        return match($attempt['state']) {
+            'reserved'=>['label'=>'Intento reservado · sin confirmar','tone'=>'warning'],
+            'completed'=>['label'=>'Búsqueda finalizada · por revisar','tone'=>'primary'],
+            'uncertain'=>['label'=>'Resultado incierto','tone'=>'error'],
+            default=>['label'=>'Estado no disponible','tone'=>'muted'],
+        };
     }
     private const OBSERVED_SORTS=['recent'=>'Más recientes','price_low'=>'Precio: menor a mayor','price_high'=>'Precio: mayor a menor','stock'=>'Mayor stock','stock_low'=>'Menor stock','spread'=>'Mayor diferencia de precios','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock'];
     private static function observedFilterForm(array $f): void
@@ -71,7 +92,7 @@ final class FunnelPanel
     private static function renderObserved(): void
     {
         global $wpdb;
-        $page=isset($_GET['bk_observed_page'])&&is_string($_GET['bk_observed_page'])?max(1,min(5000,(int)$_GET['bk_observed_page'])):1;
+        $page=self::observedPageNumber();
         echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(admin_url('admin.php?page='.VisibleCatalogPanel::SLUG)).'">Abrir catálogo y filtros</a></p>';
         $prior=$wpdb->suppress_errors(true);
         try {
@@ -88,13 +109,37 @@ final class FunnelPanel
                 ['label'=>'Por investigar','value'=>(string)$review,'hint'=>'Solo esta página','tone'=>'primary'],
                 ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>'Solo esta página','tone'=>'warning'],
             ]);
+            $requests=[];$attempts=[];$available=true;
+            try {
+                $requests=ObservedResearchRequest::pageRequests($rows);
+                $attempts=ObservedResearchAttempt::pageAttempts(array_column($requests,'request_id'));
+            } catch (\Throwable) { $available=false; }
+            $presentations=[];$counts=[];
+            foreach ($rows as $r) {
+                $request=$requests[$r['identity']]??null;
+                $state=self::researchPresentation($request,$request===null?null:($attempts[$request['request_id']]??null),$available);
+                $presentations[$r['identity']]=$state;
+                $counts[$state['label']]=($counts[$state['label']]??0)+1;
+            }
+            $base=array_merge($filters,['page'=>self::SLUG,'bk_observed_page'=>1]);
+            echo '<nav class="bk-detail-nav" aria-label="Colas de candidatos">';
+            foreach ([''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'] as $key=>$label) {
+                echo '<a'.($filters['bk_status']===$key?' aria-current="page"':'').' href="'.esc_url(add_query_arg(array_merge($base,['bk_status'=>$key]),admin_url('admin.php'))).'">'.esc_html($label).'</a>';
+            }
+            echo '</nav><p class="bk-muted">Investigación vinculada a la observación actual · solo esta página. Un intento finalizado no valida mercado ni autoriza ventas.</p>';
+            if (!$available) echo '<p role="status">No se pudo confirmar el estado de investigación.</p>';
+            elseif ($counts) {
+                echo '<div class="bk-funnel-research-summary">';
+                foreach ($counts as $label=>$count) echo '<span>'.esc_html($label).': <strong>'.esc_html((string)$count).'</strong></span>';
+                echo '</div>';
+            }
             $labels=self::observedFlagLabels();
-            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
+            echo '<div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
                 echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
-                echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td><a class="button" href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Investigar producto</a></td></tr>';
+                echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td>'.AdminCharts::badge($presentations[$r['identity']]['label'],$presentations[$r['identity']]['tone']).'<p><a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a></p></td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
             echo '</tbody></table></div><p>';

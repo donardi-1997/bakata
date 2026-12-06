@@ -69,6 +69,25 @@ final class ObservedResearchRequest
         if ($r!==null&&$r['state']!==self::STATE) throw new \RuntimeException('Unknown state');
         return $r;
     }
+    /** Bounded read-only lookup of requests matching the exact current observations. */
+    public static function pageRequests(array $candidates): array {
+        if (count($candidates)>20) throw new \InvalidArgumentException('Page size');
+        if (!$candidates) return [];
+        global $wpdb;
+        $keys=[];
+        foreach ($candidates as $c) $keys[self::key($c['identity'],$c['observed_at'],$c['payload_sha256'])]=$c['identity'];
+        $t=self::table();
+        if (!self::exists($t)) return [];
+        $placeholders=implode(',',array_fill(0,count($keys),'%s'));
+        $rows=$wpdb->get_results($wpdb->prepare("SELECT request_id,state,requested_at FROM $t WHERE request_id IN ($placeholders)",...array_keys($keys)),ARRAY_A);
+        if (!is_array($rows)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
+        $out=[];
+        foreach ($rows as $row) {
+            if (!isset($keys[$row['request_id']])||$row['state']!==self::STATE) throw new \RuntimeException('Unknown request');
+            $out[$keys[$row['request_id']]]=$row;
+        }
+        return $out;
+    }
     /** Local worker preparation only; not a BBA input or a dispatch API. */
     public static function snapshot(string $id,int $now): ?array {
         if (!defined('WP_CLI') || !WP_CLI) throw new \RuntimeException('CLI only');

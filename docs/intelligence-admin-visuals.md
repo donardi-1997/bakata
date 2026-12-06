@@ -62,3 +62,7 @@ Bandeja BCC con lista de conversaciones y expediente seleccionado, filtros conse
 ### Monitor de agentes BBA (BIUX-10, alcance histórico)
 
 Se amplía el plugin independiente BBA con KPIs de informes importados, estados de revisión, última ejecución sintética, solicitudes/tokens, trazas disponibles y tarjetas de los 12 roles. Costos sin conciliar; no se infiere actividad en vivo. Historial filtrable y paginado de 25 registros, con formularios de revisión existentes. Enlace desde Intelligence si el plugin está activo. Sin nuevos endpoints, credenciales, invocaciones AWS ni modificación de autorizaciones. Sigue pendiente una proyección autorizada de ejecución y scheduler en vivo y validación visual.
+
+### Embudo interactivo (BIUX-05, segunda iteración)
+
+Colas por elegibilidad conservan filtros; enlaces al expediente y regreso conservan criterios y página en navegación GET. El listado muestra estados de investigación vinculados al digest y captura exactos, con consultas por lote de hasta 20 candidatos y 20 intentos. Se diferencia solicitud no enviada, intento reservado sin confirmar, finalizado pendiente de revisión, incierto, sin solicitud y lectura no disponible. Conteos exclusivos de la página mostrada. Se valida el digest de observaciones consultadas. Sin dispatch, reintentos ni nuevas acciones comerciales. La conservación de filtros tras POST no forma parte de esta iteración.

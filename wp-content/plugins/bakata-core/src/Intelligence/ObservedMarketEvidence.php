@@ -170,7 +170,7 @@ final class ObservedMarketEvidence
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         $id=isset($_GET['bk_research'])&&is_string($_GET['bk_research'])?wp_unslash($_GET['bk_research']):'';
-        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.FunnelPanel::SLUG)).'">Volver al embudo</a></p>';
+        echo '<p><a class="button" href="'.esc_url(FunnelPanel::returnUrl()).'">Volver al embudo</a></p>';
         $prior=$wpdb->suppress_errors(true);
         try {
             $row=VisibleCatalogPanel::observedLatest($id);

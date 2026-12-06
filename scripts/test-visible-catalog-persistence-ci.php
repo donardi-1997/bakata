@@ -188,3 +188,24 @@ $ck(str_contains($markup,'Moneda sin verificar') && str_contains($markup,'Histor
 $ck(str_contains($markup,'#bk-product-research') && str_contains($markup,'#bk-product-references'));
 $ck($market::referenceSummary($new,[])===['current'=>0,'historical'=>0]);
 echo "Observed product dossier presentation and evidence binding PASS\n";
+
+/* Bounded current-observation research states; old requests are not carried forward. */
+$batch=$request::pageRequests([$observed::observedCandidate($new,$now+7)]);
+$ck(count($batch)===1 && $batch[$new['identity']]['request_id']===$snapshot['request_id']);
+$batchAttempts=$attempt::pageAttempts(array_column($batch,'request_id'));
+$ck($batchAttempts[$snapshot['request_id']]['state']==='completed');
+$ck($observed::researchPresentation($batch[$new['identity']],$batchAttempts[$snapshot['request_id']])['label']==='Búsqueda finalizada · por revisar');
+$ck($observed::researchPresentation(null,null)['label']==='Sin solicitud');
+$ck($observed::researchPresentation(null,null,false)['label']==='Estado no disponible');
+$ck($observed::researchPresentation($batch[$new['identity']],['state'=>'reserved'])['tone']==='warning');
+$ck($observed::researchPresentation($batch[$new['identity']],['state'=>'uncertain'])['tone']==='error');
+$ck($request::pageRequests([])===[] && $attempt::pageAttempts([])===[]);
+$notRequested=$second;$notRequested['captured_at']=gmdate('Y-m-d\TH:i:s',$now+8).'.000Z';
+$ck($panel::persist($decode($notRequested),1)['inserted']===1);
+$next=$panel::observedLatest($new['identity']);
+$ck($request::pageRequests([$observed::observedCandidate($next,$now+9)])===[]);
+try {$request::pageRequests(array_fill(0,21,$observed::observedCandidate($next,$now+9)));throw new LogicException('Unbounded request batch');} catch(InvalidArgumentException) {}
+try {$attempt::pageAttempts(array_fill(0,21,$snapshot['request_id']));throw new LogicException('Unbounded attempt batch');} catch(InvalidArgumentException) {}
+$bad=$next;$bad['digest']=str_repeat('0',64);
+try {$observed::observedCandidate($bad,$now+9);throw new LogicException('Bad digest accepted');} catch(RuntimeException) {}
+echo "Observed funnel batch research states and stale request separation PASS\n";

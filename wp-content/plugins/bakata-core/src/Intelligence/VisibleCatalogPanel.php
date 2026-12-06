@@ -181,12 +181,12 @@ final class VisibleCatalogPanel
         $order=$orders[is_string($sort)?$sort:'']??$orders['recent'];
         // Only the latest observation is filtered. The previous one is used solely for deltas.
         $sql="WITH latest AS (
-            SELECT t.identity,t.observed_at,t.payload,
+            SELECT t.identity,t.observed_at,t.payload,t.digest,
                 (SELECT MAX(h.observed_at) FROM $table h WHERE h.identity=t.identity AND h.observed_at<t.observed_at) previous_at
             FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
                 ON l.identity=t.identity AND l.latest_at=t.observed_at
         ), vals AS (
-            SELECT l.identity,l.observed_at,l.payload,l.previous_at,
+            SELECT l.identity,l.observed_at,l.payload,l.digest,l.previous_at,
                 JSON_VALUE(l.payload,'$.title') title,JSON_VALUE(l.payload,'$.sku') sku,
                 JSON_VALUE(l.payload,'$.external_id') external_id,JSON_VALUE(l.payload,'$.category') category,
                 JSON_VALUE(l.payload,'$.warehouse') warehouse,
