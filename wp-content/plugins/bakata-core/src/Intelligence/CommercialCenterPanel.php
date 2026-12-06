@@ -72,10 +72,16 @@ final class CommercialCenterPanel
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
         submit_button('Eliminar vista','secondary','bk_center_clear',false);
         echo '</form><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
-        echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p><ul>';
-        foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) { echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$d['counts'][$key]).'</strong></li>'; }
-        echo '</ul>';
+        echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p>';
         $actionTones=['suspend'=>'error','discard'=>'error','optimize'=>'warning','hold'=>'primary','scale'=>'success'];
+        $link=static fn(array $filters):string=>add_query_arg(array_merge(['page'=>self::SLUG],$filters),admin_url('admin.php'));
+        $conflicts=count(array_filter($d['rows'],static fn($r)=>$r['selection_conflict']));
+        $queues=[['label'=>'Conflictos de revisión','value'=>$conflicts,'url'=>$link(['bk_conflict'=>'1']),'tone'=>$conflicts>0?'error':'muted','hint'=>'No proceder']];
+        foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) {
+            $queues[]=['label'=>$label,'value'=>$d['counts'][$key],'url'=>$link(['bk_action'=>$key]),'tone'=>$actionTones[$key]??'primary','hint'=>'Recomendación histórica'];
+        }
+        echo '<section class="bk-card"><h3>Colas de decisiones</h3><p class="bk-muted">Clasificación para revisión humana. Ningún atajo aprueba inversión, escalamiento ni cambios en WooCommerce.</p>'
+            .AdminCharts::queueLinks('Colas de decisiones',$queues).'</section>';
         $actions=[];
         foreach (CommercialCenterSnapshot::ACTIONS as $key=>$label) { $actions[]=['label'=>$label,'value'=>(int)$d['counts'][$key],'tone'=>$actionTones[$key]??'primary']; }
         $budget=[];
@@ -97,13 +103,16 @@ final class CommercialCenterPanel
         }
         $action=self::param('bk_action'); $query=substr(self::param('bk_q'),0,128);
         if (!isset(CommercialCenterSnapshot::ACTIONS[$action])) { $action=''; }
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-center-query">Producto</label> <input id="bk-center-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"> <label for="bk-center-action">Recomendación</label> <select id="bk-center-action" name="bk_action"><option value="">Todas</option>';
-        foreach (CommercialCenterSnapshot::ACTIONS as $k=>$label) { echo '<option value="'.esc_attr($k).'"'.selected($action,$k,false).'>'.esc_html($label).'</option>'; }
-        echo '</select> '; submit_button('Filtrar','secondary','bk_center_filter',false);
-        echo '</form><h2>Productos revisados</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th scope="col">Producto / acción</th><th scope="col">Experimentos</th><th scope="col">Demanda / precio</th><th scope="col">Plan próximo</th><th scope="col">Portafolio / evidencia</th></tr></thead><tbody>';
+        $conflictOnly=self::param('bk_conflict')==='1';
         $rows=CommercialCenterSnapshot::filter($d['rows'],$action,$query);
+        if ($conflictOnly) { $rows=array_values(array_filter($rows,static fn($r)=>$r['selection_conflict'])); }
+        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-center-query">Producto</label> <input id="bk-center-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"> <label for="bk-center-action">Recomendación</label> <select id="bk-center-action" name="bk_action"><option value="">Todas</option>';
+        foreach (CommercialCenterSnapshot::ACTIONS as $k=>$label) { echo '<option value="'.esc_attr($k).'"'.selected($action,$k,false).'>'.esc_html($label).'</option>'; }
+        echo '</select> <label for="bk-center-conflict">Conflictos</label> <select id="bk-center-conflict" name="bk_conflict"><option value="">Todos</option><option value="1"'.selected($conflictOnly,true,false).'>Solo conflictos</option></select> ';
+        submit_button('Filtrar','secondary','bk_center_filter',false);
+        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a></form><h2>Productos revisados</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($d['rows'])).' productos cargados.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto / acción</th><th scope="col">Experimentos</th><th scope="col">Demanda / precio</th><th scope="col">Plan próximo</th><th scope="col">Portafolio / evidencia</th></tr></thead><tbody>';
         foreach ($rows as $r) {
-            echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.esc_html(CommercialCenterSnapshot::ACTIONS[$r['action']]).' · para revisión</td><td>Completados: '.esc_html($r['completed'].' / '.$r['submitted']).'<br>Retenidos: '.esc_html($r['retained'].' / '.$r['orders']).'<br>Resultado: '.self::money($r['actual_net_minor']).'<br>Pérdidas brutas: '.self::money($r['gross_loss_minor']).'</td>';
+            echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.AdminCharts::badge(CommercialCenterSnapshot::ACTIONS[$r['action']],$actionTones[$r['action']]??'primary').' · para revisión</td><td>Completados: '.esc_html($r['completed'].' / '.$r['submitted']).'<br>Retenidos: '.esc_html($r['retained'].' / '.$r['orders']).'<br>Resultado: '.self::money($r['actual_net_minor']).'<br>Pérdidas brutas: '.self::money($r['gross_loss_minor']).'</td>';
             echo '<td>'.esc_html(CommercialCenterSnapshot::DEMAND[$r['demand']??'']??'Sin datos');
             if ($r['pricing']!==null) {
                 $p=$r['pricing'];
@@ -111,7 +120,7 @@ final class CommercialCenterPanel
             } else { echo '<br>Sin comparación de precios'; }
             echo '</td><td>Pedidos: '.esc_html((string)($r['plan_orders']??'Sin datos')).'<br>Precio: '.self::money($r['plan_price_minor']).'<br>Gasto directo: '.self::money($r['plan_spend_minor']).'<br>Pérdida modelada: '.self::money($r['plan_loss_minor']).'<br>Escenario base: '.self::money($r['base_net_floor_minor']).'<br>Adverso: '.self::money($r['stress_net_floor_minor']).'</td>';
             echo '<td>'.esc_html(CommercialCenterSnapshot::PORTFOLIO[$r['portfolio_status']]);
-            if ($r['selection_conflict']) { echo '<p><strong>Conflicto de revisión: no proceder.</strong></p>'; }
+            if ($r['selection_conflict']) { echo '<p class="bk-review-warning"><strong>Conflicto de revisión: no proceder.</strong></p>'; }
             echo '<details><summary>Ver motivos</summary><p>Política: '.esc_html($r['policy_ref']).'</p><ul>';
             foreach (array_merge($r['flags'],$r['portfolio_reasons']) as $reason) { echo '<li><code>'.esc_html($reason).'</code></li>'; }
             echo '</ul></details></td></tr>';

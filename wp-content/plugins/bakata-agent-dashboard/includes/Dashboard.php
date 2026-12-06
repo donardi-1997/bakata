@@ -63,6 +63,7 @@ final class Dashboard
     public function register(): void
     {
         add_action('admin_menu', [$this, 'addMenu']);
+        add_action('admin_enqueue_scripts', [$this, 'enqueueStyles']);
         add_action('admin_post_bakata_bba_import', [$this, 'importPost']);
         add_action('admin_post_bakata_bba_review', [$this, 'reviewPost']);
     }
@@ -944,6 +945,12 @@ final class Dashboard
         }
     }
 
+    public function enqueueStyles(string $hook): void
+    {
+        if ($hook !== 'toplevel_page_bakata-bba-dashboard' || !current_user_can('manage_options')) return;
+        wp_enqueue_style('bakata-agent-monitor', plugins_url('assets/monitor.css', dirname(__DIR__) . '/bakata-agent-dashboard.php'), [], (string) filemtime(dirname(__DIR__) . '/assets/monitor.css'));
+    }
+
     public function addMenu(): void
     {
         add_menu_page(
@@ -1030,6 +1037,63 @@ final class Dashboard
         $this->redirect($notice);
     }
 
+    /** Counts imported records, never running AWS jobs. */
+    public static function historySummary(array $history): array
+    {
+        $out = ['total'=>count($history),'pending'=>0,'reviewed'=>0,'rejected'=>0,'completed'=>0,'partial'=>0,'blocked'=>0];
+        foreach ($history as $entry) {
+            $review=$entry['review']['state'];
+            $status=$entry['report']['status']??$entry['archive']['status'];
+            if (in_array($review,['pending','reviewed','rejected'],true)) ++$out[$review];
+            if (in_array($status,['completed','partial','blocked'],true)) ++$out[$status];
+        }
+        return $out;
+    }
+
+    public static function filterHistory(array $history,string $review,string $status): array
+    {
+        return array_filter($history,static fn($entry)=>($review===''||$entry['review']['state']===$review)&&($status===''||($entry['report']['status']??$entry['archive']['status'])===$status));
+    }
+
+    private static function query(string $key): string
+    {
+        return isset($_GET[$key])&&is_string($_GET[$key])?sanitize_key(wp_unslash($_GET[$key])):'';
+    }
+
+    private function monitorSummary(array $history,?array $report): void
+    {
+        $summary=self::historySummary($history);
+        echo '<section class="bk-am-card" aria-label="Resumen del monitor"><h2>Monitor de agentes</h2><p>Historial local de informes sintéticos. No confirma ejecuciones activas, disponibilidad de AWS ni estado del scheduler.</p><div class="bk-am-kpis">';
+        foreach (['Informes registrados'=>$summary['total'],'Pendientes de revisión'=>$summary['pending'],'Ejecuciones parciales o bloqueadas'=>$summary['partial']+$summary['blocked']] as $label=>$value) {
+            echo '<div><span>'.esc_html($label).'</span><strong>'.esc_html((string)$value).'</strong></div>';
+        }
+        echo '</div>';
+        if ($report!==null) {
+            $usage=$report['usage'];
+            echo '<h3>Último informe disponible</h3><p><code>'.esc_html($report['run_id']).'</code> · '.esc_html($report['status']).'</p><div class="bk-am-kpis">';
+            foreach (['Agentes completados'=>$report['completed_agent_count'].' / 12','Solicitudes Bedrock'=>$usage['request_count'].' / '.$usage['max_request_count'],'Tokens registrados'=>number_format($usage['total_tokens'],0,',','.'),'Costo AWS'=>'Sin conciliar'] as $label=>$value) {
+                echo '<div><span>'.esc_html($label).'</span><strong>'.esc_html((string)$value).'</strong></div>';
+            }
+            echo '</div>';
+            if (isset($report['runtime_trace'])) {
+                $trace=$report['runtime_trace'];
+                echo '<p>Origen: '.esc_html($trace['trigger_kind']).' · Intento '.esc_html((string)$trace['attempt']).' · Duración '.esc_html((string)$trace['elapsed_ms']).' ms · Errores '.esc_html((string)$trace['error_count']).' · Uso incierto '.esc_html((string)$trace['uncertain_agent_count']).'</p>';
+            }
+            echo '<h3>Estado registrado por agente</h3><div class="bk-am-agents">';
+            $telemetry=[];foreach($report['telemetry'] as $event)$telemetry[$event['agent_id']]=$event;
+            $names=['product_hunter'=>'Exploración de productos','market'=>'Mercado','supplier'=>'Proveedor','financial_controller'=>'Finanzas','pricing'=>'Precios','growth'=>'Crecimiento','creative'=>'Creatividades','ads'=>'Publicidad','inventory'=>'Inventario','operations'=>'Operaciones','customer_experience'=>'Experiencia de cliente','director'=>'Dirección'];
+            foreach ($report['reports'] as $row) {
+                $event=$telemetry[$row['agent_id']]??null;
+                $blocked=$row['runtime_status']==='blocked';
+                echo '<article class="bk-am-agent'.($blocked?' is-blocked':'').'"><h4>'.esc_html($names[$row['agent_id']]??$row['agent_id']).'</h4><p><strong>'.($blocked?'Bloqueado':'Completado').'</strong> · '.esc_html($row['status']).'</p><p>'.esc_html($event===null?'Sin telemetría':$event['model_id']).'</p>';
+                if($event!==null) echo '<p>'.esc_html((string)$event['request_count']).' solicitudes · '.esc_html((string)$event['total_tokens']).' tokens'.(isset($event['error_code'])?' · '.esc_html($event['error_code']):'').(($event['usage_uncertain']??false)?' · Uso incierto':'').'</p>';
+                echo '<details><summary>Resumen y siguiente paso</summary><p>'.esc_html($row['summary']).'</p><p>'.esc_html($row['recommendation']).'</p></details></article>';
+            }
+            echo '</div>';
+        }
+        echo '</section>';
+    }
+
     public function render(): void
     {
         if (!current_user_can('manage_options')) {
@@ -1047,9 +1111,11 @@ final class Dashboard
             }
         }
         $woo = $this->readOnlyWooStatus();
-        echo '<div class="wrap"><h1>' . esc_html__('Bakatá Agents — QA', 'bakata-agent-dashboard') . '</h1>';
+        echo '<div class="wrap bk-am"><header class="bk-am-header"><p>BAKATÁ INTELLIGENCE · MONITOR</p><h1>' . esc_html__('Bakatá Agents — QA', 'bakata-agent-dashboard') . '</h1></header>';
         echo '<p>' . esc_html__('Panel de solo lectura. No publica productos, no cambia precios, no crea campañas ni modifica pedidos.', 'bakata-agent-dashboard') . '</p>';
         $this->notice();
+        if (class_exists(\Bakata\Core\Intelligence\AdminPanel::class)) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-intelligence')).'">Volver a Intelligence</a></p>';
+        $this->monitorSummary($history,$report);
         echo '<h2>' . esc_html__('WooCommerce QA', 'bakata-agent-dashboard') . '</h2>';
         echo '<p>' . esc_html($woo['status']) . '</p>';
         if ($woo['sample_count'] !== null) {
@@ -1070,7 +1136,28 @@ final class Dashboard
             echo '<p>' . esc_html__('Aún no hay un informe importado.', 'bakata-agent-dashboard') . '</p></div>';
             return;
         }
-        $this->renderHistory($history);
+        $review=self::query('bba_review');$status=self::query('bba_status');
+        if(!in_array($review,['pending','reviewed','rejected'],true))$review='';
+        if(!in_array($status,['completed','partial','blocked'],true))$status='';
+        $filtered=self::filterHistory($history,$review,$status);
+        echo '<form class="bk-am-card bk-am-filter" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="bakata-bba-dashboard">';
+        foreach (['bba_review'=>['Revisión humana',$review,['pending'=>'Pendiente','reviewed'=>'Revisado','rejected'=>'Rechazado']],'bba_status'=>['Ejecución',$status,['completed'=>'Completada','partial'=>'Parcial','blocked'=>'Bloqueada']]] as $key=>[$label,$value,$choices]) {
+            echo '<label>'.esc_html($label).' <select name="'.esc_attr($key).'"><option value="">Todos</option>';
+            foreach($choices as $option=>$text) echo '<option value="'.esc_attr($option).'"'.($value===$option?' selected':'').'>'.esc_html($text).'</option>';
+            echo '</select></label>';
+        }
+        echo '<button type="submit" class="button">Filtrar historial</button> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bba-dashboard')).'">Limpiar</a></form>';
+        $page=isset($_GET['bba_page'])&&is_string($_GET['bba_page'])&&ctype_digit($_GET['bba_page'])?(int)$_GET['bba_page']:1;
+        $pages=max(1,(int)ceil(count($filtered)/25));$page=max(1,min($pages,$page));
+        $slice=array_slice(array_reverse($filtered,true),($page-1)*25,25,true);
+        echo '<p>Coincidencias: '.esc_html((string)count($filtered)).' de '.esc_html((string)count($history)).' · Página '.esc_html((string)$page).' de '.esc_html((string)$pages).'</p>';
+        $this->renderHistory(array_reverse($slice,true));
+        echo '<nav class="bk-am-pagination" aria-label="Paginación de informes">';
+        foreach(['Anterior'=>$page-1,'Siguiente'=>$page+1] as $label=>$target) if($target>=1&&$target<=$pages) {
+            $url=admin_url('admin.php?'.http_build_query(['page'=>'bakata-bba-dashboard','bba_review'=>$review,'bba_status'=>$status,'bba_page'=>$target]));
+            echo '<a class="button" href="'.esc_url($url).'">'.esc_html($label).'</a> ';
+        }
+        echo '</nav>';
         if (!is_array($report)) {
             echo '<p>' . esc_html__('Los informes recientes están archivados; las decisiones humanas y referencias de evidencia se conservan en el historial.', 'bakata-agent-dashboard') . '</p></div>';
             return;
@@ -1110,7 +1197,7 @@ final class Dashboard
         echo '<p><strong>' . esc_html__('Aprobación humana requerida; ninguna aprobación en este panel ejecuta acciones comerciales.', 'bakata-agent-dashboard') . '</strong></p>';
         echo '<h3>' . esc_html__('Cálculo determinista IC-01 (supuestos explícitos)', 'bakata-agent-dashboard') . '</h3>';
         echo '<p>' . esc_html__('Modo sintético; estos escenarios no son costos, demanda, stock actual ni autorización de gasto.', 'bakata-agent-dashboard') . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Candidato', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado económico', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Supuesto', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('CAC máximo conservador (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Utilidad neta base / estrés (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Pérdida de estrés (COP)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Candidato', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado económico', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Supuesto', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('CAC máximo conservador (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Utilidad neta base / estrés (COP)', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Pérdida de estrés (COP)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['decision_summary']['candidates'] as $candidate) {
             $economics = $candidate['economics'];
             $base = $economics['scenarios']['base']['expected_net_test_floor_minor'] ?? null;
@@ -1118,9 +1205,9 @@ final class Dashboard
             $loss = $economics['scenarios']['stress']['worst_case_test_loss_minor'] ?? null;
             echo '<tr><td>' . esc_html($candidate['title'] . ' (' . $candidate['candidate_id'] . ')') . '</td><td>' . esc_html($economics['status']) . '</td><td>' . esc_html($economics['assumption_ref'] ?? 'no disponible') . '</td><td>' . esc_html($economics['max_cac_minor'] === null ? 'no calculable' : (string) $economics['max_cac_minor']) . '</td><td>' . esc_html($base === null || $stress === null ? 'no calculable' : (string) $base . ' / ' . (string) $stress) . '</td><td>' . esc_html($loss === null ? 'no calculable' : (string) $loss) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
         echo '<h3>' . esc_html__('Trazabilidad y consumo por agente', 'bakata-agent-dashboard') . '</h3>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelos / fallback', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Latencia / reintentos', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Modelos / fallback', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Solicitudes / herramientas', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Tokens entrada / salida', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Latencia / reintentos', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Request IDs / error', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['telemetry'] as $event) {
             $trace = implode(', ', $event['request_ids']);
             if (isset($event['error_code'])) {
@@ -1137,8 +1224,8 @@ final class Dashboard
             }
             echo '<tr><td>' . esc_html($event['agent_id']) . '</td><td>' . esc_html(implode(', ', $models)) . '</td><td>' . esc_html($event['status']) . '</td><td>' . esc_html((string) $event['request_count'] . ' / ' . (string) $event['tool_call_count']) . '</td><td>' . esc_html((string) $event['input_tokens'] . ' / ' . (string) $event['output_tokens']) . '</td><td>' . esc_html($latency) . '</td><td>' . esc_html($trace) . '</td></tr>';
         }
-        echo '</tbody></table>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hechos con evidencia', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hipótesis', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Datos faltantes', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Siguiente paso (revisión humana)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '</tbody></table></div>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Agente', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Resumen', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hechos con evidencia', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Hipótesis', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Datos faltantes', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Siguiente paso (revisión humana)', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
         foreach ($report['reports'] as $row) {
             $facts = [];
             foreach ($row['facts'] ?? [] as $claim) {
@@ -1151,7 +1238,7 @@ final class Dashboard
             $missingData = $row['missing_data'] ?? $row['unknowns'] ?? [];
             echo '<tr><td>' . esc_html($row['agent_id']) . '</td><td>' . esc_html($row['status']) . '</td><td>' . esc_html($row['summary']) . '</td><td>' . esc_html(implode('; ', $facts)) . '</td><td>' . esc_html(implode('; ', $hypotheses)) . '</td><td>' . esc_html(implode(', ', $missingData)) . '</td><td>' . esc_html($row['recommendation']) . '</td></tr>';
         }
-        echo '</tbody></table></div>';
+        echo '</tbody></table></div></div>';
     }
 
     private static function boundedInteger(mixed $value, int $min, int $max): bool
@@ -1190,7 +1277,8 @@ final class Dashboard
     {
         echo '<h2>' . esc_html__('Historial de informes y decisiones humanas', 'bakata-agent-dashboard') . '</h2>';
         echo '<p>' . esc_html__('Los informes pendientes no bloquean nuevas ejecuciones. Revisado o rechazado solo registra una decisión humana; nunca equivale a autorización comercial.', 'bakata-agent-dashboard') . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html__('Run ID', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado de ejecución', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Agentes completados', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Revisión humana', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Importado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Acción', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        echo '<div class="bk-am-table-scroll" role="region" aria-label="Tabla de informes" tabindex="0"><table class="widefat striped"><thead><tr><th>' . esc_html__('Run ID', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Estado de ejecución', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Agentes completados', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Revisión humana', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Importado', 'bakata-agent-dashboard') . '</th><th>' . esc_html__('Acción', 'bakata-agent-dashboard') . '</th></tr></thead><tbody>';
+        if (!$history) echo '<tr><td colspan="6">No hay informes para estos filtros.</td></tr>';
         foreach (array_reverse($history, true) as $runId => $entry) {
             $report = $entry['report'];
             $archive = $entry['archive'];
@@ -1219,7 +1307,7 @@ final class Dashboard
                 echo '<tr><td colspan="6">' . esc_html__('Informe archivado; digest: ' . $archive['input_digest']) . '</td></tr>';
             }
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
     }
 
     private function renderReviewForm(array $report): void

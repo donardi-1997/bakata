@@ -22,6 +22,22 @@ final class MarketingCenterPanel
         return $r['retained_revenue_minor']-$r['retained_cost_minor']-$r['failed_delivery_loss_minor']
             -$r['return_loss_minor']-$r['ad_spend_minor'];
     }
+    /** Paid-only outcomes; nonpaid orders never enter CPA or ROAS denominators. */
+    public static function paidSummary(array $variants):array {
+        $out=['ad_spend_minor'=>0,'placed_orders'=>0,'retained_orders'=>0,'retained_revenue_minor'=>0];
+        foreach($variants as $r) foreach($out as $key=>$value) $out[$key]+=$r[$key];
+        return $out;
+    }
+    public static function reviewTone(string $action):string {
+        return ['hold-review'=>'muted','optimize-review'=>'warning','suspend-review'=>'error','candidate-review'=>'primary'][$action]??'muted';
+    }
+    /** Exact filters on reviewed identifiers, preserving source order. */
+    public static function filterVariants(array $rows,string $campaign,string $action):array {
+        return array_values(array_filter($rows,static fn($r)=>($campaign===''||$r['campaign_ref']===$campaign)&&($action===''||$r['recommendation']===$action)));
+    }
+    private static function param(string $key):string {
+        return isset($_GET[$key])&&is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
+    }
     private static function table(array $rows,bool $variants):void {
         echo '<div style="overflow-x:auto"><table class="widefat striped"><caption class="screen-reader-text">'
             .($variants?'Creatividades':'Campañas').'</caption><thead><tr>';
@@ -41,13 +57,14 @@ final class MarketingCenterPanel
             self::cell(self::money(self::net($r)));
             echo '<td>';
             if($variants){
-                echo esc_html(MarketingCenterSnapshot::ACTIONS[$r['recommendation']]);
+                echo AdminCharts::badge(MarketingCenterSnapshot::ACTIONS[$r['recommendation']],self::reviewTone($r['recommendation']));
                 echo '<details><summary>Motivos</summary><ul>';
                 foreach($r['reasons'] as $reason) echo '<li><code>'.esc_html($reason).'</code></li>';
                 echo '</ul></details>';
             }else echo 'Consultar variantes y evaluación de origen';
             echo '</td></tr>';
         }
+        if(!$rows) echo '<tr><td colspan="10">No hay creatividades para estos filtros.</td></tr>';
         echo '</tbody></table></div>';
     }
     public static function render():void {
@@ -65,8 +82,26 @@ final class MarketingCenterPanel
             .' · Canal: '.esc_html($d['platform']).' · Revisión #'.esc_html((string)$d['ledger_revision']).'</p>';
         echo '<p>Ventana UTC: '.esc_html($d['start_utc'].' — '.$d['end_utc']).' · Madurez: '.esc_html($d['mature_on'])
             .' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i:s',$p['published_at'])).'</p>';
-        echo '<h2>Resultado del experimento</h2><p><strong>'.esc_html(MarketingCenterSnapshot::ACTIONS[$d['recommendation']]).'</strong></p>';
-        $t=$d['totals'];
+        echo '<div class="bk-section-heading"><h2>Resultado del experimento</h2>'.AdminCharts::badge(MarketingCenterSnapshot::ACTIONS[$d['recommendation']],self::reviewTone($d['recommendation'])).'</div>';
+        $t=$d['totals'];$paid=self::paidSummary($d['variants']);
+        echo AdminCharts::kpis([
+            ['label'=>'Gasto publicitario','value'=>self::money($t['ad_spend_minor']),'hint'=>'Experimento revisado'],
+            ['label'=>'Contribución total','value'=>self::money($t['contribution_minor']),'hint'=>'Incluye costos fijos','tone'=>$t['contribution_minor']<0?'error':'primary'],
+            ['label'=>'CPA retenido','value'=>self::cpa($paid['ad_spend_minor'],$paid['retained_orders']),'hint'=>'Solo pedidos atribuidos a publicidad'],
+            ['label'=>'ROAS retenido','value'=>self::ratio($paid['retained_revenue_minor'],$paid['ad_spend_minor'],'x'),'hint'=>'Solo ingresos atribuidos a publicidad'],
+        ]);
+        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::bars('Resultados de pedidos (todos los canales)',[
+            ['label'=>'Retenidos','value'=>$t['retained_orders'],'tone'=>'primary'],
+            ['label'=>'Fallidos o cancelados','value'=>$t['failed_delivery_orders'],'tone'=>'warning'],
+            ['label'=>'Devueltos','value'=>$t['returned_orders'],'tone'=>'error'],
+        ]).'</section><section class="bk-card">'.AdminCharts::bars('Costos del experimento',[
+            ['label'=>'Publicidad','value'=>$t['ad_spend_minor'],'display'=>self::money($t['ad_spend_minor']),'tone'=>'accent'],
+            ['label'=>'Costos de pedidos retenidos','value'=>$t['retained_cost_minor'],'display'=>self::money($t['retained_cost_minor'])],
+            ['label'=>'Pérdida en entregas fallidas','value'=>$t['failed_delivery_loss_minor'],'display'=>self::money($t['failed_delivery_loss_minor']),'tone'=>'warning'],
+            ['label'=>'Pérdida por devoluciones','value'=>$t['return_loss_minor'],'display'=>self::money($t['return_loss_minor']),'tone'=>'error'],
+            ['label'=>'Costos fijos','value'=>$t['fixed_test_cost_minor'],'display'=>self::money($t['fixed_test_cost_minor']),'tone'=>'muted'],
+        ]).'</section></div>';
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-marketing-portfolio')).'">Ver portafolio de marketing</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-operational-center')).'">Consultar presupuesto experimental</a></p><details class="bk-card"><summary>Ver métricas completas del experimento</summary>';
         echo '<table class="widefat striped"><tbody>';
         foreach(['Impresiones'=>(string)$t['impressions'],'Clics'=>(string)$t['link_clicks'],
                  'Conversiones reportadas (no ventas)'=>$t['reported_conversions']===null?'Sin datos':(string)$t['reported_conversions'],
@@ -79,7 +114,7 @@ final class MarketingCenterPanel
         }
         echo '</tbody></table><ul>';
         foreach($d['reasons'] as $reason) echo '<li><code>'.esc_html($reason).'</code></li>';
-        echo '</ul><h2>Campañas y creatividades pagadas</h2><p>ROAS y CPA excluyen pedidos orgánicos, ambiguos y no atribuidos; la contribución por grupo no incluye costos fijos. Ratios redondeados solo para visualización.</p>';
+        echo '</ul></details><h2>Campañas y creatividades pagadas</h2><p>ROAS y CPA excluyen pedidos orgánicos, ambiguos y no atribuidos; la contribución por grupo no incluye costos fijos. Ratios redondeados solo para visualización.</p>';
         $groups=[];
         foreach($d['variants'] as $r){
             $key='c:'.$r['campaign_ref'];
@@ -90,14 +125,25 @@ final class MarketingCenterPanel
             foreach(array_merge(MarketingCenterSnapshot::OUTCOMES,['ad_spend_minor','impressions','link_clicks']) as $k) $groups[$key][$k]+=$r[$k];
         }
         self::table(array_values($groups),false);
-        echo '<h3>Variantes</h3>';self::table($d['variants'],true);
-        echo '<h2>Pedidos no atribuidos a publicidad</h2><table class="widefat striped"><thead><tr><th scope="col">Clasificación</th><th scope="col">Pedidos</th><th scope="col">Retenidos</th><th scope="col">Ingresos retenidos</th></tr></thead><tbody>';
+        echo '<h3>Variantes</h3>';
+        $campaign=self::param('bk_campaign');$action=self::param('bk_action');
+        if(!isset($groups['c:'.$campaign])) $campaign='';
+        if(!isset(MarketingCenterSnapshot::ACTIONS[$action])) $action='';
+        $rows=self::filterVariants($d['variants'],$campaign,$action);
+        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-marketing-campaign">Campaña</label><select name="bk_campaign" id="bk-marketing-campaign"><option value="">Todas</option>';
+        foreach($groups as $group) echo '<option value="'.esc_attr($group['campaign_ref']).'"'.selected($campaign,$group['campaign_ref'],false).'>'.esc_html($group['campaign_ref']).'</option>';
+        echo '</select><label for="bk-marketing-action">Recomendación</label><select name="bk_action" id="bk-marketing-action"><option value="">Todas</option>';
+        foreach(MarketingCenterSnapshot::ACTIONS as $key=>$label) echo '<option value="'.esc_attr($key).'"'.selected($action,$key,false).'>'.esc_html($label).'</option>';
+        echo '</select>';submit_button('Filtrar creatividades','secondary','bk_marketing_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar filtros</a></form><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($d['variants'])).' variantes revisadas. Los indicadores superiores corresponden al experimento completo.</p>';
+        self::table($rows,true);
+        echo '<h2>Pedidos no atribuidos a publicidad</h2><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Clasificación</th><th scope="col">Pedidos</th><th scope="col">Retenidos</th><th scope="col">Ingresos retenidos</th></tr></thead><tbody>';
         $classes=['ambiguous'=>'Ambiguos','organic'=>'Orgánicos','unattributed'=>'No atribuidos'];
         foreach($d['nonpaid'] as $r){
             echo '<tr><th scope="row">'.esc_html($classes[$r['classification']]).'</th>';
             self::cell((string)$r['placed_orders']);self::cell((string)$r['retained_orders']);self::cell(self::money($r['retained_revenue_minor']));echo '</tr>';
         }
-        echo '</tbody></table><details><summary>Referencias de integridad</summary>';
+        echo '</tbody></table></div><details><summary>Referencias de integridad</summary>';
         foreach(['archive_ref','policy_ref','ledger_head_sha256','manifest_sha256','metrics_sha256','sales_sha256',
                  'attribution_sha256','baseline_sha256','policy_sha256','evaluation_sha256'] as $k)
             echo '<p>'.esc_html($k).': <code>'.esc_html($d[$k]).'</code></p>';

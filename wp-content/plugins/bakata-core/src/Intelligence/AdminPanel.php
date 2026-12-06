@@ -100,25 +100,45 @@ final class AdminPanel
         return $value === null ? 'Desconocido' : $currency . ' ' . number_format($value / 100, 2, ',', '.');
     }
 
+    /** Executive summary uses local observed data, not the optional synthetic preview. */
+    private static function executive(): void
+    {
+        $summary=null;
+        try { $summary=VisibleCatalogPanel::summary(); } catch (\Throwable) { /* Distinguish unavailable from zero. */ }
+        $fmt=static fn($n):string=>$n===null?'No disponible':number_format($n,0,',','.');
+        $latest=$summary['latest']??null;
+        echo '<section class="bk-executive" aria-label="Resumen ejecutivo"><h2>Resumen ejecutivo</h2><p class="bk-muted">Catálogo local observado · No es una medición de ventas ni de rentabilidad.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Productos observados','value'=>$fmt($summary['products']??null),'hint'=>'Identidades distintas en el catálogo local'],
+            ['label'=>'Observaciones guardadas','value'=>$fmt($summary['observations']??null),'hint'=>'Capturas históricas acumuladas'],
+            ['label'=>'Última captura','value'=>$latest===null?($summary===null?'No disponible':'Sin capturas'):(new \DateTimeImmutable($latest))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i'),'hint'=>'Hora de Colombia','tone'=>'muted'],
+        ]);
+        echo '<section class="bk-card bk-next-step"><div><h3>Próximo paso</h3><p>';
+        echo $summary===null?'Consulta el estado del catálogo local.':($summary['products']===0?'Guarda observaciones del catálogo para iniciar el embudo.':'Consulta los candidatos y completa la evidencia de mercado, costos y logística antes de decidir.');
+        echo '</p></div><div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page='.($summary!==null&&$summary['products']>0?'bakata-funnel':'bakata-visible-catalog'))).'">'.($summary!==null&&$summary['products']>0?'Abrir embudo':'Abrir catálogo').'</a><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-market')).'">Radar de mercado</a></div></section></section>';
+    }
+
     /** Module status cards and the data-flow diagram, from local publications only. */
     private static function overview(): void
     {
         $views = [
             'bakata-visible-catalog' => ['Catálogo Dropi', 'Guardar productos visibles, actualizar observaciones de precio y stock, consultar historial.', null],
             'bakata-market' => ['Radar de mercado', 'Precios públicos, competencia y economía por candidato.', MarketPublishedView::class],
+            'bakata-funnel' => ['Embudo de inteligencia', 'Candidatos reales, evidencia pendiente y seguimiento de la investigación.', null],
             'bakata-catalog-review' => ['Revisión de catálogo', 'Captura Dropi y expediente de rentabilidad.', CatalogReviewPublishedView::class],
             'bakata-alert-dashboard' => ['Radar comercial', 'Alertas de precio y stock archivadas.', AlertDashboardPublishedView::class],
             'bakata-commercial-center' => ['Centro comercial', 'Decisiones y portafolio experimental.', null],
             'bakata-operational-center' => ['Centro operativo', 'Experimentos, presupuesto y ciclo de producto.', OperationalPublishedView::class],
             'bakata-marketing-center' => ['Centro de marketing', 'Campañas y creatividades revisadas.', MarketingPublishedView::class],
             'bakata-marketing-portfolio' => ['Portafolio de marketing', 'Portafolio publicado de forma privada.', null],
+            'bakata-analytics' => ['Analítica avanzada', 'Consentimiento, medición y atribución de resultados.', null],
         ];
         $badges = ['fresh' => ['Publicación al día', 'success'], 'stale' => ['Publicación vencida', 'warning'],
             'missing' => ['Sin publicación', 'muted'], 'invalid' => ['Publicación inválida', 'error']];
         $market = null;
-        echo '<h2>Módulos</h2><div class="bk-modules">';
+        echo '<h2>Módulos</h2><p class="bk-muted">Explora candidatos, revisa evidencia, opera experimentos y mide resultados.</p><div class="bk-modules">';
         foreach ($views as $slug => [$title, $text, $view]) {
-            $badge = AdminCharts::badge('Carga manual o revisión', 'muted');
+            $badge = AdminCharts::badge(in_array($slug, ['bakata-funnel', 'bakata-analytics', 'bakata-visible-catalog'], true) ? 'Consultar módulo' : 'Carga manual o revisión', 'muted');
             if ($view !== null && class_exists($view) && $view::enabled()) {
                 $read = $view::read();
                 if ($slug === 'bakata-market') { $market = $read['data']; }
@@ -167,7 +187,10 @@ final class AdminPanel
         if (isset($notices[$notice])) {
             echo '<div role="status" class="notice notice-info"><p>' . esc_html($notices[$notice]) . '</p></div>';
         }
+        self::executive();
         self::overview();
+        if (current_user_can('manage_woocommerce')) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bcc-inbox')).'">Centro de conversaciones · BCC WhatsApp</a></p>';
+        if (class_exists(\Bakata\AgentDashboard\Dashboard::class)) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bba-dashboard')).'">Monitor de agentes · BBA</a></p>';
         echo '<div class="bk-grid"><section class="bk-card">';
         DropifyDiagnostics::render();
         echo '</section><section class="bk-card">';
@@ -179,7 +202,7 @@ final class AdminPanel
         submit_button('Cargar vista previa', 'primary', 'bk_upload', false);
         echo '</form><p class="bk-muted">La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p></section></div>';
         if ($snapshot === null) {
-            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Genera un snapshot de prueba desde el servicio offline.</p></section></div>';
+            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Esta vista previa es opcional y utiliza datos simulados. Para consultar candidatos reales, abre el <a href="' . esc_url(admin_url('admin.php?page=bakata-funnel')) . '">embudo de inteligencia</a>.</p></section></div>';
             return;
         }
         $rows = $snapshot['rows'];

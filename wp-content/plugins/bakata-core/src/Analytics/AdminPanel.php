@@ -20,7 +20,7 @@ final class AdminPanel
     public static function render(): void
     {
         if (!current_user_can('manage_options')) wp_die('Acceso no autorizado.', '', ['response'=>403]); $c = AnalyticsConfig::get();
-        echo '<div class="wrap bk-intel"><h1>BAA · Analítica avanzada</h1><p>Consentimiento denegado por defecto. WooCommerce es la fuente de verdad; las métricas simuladas no se mezclan con observadas.</p>';
+        echo '<div class="wrap bk-intel">' . \Bakata\Core\Intelligence\AdminCharts::header('BAA · Analítica avanzada','Consentimiento denegado por defecto. WooCommerce es la fuente de verdad; las métricas simuladas no se mezclan con observadas.');
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="bakata_analytics_save">'; wp_nonce_field('bakata_analytics_save');
         foreach ([['enabled','Activar runtime (sigue requiriendo consentimiento)'],['sync_enabled','Permitir jobs de sincronización (requiere credenciales externas)'],['capi_enabled','Permitir Conversions API (requiere autorización)']] as [$key,$label]) echo '<p><label><input type="checkbox" name="'.esc_attr($key).'" '.checked($c[$key],true,false).'> '.esc_html($label).'</label></p>';
         foreach ([['ga4_measurement_id','GA4 Measurement ID'],['gtm_container_id','GTM Container ID'],['clarity_project_id','Clarity Project ID'],['meta_pixel_id','Meta Pixel ID']] as [$key,$label]) echo '<p><label>'.esc_html($label).'<br><input class="regular-text" name="'.esc_attr($key).'" value="'.esc_attr($c[$key]).'" maxlength="80"></label></p>';

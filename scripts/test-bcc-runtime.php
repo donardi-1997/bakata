@@ -149,4 +149,9 @@ $logistics=new LogisticsNotifications(new class implements LogisticsGateway{publ
 $logisticsResult=$logistics->enqueue(987654,(int)$fullContact['id'],'dispatched',['carrier'=>'runtime'],'runtime-event-'.$suffix);rt($logisticsResult['created']===true,'runtime logistics utility intent');
 $marketing=new Marketing($store,$fullPolicy,$fullConfig,$clock);$campaign=$marketing->createCampaign('Runtime '.$suffix,'bcc_runtime_campaign','es_CO',['contact_ids'=>[(int)$fullContact['id']]],1,$clock->now());$marketing->approve($campaign,1);rt($marketing->expand($campaign)['created']===1,'runtime scheduled consented campaign intent');
 $projection=(new IntelligenceProjection(new Metrics($store)))->publish($clock->now()-3600,$clock->now()+1);rt(get_option(IntelligenceProjection::OPTION)['schema']==='bakata-bcc-intelligence-v1'&&!isset($projection['attribution']),'runtime minimized Intelligence publication');
+$adminClass=\Bakata\Core\WhatsApp\Admin::class;
+rt($adminClass::modePresentation('paused')['label']==='Pausada','paused mode not AI');
+rt($adminClass::modePresentation('human')['tone']==='accent','human mode distinct');
+rt($adminClass::modePresentation('ai')['label']==='IA','AI configured mode distinct');
+rt($adminClass::modePresentation('invalid')['label']==='Desconocido','unknown mode not AI');
 echo "BCC extended runtime checks passed.\n";
