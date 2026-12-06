@@ -20,3 +20,15 @@ authenticated target-bound observations and release receipts, dedicated
 environment-protected adapters, backup/restore proof, approval, lock and
 rollback. Do not treat GitHub Actions status or the plan artifact as deployed
 state. No physical renaming or cloud resource creation in this PR.
+
+## BCO-04b — integración visual
+
+El tablero consulta por separado hasta cuatro runs manuales de preparación y
+cuatro de empaquetado BPR, filtrados por repositorio, workflow, main y evento.
+El título estructurado identifica el SHA solicitado (distinto del SHA que
+corre el workflow). El metadato del artefacto exige nombre exacto ligado al
+run/attempt y distingue listado, ausente, caducado y desconocido. No descarga
+ni certifica el contenido; el enlace abre evidencia en GitHub. No hay botón
+que ejecute un release desde el servidor local. Los planes antiguos sin
+título estructurado no se atribuyen a un candidato. Las acciones BPR existentes
+siguen siendo independientes de los dos hosts. 
