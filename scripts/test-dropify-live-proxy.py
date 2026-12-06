@@ -49,6 +49,7 @@ def main():
             "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"])
         proxy_id=output(["image","inspect","--format","{{.Id}}",proxy_image])
         rehearse(image_id,database_id,proxy_id)
+        rehearse(image_id,database_id,proxy_id,interrupt=True)
         call(["network","create","--internal",net])
         if output(["network","inspect","--format","{{.Internal}}",net])!="true":raise ValueError("Internal lab network required")
         with tempfile.TemporaryDirectory(prefix="bk-live-tls-") as name:
