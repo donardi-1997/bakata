@@ -884,6 +884,26 @@ class BedrockToolLoopTests(unittest.TestCase):
 
 
 class MultiAgentOrchestrationTests(unittest.TestCase):
+    def test_non_synthetic_context_is_rejected_before_runner_or_tool_invocation(self):
+        context = normalize_input(raw_input())
+        context["mode"] = "observed"
+        client = FakeClient([])
+
+        with (
+            patch("bba_runtime.orchestrator.model_assignments") as resolve_assignments,
+            patch("bba_runtime.orchestrator.model_fallbacks") as resolve_fallbacks,
+            patch("bba_runtime.orchestrator.ReadOnlyToolbox") as toolbox,
+            patch("bba_runtime.orchestrator.BedrockAgentRunner") as runner,
+        ):
+            with self.assertRaisesRegex(ValueError, "unsupported-context-mode"):
+                run_agents(context, client)
+
+        resolve_assignments.assert_not_called()
+        resolve_fallbacks.assert_not_called()
+        toolbox.assert_not_called()
+        runner.assert_not_called()
+        self.assertEqual(client.calls, [])
+
     def test_all_twelve_agents_collaborate_and_checkpoint_without_side_effects(self):
         context = normalize_input(raw_input())
         responses = []
