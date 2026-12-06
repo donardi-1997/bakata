@@ -15,9 +15,34 @@ import time
 from .research_live_launcher import RuntimeBinding, _command, _private_path
 from .research_live_recovery import persist_binding, _directory, _sync_directory
 from .research_live_supervisor import DockerRuntime
+from .research_live_resources import COMPACT_LAB, memory_args
 
 ID = re.compile(r"[0-9a-f]{64}")
 IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
+DB_TMPFS = "/var/lib/mysql:rw,nosuid,nodev,size=256m,mode=0750"
+DB_OPTIONS = ("--innodb-buffer-pool-size=64M","--max-connections=12",
+              "--performance-schema=OFF","--tmp-table-size=8M","--max-heap-table-size=8M")
+
+
+def verify_compact_network(obj):
+    if (obj.get("Internal") is not True or obj.get("Driver")!="bridge"
+            or obj.get("EnableIPv6") is not False
+            or (obj.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4")!="isolated"):
+        raise ValueError("Compact synthetic network not isolated")
+
+
+def verify_compact_container(obj,role):
+    if role not in ("database","proxy"):
+        raise ValueError("Unknown compact staged role")
+    host=obj["HostConfig"]
+    limit=getattr(COMPACT_LAB,role)*1024*1024
+    if (host.get("Memory")!=limit or host.get("MemorySwap")!=limit
+            or host.get("Privileged") is not False or host.get("IpcMode")!="private"
+            or host.get("Dns")!=["127.0.0.1"]):
+        raise ValueError("Compact staged resource contract mismatch")
+    if role=="database" and ((host.get("Tmpfs") or {})!={"/var/lib/mysql":DB_TMPFS.split(":",1)[1]}
+            or obj["Config"].get("Cmd")!=list(DB_OPTIONS)):
+        raise ValueError("Compact staged database configuration mismatch")
 
 
 @dataclass(frozen=True)
@@ -59,7 +84,8 @@ def network_args(plan,role):
     if role not in ("private","egress"):
         raise ValueError("Unknown network")
     # Even the candidate egress network is closed for this rehearsal.
-    return ["network","create","--driver","bridge","--internal",
+    return ["network","create","--driver","bridge","--internal","--ipv6=false",
+            "--opt","com.docker.network.bridge.gateway_mode_ipv4=isolated",
             *plan.label_args(role),plan.run+"-"+role]
 
 
@@ -71,21 +97,21 @@ def container_args(plan,role,private):
     if not ID.fullmatch(private):
         raise ValueError("Exact private network ID required")
     common=["create","--pull=never","--name",plan.run+"-"+role,
-            "--network",private,"--restart=no","--log-driver","none",
+            "--network",private,"--restart=no","--log-driver","none","--ipc","private","--dns","127.0.0.1",
             "--security-opt","no-new-privileges",*plan.label_args(role)]
     if role=="database":
-        return common+["--memory","768m","--cpus",".5","--pids-limit","128",
-            "--tmpfs","/var/lib/mysql:rw,nosuid,nodev,size=512m,mode=0750",
+        return common+[*memory_args(COMPACT_LAB,"database"),"--cpus",".5","--pids-limit","128",
+            "--tmpfs",DB_TMPFS,
             "-e","MARIADB_DATABASE=research","-e","MARIADB_USER=research",
             "-e","MARIADB_PASSWORD_FILE=/run/bakata-private/db-password",
             "-e","MARIADB_RANDOM_ROOT_PASSWORD=1",
             *_mount(plan.root/"db-password","/run/bakata-private/db-password"),
-            plan.database_image]
+            plan.database_image,*DB_OPTIONS]
     if role=="proxy":
         # No live flag, no upstream address, no executable override.
         return common+["--network-alias","proxy.research.invalid",
             "--read-only","--user","65534:65534","--group-add","33","--cap-drop","ALL",
-            "--memory","192m","--cpus",".25","--pids-limit","32",
+            *memory_args(COMPACT_LAB,"proxy"),"--cpus",".25","--pids-limit","32",
             *_mount(plan.root/"ledger.sqlite","/run/bakata-pilot/ledger.sqlite"),
             *_mount(plan.client_pki.parent/"server","/run/bakata-proxy-server"),
             plan.proxy_image]
@@ -163,7 +189,9 @@ class StageDocker:
         if not ID.fullmatch(ident):
             raise ValueError("Creation outcome uncertain")
         self.created.append((kind,ident,role))
-        self.verify(kind,ident,role)
+        obj=self.verify(kind,ident,role)
+        if kind=="network":verify_compact_network(obj)
+        else:verify_compact_container(obj,role)
         return ident
 
     def remove_network(self,ident,role):
