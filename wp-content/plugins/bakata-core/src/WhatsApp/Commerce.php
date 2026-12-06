@@ -24,8 +24,8 @@ final class WooOrderGateway implements OrderGateway
     public function addNote(int $orderId,string $note): bool { if(!function_exists('wc_get_order'))return false;$o=wc_get_order($orderId);if(!$o)return false;$o->add_order_note(mb_substr($note,0,500));return true; }
     public function requestStatus(int $orderId,string $status): bool
     {
-        // Processing can trigger fulfillment while a COD order is still unpaid.
-        // Keep that transition closed until collection/fulfillment semantics are approved.
+        // Standard COD can be processing before cash is collected. Processing
+        // is not proof of payment or delivery; keep this BCC transition closed.
         if(!in_array($status,['pending','on-hold','cancelled'],true)||!function_exists('wc_get_order'))return false;
         $o=wc_get_order($orderId);if(!$o)return false;
         return $o->update_status($status,'BCC authorized request')!==false;
