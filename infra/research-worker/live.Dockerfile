@@ -7,7 +7,7 @@ COPY --from=wordpress-core /usr/src/wordpress/ /opt/bakata/wp/
 COPY plugins/ /opt/bakata/wp/wp-content/plugins/
 COPY live-catalog-bootstrap.php /opt/bakata/wp/wp-content/mu-plugins/bakata-live-catalog.php
 COPY live-wp-config.php /opt/bakata/wp/wp-config.php
-COPY live-catalog-http-gate.php live-catalog-page.php catalog-egress-policy.php dropify-capture-page.php run-live.sh /opt/bakata/
+COPY live-catalog-http-gate.php live-catalog-page.php live-catalog-credential.php catalog-egress-policy.php dropify-capture-page.php run-live.sh /opt/bakata/
 RUN php -r 'if(PHP_MAJOR_VERSION!==8 || PHP_MINOR_VERSION!==3 || !class_exists("SQLite3") || !class_exists("mysqli")) exit(1);' \
     && chmod 0555 /opt/bakata/run-live.sh && chmod -R a+rX /opt/bakata/wp \
     && mkdir -p /run/bakata-pilot /run/bakata-private && chmod 1777 /tmp
