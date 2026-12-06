@@ -123,17 +123,21 @@ sudo bash /opt/bakata-qa/bba/scripts/bba-qa-deploy.sh \
 ```
 
 The wrapper derives only `runs/qa/<run-id>/result.json` in the fixed BBA QA
-bucket, checks the host AWS identity/account, S3 `VersionId`, BBA export
-metadata, encryption marker, input digest and 128 KiB size bound, then validates
-the synthetic report and saves private copies of the exact S3 body and the
-dashboard projection in a BBA-only backup. The dashboard projection carries
-the source S3 key/version for review. The wrapper leaves review `pending`, runs a read-only
-WooCommerce postflight, and automatically restores BBA state on failure. Retain
-the generated backup ID; use the wrapper's `rollback <backup-id>` on a reviewed
-recovery. Do not use direct `wp option update`, SQL or an unguarded plugin copy.
+bucket and uses the QA host's existing Python `boto3` credential chain (no AWS
+CLI dependency). It checks the exact AWS account, sends `ExpectedBucketOwner`
+and the requested `VersionId` on both HEAD and GET, and verifies the returned
+version, BBA export metadata, encryption marker, input digest and 1–128 KiB
+content/body bounds. It then validates the synthetic report and saves private
+copies of the exact S3 body and the dashboard projection in a BBA-only backup.
+The dashboard projection carries the source S3 key/version for review. The
+wrapper leaves review `pending`, runs a read-only WooCommerce postflight, and
+automatically restores BBA state on failure. Retain the generated backup ID;
+use the wrapper's `rollback <backup-id>` on a reviewed recovery. Do not use
+direct `wp option update`, SQL or an unguarded plugin copy.
 
-This path requires an already-authorized QA-host AWS identity with
-`s3:GetObjectVersion` limited to the existing BBA `runs/qa/*` result prefix.
+This path requires Python 3 with `boto3` already available and an
+already-authorized QA-host AWS identity with `s3:GetObjectVersion` limited to
+the existing BBA `runs/qa/*` result prefix.
 This change does not grant or broaden that access, deploy to QA, or create a
 delivery service. If the existing host identity cannot read the pinned object,
 stop and request a separately reviewed least-privilege authorization; do not
