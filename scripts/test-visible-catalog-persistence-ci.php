@@ -27,3 +27,22 @@ $last=$wpdb->get_var("SELECT payload FROM $table ORDER BY observed_at DESC LIMIT
 $ck(json_decode($last,true)['display_price']===8000);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Visible catalog persistence, replay, conflict rollback and WooCommerce invariants PASS\n";
+
+$second=$changed;$second['rows'][0]['external_id']='98';$second['rows'][0]['sku']='00098';$second['rows'][0]['title']='Candidato nuevo';$second['rows'][0]['category']='Hogar';$second['rows'][0]['warehouse']='Norte';$second['rows'][0]['display_price']='2.000';$second['rows'][0]['suggested_price']='20.000';$second['rows'][0]['display_stock']='15';
+$ck($panel::persist($decode($second),1)['inserted']===1);
+$rows=$panel::browse(['bk_sort'=>'price_low']);$ck(count($rows)===2 && (int)$rows[0]['price']===2000 && (int)$rows[1]['price']===8000);
+$ck((int)$rows[1]['price_delta']===1000 && (int)$rows[1]['stock_delta']===0 && $rows[0]['price_delta']===null);
+$ck(count($panel::browse(['bk_q'=>'025216']))===1);
+$ck(count($panel::browse(['bk_q'=>'%']))===0);
+$ck(count($panel::browse(['bk_category'=>'Hogar','bk_warehouse'=>'Norte','bk_stock'=>'positive']))===1);
+$ck(count($panel::browse(['bk_stock'=>'zero']))===1);
+$ck(count($panel::browse(['bk_stock'=>'unknown']))===0);
+$ck(count($panel::browse([],2))===0);
+$ck((int)$panel::browse(['bk_sort'=>'spread'])[0]['spread']===18000);
+$ck((int)$panel::browse(['bk_sort'=>'price_change'])[0]['price_delta']===1000);
+$third=$changed;$third['captured_at']=gmdate('Y-m-d\TH:i:s',$now+2).'.000Z';$third['rows'][0]['title']='Nombre actualizado';$third['rows'][0]['display_price']='';$third['rows'][0]['display_stock']='—';
+$ck($panel::persist($decode($third),1)['inserted']===1);
+$ck(count($panel::browse(['bk_q'=>'Producto á']))===0);
+$unknown=$panel::browse(['bk_stock'=>'unknown']);$ck(count($unknown)===1 && $unknown[0]['price']===null && $unknown[0]['stock_delta']===null);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Visible catalog filters, latest-only search, sort, null and deltas PASS\n";
