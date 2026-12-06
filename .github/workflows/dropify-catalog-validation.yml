@@ -4,7 +4,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 on:
   pull_request:
-    branches: [main]
+    # Validate the staged provisioning PR against its immediate stacked base.
+    branches: [main, 'feat/bif-live-pilot-host-recovery']
     paths:
       - 'scripts/*dropify*'
       - 'scripts/benchmark-dropify-catalog.py'
@@ -37,6 +38,7 @@ on:
       - 'infra/research-aws/proxy.Dockerfile'
       - 'infra/research-aws/live-proxy.Dockerfile'
       - 'scripts/research_live_pki.py'
+      - 'scripts/research_live_staging_lab.py'
       - 'scripts/research-live-proxy-lab.py'
       - 'scripts/test-research-live-proxy-tls.php'
       - 'services/intelligence/intelligence/research_live_*.py'
