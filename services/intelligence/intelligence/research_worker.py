@@ -1,93 +1,93 @@
-"""One-shot fixture coordinator. Durable reservation precedes every local IPC request."""
+"""Single-request pilot consumer. No scheduler or background retries."""
+from __future__ import annotations
+import argparse
 import json
-import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 import time
+from .agentcore_discovery import discover, REGION
+from .observed_market import validate
 
-from .dropify_capture import durable,policy,read_record
-from .dropify_catalog import MAX_BYTES,unique
-from .research_receipts import ResearchReceipts,plan_checked
-from .storage import encode
+HEX = re.compile(r"[0-9a-f]{64}")
 
+def _id(value):
+    if not isinstance(value, str) or not HEX.fullmatch(value):
+        raise ValueError("invalid identity")
+    return value
 
-def wait_file(path,deadline,*,clock=time.time,sleep=time.sleep):
-    while clock()<deadline:
-        if path.is_symlink():
-            raise ValueError("Unexpected exchange symlink")
-        if path.exists():
-            return path
-        sleep(.25)
-    raise ValueError("Fixture exchange timed out")
+def run_once(identity, request_id, *, claim, finish, invoke, clock=time.time):
+    """Reserve before network. Every uncertain outcome consumes its reservation."""
+    identity, request_id = _id(identity), _id(request_id)
+    reserved = claim(identity, request_id)
+    attempt_id = _id(reserved["attempt_id"])
+    try:
+        packet = reserved["snapshot"]
+        if packet["identity"] != identity or packet["request_id"] != request_id:
+            raise ValueError("claim mismatch")
+        now = int(clock())
+        validate(packet, now)
+        out = discover(packet, now=now, invoke=invoke, enabled=True)
+    except Exception:
+        finish(request_id, attempt_id, "uncertain", None, None)
+        raise
+    # A failed completion write leaves a reservation; never invoke again.
+    finish(request_id, attempt_id, "completed", out["returned_count"], len(out["references"]))
+    return out
 
+class WordPress:
+    def __init__(self, repo):
+        self.repo = Path(repo).resolve()
+    def _call(self, code):
+        command = ["docker","compose","run","--rm","--no-deps","-T","--pull","never",
+                   "cli","wp","eval",code]
+        result = subprocess.run(command,cwd=self.repo,capture_output=True,text=True,
+                                timeout=60,check=True)
+        return json.loads(result.stdout)
+    def claim(self, identity, request):
+        return self._call(r"echo wp_json_encode(\Bakata\Core\Intelligence\ObservedResearchAttempt::claim("
+                          + "'"+_id(identity)+"','"+_id(request)+"',time()));")
+    def finish(self, request, attempt, state, returned, references):
+        if state not in ("completed","uncertain"):
+            raise ValueError("state")
+        def num(n):
+            if n is None: return "null"
+            if type(n) is not int or not 0<=n<=3: raise ValueError("count")
+            return str(n)
+        args = "'"+_id(request)+"','"+_id(attempt)+"','"+state+"',"+num(returned)+","+num(references)+",time()"
+        if self._call(r"\Bakata\Core\Intelligence\ObservedResearchAttempt::finish("+args+"); echo 'true';") is not True:
+            raise RuntimeError("unconfirmed finish")
 
-def coordinate(exchange,receipts,plan,*,clock=time.time,sleep=time.sleep,credential_gate=None):
-    plan_checked(plan)
-    if plan["store"]!="7" or (plan["first"],plan["last"])!=(1,3):
-        raise ValueError("Only the bounded synthetic fixture is supported")
-    exchange=Path(exchange)
-    if exchange.is_symlink() or not exchange.is_dir():
-        raise ValueError("Private exchange required")
-    deadline=min(clock()+180,plan["until"])
-    ready=wait_file(exchange/"ready.json",deadline,clock=clock,sleep=sleep)
-    if json.loads(read_record(ready,4096),object_pairs_hook=unique)!={"run":plan["run"],"store":"7"}:
-        raise ValueError("Worker identity mismatch")
-    # Refuse a second coordinator on the same task or a stale exchange.
-    durable(exchange/"coordinator.json",encode({"run":plan["run"]}).encode())
-    if any(exchange.glob("request-*")) or any(exchange.glob("response-*")) or any(exchange.glob("claim-*")):
-        raise ValueError("Nonempty exchange")
-    receipts.register(plan,now=int(clock()))
-    pages=rows=0
-    for page in range(1,4):
-        if pages:
-            sleep(10)
-        if clock()>=deadline:
-            raise ValueError("Task deadline reached")
-        receipt=receipts.reserve(plan,page,now=int(clock()))
-        # Optional fixture rehearsal gate: read a pinned synthetic secret only
-        # after reservation and before publishing any IPC request.
-        if credential_gate is not None:
-            credential_gate(plan,receipt)
-            if clock()>=deadline or clock()-receipt["reserved_at"]>45:
-                raise ValueError("Authorization expired during credential check")
-        request={"run":plan["run"],"store":"7","page":page,"attempt":receipt["attempt"],
-                 "reserved_at":receipt["reserved_at"],"until":plan["until"]}
-        # No output or retry if reservation is ambiguous; durable marker first.
-        durable(exchange/f"request-{page:04d}.json",encode(request).encode())
-        response=wait_file(exchange/f"response-{page:04d}.json",min(deadline,clock()+45),clock=clock,sleep=sleep)
-        result=receipts.persist(plan,page,receipt["attempt"],read_record(response,MAX_BYTES),now=int(clock()))
-        pages+=1
-        rows+=result["rows"]
-        if result["state"]!="open":
-            done=wait_file(exchange/"done.json",deadline,clock=clock,sleep=sleep)
-            if json.loads(read_record(done,4096),object_pairs_hook=unique)!={"run":plan["run"],"calls":2} or pages!=2 or rows!=13 or result["state"]!="terminal-page-observed":
-                raise ValueError("Unexpected fixture completion")
-            return {"state":result["state"],"pages":pages,"rows":rows,"coverage_verified":False,"provider_queries":0}
-    raise ValueError("Fixture did not terminate")
-
-
-def main():
-    # Only the reviewed task environment enables this synthetic path.
-    import boto3
-    from botocore.config import Config
-    if os.environ.get("BAKATA_RESEARCH_FIXTURE")!="1" or os.environ.get("BAKATA_RESEARCH_PERSIST")!="1":
-        raise ValueError("Fixture persistence disabled")
-    run=os.environ["BAKATA_RESEARCH_RUN"]
-    until=int(os.environ["BAKATA_RESEARCH_UNTIL"])
-    plan=policy(run,"7",1,3,until,"fixture-worker","fixture-task-v1")
-    region=os.environ["AWS_REGION"]
-    if region!="us-east-1":
-        raise ValueError("Reviewed region required")
-    # No endpoint overrides, credentials in arguments, or application retries.
-    config=Config(retries={"total_max_attempts":1},connect_timeout=3,read_timeout=10,
-                  ignore_configured_endpoint_urls=True)
-    receipts=ResearchReceipts(boto3.client("dynamodb",region_name=region,config=config),
-        boto3.client("s3",region_name=region,config=config),
-        table=os.environ["BAKATA_LEDGER"],bucket=os.environ["BAKATA_EVIDENCE_BUCKET"])
-    print(encode(coordinate("/exchange",receipts,plan)))
-
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--repo",required=True)
+    p.add_argument("--identity",required=True)
+    p.add_argument("--request",required=True)
+    p.add_argument("--expected-account",required=True)
+    p.add_argument("--execute-once",action="store_true",required=True)
+    args=p.parse_args(argv)
+    if not re.fullmatch(r"[0-9]{12}",args.expected_account):
+        p.error("expected AWS account required")
+    try:
+        _id(args.identity);_id(args.request)
+        # SDK and account must be ready before reserving a paid operation.
+        import boto3
+        from botocore.config import Config
+        config=Config(retries={"total_max_attempts":1},connect_timeout=5,read_timeout=30)
+        session=boto3.Session()
+        account=session.client("sts",region_name=REGION,config=config).get_caller_identity()["Account"]
+        if account!=args.expected_account:
+            raise ValueError("AWS account mismatch")
+        client=session.client("bedrock-agentcore",region_name=REGION,config=config)
+        wp=WordPress(args.repo)
+        out=run_once(args.identity,args.request,claim=wp.claim,finish=wp.finish,invoke=client.invoke_web_search)
+    except Exception as error:
+        print("Discovery not confirmed: "+type(error).__name__,file=sys.stderr)
+        return 1
+    # Interactive output only. Do not redirect to a retained log or archive.
+    print(json.dumps(out,ensure_ascii=False))
+    return 0
 
 if __name__=="__main__":
-    try:
-        main()
-    except Exception:
-        raise SystemExit("Fixture coordinator blocked; reconcile durable ledger. No automatic retry.")
+    raise SystemExit(main())

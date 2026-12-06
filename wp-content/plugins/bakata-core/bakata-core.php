@@ -127,6 +127,7 @@ require_once __DIR__ . '/src/Intelligence/ObservedMarketEvidence.php';
 Intelligence\ObservedMarketEvidence::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';
 Intelligence\ObservedResearchRequest::register();
+require_once __DIR__ . '/src/Intelligence/ObservedResearchAttempt.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
