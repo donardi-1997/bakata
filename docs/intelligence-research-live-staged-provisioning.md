@@ -168,7 +168,7 @@ construida, otra DB tmpfs y otro ledger independiente. Después del ensayo
 TLS se retira el cliente y el proxy anteriores y se crea un proxy nuevo
 para el run fijo pilot-ci-capture. El origen HTTPS permanece únicamente en
 la segunda red interna. No se solicita DNS público: el host del proveedor
-se mapea a una IP de documentación sin ruta externa. La CA del origen
+se mapea a un sentinel de validación sin ruta externa (corregido abajo). La CA del origen
 sintético se monta solo para esta ejecución sobre el bundle WP; no se
 incorpora a la imagen ni a la ruta live. Verificación TLS permanece activa.
 
@@ -226,3 +226,25 @@ stderr bruto. El fallo exacto del run anterior no fue registrado,
 así que la hipótesis de causa raíz requiere confirmación en CI.
 No cambia la aprobación, el límite de tres páginas ni la política
 de transporte/credenciales live. No hay activación real.
+
+
+## Corrección de validación SSRF de WordPress
+
+El run 47678101367 confirmó WP-CLI sin fatal y denegación limpia de
+reserva ausente. La primera captura llegó al conector pero no al origen.
+El host sintético anterior 192.0.2.1 pertenece a TEST-NET-1, expresamente
+rechazado por wp_http_validate_url. Se cambia únicamente el mapeo
+/etc/hosts del laboratorio a 8.8.8.8, el mismo sentinel de política
+que ya emplea el proxy sintético. No es un destino de conexión: el
+namespace compartido DB/worker debe tener exactamente la ruta conectada
+10.250.217.0/24, ningún gateway IPv4 ni default IPv6 utilizable;
+el proxy sigue usando un dial sintético fijo al origen privado.
+
+Antes de reservar, un WP-CLI real verifica resolución exacta del sentinel,
+aceptación de la URL por wp_http_validate_url, rechazo de TEST-NET-1,
+resolución privada del proxy y denegación HTTP con gate desarmado.
+No se modifica el filtro SSRF ni TLS, ni se añade DNS externo al worker.
+Se registra únicamente un par de bits admission/proxy al abortar
+después de instalar el proxy, sin mensajes WP_Error ni credenciales.
+La causa del rechazo por rango está respaldada por el código público
+de WordPress; el resultado integral requiere CI del nuevo head.
