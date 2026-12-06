@@ -1,0 +1,61 @@
+name: Bakatá Control release preparation
+concurrency:
+  group: ops-release-plan-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+on:
+  pull_request:
+    paths:
+      - 'scripts/bakata_ops_release.py'
+      - 'scripts/test_bakata_ops_release.py'
+      - 'scripts/bpr_provenance.py'
+      - '.github/workflows/ops-release-plan.yml'
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Full candidate SHA already on main
+        type: string
+        required: true
+      target:
+        description: Logical environment (preparation only)
+        type: choice
+        options:
+          - production
+          - qa
+        default: production
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_bakata_ops_release.py
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare non-authorizing plan for exact main SHA
+        env:
+          SOURCE_SHA: ${{ inputs.source }}
+          TARGET_ENV: ${{ inputs.target }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/bakata_ops_release.py --source "$SOURCE_SHA" --target "$TARGET_ENV" --repository-root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ops-release-plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ops-release-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ops-release-plan.json
+          if-no-files-found: ignore
+          retention-days: 7
