@@ -84,3 +84,31 @@ matches the exact versioned S3 result. Postflight preserved the same dirty QA
 candidate, left review `pending`, rendered the dashboard for an authorized user,
 and made only a read-only WooCommerce sample query. See
 `docs/evidence/bba-scheduled-acceptance-2026-12-05.json`.
+
+## Addendum — read-only preflight (2026-12-06)
+
+- Foundation checks run `47629075009` passed for `main` SHA
+  `3a0289c13fb7f814a66f030be7b1f4bf488e953c`. This is evidence for that
+  `main` commit only; it does not validate this addendum, new changes, or PR
+  #177. PR #177 remains draft and dirty, with no checks on its current head;
+  do not integrate it.
+- Separately, PR #201 remains draft and **BEHIND**. Its `Foundation checks`
+  PR run `47629271354` succeeded for exact head SHA
+  `95f5397b15eeb9de4b6f19cca5879055cf0cbe4a`; all six required lanes and
+  `checks` passed. This result is scoped to that SHA and does not change the
+  status of PR #177 or validate later changes.
+- The operator identity was general SSO `AdministratorAccess`/`CodexAdmin`.
+  No IAM changes were made. A read-only remote SSM preflight confirmed the
+  expected QA hostname, remote STS identity in the authorized account as
+  `BakataQaSSMRole`, Python 3.12 and boto3 availability, absence of AWS CLI,
+  an active BBA wrapper, and the prior report still `pending`. The preflight
+  did not change QA.
+- The existing IAM simulation continues to allow runtime `bedrock:InvokeModel`
+  for GPT-OSS 120B, GPT-OSS 20B and Nova 2 Lite. For
+  `BakataQaSSMRole`, `s3:GetObjectVersion` remains `implicitDeny`. No Bedrock
+  inference, S3 object-body read, import, or QA mutation occurred in this
+  session.
+- Inference and commerce-operation spend in this session: USD 0. SSM and
+  GitHub Actions costs were not reconciled. The previously noted Amazon
+  Bedrock account-wide historical total remains account-wide and is not
+  attributed to this session or a BBA run.
