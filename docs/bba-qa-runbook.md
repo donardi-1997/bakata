@@ -157,6 +157,14 @@ The current `inputs/qa/current.json` is explicitly tagged synthetic and
 runtime, persistence and dashboard contract only; they do not constitute
 commercial research or a basis for publishing, pricing or ad spend.
 
+The offline consumer for `bakata-bif-observed-page-v1` is not authorization to
+run it through Bedrock or Scheduler. Before any observed-input acceptance, OC-5
+must publish the immutable producer artifact and manifest, verify source/receipt
+hash semantics and page continuity, and provide an already-authorized
+versioned-S3 path. OC-1 must coordinate the overlapping BIF PRs. Until then,
+use only the shared fixture in offline tests; keep the recurring schedule
+`DISABLED`, do not alter IAM/QA, and do not perform a live inference.
+
 ## Rollback and cleanup
 
 - Roll back by creating and reviewing a Lambda-only change set pinned to the

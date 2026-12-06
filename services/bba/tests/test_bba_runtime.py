@@ -3,6 +3,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from contextlib import redirect_stdout
 import io
+import hashlib
+from types import SimpleNamespace
 import tempfile
 import sys
 from pathlib import Path
@@ -12,6 +14,7 @@ import zipfile
 from decimal import Decimal
 
 ROOT = Path(__file__).resolve().parents[1]
+OBSERVED_FIXTURE = ROOT.parent / "contracts" / "fixtures" / "bif-observed-page-v1.json"
 INTELLIGENCE = ROOT.parent / "intelligence"
 INTELLIGENCE_TESTS = INTELLIGENCE / "tests"
 sys.path.insert(0, str(ROOT))
@@ -32,7 +35,14 @@ from bba_runtime.agent_catalog import (  # noqa: E402
 )
 from bba_runtime.bedrock_runtime import AgentRunError, BedrockAgentRunner  # noqa: E402
 from bba_runtime.bif_adapter import build_run_input  # noqa: E402
-from bba_runtime.contracts import normalize_input, validate_agent_output  # noqa: E402
+from intelligence.bif_screening import build_screening  # noqa: E402
+from bba_runtime.contracts import (  # noqa: E402
+    canonical,
+    deterministic_decision_summary,
+    normalize_input,
+    normalize_observed_page,
+    validate_agent_output,
+)
 from bba_runtime.input_loader import resolve_input, resolve_input_with_provenance  # noqa: E402
 from bba_runtime import lambda_handler  # noqa: E402
 from bba_runtime.memory import DynamoRunMemory, TENANT_PK  # noqa: E402
@@ -147,6 +157,13 @@ def raw_input():
     }
 
 
+def observed_page():
+    fixture = json.loads(OBSERVED_FIXTURE.read_text(encoding="utf-8"))
+    if fixture["fixture_metadata"]["not_commercial_evidence"] is not True:
+        raise AssertionError("Observed BIF fixture must remain explicitly non-commercial.")
+    return fixture["artifact"]
+
+
 def final_message(run_id, agent_id):
     evidence_ref = "sha256:" + DIGEST_A
     return {
@@ -208,8 +225,9 @@ class ProviderError(Exception):
 
 
 class FakeS3:
-    def __init__(self, payload):
+    def __init__(self, payload, version_id="fixture-input-version-001"):
         self.payload = payload
+        self.version_id = version_id
         self.get_calls = []
         self.put_calls = []
 
@@ -217,7 +235,7 @@ class FakeS3:
         self.get_calls.append(kwargs)
         return {
             "Body": InputLoadingTests.Body(self.payload),
-            "VersionId": "fixture-input-version-001",
+            "VersionId": self.version_id,
         }
 
     def put_object(self, **kwargs):
@@ -335,6 +353,120 @@ class BBAContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bif-scope-not-authorized"):
             normalize_input(data)
 
+    def test_run_v2_requires_fail_closed_screening_and_run_v1_stays_compatible(self):
+        data = raw_input()
+        data["schema"] = "bakata-bba-run-v2"
+        row = data["candidates"][0]
+        screening = build_screening(candidate_id=row["candidate_id"])
+        row["portfolio_ref"] = screening["product_ref"]
+        row["score_bps"] = None
+        row["score_ref"] = None
+        row["campaign"] = None
+        row["evidence_domains"] = {
+            name: {"status": "missing", "refs": [], "facts": {}}
+            for name in ("market", "supplier", "fulfillment", "customer_policy")
+        }
+        row["screening"] = screening
+        data["portfolio_policy"]["available_direct_spend_minor"] = 0
+        data["portfolio_policy"]["available_loss_minor"] = 0
+
+        context = normalize_input(data)
+        self.assertEqual(context["schema"], "bakata-bba-context-v2")
+        self.assertEqual(context["candidates"][0]["screening"], screening)
+        self.assertEqual(
+            deterministic_decision_summary(context)["schema"],
+            "bakata-bba-deterministic-decision-v2",
+        )
+        tool_result = ReadOnlyToolbox(context).execute(
+            "get_candidate_evidence",
+            {"candidate_id": row["candidate_id"]},
+            allowed_tools=AGENT_BY_ID["product_hunter"].allowed_tools,
+        )
+        self.assertEqual(
+            tool_result["screening"]["status"], "insufficient-evidence"
+        )
+
+        invalid = json.loads(json.dumps(data))
+        invalid["candidates"][0]["screening"]["score_bps"] = 9000
+        with self.assertRaisesRegex(ValueError, "BIF screening must fail closed"):
+            normalize_input(invalid)
+        invalid = json.loads(json.dumps(data))
+        invalid["candidates"][0]["score_bps"] = 8000
+        invalid["candidates"][0]["score_ref"] = "fixture-score"
+        with self.assertRaisesRegex(ValueError, "bif-screening-conflicts"):
+            normalize_input(invalid)
+        invalid = json.loads(json.dumps(data))
+        invalid["candidates"][0]["portfolio_ref"] = "fixture-product-1"
+        with self.assertRaisesRegex(ValueError, "bif-screening-conflicts"):
+            normalize_input(invalid)
+        invalid = json.loads(json.dumps(data))
+        invalid["candidates"][0]["evidence_domains"]["market"]["status"] = "synthetic"
+        with self.assertRaisesRegex(ValueError, "bif-screening-conflicts"):
+            normalize_input(invalid)
+        invalid = json.loads(json.dumps(data))
+        invalid["candidates"][0]["campaign"] = campaign()
+        with self.assertRaisesRegex(ValueError, "bif-screening-conflicts"):
+            normalize_input(invalid)
+        invalid = json.loads(json.dumps(data))
+        invalid["portfolio_policy"]["available_direct_spend_minor"] = 1
+        with self.assertRaisesRegex(ValueError, "bif-screening-conflicts"):
+            normalize_input(invalid)
+
+    def test_synthetic_bif_adapter_emits_v2_without_file_lock_or_network(self):
+        candidate_id = "synthetic:dropify:7:1"
+        candidate = SimpleNamespace(
+            candidate_id=candidate_id,
+            title="Fixture only",
+            source_digest=DIGEST_A,
+            page_sha256=DIGEST_B,
+            stock_reported=None,
+            quality_flags=("stock-unknown",),
+            categories=("Hogar",),
+        )
+        decision = SimpleNamespace(
+            candidate_id=candidate_id,
+            state="shortlisted",
+            source_digest=DIGEST_A,
+            page_sha256=DIGEST_B,
+            stock_reported=None,
+            evidence_flags=("stock-unknown",),
+        )
+        summary = {
+            "schema": "bakata-bif-filter-v1",
+            "mode": "synthetic",
+            "commercial_authorized": False,
+            "coverage_verified": False,
+            "provider_queries": 0,
+            "shortlist": [candidate_id],
+            "policy_digest": DIGEST_C,
+            "as_of": 1796500000,
+            "policy_version": "bif-filter-fixture",
+            "input_digest": DIGEST_B,
+            "offset": 0,
+            "limit": 20,
+            "evaluated": 1,
+            "counts": {
+                "blocked": 0, "review": 0, "excluded": 0,
+                "watch": 0, "shortlisted": 1,
+            },
+            "scope": "candidate-page",
+        }
+        result = SimpleNamespace(
+            summary=lambda: summary,
+            decisions=(decision,),
+        )
+        run = build_run_input(
+            result, [candidate], run_id="bba-adapter-v2-fixture-001"
+        )
+        self.assertEqual(run["schema"], "bakata-bba-run-v2")
+        self.assertEqual(
+            run["candidates"][0]["screening"]["status"],
+            "insufficient-evidence",
+        )
+        self.assertIsNone(run["candidates"][0]["screening"]["score_bps"])
+        self.assertEqual(run["portfolio_policy"]["available_direct_spend_minor"], 0)
+        self.assertEqual(normalize_input(run)["schema"], "bakata-bba-context-v2")
+
     def test_extra_fields_unknown_evidence_and_malformed_digest_are_rejected(self):
         data = raw_input()
         data["candidates"][0]["supplier_ref"] = "fake supplier "
@@ -366,6 +498,169 @@ class BBAContractTests(unittest.TestCase):
             validate_agent_output(invalid, run_id="bba-fixture-run-001", agent_id="market", known_refs=known)
 
 
+class ObservedBIFContractTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc)
+
+    def test_shared_fixture_normalizes_as_observed_without_commercial_economics(self):
+        page = observed_page()
+        context = normalize_observed_page(page, now=self.NOW)
+        candidate = context["candidates"][0]
+        candidate_id = "observed:dropify:store-fixture-01:fixture-001"
+
+        self.assertEqual(context["mode"], "observed")
+        self.assertEqual(
+            context["run_id"],
+            "bif-observed-" + page["batch_digest"] + "-p0",
+        )
+        self.assertEqual(
+            context["input_digest"],
+            hashlib.sha256(canonical(page)).hexdigest(),
+        )
+        self.assertEqual(candidate["candidate_id"], candidate_id)
+        self.assertIsNone(candidate["stock_reported"])
+        self.assertIsNone(candidate["score_bps"])
+        self.assertEqual(context["portfolio"]["status"], "blocked-by-assumptions")
+        self.assertEqual(context["portfolio"]["selected_product_refs"], [])
+        self.assertIsNone(context["economics"][candidate_id]["max_cac_minor"])
+        self.assertIn(
+            "sha256:" + page["rows"][0]["receipt_ref"],
+            context["known_evidence_refs"],
+        )
+        decision = deterministic_decision_summary(context)
+        self.assertEqual(decision["mode"], "observed")
+        self.assertEqual(
+            decision["candidates"][0]["reported_observation"]["base_price_reported"],
+            "1000.00",
+        )
+        self.assertFalse(context["bif_filter"]["commercial_authorized"])
+        self.assertFalse(context["execution_enabled"])
+
+        source_snapshot = {
+            "kind": "s3-versioned",
+            "key": "inputs/qa/bif-observed/" + page["batch_digest"] + "-p0.json",
+            "version_id": "fixture-version-001",
+            "sha256": "e" * 64,
+            "pinned": True,
+        }
+        pinned_one = normalize_observed_page(
+            page, now=self.NOW, source_snapshot=source_snapshot
+        )
+        pinned_two = normalize_observed_page(
+            page, now=self.NOW,
+            source_snapshot={**source_snapshot, "version_id": "fixture-version-002"},
+        )
+        self.assertEqual(pinned_one["run_id"], pinned_two["run_id"])
+        self.assertNotEqual(pinned_one["input_digest"], pinned_two["input_digest"])
+
+        toolbox = ReadOnlyToolbox(context)
+        evidence = toolbox.execute(
+            "get_candidate_evidence",
+            {"candidate_id": candidate_id},
+            allowed_tools=AGENT_BY_ID["product_hunter"].allowed_tools,
+        )
+        reported = evidence["reported_observation"]
+        self.assertEqual(reported["base_price_reported"], "1000.00")
+        self.assertIsNone(reported["price_currency"])
+        self.assertIsNone(reported["stock_reported"])
+        pricing_evidence = toolbox.execute(
+            "get_candidate_evidence",
+            {"candidate_id": candidate_id},
+            allowed_tools=AGENT_BY_ID["pricing"].allowed_tools,
+        )
+        self.assertIsNone(
+            pricing_evidence["reported_observation"]["price_currency"]
+        )
+        stock = toolbox.execute(
+            "read_stock",
+            {"candidate_id": candidate_id},
+            allowed_tools=AGENT_BY_ID["inventory"].allowed_tools,
+        )
+        self.assertIsNone(stock["stock_reported"])
+        self.assertEqual(stock["status"], "unknown")
+        self.assertEqual(stock["source"], "observed-bif")
+        self.assertFalse(stock["current_inventory_verified"])
+
+    def test_observed_page_rejects_authorization_identity_and_integrity_mutations(self):
+        mutations = (
+            ("commercial_authorized", lambda page: page.update(commercial_authorized=True),
+             "observed-page-authorization-failed"),
+            ("global_snapshot", lambda page: page.update(global_snapshot=True),
+             "observed-page-authorization-failed"),
+            ("candidate_id", lambda page: page["rows"][0].update(candidate_id="observed:dropify:other:id"),
+             "observed-candidate-identity-mismatch"),
+            ("currency", lambda page: page["rows"][0].update(price_currency="COP"),
+             "observed-price-currency-not-verified"),
+            ("scored", lambda page: page["rows"][0]["screening"].update(score_bps=8000),
+             "observed-screening-authorized"),
+            ("eligible", lambda page: page["rows"][0]["screening"].update(eligible_for_test=True),
+             "observed-screening-authorized"),
+            ("bad-source-digest", lambda page: page["rows"][0].update(source_digest="bad"),
+             "invalid-observed-provenance-digest"),
+            ("extra-row-field", lambda page: page["rows"][0].update(unreviewed=True),
+             "invalid-observed-row"),
+        )
+        for name, mutate, reason in mutations:
+            with self.subTest(name=name):
+                page = observed_page()
+                mutate(page)
+                with self.assertRaisesRegex(ValueError, reason):
+                    normalize_observed_page(page, now=self.NOW)
+
+    def test_observed_page_rejects_duplicate_stale_future_and_bad_pagination(self):
+        page = observed_page()
+        page["rows"].append(dict(page["rows"][0]))
+        page["row_count"] = 2
+        with self.assertRaisesRegex(ValueError, "duplicate-observed-candidate-id"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        page["next_offset"] = 1
+        with self.assertRaisesRegex(ValueError, "invalid-observed-pagination"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        template = page["rows"][0]
+        page["rows"] = []
+        for index in range(21):
+            row = dict(template)
+            row["external_id"] = f"fixture-{index:03}"
+            row["candidate_id"] = (
+                "observed:dropify:store-fixture-01:" + row["external_id"]
+            )
+            page["rows"].append(row)
+        page["row_count"] = len(page["rows"])
+        with self.assertRaisesRegex(ValueError, "invalid-observed-page-size"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        page["captured_at"] = "2026-12-04T21:00:00Z"
+        page["rows"][0]["captured_at"] = page["captured_at"]
+        page["rows"][0]["last_seen"] = page["captured_at"]
+        with self.assertRaisesRegex(ValueError, "stale-or-future-observed-page"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        page["captured_at"] = "2026-12-05T23:00:00Z"
+        with self.assertRaisesRegex(ValueError, "stale-or-future-observed-page"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        page["offset"] = 1
+        with self.assertRaisesRegex(ValueError, "invalid-observed-pagination"):
+            normalize_observed_page(page, now=self.NOW)
+
+    def test_observed_page_rejects_missing_fields_and_oversized_payload(self):
+        page = observed_page()
+        del page["rows"][0]["receipt_ref"]
+        with self.assertRaisesRegex(ValueError, "invalid-observed-row"):
+            normalize_observed_page(page, now=self.NOW)
+
+        page = observed_page()
+        page["rows"][0]["title"] = "x" * (128 * 1024)
+        with self.assertRaisesRegex(ValueError, "run-input-too-large"):
+            normalize_observed_page(page, now=self.NOW)
+
+
 class BifAdapterIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(BIF_INTEGRATION_AVAILABLE, "BIF file-lock integration runs in Linux CI.")
     def test_real_bif_filter_fixture_flows_into_bba_without_invented_economics(self):
@@ -391,11 +686,17 @@ class BifAdapterIntegrationTests(unittest.TestCase):
             run = build_run_input(
                 filtered, candidates, run_id="bba-bif-adapter-fixture-001"
             )
+            self.assertEqual(run["schema"], "bakata-bba-run-v2")
             context = normalize_input(run)
             self.assertEqual(context["bif_filter"]["mode"], "synthetic")
             self.assertFalse(context["bif_filter"]["commercial_authorized"])
             self.assertEqual(len(context["candidates"]), 1)
             self.assertEqual(context["candidates"][0]["stock_reported"], 12)
+            self.assertEqual(
+                context["candidates"][0]["screening"]["status"],
+                "insufficient-evidence",
+            )
+            self.assertIsNone(context["candidates"][0]["screening"]["score_bps"])
             self.assertIsNone(context["economics"][candidates[0].candidate_id]["max_cac_minor"])
             self.assertIn(
                 "missing-explicit-campaign-inputs",
@@ -537,6 +838,72 @@ class BedrockToolLoopTests(unittest.TestCase):
             client.calls[1]["toolConfig"]["toolChoice"],
             {"any": {}},
         )
+
+    def test_inventory_gpt_oss20b_request_schema_and_report_path_are_reproducible(self):
+        final = final_message("bba-fixture-run-001", "inventory")
+        client = FakeClient([
+            response("inventory", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "inventory-stock-read",
+                    "name": "read_stock",
+                    "input": {"candidate_id": "synthetic:dropify:7:1"},
+                }
+            }], request_id="inventory-stock-read-request"),
+            response("inventory", stop_reason="tool_use", content=[{
+                "toolUse": {
+                    "toolUseId": "inventory-final-report",
+                    "name": "submit_agent_report",
+                    "input": final,
+                }
+            }], request_id="inventory-final-report-request"),
+        ])
+        report, usage = BedrockAgentRunner(client).run(
+            "inventory", self.context, self.toolbox
+        )
+
+        self.assertEqual(report["runtime_status"], "completed")
+        self.assertEqual(usage["request_count"], 2)
+        self.assertEqual(client.calls[0]["modelId"], MODEL_GPT_OSS_20B)
+        self.assertEqual(
+            client.calls[0]["additionalModelRequestFields"],
+            {"reasoning_effort": "low"},
+        )
+        self.assertEqual(
+            [item["toolSpec"]["name"]
+             for item in client.calls[0]["toolConfig"]["tools"]],
+            list(AGENT_BY_ID["inventory"].allowed_tools),
+        )
+        report_spec = next(
+            item["toolSpec"]
+            for item in client.calls[1]["toolConfig"]["tools"]
+            if item["toolSpec"]["name"] == "submit_agent_report"
+        )
+        self.assertTrue(report_spec["strict"])
+        self.assertFalse(report_spec["inputSchema"]["json"]["additionalProperties"])
+        self.assertEqual(
+            client.calls[1]["toolConfig"]["toolChoice"], {"any": {}}
+        )
+        stock_result = json.loads(
+            client.calls[1]["messages"][-1]["content"][0]["toolResult"]
+            ["content"][0]["text"]
+        )
+        self.assertEqual(stock_result["source"], "synthetic-bif-capture")
+        self.assertFalse(stock_result["current_inventory_verified"])
+
+    def test_inventory_validation_exception_is_not_retried_or_fallen_back(self):
+        client = FakeClient([ProviderError("ValidationException")])
+        with self.assertRaisesRegex(
+            AgentRunError, "bedrock-ValidationException"
+        ) as caught:
+            BedrockAgentRunner(client).run(
+                "inventory", self.context, self.toolbox
+            )
+        telemetry = caught.exception.telemetry
+        self.assertEqual(telemetry["request_count"], 1)
+        self.assertEqual(telemetry["retry_count"], 0)
+        self.assertEqual(telemetry["fallback_count"], 0)
+        self.assertTrue(telemetry["usage_uncertain"])
+        self.assertEqual(len(client.calls), 1)
 
     def test_nova_report_tool_is_locally_validated_without_unsupported_strict_mode(self):
         final = final_message("bba-fixture-run-001", "creative")
@@ -1168,6 +1535,67 @@ class InputLoadingTests(unittest.TestCase):
             self.calls.append(kwargs)
             return {"Body": InputLoadingTests.Body(self.data), "VersionId": "fixture-version-001"}
 
+    def test_observed_input_requires_and_checks_exact_s3_version_and_byte_sha(self):
+        payload = json.dumps(
+            observed_page(), ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        expected_sha256 = hashlib.sha256(payload).hexdigest()
+        s3 = self.FakeS3(payload)
+        raw, provenance = resolve_input_with_provenance(
+            {
+                "input_ref": "inputs/qa/bif-observed/" + "a" * 64 + "-p0.json",
+                "input_version_id": "fixture-version-001",
+                "input_sha256": expected_sha256,
+                "scheduled": False,
+            },
+            s3_client=s3,
+            bucket="bakata-bba-qa-data-765761474007-us-east-1",
+        )
+        self.assertEqual(raw["schema"], "bakata-bif-observed-page-v1")
+        self.assertEqual(s3.calls[0]["VersionId"], "fixture-version-001")
+        self.assertEqual(provenance["version_id"], "fixture-version-001")
+        self.assertEqual(provenance["sha256"], expected_sha256)
+        self.assertTrue(provenance["pinned"])
+
+        with self.assertRaisesRegex(ValueError, "input-sha256-mismatch"):
+            resolve_input_with_provenance(
+                {
+                    "input_ref": "inputs/qa/bif-observed/" + "a" * 64 + "-p0.json",
+                    "input_version_id": "fixture-version-001",
+                    "input_sha256": "0" * 64,
+                    "scheduled": False,
+                },
+                s3_client=self.FakeS3(payload),
+                bucket="bakata-bba-qa-data-765761474007-us-east-1",
+            )
+        with self.assertRaisesRegex(ValueError, "input-version-mismatch"):
+            resolve_input_with_provenance(
+                {
+                    "input_ref": "inputs/qa/bif-observed/" + "a" * 64 + "-p0.json",
+                    "input_version_id": "different-version",
+                    "input_sha256": expected_sha256,
+                    "scheduled": False,
+                },
+                s3_client=self.FakeS3(payload),
+                bucket="bakata-bba-qa-data-765761474007-us-east-1",
+            )
+
+    def test_observed_input_rejects_inline_or_scheduled_delivery(self):
+        with self.assertRaisesRegex(ValueError, "observed-input-requires-pinned-manual-s3"):
+            resolve_input_with_provenance({
+                "input": observed_page(),
+                "scheduled": False,
+            })
+        payload = json.dumps(observed_page()).encode()
+        with self.assertRaisesRegex(ValueError, "observed-input-requires-pinned-manual-s3"):
+            resolve_input_with_provenance({
+                "input_ref": "inputs/qa/bif-observed/" + "a" * 64 + "-p0.json",
+                "input_version_id": "fixture-version-001",
+                "input_sha256": hashlib.sha256(payload).hexdigest(),
+                "scheduled": True,
+            }, s3_client=self.FakeS3(payload),
+                bucket="bakata-bba-qa-data-765761474007-us-east-1")
+
     def test_scheduled_input_uses_fixed_bucket_prefix_and_unique_utc_run_id(self):
         data = json.dumps(raw_input()).encode()
         s3 = self.FakeS3(data)
@@ -1312,6 +1740,72 @@ class LambdaHandlerTests(unittest.TestCase):
         saved_result = json.loads(self.s3.put_calls[0]["Body"])
         self.assertIn("decision_summary", saved_result)
         self.assertNotIn("prompt", saved_result)
+
+    def test_observed_input_runs_through_mocked_handler_with_pinned_provenance(self):
+        self._configure()
+        page = observed_page()
+        captured = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        captured = captured.replace("+00:00", "Z")
+        page["captured_at"] = captured
+        for row in page["rows"]:
+            row["captured_at"] = captured
+            row["first_seen"] = captured
+            row["last_seen"] = captured
+        candidate_id = page["rows"][0]["candidate_id"]
+        evidence_ref = "sha256:" + page["rows"][0]["source_digest"]
+        expected_run_id = (
+            "bif-observed-" + page["batch_digest"] + "-p" + str(page["offset"])
+        )
+        for item in self.bedrock.responses:
+            content = item["output"]["message"]["content"]
+            for block in content:
+                tool_use = block.get("toolUse")
+                if tool_use and isinstance(tool_use.get("input"), dict):
+                    if "candidate_id" in tool_use["input"]:
+                        tool_use["input"]["candidate_id"] = candidate_id
+                if "text" in block:
+                    report = json.loads(block["text"])
+                    report["run_id"] = expected_run_id
+                    report["evidence_refs"] = [evidence_ref]
+                    for claim_key in ("facts", "hypotheses"):
+                        for claim in report[claim_key]:
+                            claim["evidence_refs"] = [evidence_ref]
+                    report["facts"][0]["statement"] = (
+                        "Fixture observed de contrato, no evidencia comercial real."
+                    )
+                    block["text"] = json.dumps(report)
+        self.payload = json.dumps(
+            page, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        self.s3 = FakeS3(self.payload)
+        event = {
+            "input_ref": (
+                "inputs/qa/bif-observed/"
+                + page["batch_digest"]
+                + "-p0.json"
+            ),
+            "input_version_id": "fixture-input-version-001",
+            "input_sha256": hashlib.sha256(self.payload).hexdigest(),
+            "scheduled": False,
+        }
+        context = type("Context", (), {
+            "invoked_function_arn":
+                "arn:aws:lambda:us-east-1:765761474007:function:bakata-bba-qa-runtime",
+        })()
+        with redirect_stdout(io.StringIO()):
+            result = lambda_handler.handler(event, context)
+        self.assertEqual(result["run_id"], expected_run_id)
+        self.assertEqual(result["mode"], "observed")
+        self.assertEqual(result["completed_agent_count"], 12)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(self.s3.get_calls[0]["VersionId"], "fixture-input-version-001")
+        self.assertEqual(result["source_snapshot"]["sha256"], event["input_sha256"])
+        self.assertTrue(result["source_snapshot"]["pinned"])
+        self.assertEqual(result["decision_summary"]["mode"], "observed")
+        self.assertFalse(result["commercial_authorized"])
+        self.assertFalse(result["execution_enabled"])
+        self.assertEqual(result["actions_taken"], [])
+        self.assertEqual(len(self.bedrock.calls), 24)
 
     def test_active_global_lease_blocks_a_second_run_before_bedrock(self):
         self._configure()
