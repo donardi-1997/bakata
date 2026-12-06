@@ -19,7 +19,7 @@ cd "$repo"
 [[ $(stat -c %u /run/lock/bakata-deploy.lock) == 0 ]]
 exec 9<>/run/lock/bakata-deploy.lock
 flock -w 60 9
-[[ ! -e "$state/in-progress" ]]
+[[ ! -e "$state/in-progress" && ! -L "$state/in-progress" ]]
 [[ $(g branch --show-current) == main && $(g rev-parse HEAD) == "$previous" ]]
 g diff --quiet
 g diff --cached --quiet
@@ -62,7 +62,7 @@ echo PREFLIGHT_PASS
 [[ $mode == --execute ]] || exit 0
 # Explicit one-shot execution with a durable marker. No automatic retry.
 install -d -m 700 -o root -g root "$state"
-[[ ! -e "$state/in-progress" ]]
+[[ ! -e "$state/in-progress" && ! -L "$state/in-progress" ]]
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 backup=$(mktemp -d "$backupbase/release-rc3-$stamp.XXXXXXXX")
 printf '%s\n' "$previous" "$target" "$backup" > "$state/in-progress"

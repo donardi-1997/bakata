@@ -164,11 +164,14 @@ verificado → deploy del digest exacto → smoke por componente → confirmar
 digest/target → liberar lock. Fallo parcial o pérdida de conexión después de
 iniciar deploy: detener, no reintentar; conservar backup/evidencia, reconciliar
 estado por ID y hacer una sola reversión del artifact anterior. Si rollback es
-ambiguo/falla/no verifica salud, retener el lock, detener todo y escalar; no
-lanzar otra reversión. Las pruebas fixture BPR ejercitan checksum corrupto,
-staging con permisos amplios, preflight/config fallida, backup no restaurable,
-smoke incompleto, pérdida de conexión durante deploy/smoke y rollback fallido;
-no usan backend real.
+ambiguo/falla/no verifica salud, el `flock` se libera al salir el proceso; el
+marcador persistente `in-progress` es el bloqueo durable. Todo consumidor del
+lock compartido debe revisar ese marcador inmediatamente después de adquirir
+el lock y antes de Docker, backup o consultas live. No borrarlo ni lanzar otra
+reversión; escalar para conciliación autorizada. Las pruebas fixture BPR
+ejercitan checksum corrupto, staging con permisos amplios, preflight/config
+fallida, backup no restaurable, smoke incompleto, pérdida de conexión durante
+deploy/smoke y rollback fallido; no usan backend real.
 
 El contrato conserva el directorio staging privado si rollback falla o sus
 checks no se pueden verificar. `PromotionError.reconciliation_ref` expone solo

@@ -4,6 +4,20 @@ Destino único: producción Lightsail, no QA ni Dev. El adaptador `scripts/deplo
 
 Preflight real por SSM confirmó host, HTTP 200, DB healthy, 0 archivos rastreados modificados, seis entradas no rastreadas fuera de los mounts sin colisión, 18 cambios first-party, lint offline exitoso y respaldo del día con hashes/gzip/tar válidos. Compose añade solo healthcheck WordPress. El backup previo no es evidencia de restore integral real. El adaptador exige lock compartido, crea respaldo local nuevo bajo pausa de WordPress, verifica hashes, cambia el checkout por fast-forward y comprueba la tienda. Ante fallo intenta rollback de código, no DB. Conserva marcador persistente y backup si la recuperación es ambigua; no reintentar. Preserva archivos no rastreados. El nuevo backup no sustituye S3/backup integral ni prueba restaurabilidad. La salida de smoke no acredita pagos live E2E, y el runtime QA de Mercado Pago debe seguir inactivo en producción. Los cambios pueden interrumpir brevemente WordPress; DB no se recrea.
 
+## Bloqueo durable tras rollback ambiguo
+
+Un `flock` se libera cuando el proceso termina; dejar `state/in-progress` no
+retiene por sí solo ese lock. En una conciliación futura, los consumidores del
+lock compartido deben bloquearse si existe cualquier entrada en
+`/var/lib/bakata-production-release/in-progress`: `backup-dev.sh`,
+`consistent-compose-snapshot.sh`, `dropify-dev-preflight.py` y este adaptador
+RC3. Solo el adaptador puede renombrarlo a un estado terminal tras smoke
+verificado de rollback o éxito; los fallos ambiguos lo conservan. No se
+considera resuelto por HTTP 200. Las copias root-owned instaladas en
+`/usr/local/sbin` son externas al checkout Git; antes de dar por efectiva esta
+protección, el operador debe actualizarlas de forma coordinada y verificar sus
+hashes. Este cambio de código no realizó esa instalación ni consultó producción.
+
 Usar primero `--preflight`, y solo con aprobación del propietario y código del adapter verificado `--execute`, en el host fijado. No ejecutar desde una rama mutable o como script descargado sin verificar. No extender a otros commits sin revisar evidencia, esquema y compatibilidad. BPR genérico sigue bloqueado hasta completar su adaptador y cadena de release.
 
 ## Incidente y recuperación de la primera transición

@@ -4,9 +4,14 @@ set -euo pipefail
 umask 077
 [[ $EUID == 0 ]] || { echo 'Requiere root'; exit 1; }
 base=/var/backups/bakata
-install -d -o root -g root -m 700 "$base"
 exec 9>/run/lock/bakata-deploy.lock
 flock -w 120 9
+release_marker=/var/lib/bakata-production-release/in-progress
+[[ ! -e "$release_marker" && ! -L "$release_marker" ]] || {
+  echo 'Producción requiere reconciliación del release; backup bloqueado.' >&2
+  exit 78
+}
+install -d -o root -g root -m 700 "$base"
 cd /home/ubuntu/bakata
 # Refuse to start when free space is less than 2 GiB.
 available=$(df -Pk "$base" | awk 'NR==2 {print $4}')
@@ -14,7 +19,7 @@ available=$(df -Pk "$base" | awk 'NR==2 {print $4}')
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 stage=$(mktemp -d "$base/.partial.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-/usr/local/sbin/bakata-consistent-compose-snapshot "$stage"
+/usr/local/sbin/bakata-consistent-compose-snapshot "$stage" 9>&9
 tar -C / -czf "$stage/host-config.tar.gz" \
   home/ubuntu/bakata/.env \
   etc/nginx/sites-available/bakata-dev \
