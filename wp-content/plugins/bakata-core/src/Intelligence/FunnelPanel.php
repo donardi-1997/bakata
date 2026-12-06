@@ -77,11 +77,17 @@ final class FunnelPanel
             $rows=array_map(static fn($r)=>self::observedCandidate($r,$now),$result['rows']);
             self::observedFilterForm($filters);
             echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
+            $review=count(array_filter($rows,static fn($r)=>$r['status']==='review'));
+            echo AdminCharts::kpis([
+                ['label'=>'Coincidencias con filtros','value'=>(string)$result['total'],'hint'=>'Total del resultado local'],
+                ['label'=>'Por investigar','value'=>(string)$review,'hint'=>'Solo esta página','tone'=>'primary'],
+                ['label'=>'Retener','value'=>(string)(count($rows)-$review),'hint'=>'Solo esta página','tone'=>'warning'],
+            ]);
             $labels=['currency-unverified'=>'Moneda sin verificar','acquisition-cost-unknown'=>'Costo de adquisición pendiente','variant-unresolved'=>'Variantes sin resolver','market-evidence-missing'=>'Mercado sin evidencia','shipping-cost-unknown'=>'Costo de envío pendiente','future-observation'=>'Fecha futura','stale-observation'=>'Observación mayor a 24 h','stock-unknown'=>'Stock desconocido','stock-reported-zero'=>'Stock reportado cero','display-price-unknown'=>'Precio desconocido','category-missing'=>'Categoría pendiente'];
             echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
-                echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.esc_html($r['status']==='review'?'Por investigar':'Retener').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
+                echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
                 echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td><a class="button" href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Investigar producto</a></td></tr>';
             }

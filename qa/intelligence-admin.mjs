@@ -72,6 +72,8 @@ try {
   await page.locator('#bk_operational_clear').click();
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
   await page.goto(url);
+  await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
+  assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
   const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
   assert.equal(await workspace.getByRole('link').count(),11);
   assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');

@@ -244,6 +244,23 @@ final class VisibleCatalogPanel
         if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
         return $exists?self::browse([], $page):[];
     }
+    /** Read-only aggregate, independent of filters and without loading product payloads. */
+    public static function summary(): array
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) throw new \RuntimeException('Access');
+        global $wpdb;
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $table=self::table();
+            if (!self::exists($table)) {
+                if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+                return ['products'=>0,'observations'=>0,'latest'=>null];
+            }
+            $row=$wpdb->get_row("SELECT COUNT(*) observations,COUNT(DISTINCT identity) products,MAX(observed_at) latest FROM `$table`",ARRAY_A);
+            if (!is_array($row) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
+            return ['products'=>(int)$row['products'],'observations'=>(int)$row['observations'],'latest'=>$row['latest']];
+        } finally { $wpdb->suppress_errors($prior); }
+    }
     private static function filters(): array
     {
         $f=[];
@@ -254,11 +271,13 @@ final class VisibleCatalogPanel
         $f['bk_stock']=in_array($stock,['positive','zero','unknown'],true)?$stock:'';
         $sort=self::param('bk_sort');
         $f['bk_sort']=isset(self::SORTS[$sort])?$sort:'recent';
+        $f['bk_view']=self::param('bk_view')==='cards'?'cards':'table';
         return $f;
     }
     private static function filterForm(array $f): void
     {
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        echo '<input type="hidden" name="bk_view" value="'.esc_attr($f['bk_view']).'">';
         foreach (['bk_q'=>'Nombre, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
             echo '<label for="'.esc_attr($k).'">'.esc_html($label).'</label> <input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"> ';
         }
@@ -268,7 +287,7 @@ final class VisibleCatalogPanel
             echo '</select> ';
         }
         submit_button('Aplicar filtros','primary','bk_filter',false);
-        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></form>';
+        echo ' <a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Limpiar</a></form>';
     }
     private static function number($n,bool $delta=false): string
     {
@@ -279,6 +298,31 @@ final class VisibleCatalogPanel
     private static function localTime(string $utc): string
     {
         return (new \DateTimeImmutable($utc))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
+    }
+    /** Cards and table share the same bounded query and pagination. No remote image requests. */
+    private static function renderCards(array $rows): void
+    {
+        echo '<div class="bk-product-grid">';
+        foreach ($rows as $r) {
+            $v=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
+            $stock=$v['display_stock'];
+            $stockText=$stock===null?'Stock desconocido':($stock===0?'Sin stock reportado':self::number($stock).' unidades reportadas');
+            $tone=$stock===null?'muted':($stock===0?'warning':'success');
+            $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
+            echo '<article class="bk-product"><div class="bk-product__top">'.AdminCharts::badge($stockText,$tone)
+                .'<span class="bk-muted">ID '.esc_html($v['external_id']).'</span></div>';
+            echo '<h3>'.esc_html($v['title']).'</h3><p class="bk-muted">SKU: '.esc_html($v['sku']!==''?$v['sku']:'Sin dato').'</p>';
+            echo '<p class="bk-product__meta">'.esc_html(implode(' · ',array_filter([$v['category'],$v['warehouse'],$v['store']],static fn($x)=>$x!==''))).'</p>';
+            echo '<dl class="bk-product__metrics"><div><dt>Precio mostrado</dt><dd>'.esc_html(self::number($v['display_price'])).'</dd></div>'
+                .'<div><dt>Precio sugerido</dt><dd>'.esc_html(self::number($v['suggested_price'])).'</dd></div>'
+                .'<div><dt>Diferencia de precios</dt><dd>'.esc_html(self::number($spread)).'</dd></div>'
+                .'<div><dt>Variación precio / stock</dt><dd>'.esc_html(self::number($r['price_delta']??null,true).' / '.self::number($r['stock_delta']??null,true)).'</dd></div></dl>';
+            echo '<p class="bk-muted">Captura Colombia: '.esc_html(self::localTime($r['observed_at'])).' · Moneda no certificada</p>';
+            echo '<div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Investigar producto</a>'
+                .'<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity'],'bk_view'=>'cards'],admin_url('admin.php'))).'">Ver historial</a></div></article>';
+        }
+        echo '</div>';
+        if (!$rows) echo '<div class="bk-empty-state"><strong>Sin observaciones para estos filtros.</strong><span>Prueba con otros criterios o limpia los filtros.</span></div>';
     }
     public static function render(): void
     {
@@ -292,9 +336,12 @@ final class VisibleCatalogPanel
         try {
             $table=self::table();
             if (!self::exists($table)) { echo '<section class="bk-card"><h2>Sin observaciones en este panel</h2><p>El primer guardado crea el archivo persistente.</p></section>'; return; }
-            $counts=$wpdb->get_row("SELECT COUNT(*) observations,COUNT(DISTINCT identity) products,MAX(observed_at) latest FROM `$table`",ARRAY_A);
-            if (!is_array($counts)) throw new \RuntimeException('Read');
-            echo '<section class="bk-card"><strong>Productos:</strong> '.esc_html((string)$counts['products']).' · <strong>Observaciones:</strong> '.esc_html((string)$counts['observations']).' · <strong>Última captura UTC:</strong> '.esc_html((string)($counts['latest']??'—')).'</section>';
+            $counts=self::summary();
+            echo AdminCharts::kpis([
+                ['label'=>'Productos','value'=>self::number($counts['products']),'hint'=>'Identidades distintas'],
+                ['label'=>'Observaciones','value'=>self::number($counts['observations']),'hint'=>'Historial acumulado'],
+                ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
+            ]);
             $f=self::filters();
             $id=self::param('bk_history');
             $page=max(1,min(2000,(int)self::param('bk_page')));
@@ -308,7 +355,7 @@ final class VisibleCatalogPanel
                         SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
                     WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
-                echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Volver al catálogo</a></p>';
+                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a></p>';
             } else {
                 self::filterForm($f);
                 $rows=self::browse($f,$page);
@@ -316,7 +363,19 @@ final class VisibleCatalogPanel
             echo '<p>Las diferencias son valores mostrados, no margen ni rentabilidad. Variaciones frente a la observación inmediatamente anterior; sin comparación cuando falta un valor.</p>';
             if (!is_array($rows) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
             $more=count($rows)>50;$rows=array_slice($rows,0,50);
-            echo '<h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
+            echo '<div class="bk-section-heading"><h2>'.($history?'Historial del producto':'Últimas observaciones por producto').'</h2>';
+            if (!$history) {
+                echo '<nav class="bk-view-toggle" aria-label="Vista del catálogo">';
+                foreach (['table'=>'Tabla','cards'=>'Tarjetas'] as $mode=>$label) {
+                    echo '<a class="button"'.($f['bk_view']===$mode?' aria-current="page"':'').' href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_view'=>$mode,'bk_page'=>$page]),admin_url('admin.php'))).'">'.esc_html($label).'</a>';
+                }
+                echo '</nav>';
+            }
+            echo '</div>';
+            if (!$history && $f['bk_view']==='cards') {
+                self::renderCards($rows);
+            } else {
+            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $v=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
                 echo '<tr><td><strong>'.esc_html($v['title']).'</strong><br>'.esc_html($v['external_id'].' / '.$v['sku']).'</td><td>'.esc_html($v['store'].' / '.$v['category'].' / '.$v['warehouse']).'</td>';
@@ -326,7 +385,9 @@ final class VisibleCatalogPanel
                 echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
-            echo '</tbody></table></div><p>';
+            echo '</tbody></table></div>';
+            }
+            echo '<p class="bk-pagination">';
             foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n) {
                 if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
             }

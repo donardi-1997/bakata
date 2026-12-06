@@ -359,3 +359,24 @@
   .bk-intel .bk-workspace-nav__link[aria-current="page"] { border: 2px solid Highlight; }
   .bk-intel :focus-visible { outline-color: Highlight; }
 }
+
+/* Executive entry point and catalog cards use the same local observations. */
+.bk-intel .bk-executive { margin: 1.25rem 0; }
+.bk-intel .bk-next-step { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; border-left: 4px solid var(--bk-primary); }
+.bk-intel .bk-next-step h3 { margin: 0; }
+.bk-intel .bk-next-step p { margin: .4rem 0 0; }
+.bk-intel .bk-view-toggle { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 .75rem; }
+.bk-intel .bk-view-toggle .button[aria-current="page"] { background: var(--bk-primary); color: #fff; border-color: var(--bk-primary); }
+.bk-intel .bk-product-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr)); gap: 1rem; }
+.bk-intel .bk-product { min-width: 0; display: flex; flex-direction: column; padding: 1.15rem; background: var(--bk-surface); border: 1px solid var(--bk-border); border-radius: var(--bk-radius); box-shadow: var(--bk-shadow); }
+.bk-intel .bk-product__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; font-size: .78rem; }
+.bk-intel .bk-product h3 { margin: .8rem 0 .15rem; font-size: 1.1rem; }
+.bk-intel .bk-product p { margin: .3rem 0; }
+.bk-intel .bk-product__meta { color: var(--bk-muted); }
+.bk-intel .bk-product__metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .75rem; margin: 1rem 0; padding: .8rem; border-radius: 8px; background: var(--bk-background); }
+.bk-intel .bk-product__metrics dt { font-size: .75rem; color: var(--bk-muted); }
+.bk-intel .bk-product__metrics dd { margin: .25rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bk-intel .bk-product__actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.bk-intel .bk-product > .bk-product__actions { margin-top: auto; padding-top: .8rem; }
+.bk-intel .bk-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+@media (max-width: 400px) { .bk-intel .bk-product__metrics { grid-template-columns: 1fr; } }
