@@ -40,6 +40,7 @@ on:
       - 'scripts/research_live_pki.py'
       - 'scripts/research_live_staging_lab.py'
       - 'scripts/research-live-proxy-lab.py'
+      - 'scripts/research-live-upstream-lab.py'
       - 'scripts/test-research-live-proxy-tls.php'
       - 'services/intelligence/intelligence/research_live_*.py'
       - 'services/intelligence/intelligence/research_proxy*.py'
