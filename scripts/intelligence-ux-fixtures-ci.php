@@ -18,7 +18,7 @@ $db=new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb']);
 (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
 $store=new \Bakata\Core\WhatsApp\Store($db,new \Bakata\Core\WhatsApp\SystemClock(),\Bakata\Core\WhatsApp\Config::fromWordPress());
 foreach (['paused','ai','human'] as $mode) {
-    $contact=$store->contact('CI.ux.'.$mode,null,'UX fixture '.$mode);
+    $contact=$store->contact('CO.UxFixture'.$mode,null,'UX fixture '.$mode);
     $conversation=$store->conversation((int)$contact['id']);
     $store->setMode((int)$conversation['id'],$mode,$mode==='human'?1:null,'ci-fixture');
     $store->addMessage($conversation,'in','text','Mensaje sintético <script>fixture</script>','customer');
