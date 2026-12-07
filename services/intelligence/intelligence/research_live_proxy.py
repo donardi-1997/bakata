@@ -109,7 +109,7 @@ def start_gate_ready(path,run,until):
                 or not 0<s.st_size<=128):
             raise ValueError("Invalid proxy start marker")
         raw=f.read(129)
-    if raw!=f"{run} {until}\\n".encode("ascii"):
+    if raw!=f"{run} {until}\n".encode("ascii"):
         raise ValueError("Proxy start marker scope mismatch")
     return True
 
