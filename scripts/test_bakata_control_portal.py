@@ -186,6 +186,14 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["backup"]["integrity"],"not-verified")
         self.assertNotIn("never-show",json.dumps(result))
         self.assertEqual(result["costs"]["usd_micros"],2000000)
+        raw["costs"]["billing_captured"]=now.isoformat()
+        raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]
+        self.assertEqual(len(portal.p1_evidence(raw,now)["costs"]["daily"]),6)
+        raw["costs"]["daily"][0]["usd_micros"]=1
+        self.assertNotIn("daily",portal.p1_evidence(raw,now)["costs"])
+        raw["costs"]["billing_captured"]=(now-dt.timedelta(hours=31)).isoformat()
+        self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
+        raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["usd_micros"]=1
         self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
         self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
@@ -253,10 +261,15 @@ class PortalTests(unittest.TestCase):
         self.assertLess(len((root/"collectors-template.json").read_bytes()),51200)
         r=template["Resources"]
         code=(root/"cloud_collector.py").read_text()
+        import importlib.util
+        spec=importlib.util.spec_from_file_location("package_collectors",root/"package_collectors.py")
+        pack=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pack)
+        self.assertEqual(pack.render(template,code),(root/"collectors-template.json").read_text())
         expected={"Fast":{"p0","p2"},"Slow":{"p1"},"Billing":{"billing"}}
         for mode,keys in expected.items():
             props=r[mode+"Function"]["Properties"]
-            self.assertEqual(props["Code"]["ZipFile"],code)
+            self.assertEqual(props["Code"]["ZipFile"],pack.inline(code,mode))
             self.assertNotIn("ReservedConcurrentExecutions",props)
             self.assertEqual(props["Timeout"],60)
             self.assertEqual(r[mode+"Schedule"]["Properties"]["State"],{"Fn::If":["CollectEnabled","ENABLED","DISABLED"]})
@@ -306,6 +319,19 @@ class PortalTests(unittest.TestCase):
                 module.fresh_host(now+dt.timedelta(seconds=181))
             host["production"]["tracked"]="dirty"
             self.assertNotIn("commit",module.fresh_host(now))
+        ce=Mock()
+        ce.get_cost_and_usage.return_value={"ResultsByTime":[
+            {"TimePeriod":{"Start":"2026-12-01","End":"2026-12-02"},"Estimated":False,"Groups":[{"Keys":["Amazon Lightsail"],"Metrics":{"UnblendedCost":{"Amount":"1.25","Unit":"USD"}}}]},
+            {"TimePeriod":{"Start":"2026-12-02","End":"2026-12-03"},"Estimated":True,"Groups":[{"Keys":["Amazon Bedrock"],"Metrics":{"UnblendedCost":{"Amount":"0.75","Unit":"USD"}}}]}]}
+        with patch.object(module,"client",return_value=ce):
+            cost=module.costs(dt.date(2026,12,3))
+            self.assertEqual(cost["usd_micros"],2000000)
+            self.assertEqual([r["usd_micros"] for r in cost["daily"]],[1250000,750000])
+            self.assertTrue(cost["estimated"])
+            ce.get_cost_and_usage.assert_called_once()
+            self.assertEqual(ce.get_cost_and_usage.call_args.kwargs["Granularity"],"DAILY")
+            ce.get_cost_and_usage.return_value["NextPageToken"]="unread"
+            with self.assertRaises(ValueError): module.costs(dt.date(2026,12,3))
         bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)
