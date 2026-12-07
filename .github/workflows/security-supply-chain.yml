@@ -607,7 +607,11 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/residual-context" "$RUNNER_TEMP/security-evidence"
           [[ "$BASE" =~ ^(wordpress|ghcr.io/dgcosenza/mariadb)@sha256:[a-f0-9]{64}$ ]]
-          printf 'FROM %s\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
+          docker pull --platform linux/amd64 "$BASE"
+          original_user="$(docker image inspect "$BASE" --format '{{.Config.User}}')"
+          [[ "$original_user" =~ ^([A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)?$ ]]
+          printf '%s\n' "$original_user" > "$RUNNER_TEMP/security-evidence/original-user.txt"
+          printf 'FROM %s\nUSER root\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
           if [[ "$TARGET" == mariadb-qa ]]; then
             cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
           RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
@@ -622,12 +626,17 @@ jobs:
             cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
           RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
               apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
-              awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|libc-dev-bin|linux-headers-[A-Za-z0-9.+-]+)$/) exit 1 }' /tmp/removal-plan; \
+              awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|g[+][+]|g[+][+]-14|g[+][+]-x86-64-linux-gnu|g[+][+]-14-x86-64-linux-gnu|libstdc[+][+]-14-dev)$/) exit 1 }' /tmp/removal-plan; \
               apt-get purge -y linux-libc-dev; \
               rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
           EOF
           fi
+          if [[ -n "$original_user" ]]; then
+            printf 'USER %s\n' "$original_user" >> "$RUNNER_TEMP/residual-context/Dockerfile"
+          fi
+          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
           docker build --platform linux/amd64 -t bakata-residual:local "$RUNNER_TEMP/residual-context"
+          [[ "$(docker image inspect bakata-residual:local --format '{{.Config.User}}')" == "${original_user:-root}" ]]
           cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
           docker image inspect bakata-residual:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
           docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W > "$RUNNER_TEMP/security-evidence/packages.txt"
@@ -638,7 +647,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$TARGET" == mariadb-qa ]]; then
-            ! docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W gawk
+            if grep -Eq '^gawk(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
+              echo "gawk remains installed"
+              exit 1
+            fi
             docker run --rm --network none --entrypoint awk bakata-residual:local 'BEGIN { print "ok" }' | grep -qx ok
             name="bakata-residual-db-$GITHUB_RUN_ID"
             trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
@@ -657,7 +669,10 @@ jobs:
             docker logs --tail 50 "$name"
             exit 1
           else
-            ! docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W linux-libc-dev
+            if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
+              echo "linux-libc-dev remains installed"
+              exit 1
+            fi
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
           fi
