@@ -20,14 +20,34 @@ IMAGES = [
 LOCK = "infra/research-aws/coordinator-requirements.lock"
 FROM = re.compile(r"^\s*FROM\s+(\S+)", re.I | re.M)
 PINNED = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$")
+ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=([^\s#]+)\s*$")
+ARG_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 LOCK_LINE = re.compile(r"^[a-z0-9][a-z0-9._-]*==[A-Za-z0-9.+!_-]+ --hash=sha256:[0-9a-f]{64}$")
 
 
 def violations(dockerfile_text):
     found = []
+    args = {}
+    for line in dockerfile_text.splitlines():
+        match = ARG.fullmatch(line)
+        if match:
+            name, value = match.groups()
+            if name in args:
+                found.append("duplicate image build argument " + name)
+            else:
+                args[name] = value
     stages = set(re.findall(r"^\s*FROM\s+\S+\s+AS\s+(\S+)", dockerfile_text, re.I | re.M))
     for ref in FROM.findall(dockerfile_text):
-        if ref not in stages and not PINNED.fullmatch(ref):
+        if ref in stages:
+            continue
+        variable = ARG_REF.fullmatch(ref)
+        if variable:
+            name = variable[1]
+            if name not in args:
+                found.append("undefined image build argument " + name)
+            elif not PINNED.fullmatch(args[name]):
+                found.append("unpinned base " + ref)
+        elif not PINNED.fullmatch(ref):
             found.append("unpinned base " + ref)
     for line in re.findall(r"^\s*RUN\s+.*$", dockerfile_text, re.M):
         if re.search(r"\bpip3?\s+install\b", line):
@@ -62,12 +82,26 @@ class ImagePinTests(unittest.TestCase):
             "FROM python:3.12-slim" + digest + "\nRUN pip install boto3\n": "pip install without",
             "FROM python:3.12-slim" + digest + "\nRUN pip install --require-hashes -r x\n": "--no-deps",
             "FROM debian" + digest + "\nRUN apt-get install -y curl\n": "OS package",
+            "ARG BASE=python:latest\nFROM ${BASE}\n": "unpinned base",
+            "FROM ${UNDEFINED_IMAGE}\n": "undefined image build argument",
+            "ARG BASE=python:3.12" + digest + "\nARG BASE=python:3.12" + digest + "\nFROM ${BASE}\n": "duplicate image build argument",
         }
         for text, expected in bad.items():
             with self.subTest(text):
                 self.assertTrue(any(expected in v for v in violations(text)), violations(text))
         ok = "FROM a/b:1" + digest + " AS core\nFROM core\n"
         self.assertEqual(violations(ok), [])
+
+    def test_digest_pinned_image_arguments_are_accepted(self):
+        digest = "@sha256:" + "a" * 64
+        text = (
+            "ARG WORDPRESS_FPM_IMAGE=wordpress:php8.3-apache" + digest + "\n"
+            "ARG WORDPRESS_CLI_IMAGE=wordpress:cli-php8.3" + digest + "\n"
+            "FROM ${WORDPRESS_FPM_IMAGE} AS core\n"
+            "FROM ${WORDPRESS_CLI_IMAGE}\n"
+            "COPY --from=core /source /target\n"
+        )
+        self.assertEqual(violations(text), [])
 
 
 if __name__ == "__main__":
