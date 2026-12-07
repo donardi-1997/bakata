@@ -11,7 +11,8 @@ on:
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
-      - '.github/actions/bci-qa-dependencies/action.yml'
+      - '.github/actions/bci-qa-dependencies/**'
+      - 'scripts/bci_dependencies.py'
       - 'scripts/bakata_ops_inventory.py'
       - '.github/workflows/ops-portal-validation.yml'
   push:
@@ -23,7 +24,8 @@ on:
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
-      - '.github/actions/bci-qa-dependencies/action.yml'
+      - '.github/actions/bci-qa-dependencies/**'
+      - 'scripts/bci_dependencies.py'
       - 'scripts/bakata_ops_inventory.py'
       - '.github/workflows/ops-portal-validation.yml'
 permissions:

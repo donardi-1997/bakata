@@ -7,17 +7,33 @@ on:
         description: "Type SYNTHETIC to permit a fixture-only image publication."
         required: true
         type: string
+      mariadb_digest:
+        description: Reviewed MariaDB manifest digest (sha256:...)
+        required: true
+        type: string
+      woocommerce_sha256:
+        description: Reviewed WooCommerce ZIP SHA-256 (64 lowercase hex characters)
+        required: true
+        type: string
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: research-fixture-image-publish
+  cancel-in-progress: false
 
 jobs:
   publish:
     if: github.ref == 'refs/heads/openCode' && inputs.confirm_synthetic_only == 'SYNTHETIC'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
     env:
+      MARIADB_DIGEST: ${{ inputs.mariadb_digest }}
+      WOOCOMMERCE_SHA256: ${{ inputs.woocommerce_sha256 }}
       AWS_REGION: us-east-1
       AWS_DEFAULT_REGION: us-east-1
       AWS_ROLE_ARN: ${{ vars.BAKATA_RESEARCH_IMAGE_PUBLISHER_ROLE_ARN }}
@@ -33,6 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$AWS_ROLE_ARN"
+          [[ "$MARIADB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$WOOCOMMERCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           for repository in "$WORKER_REPOSITORY" "$DATABASE_REPOSITORY" "$COORDINATOR_REPOSITORY"; do
             [[ "$repository" =~ ^[0-9]{12}\.dkr\.ecr\.us-east-1\.amazonaws\.com/bakata-research-foundation- ]]
           done
@@ -60,10 +78,10 @@ jobs:
       - name: Publish pinned database base by manifest digest
         run: |
           set -euo pipefail
-          docker pull --platform linux/amd64 mariadb:11.4
-          source_digest="$(docker image inspect mariadb:11.4 --format '{{index .RepoDigests 0}}' | sed 's/.*@//')"
-          tag="fixture-${source_digest#sha256:}"
-          docker tag mariadb:11.4 "$DATABASE_REPOSITORY:$tag"
+          source="mariadb@$MARIADB_DIGEST"
+          docker pull --platform linux/amd64 "$source"
+          tag="fixture-${MARIADB_DIGEST#sha256:}"
+          docker tag "$source" "$DATABASE_REPOSITORY:$tag"
           docker push "$DATABASE_REPOSITORY:$tag"
           digest="$(aws ecr describe-images --repository-name "${DATABASE_REPOSITORY#*/}" --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -90,6 +108,7 @@ jobs:
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 \
             https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip \
             -o /tmp/bakata-research-image/woocommerce.zip
+          printf '%s  %s\n' "$WOOCOMMERCE_SHA256" /tmp/bakata-research-image/woocommerce.zip | sha256sum -c -
           python3 scripts/prepare-dropify-research-context.py \
             /tmp/bakata-research-image/original.zip /tmp/bakata-research-image/catalog.zip \
             /tmp/bakata-research-image/woocommerce.zip /tmp/bakata-research-image/context \
