@@ -289,9 +289,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/security-evidence" "$RUNNER_TEMP/gosu-context"
-          docker pull --platform linux/amd64 golang:1.26.11-bookworm
-          compiler="$(docker image inspect golang:1.26.11-bookworm --format '{{index .RepoDigests 0}}')"
-          [[ "$compiler" =~ ^golang@sha256:[a-f0-9]{64}$ ]]
+          compiler="golang@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52"
+          docker pull --platform linux/amd64 "$compiler"
           printf '%s\n' "$compiler" > "$RUNNER_TEMP/security-evidence/compiler-image.txt"
           git init "$RUNNER_TEMP/gosu-context/source"
           git -C "$RUNNER_TEMP/gosu-context/source" fetch --depth 1 https://github.com/tianon/gosu.git 29b939aa5bd4dc588af765b8248f6e39150d2565
@@ -336,6 +335,57 @@ jobs:
       - name: Scan candidate with original severity threshold
         shell: bash
         run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-alternative:local
+      - name: Build and scan patched WordPress CLI for joint compatibility test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cli-context"
+          printf 'FROM wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029\nUSER root\nRUN apk upgrade --no-cache\nUSER www-data\n' > "$RUNNER_TEMP/cli-context/Dockerfile"
+          docker build --platform linux/amd64 -t bakata-security-cli:local "$RUNNER_TEMP/cli-context"
+          trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/cli-sbom.cdx.json" bakata-security-cli:local
+          trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/cli-vulnerabilities.json" bakata-security-cli:local
+          docker image inspect bakata-security-cli:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/cli-image-id.txt"
+          docker run --rm --network none --entrypoint apk bakata-security-cli:local info -v | sort > "$RUNNER_TEMP/security-evidence/cli-packages.txt"
+      - name: Configure isolated store candidate override
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/security-compose.yaml" <<'EOF'
+          services:
+            db:
+              image: bakata-security-alternative:local
+              pull_policy: never
+            cli:
+              image: bakata-security-cli:local
+              pull_policy: never
+          EOF
+          printf 'COMPOSE_FILE=%s:%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/security-compose.yaml" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/bci-store-prepare
+      - uses: ./.github/actions/bci-store-bootstrap
+      - name: Verify store, order and database dump on patched candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(docker compose images -q db | head -1)" == "$(docker image inspect bakata-security-alternative:local --format '{{.Id}}' | sed 's/^sha256://' | cut -c1-12)" || "$(docker inspect "$(docker compose ps -q db)" --format '{{.Image}}')" == "$(docker image inspect bakata-security-alternative:local --format '{{.Id}}')" ]]
+          docker compose run --rm -T cli wp core is-installed
+          docker compose run --rm -T cli wp plugin is-active woocommerce
+          docker compose run --rm -T cli wp plugin is-active bakata-core
+          docker compose run --rm -T cli wp theme is-active bakata
+          docker compose run --rm -T cli wp eval 'update_option("bakata_security_pilot", "verified"); $order=wc_create_order(); $order->set_status("pending"); $order->save(); if (!$order->get_id()) { exit(1); }'
+          docker compose exec -T db sh -ec 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb-check --user=root --check --all-databases'
+          docker compose exec -T db sh -ec 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb-dump --user=root --single-transaction --quick "$MARIADB_DATABASE"' > "$RUNNER_TEMP/security-pilot.sql"
+          docker compose exec -T db sh -ec 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb --user=root -e "CREATE DATABASE security_restore"'
+          docker compose exec -T db sh -ec 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb --user=root security_restore' < "$RUNNER_TEMP/security-pilot.sql"
+          prefix="$(docker compose run --rm -T cli wp db prefix)"
+          [[ "$prefix" =~ ^[A-Za-z0-9_]+$ ]]
+          docker compose exec -T -e "PREFIX=$prefix" db sh -ec 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb --user=root security_restore -N -e "SELECT option_value FROM ${PREFIX}options WHERE option_name=CHAR(98,97,107,97,116,97,95,115,101,99,117,114,105,116,121,95,112,105,108,111,116)"' | grep -qx verified
+          printf '%s\n' 'Store bootstrap, synthetic order, database checks and SQL restore passed.' > "$RUNNER_TEMP/security-evidence/store-compatibility.txt"
+      - name: Clean up disposable store
+        if: always() && env.COMPOSE_PROJECT_NAME != ''
+        shell: bash
+        run: |
+          docker compose down -v --remove-orphans
+          rm -f "$RUNNER_TEMP/security-pilot.sql" .env
       - name: Summarize vulnerability findings
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
@@ -347,3 +397,92 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+
+  python-alpine-compatibility:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: intelligence
+            file: services/intelligence/Dockerfile
+            context: services/intelligence
+          - target: coordinator
+            file: infra/research-aws/coordinator.Dockerfile
+            context: .
+          - target: proxy-aws
+            file: infra/research-aws/proxy-aws.Dockerfile
+            context: .
+          - target: proxy
+            file: infra/research-aws/proxy.Dockerfile
+            context: .
+          - target: live-proxy
+            file: infra/research-aws/live-proxy.Dockerfile
+            context: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build real application recipe with patched Alpine base
+        env:
+          SOURCE_FILE: ${{ matrix.file }}
+          BUILD_CONTEXT: ${{ matrix.context }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          python3 - "$SOURCE_FILE" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path(sys.argv[1]).read_text()
+          old = "FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b"
+          new = "FROM python@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89\nRUN apk upgrade --no-cache"
+          if source.count(old) != 1:
+              raise SystemExit("review required: original Python base changed")
+          Path(sys.argv[2]).write_text(source.replace(old, new, 1))
+          PY
+          docker build --platform linux/amd64 -f "$RUNNER_TEMP/security-evidence/candidate.Dockerfile" -t bakata-security-python:local "$BUILD_CONTEXT"
+          docker image inspect bakata-security-python:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          docker run --rm --network none --entrypoint apk bakata-security-python:local info -v | sort > "$RUNNER_TEMP/security-evidence/packages.txt"
+      - name: Verify runtime dependencies and application behavior
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=32m --entrypoint python)
+          docker run "${opts[@]}" bakata-security-python:local -c 'import sys, os, ssl, sqlite3; assert sys.version_info[:2] == (3, 12); assert os.getuid() != 0'
+          case "$TARGET" in
+            intelligence)
+              docker run "${opts[@]}" bakata-security-python:local -m unittest discover -s tests -v
+              ;;
+            coordinator|proxy-aws)
+              docker run "${opts[@]}" bakata-security-python:local -c 'import boto3, botocore; import intelligence; print(boto3.__version__)'
+              docker run "${opts[@]}" bakata-security-python:local -m pip check
+              ;;
+            proxy)
+              docker run "${opts[@]}" bakata-security-python:local -c 'import intelligence.research_proxy'
+              ;;
+            live-proxy)
+              docker run "${opts[@]}" bakata-security-python:local -c 'import intelligence.research_live_proxy'
+              ;;
+            *) exit 2 ;;
+          esac
+      - name: Generate final application SBOM
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-python:local
+      - name: Scan final application image
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-python:local
+      - name: Summarize findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-python-final-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
