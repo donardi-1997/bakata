@@ -67,6 +67,38 @@ class SupervisorTests(unittest.TestCase):
             self.run_guard(r,0)
         self.assertEqual(r.events[-5:],["proxy","coordinator","workers","database","inventory"])
 
+    def test_egress_closed_before_any_docker_cleanup(self):
+        r=FakeRuntime()
+        guard=SimpleNamespace(binding=SimpleNamespace(run=r.binding.run),until=110,
+                              observe=lambda:r.action("egress-observe"),
+                              close=lambda:r.action("egress-close"))
+        result=supervise(r,SimpleNamespace(poll=lambda:0),110,
+            clock=lambda:100,monotonic=lambda:100,sleep=lambda n:None,
+            terminate=lambda c:r.action("coordinator"),egress=guard)
+        self.assertEqual(result["egress"],"closed")
+        self.assertEqual(r.events,["egress-observe","observe","egress-close","proxy",
+                                   "coordinator","workers","database","inventory"])
+
+    def test_egress_failure_still_attempts_all_cleanup(self):
+        r=FakeRuntime()
+        r.fail={"egress-observe","egress-close"}
+        guard=SimpleNamespace(binding=SimpleNamespace(run=r.binding.run),until=110,
+                              observe=lambda:r.action("egress-observe"),
+                              close=lambda:r.action("egress-close"))
+        with self.assertRaisesRegex(RuntimeError,"cleanup unconfirmed: egress"):
+            supervise(r,SimpleNamespace(poll=lambda:None),110,
+                clock=lambda:100,monotonic=lambda:100,sleep=lambda n:None,
+                terminate=lambda c:r.action("coordinator"),egress=guard)
+        self.assertEqual(r.events,["egress-observe","egress-close","proxy",
+                                   "coordinator","workers","database","inventory"])
+
+    def test_egress_scope_mismatch_rejected(self):
+        r=FakeRuntime()
+        guard=SimpleNamespace(binding=SimpleNamespace(run="other-run"),until=110)
+        with self.assertRaisesRegex(ValueError,"scope mismatch"):
+            supervise(r,SimpleNamespace(poll=lambda:None),110,egress=guard)
+        self.assertEqual(r.events,[])
+
     def test_expiry_during_observation_is_not_success(self):
         r=FakeRuntime()
         t=[109.]
