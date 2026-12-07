@@ -127,6 +127,48 @@ def resource_evidence(value, captured, now):
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
+def devops_stamp(value, captured):
+    try:
+        stamp=dt.datetime.fromisoformat(value)
+        if stamp.tzinfo is not None and stamp<=captured+dt.timedelta(seconds=30):
+            return stamp
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+def workflow_detail(row,captured):
+    detail={}
+    for key in ("created_at","run_started_at","updated_at"):
+        stamp=devops_stamp(row.get(key),captured)
+        if stamp is not None: detail[key]=stamp.isoformat()
+    event=row.get("event")
+    if event in ("push","pull_request","workflow_dispatch","schedule","workflow_run","merge_group"):
+        detail["event"]=event
+    attempt=row.get("run_attempt")
+    if type(attempt) is int and 1<=attempt<=1000: detail["run_attempt"]=attempt
+    return detail
+
+def workflow_history(rows, workflow, captured):
+    import re
+    if type(rows) is not list or not 1<=len(rows)<=5: return []
+    result=[]
+    seen=set()
+    for r in rows:
+        if type(r) is not dict or r.get("workflow")!=workflow: return []
+        run=r.get("run_id")
+        sha=r.get("head_sha")
+        state=r.get("status")
+        conclusion=r.get("conclusion")
+        if (type(run) is not int or not 0<run<10**18 or run in seen or not isinstance(sha,str)
+            or not re.fullmatch(r"[a-f0-9]{40}",sha)
+            or state not in ("queued","in_progress","completed","waiting","pending","requested")
+            or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")): return []
+        seen.add(run)
+        item={k:r[k] for k in ("workflow","run_id","head_sha","status","conclusion")}
+        item.update(workflow_detail(r,captured))
+        result.append(item)
+    return result
+
 def p0_evidence(value, now):
     """Return only typed, allowlisted evidence. Never trust labels or URLs in S3."""
     import re
@@ -169,8 +211,13 @@ def p0_evidence(value, now):
                 or not re.fullmatch(r"[a-f0-9]{40}",sha) or state not in ("queued","in_progress","completed","waiting","pending","requested")
                 or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")):
                 return unknown
-            workflows.append({"workflow":row["workflow"],"run_id":run,"head_sha":sha,
-                              "status":state,"conclusion":conclusion})
+            item={"workflow":row["workflow"],"run_id":run,"head_sha":sha,
+                  "status":state,"conclusion":conclusion}
+            item.update(workflow_detail(row,captured))
+            history=workflow_history(row.get("history"),row["workflow"],captured)
+            if history and all(history[0][k]==item[k] for k in ("run_id","head_sha","status","conclusion")):
+                item["history"]=history
+            workflows.append(item)
         return {"state":"fresh" if age <= 300 else "stale","captured":captured.isoformat(),
                 "production":health,"workflows":workflows}
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -214,6 +261,37 @@ def daily_cost_evidence(c,start,end):
     if sum(r["usd_micros"] for r in out)!=c["usd_micros"] or any(r["estimated"] for r in out)!=c["estimated"]:
         return None
     return out
+
+def repository_evidence(value,captured,now):
+    import re
+    if type(value) is not dict: return None
+    stamp=devops_stamp(value.get("captured"),captured)
+    if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
+    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None}
+    main=value.get("main")
+    if type(main) is dict and isinstance(main.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",main["sha"]):
+        result["main"]={"sha":main["sha"]}
+    release=value.get("release")
+    if type(release) is dict and type(release.get("id")) is int and 0<release["id"]<10**18:
+        tag=release.get("tag")
+        published=devops_stamp(release.get("published_at"),stamp)
+        if isinstance(tag,str) and re.fullmatch(r"[A-Za-z0-9._/+-]{1,100}",tag) and published:
+            result["release"]={"id":release["id"],"tag":tag,"published_at":published.isoformat()}
+    pulls=value.get("pulls")
+    if type(pulls) is list and len(pulls)<=20:
+        seen=set()
+        clean=[]
+        for r in pulls:
+            if type(r) is not dict: break
+            number=r.get("number")
+            base=r.get("base")
+            updated=devops_stamp(r.get("updated_at"),stamp)
+            if (type(number) is not int or not 0<number<10**9 or number in seen or type(r.get("draft")) is not bool
+                or not isinstance(base,str) or not re.fullmatch(r"[A-Za-z0-9._/+-]{1,120}",base) or not updated): break
+            seen.add(number)
+            clean.append({"number":number,"draft":r["draft"],"base":base,"updated_at":updated.isoformat()})
+        else: result["pulls"]=clean
+    return result
 
 def p1_evidence(value, now):
     """Sanitized planning data only. A manifest pass never authorizes a deploy."""
@@ -269,7 +347,7 @@ def p1_evidence(value, now):
             if isinstance(r.get("commit"),str) and re.fullmatch(r"[a-f0-9]{40}",r["commit"]) and isinstance(r.get("manifest_sha256"),str) and re.fullmatch(r"[a-f0-9]{64}",r["manifest_sha256"]):
                 release={"decision":"review-required","commit":r["commit"],"manifest_sha256":r["manifest_sha256"]}
         return {"state":"fresh" if age<=3600 else "stale","captured":captured.isoformat(),
-                "backup":backup,"costs":costs,"release":release}
+                "backup":backup,"costs":costs,"release":release,"repository":repository_evidence(value.get("repository"),captured,now)}
     except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
         return unknown
 
