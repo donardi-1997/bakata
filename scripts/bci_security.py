@@ -18,6 +18,7 @@ CANDIDATE_OIDC_WORKFLOWS = {
     "qa-provision.yml": ["provision"],
     "qa-start.yml": ["start"],
     "qa-stop.yml": ["stop"],
+    "ecr-candidate-publish.yml": ["publish"],
 }
 
 
