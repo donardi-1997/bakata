@@ -39,3 +39,12 @@ The scheduled billing collector uses one DAILY grouped Cost Explorer request ins
 The portal provides signed cost magnitudes, daily spend, a linear month-end projection after at least three observed nonnegative days, and an illustrative increase rule (latest day at least twice the preceding three-day mean and at least USD 1 higher). A session-local USD planning reference is not AWS Budgets, creates no notifications, and resets on logout. Bedrock costs are account-level, not execution-level attribution. The projection is not an AWS forecast or a spending commitment.
 
 Verify the reviewed collector change set changes code only, with existing IAM and cadence preserved. Confirm one scheduled billing run and a subsequent slow capture, compare the period and totals against the actual AWS statement, and reject incomplete or paginated data. No production rollout until approved exact-head CI and reviewed change set.
+
+
+## V3 DevOps
+
+The fast collector reuses its existing main-branch workflow request (at most 50 runs) to retain up to five unique runs for each of the three fixed workflows. The slow collector adds at most three unauthenticated, bounded, nonredirecting requests to the fixed public GitHub repository every 30 minutes: up to 20 recently updated open pull requests, the latest published non-prerelease release, and the SHA of main. These are samples, not complete inventories; rate limits, private repository responses and missing releases yield unknown independently. No token, credentials or new IAM privileges are required. No response body, arbitrary URL, PR title or actor is published.
+
+The UI distinguishes the observed main SHA, mounted production checkout and eligible promotion candidate. Different SHAs do not prove ancestry, deployment lag or a failed release. An approximate completed-run elapsed time uses run_started_at to updated_at, not billable job time. Existing backup inventory is metadata only, without restoration or integrity certification. Historical CI data expires with P0 and repository data expires independently within one hour. The collector template is 41,856 bytes, below the direct CloudFormation size limit.
+
+Review exact-head CI and the code-only change set. Confirm a fast and slow scheduled capture, check evidence against public GitHub pages, and verify that failures or unavailable data do not block the independent backup and billing observations. No deployment controls are added.
