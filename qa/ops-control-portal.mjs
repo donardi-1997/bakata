@@ -61,7 +61,7 @@ try{
       if(mode==="forbidden")return json(route,{error:"forbidden"},403);
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
-      return json(route,data);
+      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout"},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success"}]}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -96,6 +96,9 @@ try{
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   await signIn();
   assert.equal(exchangeCount,1);assert.equal(await cards.count(),2);
+  assert.match(await page.locator("#p0").innerText(),/Checkout montado de producción/);
+  assert.match(await page.locator("#p0").innerText(),/Foundation checks · success/);
+  assert.equal(await page.locator("#p0 a").getAttribute("href"),"https://github.com/donardi-1997/bakata/actions/runs/42");
   assert.equal(await page.locator("#environments script").count(),0);
   assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
