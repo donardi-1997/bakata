@@ -119,17 +119,19 @@ def collect_ci():
             continue
     return result
 
-def publish(profile,evidence):
+def publish(profile,evidence,*,key=KEY):
+    if key not in (KEY,"observability/p1/current.json"):
+        raise ValueError("invalid-evidence-key")
     args=("--bucket",BUCKET,"--expected-bucket-owner",ACCOUNT)
     if aws(profile,"s3api","get-bucket-versioning",*args).get("Status")!="Enabled":
         raise ValueError("bucket-not-versioned")
     block=aws(profile,"s3api","get-public-access-block",*args)["PublicAccessBlockConfiguration"]
     if not all(block.get(k) is True for k in ("BlockPublicAcls","IgnorePublicAcls","BlockPublicPolicy","RestrictPublicBuckets")):
         raise ValueError("bucket-not-private")
-    listing=aws(profile,"s3api","list-objects-v2",*args,"--prefix",KEY)
+    listing=aws(profile,"s3api","list-objects-v2",*args,"--prefix",key)
     if listing.get("IsTruncated"):
         raise ValueError("object-history-incomplete")
-    current=[x for x in listing.get("Contents",[]) if x["Key"]==KEY]
+    current=[x for x in listing.get("Contents",[]) if x["Key"]==key]
     if len(current)>1:
         raise ValueError("object-ambiguous")
     conditional=("--if-match",current[0]["ETag"]) if current else ("--if-none-match","*")
@@ -140,12 +142,12 @@ def publish(profile,evidence):
     with tempfile.TemporaryDirectory(prefix="bakata-p0-") as folder:
         path=Path(folder)/"p0.json"
         path.write_bytes(raw)
-        put=aws(profile,"s3api","put-object",*args,"--key",KEY,"--body",str(path),"--content-type","application/json",
+        put=aws(profile,"s3api","put-object",*args,"--key",key,"--body",str(path),"--content-type","application/json",
                 "--server-side-encryption","AES256","--checksum-algorithm","SHA256","--checksum-sha256",checksum,*conditional)
         version=put["VersionId"]
         if not version or version=="null":
             raise ValueError("missing-version")
-        head=aws(profile,"s3api","head-object",*args,"--key",KEY,"--version-id",version,"--checksum-mode","ENABLED")
+        head=aws(profile,"s3api","head-object",*args,"--key",key,"--version-id",version,"--checksum-mode","ENABLED")
         if head.get("VersionId")!=version or head.get("ChecksumSHA256")!=checksum or head.get("ContentLength")!=len(raw):
             raise ValueError("publication-needs-reconciliation")
     return version
