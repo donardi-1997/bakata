@@ -145,6 +145,13 @@ def handle(conn,broker,allowed_uid=33):
         request.pop("token",None)
 
 
+def validate_writer_identity(identity,account):
+    if (not re.fullmatch(r"[0-9]{12}",account)
+            or not isinstance(identity,dict) or identity.get("Account")!=account
+            or not re.fullmatch(r"arn:aws:sts::"+account+r":assumed-role/BakataIntelligenceDropiCredentialWriter/[A-Za-z0-9+=,.@_-]{2,64}",identity.get("Arn",""))):
+        raise ValueError("Dedicated temporary writer identity required")
+
+
 def main():
     import boto3
     from botocore.config import Config
@@ -153,9 +160,15 @@ def main():
     account=os.environ["BAKATA_AWS_ACCOUNT_ID"]
     if os.environ.get("LISTEN_PID")!=str(os.getpid()) or os.environ.get("LISTEN_FDS")!="1":
         raise ValueError("Systemd socket activation required")
-    client=boto3.client("secretsmanager",region_name="us-east-1",
-        endpoint_url="https://secretsmanager.us-east-1.amazonaws.com",
-        config=Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1}))
+    config=Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1})
+    session=boto3.Session(profile_name="bakata-dropi-writer",region_name="us-east-1")
+    sts=session.client("sts",endpoint_url="https://sts.us-east-1.amazonaws.com",config=config)
+    try:
+        validate_writer_identity(sts.get_caller_identity(),account)
+    finally:
+        sts.close()
+    client=session.client("secretsmanager",region_name="us-east-1",
+        endpoint_url="https://secretsmanager.us-east-1.amazonaws.com",config=config)
     broker=Broker(client,account)
     with socket.socket(fileno=3) as listener:
         if listener.family!=socket.AF_UNIX or listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)!=1:
