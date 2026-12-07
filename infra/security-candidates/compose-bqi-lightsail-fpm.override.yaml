@@ -1,0 +1,32 @@
+# CI-only candidate overlay. The stable Lightsail HTTP address moves to Nginx;
+# FPM and MariaDB stay private and the existing external egress network is retained.
+services:
+  db:
+    image: ${BAKATA_CANDIDATE_MARIADB_IMAGE:?Set a verified candidate image}
+    pull_policy: never
+  wordpress:
+    image: ${BAKATA_CANDIDATE_WP_FPM_IMAGE:?Set a verified candidate image}
+    networks: !override [qa_private]
+  cli:
+    image: ${BAKATA_CANDIDATE_BQI_WP_CLI_IMAGE:?Set a verified derived candidate image}
+    user: "82:82"
+  http:
+    image: ${BAKATA_CANDIDATE_NGINX_IMAGE:?Set a verified candidate image}
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    volumes:
+      - wp_data:/var/www/html:ro
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ../../wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
+      - ../../wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+    networks:
+      qa_private:
+        ipv4_address: 172.29.240.10
+      qa_egress:
+        gw_priority: 1
+    security_opt: ["no-new-privileges:true"]

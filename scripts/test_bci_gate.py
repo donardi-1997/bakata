@@ -1,5 +1,5 @@
 import unittest
-from bci_gate import EXPECTED, SERIAL_EXPECTED, evaluate
+from bci_gate import EXPECTED, SERIAL_EXPECTED, VALIDATION_EXPECTED, evaluate
 
 
 class GateTest(unittest.TestCase):
@@ -8,6 +8,8 @@ class GateTest(unittest.TestCase):
 
     def test_all_success(self):
         self.assertTrue(evaluate(self.ok))
+        self.assertEqual(len(VALIDATION_EXPECTED), 6)
+        self.assertIn("security_validation", EXPECTED)
 
     def test_every_non_success_rejected(self):
         for job in EXPECTED:
@@ -25,6 +27,16 @@ class GateTest(unittest.TestCase):
                         {job: {"outputs": {"result": "success"}} for job in EXPECTED}):
             self.assertFalse(evaluate(payload))
         self.assertFalse(evaluate({}, expected=set()))
+
+    def test_duplicate_needs_keys_are_rejected_by_strict_json_parser(self):
+        from bci_gate import _unique_object
+        import json
+        with self.assertRaises(ValueError):
+            json.loads(
+                '{"security_validation":{"result":"failure"},'
+                '"security_validation":{"result":"success"}}',
+                object_pairs_hook=_unique_object,
+            )
 
     def test_serial_control_requires_exact_successes_from_all_six_serial_jobs(self):
         serial = {job: {"result": "success"} for job in SERIAL_EXPECTED}
