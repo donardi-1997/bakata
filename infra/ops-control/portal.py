@@ -259,8 +259,10 @@ def p1_evidence(value, now):
                         costs["billing_captured"]=billing.isoformat()
                         daily=daily_cost_evidence(c,start,end)
                         if daily is not None: costs["daily"]=daily
+                    else:
+                        costs=None
                 except (KeyError,ValueError,TypeError,OverflowError):
-                    pass
+                    if "billing_captured" in c: costs=None
         release={"decision":"blocked"}
         r=value.get("release")
         if type(r) is dict and r.get("decision")=="review-required" and r.get("reason")=="manifest-only":
