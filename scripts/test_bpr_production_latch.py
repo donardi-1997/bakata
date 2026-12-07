@@ -77,6 +77,24 @@ class ProductionReleaseLatchTests(unittest.TestCase):
         self.assertLess(marker_write, marker_sync)
         self.assertLess(marker_sync, stop)
 
+    def test_dropi_overlay_deployer_is_locked_wordpress_only_and_has_base_rollback(self):
+        script = source("scripts/deploy-production-dropi-overlay.sh")
+        self.assertIn(
+            'docker compose -f "$repo/compose.yaml" -f "$repo/$overlay" \\\n'
+            '    --project-name bakata "$@"',
+            script,
+        )
+        self.assertIn("flock -n 9", script)
+        self.assertIn("g merge-base --is-ancestor HEAD origin/main", script)
+        self.assertIn("base_dc up -d --no-deps --force-recreate", script)
+        self.assertIn("dc up -d --no-deps --force-recreate", script)
+        self.assertIn("mariadb_container_id", script)
+        self.assertIn("os.fsync(snapshot_fd)", script)
+        self.assertIn("finish_marker", script)
+        self.assertIn("PRODUCTION_DROPI_OVERLAY_ROLLBACK_UNCERTAIN", script)
+        self.assertNotIn("docker compose down", script)
+        self.assertNotIn("--remove-orphans", script)
+
     @unittest.skipUnless(
         os.name == "posix" and shutil.which("bash"),
         "requires Linux shell and flock",

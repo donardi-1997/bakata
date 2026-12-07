@@ -1,6 +1,7 @@
 """Write-only Unix-socket broker for the Intelligence Dropi credential.
 
-No provider calls, credential reads, logging of frames, or pilot activation.
+No calls to Dropi, credential reads, frame logging, or pilot activation. AWS
+STS identity and Secrets Manager metadata/write APIs are used.
 The systemd socket is a privileged deployment boundary; only UID 33 is admitted.
 """
 import json

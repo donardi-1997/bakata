@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "6276636d01d65177c5e7cefc76ec31f60fb5c130a913e52b868930ac642a6046",
+  "ci_workflow_sha256": "07eca88ba80d744f248d5a4f38c0cd451a635987ab6e18c6dc60687b5235ef71",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
@@ -45,6 +45,7 @@
     "Intelligence profitability — synthetic dossier contract",
     "Intelligence alert dashboard — ledger export and PHP validation",
     "Market intelligence — projection contract and read-only panel",
+    "Dropi credential activation — isolated PKI and production deploy guard",
     "Conversational commerce (BCC) — offline unit and contract tests",
     "Commercial intelligence center — Python/PHP contract",
     "Operational intelligence center — Python/PHP contract",
@@ -79,5 +80,5 @@
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, and the canonical lock setup for isolated snapshot drills are required steps. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates."
 }

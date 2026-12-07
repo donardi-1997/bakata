@@ -199,6 +199,11 @@ jobs:
           php scripts/test-dropi-credential-panel.php
           python3 scripts/test-research-dropi-credential-broker.py -v
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
+      - name: Dropi credential activation — isolated PKI and production deploy guard
+        run: |
+          bash -n scripts/deploy-production-dropi-overlay.sh
+          python3 scripts/test-research-dropi-credential-pki.py -v
+          python3 scripts/test_bpr_production_latch.py -v
       - name: Conversational commerce (BCC) — offline unit and contract tests
         run: |
           for t in scripts/test-whatsapp-foundation.php scripts/test-bcc-*.php; do
@@ -965,6 +970,11 @@ jobs:
           php scripts/test-dropi-credential-panel.php
           python3 scripts/test-research-dropi-credential-broker.py -v
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
+      - name: Dropi credential activation — isolated PKI and production deploy guard
+        run: |
+          bash -n scripts/deploy-production-dropi-overlay.sh
+          python3 scripts/test-research-dropi-credential-pki.py -v
+          python3 scripts/test_bpr_production_latch.py -v
       - name: Conversational commerce (BCC) — offline unit and contract tests
         run: |
           for t in scripts/test-whatsapp-foundation.php scripts/test-bcc-*.php; do
