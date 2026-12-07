@@ -943,9 +943,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          php -l scripts/cart-fixtures-ci.php
+          php -l scripts/checkout-fixtures-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node --check qa/cart.mjs
           node qa/cart.mjs
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
+          node --check qa/checkout.mjs
+          node --check qa/checkout-accessibility.mjs
+          node qa/checkout-accessibility.mjs
           node qa/checkout.mjs
+          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
           echo 'FPM, Nginx, MariaDB QA and CLI storefront/browser compatibility passed.' >> "$RUNNER_TEMP/nginx-evidence/packages.txt"
       - name: Seal HTTP image after integrated checks
         shell: bash
@@ -963,6 +971,14 @@ jobs:
       - name: Summarize Nginx scan
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/nginx-evidence/vulnerabilities.json"
+      - name: Upload storefront browser evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fpm-store-browser-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Clean up disposable integration store
         if: always() && env.COMPOSE_PROJECT_NAME != ''
         shell: bash
