@@ -26,3 +26,11 @@ Baseline: main @ 1ba5c1e8b7d20c48a25ab93aeab27fef7d00afff. Reviewed the 33 workf
 Recent main history sampled 30 runs: 28 success, one in progress, one failure. Failed run 47711770932: browser_admin failed at administrator intelligence preview; aggregate checks failed correctly. No automatic retry added (would mask defects). Inspect logs and reproduce before changing that test.
 
 Existing workflows use full-SHA action references, explicit permissions and job timeouts. Multiple versions of pinned actions remain; consolidate only after compatibility review. Review actual GitHub environment protections, AWS IAM trust and permissions, dependency vulnerability scans, artifact consumers and historical execution minutes. Do not activate publishing from main or change IAM trust without explicit approval. This candidate must pass Full CI, including actionlint and BCI policy tests, prior to merge. Publisher changes on main do not automatically update the existing openCode branch.
+
+## Follow-up — performance and supply chain
+
+Original PR head passed five workflows. Main advanced six commits; candidate updated without overwriting main changes. Historical failed admin run was a navigation race (0 cards before DOM ready), already fixed by fb90f185; no retry introduced.
+
+Baseline main run 47857416381: successful Full CI jobs consumed 853 runner-seconds (14m13s), excluding skipped serial jobs. Critical lane browser_commerce 222s; store_runtime 181s; browser_admin 145s; backup_restore 130s; browser_catalog 112s; offline_contracts 52s; aggregate checks 11s. End-to-end run elapsed 257s including scheduling. This is one sample, not a savings estimate.
+
+Updated composite cache actions to upstream v6.1.0 (Node 24, exact commit 55cc8345863c7cc4c66a329aec7e433d2d1c52a9). BTH cache writes restricted to protected main; exact lock keys retained; no required suite removed. Added dedicated npm advisory audit against the committed lock, without install or lifecycle execution. The advisory service may be unavailable; failure is visible, not a clean result. This does not yet scan Python, container images or WordPress plugins, and does not replace the Full CI gate. Scheduled weekly and triggered on relevant PR/push changes.
