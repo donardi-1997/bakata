@@ -1,0 +1,110 @@
+name: ECR candidate publication
+on:
+  pull_request:
+    paths:
+      - 'infra/ecr/**'
+      - 'scripts/ecr_release_preflight.py'
+      - 'scripts/ecr_candidate_publish.py'
+      - 'scripts/test_ecr_candidate_publish.py'
+      - '.github/workflows/ecr-candidate-publish.yml'
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Exact security workflow dispatch ID on this release SHA
+        required: true
+        type: string
+      source_attempt:
+        description: Exact security run attempt
+        required: true
+        type: string
+      publish_unsigned_candidates:
+        description: Publish non-deployable candidates only (not a release or deployment)
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_ecr_candidate_publish.py -v
+      - run: python3 -m unittest discover -s scripts -p test_ecr_release_preflight.py -v
+  publish:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_unsigned_candidates && github.ref == 'refs/heads/release/ecr-bootstrap' && github.ref_protected }}
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    environment: ecr-release
+    concurrency:
+      group: bakata-ecr-bootstrap-publication
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Require reviewed protected release and exact numeric source identifiers
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          PUBLISH_ROLE: ${{ vars.BAKATA_ECR_PUBLISHER_ROLE_ARN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == donardi-1997/bakata ]]
+          [[ "$GITHUB_REF" == refs/heads/release/ecr-bootstrap && "$GITHUB_REF_PROTECTED" == true ]]
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ && "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$PUBLISH_ROLE" == arn:aws:iam::765761474007:role/* ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve and verify source evidence before assuming AWS role
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ecr-publication"
+          mkdir -p "$root/bundles" "$root/evidence"
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$SOURCE_ATTEMPT"
+          gh api "$api" > "$root/run.json"
+          gh api --paginate --slurp "$api/jobs?per_page=100" > "$root/jobs.json"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/bundles" \
+            --pattern "*candidate-bundle-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/evidence" \
+            --name "consolidated-release-evidence-$SOURCE_RUN-$SOURCE_ATTEMPT"
+          python3 scripts/ecr_release_preflight.py --run "$root/run.json" --jobs "$root/jobs.json" \
+            --bundles "$root/bundles" --evidence "$root/evidence" --commit "$GITHUB_SHA" \
+            --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --out "$root/preflight.json"
+      - uses: ./.github/actions/security-trivy
+      - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8
+        with:
+          role-to-assume: ${{ vars.BAKATA_ECR_PUBLISHER_ROLE_ARN }}
+          aws-region: us-east-1
+          allowed-account-ids: '765761474007'
+          role-duration-seconds: 3600
+          role-session-name: bakata-ecr-candidate-${{ github.run_id }}
+          unset-current-credentials: true
+      - name: Publish and strictly rescan immutable unsigned candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ecr-publication"
+          python3 scripts/ecr_candidate_publish.py --receipt "$root/preflight.json" \
+            --bundles "$root/bundles" --out "$root/published" --execute-candidate-publication
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ecr-unsigned-candidate-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ecr-publication/preflight.json
+            ${{ runner.temp }}/ecr-publication/published/
+          if-no-files-found: warn
+          retention-days: 14
