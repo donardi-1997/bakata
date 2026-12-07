@@ -119,7 +119,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
 
     def test_p0_host_parser_and_iam(self):
-        text="commit="+"a"*40+"\\ntracked=clean\\nwp=healthy\\ndb=healthy\\nmounts=verified\\nrelease_marker=clear\\n"
+        text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
         with self.assertRaises(ValueError):
             collect_p0.parse_host(text+"secret=bad")
