@@ -1,0 +1,33 @@
+# Cleanup-only candidate. Do not install/enable until boot ordering is reviewed.
+[Unit]
+Description=Bakata live catalog emergency egress stop
+After=local-fs.target nftables.service
+Before=docker.service bakata-live-pilot-recovery.service
+ConditionPathExists=/var/lib/bakata-research/live-egress
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m intelligence.research_live_stop
+TimeoutStartSec=30
+TimeoutStopSec=10
+KillMode=control-group
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

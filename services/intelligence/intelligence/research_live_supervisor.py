@@ -129,7 +129,7 @@ def terminate_child(child):
 
 
 def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotonic,
-              sleep=time.sleep, terminate=terminate_child):
+              sleep=time.sleep, terminate=terminate_child, egress=None):
     """Bound coordinator lifetime, cut egress and reconcile scoped containers.
 
     Caller owns the child and must not restart it or the proxy. Preserve the
@@ -138,6 +138,8 @@ def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotoni
     """
     if type(until) is not int or until!=runtime.binding.until:
         raise ValueError("Exact pilot deadline required")
+    if egress is not None and (egress.binding.run!=runtime.binding.run or egress.until!=until):
+        raise ValueError("Egress supervisor scope mismatch")
     now = clock()
     limit = monotonic()+max(0,min(1800,until-now))
     reason = "deadline" if until>now+1800 else None
@@ -147,6 +149,8 @@ def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotoni
                 reason = "deadline"
                 break
             try:
+                if egress is not None:
+                    egress.observe()
                 runtime.observe()
                 code = child.poll()
             except Exception:
@@ -163,12 +167,13 @@ def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotoni
         failures = []
         # Cut the known egress path even if the coordinator is stuck.
         # Then terminate the creator before enumerating dynamic workers.
-        for name, action in (
+        actions = (() if egress is None else (("egress",egress.close),)) + (
                 ("proxy",lambda:runtime.remove_fixed("proxy")),
                 ("coordinator",lambda:terminate(child)),
                 ("workers",runtime.remove_workers),
                 ("database",lambda:runtime.remove_fixed("database")),
-                ("inventory",runtime.confirm_absent)):
+                ("inventory",runtime.confirm_absent))
+        for name, action in actions:
             try:
                 action()
             except Exception:
@@ -178,4 +183,5 @@ def supervise(runtime, child, until, *, clock=time.time, monotonic=time.monotoni
     if reason!="completed":
         raise RuntimeError("Pilot aborted: "+str(reason))
     return {"state":"coordinator-exited-zero","containers":"absent",
-            "host_files":"not-verified","volumes":"not-verified"}
+            "host_files":"not-verified","volumes":"not-verified",
+            "egress":"closed" if egress is not None else "not-managed"}
