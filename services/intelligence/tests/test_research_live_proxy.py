@@ -3,10 +3,11 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+import asyncio
 
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
-from intelligence.research_live_proxy import ReservationAdmission
+from intelligence.research_live_proxy import ReservationAdmission, pinned_resolver
 
 
 class ProxyAdmissionTests(unittest.TestCase):
@@ -38,5 +39,17 @@ class ProxyAdmissionTests(unittest.TestCase):
             db.execute("CREATE TABLE unrelated (id INTEGER)")
         admission=ReservationAdmission(self.path.parent/"unknown.sqlite","pilot-ci",self.until,clock=lambda:self.now)
         self.assertFalse(admission.admit())
+
+class PinnedResolverTests(unittest.TestCase):
+    def test_returns_only_explicit_address(self):
+        resolve=pinned_resolver("8.8.8.8")
+        self.assertEqual(asyncio.run(resolve()),["8.8.8.8"])
+
+    def test_rejects_missing_private_and_ambiguous_destinations(self):
+        for value in (None,"","api.dropi.co","127.0.0.1","169.254.169.254",
+                      "10.0.0.5","::1","8.8.8.8,1.1.1.1","8.8.8.8/32"):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                pinned_resolver(value)
+
 
 if __name__=="__main__": unittest.main()

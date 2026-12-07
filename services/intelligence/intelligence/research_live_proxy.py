@@ -15,6 +15,7 @@ import time
 
 from .research_proxy import PilotProxy, HEADER_LIMIT, close
 from .research_proxy_auth import authenticated_handler, server_context
+from .research_egress import AUTHORITY, approved_destination
 
 
 class ReservationAdmission:
@@ -66,6 +67,24 @@ class ReservedProxy:
         await self.relay.handle(reader,writer)
 
 
+def pinned_resolver(address):
+    """The trusted host supplies one reviewed public IPv4, never a hostname.
+
+    No runtime DNS lookup and no fallback. TLS at the worker still verifies
+    api.dropi.co. A changed destination requires a new reviewed pilot.
+    """
+    if not isinstance(address,str):
+        raise ValueError("Pinned provider IPv4 required")
+    approved=approved_destination("CONNECT",AUTHORITY,[address])
+    if approved!=(address,):
+        raise ValueError("Canonical pinned IPv4 required")
+
+    async def resolve():
+        return [address]
+
+    return resolve
+
+
 async def main():
     # Separate, explicit live candidate; never select via fixture flags.
     if os.environ.get("BAKATA_RESEARCH_LIVE_PROXY")!="1" or "BAKATA_RESEARCH_PROXY_FIXTURE" in os.environ or "BAKATA_RESEARCH_FIXTURE" in os.environ:
@@ -79,7 +98,8 @@ async def main():
     pki=Path("/run/bakata-proxy-server")
     ctx=server_context(cert=str(pki/"server.pem"),key=str(pki/"server.key"),ca=str(pki/"ca.pem"))
     pin=(pki/"client-sha256").read_text().strip()
-    relay=PilotProxy(until=until)
+    resolve=pinned_resolver(os.environ.get("BAKATA_LIVE_PROVIDER_IPV4"))
+    relay=PilotProxy(until=until,resolve=resolve)
     handler=authenticated_handler(ReservedProxy(admission,relay),pin)
     async with await asyncio.start_server(handler,str(bind),8443,ssl=ctx,
             ssl_handshake_timeout=3,ssl_shutdown_timeout=1,limit=HEADER_LIMIT,backlog=2):

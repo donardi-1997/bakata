@@ -173,3 +173,42 @@ on production under exact memory caps, then bind explicit authorization to one
 run (max 3 pages of 10, offsets 0/10/20, no retry or schedule, no commerce writes).
 Do not reuse synthetic state/claim or mark a synthetic image receipt as live
 approval. Keep the WordPress test button disabled until all these gates pass.
+
+
+## Pinned live proxy and host firewall contract
+
+The live proxy now requires a single canonical public IPv4 supplied by the
+trusted provisioner in BAKATA_LIVE_PROVIDER_IPV4. It never resolves the upstream
+at runtime and never falls back to another destination. The worker must still
+verify the original provider hostname and TLS certificate; the IP alone is not
+authentication. A new DNS answer requires a new reviewed pilot, not a retry.
+
+research_live_egress.EgressBinding defines the exact deny-first policy for a
+dedicated bridge, proxy address, uplink and pinned public IPv4. Default rules
+deny both directions and host INPUT in IPv4 and IPv6. Explicit provider
+admission permits only proxy source /32 to provider destination /32 TCP 443
+via the reviewed uplink and established return traffic; IPv6 and host access
+remain denied. The private bridge must remain internal and isolated; no
+cross-network attachment by unrelated containers is allowed. Use exact
+per-run labels and immutable evidence. Rule-prefix verification is a pure
+contract on normalized tokens, not a kernel inspection or an authorization.
+
+Before using the contract, implement a trusted host adapter that installs
+deny-only rules before bridge creation; verifies the active iptables/nftables
+backend, FORWARD chain ordering, route, subnet non-overlap, exact bridge and
+proxy membership, no Docker embedded-DNS forwarding, no alternative routes
+or host access; and admits the narrow TCP exception only after independent
+recovery/watchdog is active. Use explicit hostname mapping if PHP's safe
+URL validation requires resolution. Never disable reject_unsafe_urls or TLS
+verification. Independently verify the actual normalized rule semantics,
+including NAT behavior and existing conntrack state. Prove failure closes
+egress even if the creator is killed; retain the deny rules when cleanup is
+uncertain. Remove only owned rules after confirmed scoped teardown.
+No broad ACCEPT, no direct provider connectivity from the page worker,
+no changes to the storefront bridge or global firewall defaults.
+
+All new tests use synthetic addresses and do not open sockets to the provider.
+The older installed image set is synthetic evidence; the updated live proxy
+must be built, tested and handed off as an exact immutable candidate. No real
+provider request, credential read, firewall mutation or live enablement has
+been performed in this change.
