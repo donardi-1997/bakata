@@ -11,6 +11,18 @@ The optional `CustomDomainCertificateArn` parameter enables the regional API Gat
 5. Verify both PortalUrl and CustomPortalUrl: HTTPS, GET /config.json returns the corresponding origin, unauthenticated GET /api/overview is denied, OAuth login with MFA, reader access and logout. Reject unknown origins; do not widen the JWT scope or IAM permissions.
 6. Future stack updates must retain the configured certificate parameter (UsePreviousValue or the same ARN). An omitted/default-empty value on a fresh stack intentionally leaves the custom domain disabled.
 
+## Release verification commands
+
+Run from the operator's authenticated local checkout. These read-only commands verify the PR and the existing certificate without changing branch protection or infrastructure:
+
+```powershell
+gh pr checks 235 --repo donardi-1997/bakata --required
+gh pr view 235 --repo donardi-1997/bakata --json headRefOid,mergeStateStatus,statusCheckRollup
+aws acm describe-certificate --profile bakata --region us-east-1 --certificate-arn arn:aws:acm:us-east-1:765761474007:certificate/9ed16741-dda6-45bf-a578-934ca5f32ff3 --query "Certificate.{Domain:DomainName,Status:Status,Type:Type}"
+```
+
+For subsequent deployments, the configured certificate ARN is a stack parameter, not a secret. Read and preserve its current value; do not hardcode a replacement or silently revert to the empty default. The required Foundation checks gate must be satisfied on the current PR revision before merging.
+
 ## Rollback
 
 Keep the original API endpoint enabled. If needed, restore the previous verified package and template or disable CustomDomainCertificateArn explicitly through a reviewed change set; remove only the control routing CNAME before disabling the mapping to avoid a dangling DNS record. Preserve the ACM validation CNAME for renewal. Do not delete or recreate Cognito users.
