@@ -19,4 +19,7 @@ rejects(fn()=>P::request('save','bakata.store',''));
 check(P::response('{"schema":"bakata-dropi-credential-response-v1","status":"configured"}')==='configured');
 rejects(fn()=>P::response('{"schema":"bakata-dropi-credential-response-v1","status":"configured","token":"forbidden"}'));
 rejects(fn()=>P::response('{"schema":"bakata-dropi-credential-response-v1","status":"connected"}'));
+check(P::safePhpSettings('1','') && P::safePhpSettings('On','Off'));
+check(!P::safePhpSettings('0','') && !P::safePhpSettings('1','1'));
+check(!P::safePhpSettings('1','stderr') && !P::safePhpSettings('',''));
 echo "Dropi credential panel offline contracts passed.\n";
