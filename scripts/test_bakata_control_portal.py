@@ -39,6 +39,26 @@ class PortalTests(unittest.TestCase):
                 self.assertEqual(r["headers"]["Cache-Control"],"no-store")
             self.assertEqual(portal.shell({"routeKey":"GET /api/overview"},None)["statusCode"],404)
             self.assertEqual(set(json.loads(portal.shell({"routeKey":"GET /config.json","requestContext":{"domainName":"example.execute-api.us-east-1.amazonaws.com"}},None)["body"])),{"origin","authOrigin","clientId"})
+    def test_managed_login_opt_in(self):
+        t=json.loads((ROOT/"infra/ops-control/template.json").read_text())
+        r=t["Resources"]
+        self.assertEqual(t["Parameters"]["EnableManagedLogin"]["Default"],"false")
+        self.assertEqual(t["Conditions"]["UseManagedLogin"],{"Fn::Equals":[{"Ref":"EnableManagedLogin"},"true"]})
+        self.assertEqual(r["Domain"]["Properties"]["ManagedLoginVersion"],{"Fn::If":["UseManagedLogin",2,1]})
+        style=r["ManagedLoginStyle"]
+        self.assertEqual(style["Condition"],"UseManagedLogin")
+        self.assertEqual(style["Properties"]["ClientId"],{"Ref":"Client"})
+        self.assertEqual(style["Properties"]["UserPoolId"],{"Ref":"Users"})
+        self.assertEqual(style["DependsOn"],"Domain")
+        self.assertEqual(r["ShellFunction"]["Properties"]["Environment"]["Variables"]["MANAGED_LOGIN_LANGUAGE"],{"Fn::If":["UseManagedLogin","es",""]})
+        event={"routeKey":"GET /config.json","requestContext":{"domainName":"example.execute-api.us-east-1.amazonaws.com"}}
+        for language in ("","es","unexpected"):
+            with patch.dict(os.environ,dict(ENV,MANAGED_LOGIN_LANGUAGE=language)):
+                config=json.loads(portal.shell(event,None)["body"])
+                self.assertEqual(config.get("loginLanguage"),"es" if language=="es" else None)
+        self.assertEqual(r["Users"]["Properties"]["MfaConfiguration"],"ON")
+        self.assertTrue(r["Users"]["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"])
+
     def test_config_origin_allowlist(self):
         legacy="example.execute-api.us-east-1.amazonaws.com"
         custom="control.bakata.store"
