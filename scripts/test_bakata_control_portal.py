@@ -14,6 +14,7 @@ import portal
 import collect_p0
 import collect_p1
 import collect_p2
+import collect_all
 
 ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
 def event(**overrides):
@@ -190,6 +191,24 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["schedule"],"DISABLED")
         self.assertEqual(result["executions"]["sample_count"],1)
         self.assertEqual(result["alarms"],{"runtime-errors":"OK"})
+
+    def test_unified_collection_isolated_failure_and_cost_opt_in(self):
+        calls=[]
+        def runner(cmd,**kwargs):
+            key=cmd[1].split("/")[-1].replace("collect_","").replace(".py","")
+            key=Path(cmd[1]).stem.removeprefix("collect_")
+            calls.append((key,cmd))
+            if key=="p0":
+                return Mock(returncode=1,stdout=b"private")
+            return Mock(returncode=0,stdout=json.dumps({"evidence":{"schema":"bakata-control-"+key+"-v1","captured":"2026-12-07T14:40:00Z"},"published_version":"v1"}))
+        result=collect_all.collect("all","fixture",True,True,runner=runner)
+        self.assertEqual(result["decision"],"partial")
+        self.assertEqual([k for k,_ in calls],["p0","p1","p2"])
+        self.assertEqual([k for k,cmd in calls if "--costs" in cmd],["p1"])
+        self.assertEqual(result["collectors"]["p2"]["state"],"published")
+        self.assertNotIn("private",json.dumps(result))
+        with self.assertRaises(ValueError):
+            collect_all.collect("fast","fixture",costs=True,runner=runner)
 
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
