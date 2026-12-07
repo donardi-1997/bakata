@@ -57,7 +57,46 @@
             "Key": "Purpose",
             "Value": "portal-release-packages"
           }
-        ]
+        ],
+        "LifecycleConfiguration": {
+          "Fn::If": [
+            "EvidenceRetentionEnabled",
+            {
+              "Rules": [
+                {
+                  "Id": "ControlEvidenceP0",
+                  "Prefix": "observability/p0/current.json",
+                  "Status": "Enabled",
+                  "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 30,
+                    "NewerNoncurrentVersions": 10
+                  }
+                },
+                {
+                  "Id": "ControlEvidenceP1",
+                  "Prefix": "observability/p1/current.json",
+                  "Status": "Enabled",
+                  "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 30,
+                    "NewerNoncurrentVersions": 10
+                  }
+                },
+                {
+                  "Id": "ControlEvidenceP2",
+                  "Prefix": "observability/p2/current.json",
+                  "Status": "Enabled",
+                  "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 30,
+                    "NewerNoncurrentVersions": 10
+                  }
+                }
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        }
       }
     },
     "PackagePolicy": {
@@ -101,6 +140,27 @@
       "Value": {
         "Ref": "PackageBucket"
       }
+    }
+  },
+  "Parameters": {
+    "EnableEvidenceRetention": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Enable expiration of old noncurrent observability snapshots only after storage-owner review"
+    }
+  },
+  "Conditions": {
+    "EvidenceRetentionEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableEvidenceRetention"
+        },
+        "true"
+      ]
     }
   }
 }
