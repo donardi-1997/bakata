@@ -76,16 +76,18 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/ecr-publication"
-          mkdir -p "$root/bundles" "$root/evidence"
+          mkdir -p "$root/bundles" "$root/evidence" "$root/baseline"
           api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$SOURCE_ATTEMPT"
           gh api "$api" > "$root/run.json"
           gh api --paginate --slurp "$api/jobs?per_page=100" > "$root/jobs.json"
           gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/bundles" \
             --pattern "*candidate-bundle-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/baseline" \
+            --pattern "supply-image-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
           gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/evidence" \
             --name "consolidated-release-evidence-$SOURCE_RUN-$SOURCE_ATTEMPT"
           python3 scripts/ecr_release_preflight.py --run "$root/run.json" --jobs "$root/jobs.json" \
-            --bundles "$root/bundles" --evidence "$root/evidence" --commit "$GITHUB_SHA" \
+            --bundles "$root/bundles" --evidence "$root/evidence" --baseline "$root/baseline" --commit "$GITHUB_SHA" \
             --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --out "$root/preflight.json"
       - uses: ./.github/actions/security-trivy
       - uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8

@@ -91,6 +91,33 @@ class RunTests(unittest.TestCase):
             p.check_run(run, jobs, COMMIT, RUN, ATTEMPT)
 
 
+class BaselineTests(unittest.TestCase):
+    def test_requires_real_findings_and_exact_reports(self):
+        from security_promotion_plan import QA_DB, DB, PY, WP, RESEARCH_WP, CLI
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i, pin in enumerate((QA_DB, DB, PY, WP, RESEARCH_WP, CLI), 1):
+                directory = root / f"supply-image-0{i}-{RUN}-{ATTEMPT}"
+                directory.mkdir()
+                (directory / "image.txt").write_text(pin + "\n")
+                (directory / "sbom.cdx.json").write_text(json.dumps(
+                    {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}))
+                report = {"SchemaVersion": 2, "ArtifactName": pin, "Results": [
+                    {"Vulnerabilities": [{"VulnerabilityID": "CVE-TEST", "Severity": "HIGH"}]}]}
+                (directory / "vulnerabilities.json").write_text(json.dumps(report))
+            _, jobs = fixture()
+            self.assertEqual(len(p.verify_baseline(root, jobs, RUN, ATTEMPT)), 6)
+            target = root / f"supply-image-01-{RUN}-{ATTEMPT}" / "vulnerabilities.json"
+            clean = json.loads(target.read_text())
+            clean["Results"] = []
+            target.write_text(json.dumps(clean))
+            with self.assertRaises(ValueError):
+                p.verify_baseline(root, jobs, RUN, ATTEMPT)
+            target.unlink()
+            with self.assertRaises(ValueError):
+                p.verify_baseline(root, jobs, RUN, ATTEMPT)
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

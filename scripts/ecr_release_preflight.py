@@ -106,6 +106,42 @@ def check_run(run, jobs, commit, run_id, attempt):
     return failures
 
 
+def verify_baseline(root, jobs, run_id, attempt):
+    """Prove failures are actual findings, not a crashed or missing scanner."""
+    from security_gate import _validate_report, _validate_sbom
+    from security_promotion_plan import QA_DB, DB, PY, WP, RESEARCH_WP, CLI
+    pins = dict(zip((f"image-0{i}" for i in range(1, 7)),
+                    (QA_DB, DB, PY, WP, RESEARCH_WP, CLI)))
+    expected = {f"supply-{key}-{run_id}-{attempt}" for key in pins}
+    require(root.is_dir() and not root.is_symlink()
+            and {p.name for p in root.iterdir()} == expected, "baseline evidence set mismatch")
+    statuses = {}
+    for job in jobs:
+        match = re.search(r"(?:^| / )images \((image-0[1-6]), .+\)$", job["name"])
+        if match:
+            require(match[1] not in statuses, "duplicate baseline result")
+            statuses[match[1]] = job["conclusion"]
+    require(set(statuses) == set(pins), "baseline job set mismatch")
+    totals = {}
+    for key, pin in sorted(pins.items()):
+        directory = root / f"supply-{key}-{run_id}-{attempt}"
+        require(directory.is_dir() and not directory.is_symlink(), "unsafe baseline directory")
+        expected_files = {"image.txt", "vulnerabilities.json", "sbom.cdx.json"}
+        require({p.name for p in directory.iterdir()} == expected_files
+                and all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
+                "missing or unsafe baseline files")
+        require((directory / "image.txt").read_text(encoding="utf-8").strip() == pin,
+                "baseline image identity mismatch")
+        result = _validate_report(directory / "vulnerabilities.json", pin)
+        _validate_sbom(directory / "sbom.cdx.json")
+        has_findings = bool(result["high"] or result["critical"])
+        require(statuses[key] == ("failure" if has_findings else "success"),
+                "baseline scan conclusion does not match actual findings: " + key)
+        totals[key] = {"high": result["high"], "critical": result["critical"],
+                       "report_sha256": sha256(directory / "vulnerabilities.json")}
+    return totals
+
+
 def verify_evidence(root, evidence, commit, run_id, attempt, verify_bundle):
     prov = {"source_commit": commit, "repository": REPOSITORY, "run_id": run_id, "run_attempt": attempt}
     index_path = evidence / "index.json"
@@ -144,7 +180,7 @@ def verify_evidence(root, evidence, commit, run_id, attempt, verify_bundle):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("run", "jobs", "bundles", "evidence", "out"):
+    for name in ("run", "jobs", "bundles", "evidence", "baseline", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("commit", "run-id", "attempt"):
         parser.add_argument("--" + name, required=True)
@@ -157,7 +193,11 @@ def main():
     failures = check_run(read(args.run), jobs, args.commit, args.run_id, args.attempt)
     from security_candidate_bundle import verify
     result = verify_evidence(args.bundles, args.evidence, args.commit, args.run_id, args.attempt, verify)
+    baseline = verify_baseline(args.baseline, jobs, args.run_id, args.attempt)
+    require(sum(bool(v["high"] or v["critical"]) for v in baseline.values()) == failures,
+            "baseline failure count mismatch")
     result["baseline_scan_failures"] = failures
+    result["baseline_scan_evidence"] = baseline
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2, sort_keys=True)
         stream.write("\n")
