@@ -7,7 +7,8 @@ import tarfile
 import tempfile
 import unittest
 
-from security_candidate_bundle import inspect_archive, validate_reports
+from security_candidate_bundle import (inspect_archive, validate_reports, validate_index,
+    validate_receipt, TARGETS, STORE_TARGETS)
 
 
 class CandidateTests(unittest.TestCase):
@@ -55,3 +56,24 @@ class CandidateTests(unittest.TestCase):
                     tar.addfile(info, io.BytesIO(raw))
             with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
                 inspect_archive(path, image, tag)
+
+    def test_index_and_receipt_fail_closed(self):
+        prov = {"source_commit": "a"*40, "repository": "test/repo", "run_id": "1", "run_attempt": "1"}
+        entries = {target: {"image_id": "sha256:" + "b"*64, "manifest_sha256": "c"*64,
+                            "archive_sha256": "d"*64, "artifact": f"candidate-bundle-{target}-1-1"}
+                   for target in TARGETS}
+        data = {"schema": 1, **prov, "platform": "linux/amd64", "candidates": entries,
+                "status": "verified-ci-candidates-not-deployment-approved"}
+        self.assertEqual(validate_index(data, TARGETS, "candidate-bundle", prov), entries)
+        with self.assertRaises(ValueError):
+            validate_index(data, TARGETS, "candidate-bundle", {**prov, "run_id": "2"})
+        store = {target: {"image_id": "sha256:" + "e"*64} for target in STORE_TARGETS}
+        evidence = {"schema": 1, **prov, "tests": "http-cart-checkout-accessibility-negative-passed",
+                    "image_ids": {target: val["image_id"] for target, val in store.items()},
+                    "nginx_config_sha256": "f"*64, "compose_override_sha256": "a"*64}
+        validate_receipt(evidence, store, prov, "f"*64, "a"*64)
+        with self.assertRaises(ValueError):
+            validate_receipt(evidence, store, prov, "0"*64, "a"*64)
+        evidence["image_ids"]["nginx"] = "sha256:" + "0"*64
+        with self.assertRaises(ValueError):
+            validate_receipt(evidence, store, prov, "f"*64, "a"*64)

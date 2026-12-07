@@ -183,6 +183,80 @@ def index(root, out, commit, repository, run_id, attempt, targets=TARGETS, prefi
                 "status": "verified-ci-candidates-not-deployment-approved"})
 
 
+
+def provenance():
+    return {"source_commit": os.environ["GITHUB_SHA"], "repository": os.environ["GITHUB_REPOSITORY"],
+            "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+
+
+STORE_TARGETS = {"mariadb-qa", "wordpress-fpm", "wordpress-cli", "nginx"}
+
+
+def image_id(image):
+    return subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True).strip()
+
+
+def receipt(out, config, override):
+    aliases = {"mariadb-qa": ("db", "db"), "wordpress-fpm": ("fpm", "wordpress"),
+               "wordpress-cli": ("cli", None), "nginx": ("http", "http")}
+    ids = {}
+    for target, (alias, service) in aliases.items():
+        identity = image_id("bakata-fpm-" + alias + ":local")
+        if not DIGEST.fullmatch(identity):
+            raise ValueError("invalid store image ID")
+        if service:
+            container = subprocess.check_output(["docker", "compose", "ps", "-q", service], text=True).strip()
+            running = subprocess.check_output(["docker", "inspect", container, "--format", "{{.Image}}"], text=True).strip()
+            if running != identity:
+                raise ValueError("running store image mismatch")
+        ids[target] = identity
+    write(out, {"schema": 1, **provenance(), "image_ids": ids, "nginx_config_sha256": sha256(config),
+                "compose_override_sha256": sha256(override), "tests": "http-cart-checkout-accessibility-negative-passed"})
+
+
+def validate_index(data, expected, prefix, prov):
+    if any(data.get(key) != val for key, val in prov.items()) or data.get("schema") != 1 or data.get("platform") != "linux/amd64" or data.get("status") != "verified-ci-candidates-not-deployment-approved":
+        raise ValueError("index provenance mismatch")
+    entries = data["candidates"]
+    if set(entries) != expected:
+        raise ValueError("index target set mismatch")
+    for target, entry in entries.items():
+        if (not DIGEST.fullmatch(entry["image_id"]) or not HASH.fullmatch(entry["manifest_sha256"])
+                or not HASH.fullmatch(entry["archive_sha256"])
+                or entry["artifact"] != f"{prefix}-{target}-{prov['run_id']}-{prov['run_attempt']}"):
+            raise ValueError("index entry mismatch")
+    return entries
+
+
+def validate_receipt(data, entries, prov, config_hash, override_hash):
+    if (data.get("schema") != 1 or any(data.get(k) != v for k, v in prov.items())
+            or data.get("tests") != "http-cart-checkout-accessibility-negative-passed"
+            or data.get("image_ids") != {target: entries[target]["image_id"] for target in STORE_TARGETS}
+            or data.get("nginx_config_sha256") != config_hash or data.get("compose_override_sha256") != override_hash):
+        raise ValueError("store receipt mismatch")
+
+
+def combine(base, next_index, evidence, nginx, out):
+    prov = provenance()
+    entries = validate_index(read(base), TARGETS, "candidate-bundle", prov)
+    entries.update(validate_index(read(next_index), NEXT_TARGETS, "next-candidate-bundle", prov))
+    receipt_path = evidence / "integration-receipt.json"
+    config_hash = sha256(evidence / "default.conf")
+    override_hash = sha256(evidence / "compose-override.yaml")
+    validate_receipt(read(receipt_path), entries, prov, config_hash, override_hash)
+    if config_hash != sha256(Path("infra/security-candidates/nginx-wordpress.conf")):
+        raise ValueError("tracked Nginx config mismatch")
+    m = verify(nginx, prov["source_commit"], prov["repository"], prov["run_id"], prov["run_attempt"])
+    if (m["target"] != "nginx" or sha256(nginx / "manifest.json") != entries["nginx"]["manifest_sha256"]
+            or m["image_id"] != entries["nginx"]["image_id"] or m["sha256"]["image.tar.gz"] != entries["nginx"]["archive_sha256"]
+            or "integration-receipt-sha256=" + sha256(receipt_path) not in (nginx / "build-evidence.txt").read_text().splitlines()):
+        raise ValueError("receipt not bound to sealed Nginx image")
+    write(out, {"schema": 1, **prov, "platform": "linux/amd64", "candidates": entries,
+                "input_index_sha256": {"base": sha256(base), "next": sha256(next_index)},
+                "integration_receipt_sha256": sha256(receipt_path), "nginx_config_sha256": config_hash,
+                "compose_override_sha256": override_hash,
+                "status": "verified-ci-candidates-not-deployment-approved"})
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="command", required=True)
@@ -198,9 +272,19 @@ def main():
     v = sub.add_parser("verify-one")
     v.add_argument("--root", type=Path, required=True)
     v.add_argument("--target", choices=sorted(ALL_TARGETS), required=True)
+    r = sub.add_parser("receipt")
+    for name in ("out", "config", "override"):
+        r.add_argument("--" + name, type=Path, required=True)
+    c = sub.add_parser("combine")
+    for name in ("base", "next-index", "evidence", "nginx", "out"):
+        c.add_argument("--" + name, type=Path, required=True)
     args = p.parse_args()
     if args.command == "seal":
         seal(args)
+    elif args.command == "receipt":
+        receipt(args.out, args.config, args.override)
+    elif args.command == "combine":
+        combine(args.base, args.next_index, args.evidence, args.nginx, args.out)
     elif args.command == "verify-one":
         m = verify(args.root, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
                    os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])

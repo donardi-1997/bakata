@@ -20,7 +20,7 @@ class EgressContractTests(unittest.TestCase):
 
     def test_only_proxy_to_pinned_https_and_established_return(self):
         outgoing,incoming,*denied=self.binding.rules(allow_provider=True)["ipv4"]["DOCKER-USER"]
-        self.assertEqual(outgoing[:8],("-i",self.binding.bridge,"-o","ens5","-s","10.252.217.2/32","-d","8.8.8.8/32"))
+        self.assertEqual(outgoing[:8],("-s","10.252.217.2/32","-d","8.8.8.8/32","-i",self.binding.bridge,"-o","ens5"))
         self.assertIn("--dport",outgoing)
         self.assertEqual(outgoing[outgoing.index("--dport")+1],"443")
         self.assertEqual(incoming[incoming.index("--sport")+1],"443")
@@ -40,6 +40,29 @@ class EgressContractTests(unittest.TestCase):
                     self.binding.verify_prefixes(actual,allow_provider=True)
         with self.assertRaises(ValueError):
             self.binding.verify_prefixes(self.binding.rules(),allow_provider=True)
+
+    def test_atomic_transactions_only_change_two_ipv4_rules(self):
+        closed=self.binding.rules()
+        opened=self.binding.rules(allow_provider=True)
+        for target,state,operation in ((True,closed,b"-I DOCKER-USER 1 "),
+                                       (False,opened,b"-D DOCKER-USER ")):
+            frame=self.binding.transition_payload(state,allow_provider=target)
+            lines=frame.splitlines()
+            self.assertEqual(lines[0],b"*filter")
+            self.assertEqual(lines[-1],b"COMMIT")
+            self.assertEqual(len(lines),4)
+            self.assertTrue(all(line.startswith(operation) and line.endswith(b"-j ACCEPT")
+                                for line in lines[1:3]))
+            self.assertNotIn(b"DROP",frame)
+            self.assertNotIn(b"INPUT",frame)
+        with self.assertRaises(ValueError):
+            self.binding.transition_payload(opened,allow_provider=True)
+        with self.assertRaises(ValueError):
+            self.binding.transition_payload(closed,allow_provider=False)
+        drift={f:dict(chains) for f,chains in closed.items()}
+        drift["ipv4"]["DOCKER-USER"]+=closed["ipv4"]["DOCKER-USER"][:1]
+        with self.assertRaises(ValueError):
+            self.binding.transition_payload(drift,allow_provider=True)
 
     def test_reject_noncanonical_or_broad_scope(self):
         for change in ({"bridge":"docker0"},{"uplink":"bk-e89abcdef"},
