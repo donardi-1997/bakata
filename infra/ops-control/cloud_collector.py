@@ -114,11 +114,33 @@ def probe(woo=False):
 def ci():
     rows=json.loads(get("https://api.github.com/repos/"+REPO+"/actions/runs?branch=main&per_page=50",1048576,"application/vnd.github+json"))["workflow_runs"]
     found={}
-    for r in rows:
+    for r in rows[:50]:
         wid=r.get("workflow_id")
-        if wid not in WORKFLOWS or wid in found or r.get("head_branch")!="main" or r.get("head_repository",{}).get("full_name")!=REPO or r.get("repository",{}).get("full_name")!=REPO: continue
-        found[wid]={"workflow":WORKFLOWS[wid],"run_id":r["id"],"head_sha":r["head_sha"],"status":r["status"],"conclusion":r["conclusion"]}
+        if wid not in WORKFLOWS or r.get("head_branch")!="main" or r.get("head_repository",{}).get("full_name")!=REPO or r.get("repository",{}).get("full_name")!=REPO: continue
+        item={"workflow":WORKFLOWS[wid],"run_id":r["id"],"head_sha":r["head_sha"],"status":r["status"],"conclusion":r["conclusion"]}
+        for k in ("created_at","run_started_at","updated_at","event","run_attempt"):
+            if k in r: item[k]=r[k]
+        if wid not in found: found[wid]=dict(item,history=[])
+        history=found[wid]["history"]
+        if len(history)<5 and not any(x["run_id"]==item["run_id"] for x in history): history.append(item)
     return list(found.values())
+
+def repository_activity(now):
+    # Fixed public repository; no credentials, pagination or arbitrary URLs.
+    root="https://api.github.com/repos/"+REPO
+    accept="application/vnd.github+json"
+    def pull_requests():
+        rows=json.loads(get(root+"/pulls?state=open&sort=updated&direction=desc&per_page=20",524288,accept))
+        if type(rows) is not list or len(rows)>20: raise ValueError("pulls")
+        return [{"number":r["number"],"draft":r["draft"],"updated_at":r["updated_at"],"base":r["base"]["ref"]} for r in rows if r.get("state")=="open" and r.get("base",{}).get("repo",{}).get("full_name")==REPO]
+    def release():
+        r=json.loads(get(root+"/releases/latest",131072,accept))
+        if r.get("draft") or r.get("prerelease"): raise ValueError("release")
+        return {"id":r["id"],"tag":r["tag_name"],"published_at":r["published_at"]}
+    def main_head():
+        r=json.loads(get(root+"/commits/main",524288,accept))
+        return {"sha":r["sha"]}
+    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head)}
 
 def agents():
     a={"scope":"qa","schedule":"unknown","executions":None,"alarms":{}}
@@ -198,7 +220,8 @@ def handler(event,context):
     elif mode=="slow":
         b=optional(backup)
         c=optional(lambda:cached_cost(now))
-        write("p1",{"schema":"bakata-control-p1-v1","captured":captured,"backup":b,"costs":c,"release":{"decision":"blocked","reason":"no-promotion-manifest"}})
+        repo=optional(lambda:repository_activity(now))
+        write("p1",{"schema":"bakata-control-p1-v1","captured":captured,"backup":b,"costs":c,"repository":repo,"release":{"decision":"blocked","reason":"no-promotion-manifest"}})
         if not b: raise RuntimeError("partial-backup-evidence")
     elif mode=="billing":
         c=costs(now.date())
