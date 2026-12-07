@@ -104,6 +104,14 @@ try {
   const workspaces=page.locator('#bk-commercial-workspaces');
   assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
   assert.equal(await workspaces.getByRole('link').count(),10);
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const navPages=await destinations(workspace.getByRole('link'));
+  const homePages=await destinations(workspaces.getByRole('link'));
+  assert.equal(new Set(navPages).size,12);
+  assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
+  const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  for(const slug of navPages) assert(registeredPages.includes(slug),'WordPress admin route registered: '+slug);
   assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
   assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
