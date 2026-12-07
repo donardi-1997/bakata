@@ -610,7 +610,7 @@ jobs:
           [[ "$original_user" =~ ^([A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)?$ ]]
           printf '%s\n' "$original_user" > "$RUNNER_TEMP/security-evidence/original-user.txt"
           printf 'FROM %s\nUSER root\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
-            cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
+          cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
           RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
               apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
               awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|g[+][+]|g[+][+]-14|g[+][+]-x86-64-linux-gnu|g[+][+]-14-x86-64-linux-gnu|libstdc[+][+]-14-dev)$/) exit 1 }' /tmp/removal-plan; \
@@ -627,17 +627,15 @@ jobs:
           docker image inspect bakata-residual:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
           docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W > "$RUNNER_TEMP/security-evidence/packages.txt"
       - name: Check required runtime and removed package
-        env:
-          TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-            if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
-              echo "linux-libc-dev remains installed"
-              exit 1
-              docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
+          if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
+            echo "linux-libc-dev remains installed"
+            exit 1
           fi
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
       - name: Generate candidate SBOM
         run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-residual:local
       - name: Scan candidate without suppression
