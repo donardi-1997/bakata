@@ -8,6 +8,7 @@ on:
     paths:
       - '.github/workflows/research-boot-admission.yml'
       - 'scripts/test-research-real-docker-admission.sh'
+      - 'scripts/test-research-postboot-recovery.py'
       - 'infra/research-worker/systemd/**'
       - 'services/intelligence/intelligence/research_live_*.py'
   workflow_dispatch:
