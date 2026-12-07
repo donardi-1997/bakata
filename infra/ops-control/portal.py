@@ -246,6 +246,66 @@ def read_p1(client,bucket,now):
     except Exception:
         return unknown
 
+
+P2_KEY="observability/p2/current.json"
+P2_ALARMS=("blocked-agents","runtime-errors","dropped-invocations","schedule-target-errors")
+P2_EXECUTIONS=("RUNNING","SUCCEEDED","FAILED","TIMED_OUT","ABORTED","PENDING_REDRIVE")
+
+def p2_evidence(value,now):
+    """QA infrastructure evidence only; never an agent or spend authorization."""
+    unknown={"state":"unknown","captured":None,"agents":None}
+    try:
+        if type(value) is not dict or value.get("schema")!="bakata-control-p2-v1":
+            return unknown
+        captured=dt.datetime.fromisoformat(value["captured"])
+        if captured.tzinfo is None:
+            return unknown
+        age=(now-captured).total_seconds()
+        if age < -30 or age > 86400:
+            return unknown
+        a=value.get("agents")
+        if type(a) is not dict or a.get("scope")!="qa":
+            return unknown
+        schedule=a.get("schedule")
+        schedule=schedule if schedule in ("ENABLED","DISABLED") else "unknown"
+        alarms=a.get("alarms")
+        alarms={k:alarms[k] for k in P2_ALARMS if type(alarms) is dict and alarms.get(k) in ("OK","ALARM","INSUFFICIENT_DATA")}
+        executions=None
+        x=a.get("executions")
+        if type(x) is dict:
+            n=x.get("sample_count")
+            counts=x.get("counts")
+            latest=x.get("latest_start")
+            if (type(n) is int and 0<=n<=10 and type(counts) is dict and set(counts)==set(P2_EXECUTIONS)
+                and all(type(v) is int and 0<=v<=10 for v in counts.values()) and sum(counts.values())==n):
+                if n==0 and latest is None:
+                    executions={"sample_count":n,"counts":counts,"latest_start":None}
+                elif n>0 and isinstance(latest,str):
+                    stamp=dt.datetime.fromisoformat(latest)
+                    if stamp.tzinfo is not None and stamp<=now:
+                        executions={"sample_count":n,"counts":counts,"latest_start":stamp.isoformat()}
+        return {"state":"fresh" if age<=300 else "stale","captured":captured.isoformat(),
+                "agents":{"scope":"qa","schedule":schedule,"executions":executions,"alarms":alarms}}
+    except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
+        return unknown
+
+def read_p2(client,bucket,now):
+    unknown=p2_evidence(None,now)
+    if not bucket:
+        return unknown
+    try:
+        obj=client.get_object(Bucket=bucket,Key=P2_KEY,ExpectedBucketOwner=os.environ["AWS_ACCOUNT_ID"])
+        stream=obj["Body"]
+        try:
+            if not 0<obj.get("ContentLength",0)<=P0_MAX_BYTES:
+                return unknown
+            raw=stream.read(P0_MAX_BYTES+1)
+            return p2_evidence(json.loads(raw),now) if len(raw)<=P0_MAX_BYTES else unknown
+        finally:
+            stream.close()
+    except Exception:
+        return unknown
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
@@ -260,6 +320,10 @@ def overview(event, context):
             data["p1"]=read_p1(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["p1"]=p1_evidence(None,dt.datetime.now(dt.timezone.utc))
+        try:
+            data["p2"]=read_p2(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+        except Exception:
+            data["p2"]=p2_evidence(None,dt.datetime.now(dt.timezone.utc))
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
