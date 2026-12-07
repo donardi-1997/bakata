@@ -98,6 +98,26 @@ try{
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   await signIn();
   assert.equal(exchangeCount,1);assert.equal(await cards.count(),2);
+  const metrics=page.locator("#metrics article");
+  assert.equal(await metrics.count(),5);
+  assert.match(await metrics.nth(0).innerText(),/3 \/ 4/);
+  assert.match(await metrics.nth(0).innerText(),/1 sin verificar/);
+  assert.match(await metrics.nth(1).innerText(),/3 \/ 3/);
+  assert.match(await page.locator("#capture").innerText(),/Colombia/);
+  assert.match(await page.locator("#summary").innerText(),/cada minuto/);
+  const nav=page.getByRole("navigation",{name:"Navegación operativa"});
+  assert.equal(await nav.getByRole("link").count(),7);
+  for(const a of await nav.getByRole("link").all()){
+    const target=await a.getAttribute("href");
+    assert.match(target,/^#[a-z0-9-]+$/);
+    assert.equal(await page.locator(target).count(),1);
+  }
+  await page.getByRole("button",{name:"Modo oscuro"}).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+  assert.equal(await page.getByRole("button",{name:"Modo claro"}).getAttribute("aria-pressed"),"true");
+  await page.screenshot({path:new URL("inventory-dark.png",reports).pathname,fullPage:true});
+  await page.getByRole("button",{name:"Modo claro"}).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
   assert.match(await page.locator("#p0").innerText(),/Checkout montado de producción/);
   assert.match(await page.locator("#p0").innerText(),/Foundation checks · success/);
   assert.equal(await page.locator("#p0 a").getAttribute("href"),"https://github.com/donardi-1997/bakata/actions/runs/42");
@@ -123,10 +143,14 @@ try{
   assert.match(await page.locator("#p1").innerText(),/Despliegues bloqueados/);
   assert.match(await page.locator("#p2").innerText(),/Sin evidencia reciente de agentes/);
   assert.doesNotMatch(await page.locator("#p0").innerText(),/Checkout montado de producción/);
+  assert.match(await metrics.nth(0).innerText(),/Sin verificar/);
+  assert.match(await metrics.nth(1).innerText(),/0 \/ 3/);
+  assert.equal(await page.locator("#finops").count(),1);
   mode="unavailable";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
   assert.equal(await cards.count(),0);
   assert.equal(await page.locator("#capture").innerText(),"");
+  assert.equal(await metrics.count(),0);
   mode="duplicate";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
   assert.equal(await cards.count(),0);
@@ -146,7 +170,7 @@ try{
   await signIn();
   await page.getByRole("button",{name:"Cerrar sesión"}).click();
   await waitStatus("Acceso requerido.");
-  assert.equal(logoutCount,1);assert.equal(await cards.count(),0);
+  assert.equal(logoutCount,1);assert.equal(await cards.count(),0);assert.equal(await metrics.count(),0);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);
