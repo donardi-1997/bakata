@@ -1,4 +1,5 @@
 import json
+import datetime as dt
 import os
 from pathlib import Path
 import sys
@@ -10,6 +11,7 @@ import zipfile
 from package_bakata_control_portal import ROOT, FILES, build
 sys.path.insert(0,str(ROOT/"infra/ops-control"))
 import portal
+import collect_p0
 
 ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
 def event(**overrides):
@@ -96,6 +98,40 @@ class PortalTests(unittest.TestCase):
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
         with self.assertRaises(ValueError):
             portal.pages(client,"get_instances","instances")
+    def test_p0_evidence_and_freshness(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        evidence={"schema":"bakata-control-p0-v1","captured":now.isoformat(),
+                  "production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear",
+                                "wordpress":"healthy","database":"healthy","storefront":"healthy","woo_store_api":"unknown",
+                                "private":"do-not-expose"},
+                  "workflows":[{"workflow":"foundation","run_id":42,"head_sha":"b"*40,"status":"completed","conclusion":"success","url":"evil"}]}
+        result=portal.p0_evidence(evidence,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["production"]["commit"],"a"*40)
+        self.assertNotIn("do-not-expose",json.dumps(result))
+        self.assertNotIn("evil",json.dumps(result))
+        self.assertEqual(portal.p0_evidence(evidence,now+dt.timedelta(minutes=6))["state"],"stale")
+        self.assertEqual(portal.p0_evidence(evidence,now-dt.timedelta(minutes=1))["state"],"unknown")
+        evidence["production"]["tracked"]="dirty"
+        self.assertIsNone(portal.p0_evidence(evidence,now)["production"]["commit"])
+        evidence["workflows"][0]["workflow"]="arbitrary"
+        self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
+        self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
+
+    def test_p0_host_parser_and_iam(self):
+        text="commit="+"a"*40+"\\ntracked=clean\\nwp=healthy\\ndb=healthy\\nmounts=verified\\nrelease_marker=clear\\n"
+        self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
+        with self.assertRaises(ValueError):
+            collect_p0.parse_host(text+"secret=bad")
+        r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
+        statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        s3=[s for s in statements if "s3:GetObject" in s["Action"]]
+        self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
+             "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/p0/current.json"},
+             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}}])
+        self.assertEqual(r["DataFunction"]["Properties"]["Environment"]["Variables"]["P0_BUCKET"],{"Ref":"PackageBucket"})
+        self.assertNotIn("P0_BUCKET",r["ShellFunction"]["Properties"]["Environment"]["Variables"])
+
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationType"],"JWT")
@@ -110,7 +146,7 @@ class PortalTests(unittest.TestCase):
             statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={x for statement in statements for x in statement["Action"]}
             expected={"logs:CreateLogStream","logs:PutLogEvents"}
-            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots"}
+            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject"}
             self.assertEqual(actions,expected)
         with tempfile.TemporaryDirectory() as tmp:
             a,b=Path(tmp)/"a.zip",Path(tmp)/"b.zip"
