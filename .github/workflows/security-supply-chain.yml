@@ -13,6 +13,8 @@ on:
       - 'scripts/test_bci_supply_chain.py'
       - 'scripts/security_scan_summary.py'
       - 'scripts/test_security_scan_summary.py'
+      - 'scripts/security_candidate_bundle.py'
+      - 'scripts/test_bci_candidate_bundle.py'
       - '.github/actions/security-trivy/**'
       - '.github/workflows/security-supply-chain.yml'
   push:
@@ -28,6 +30,8 @@ on:
       - 'scripts/test_bci_supply_chain.py'
       - 'scripts/security_scan_summary.py'
       - 'scripts/test_security_scan_summary.py'
+      - 'scripts/security_candidate_bundle.py'
+      - 'scripts/test_bci_candidate_bundle.py'
       - '.github/actions/security-trivy/**'
       - '.github/workflows/security-supply-chain.yml'
   schedule:
@@ -50,6 +54,7 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p test_bci_supply_chain.py -v
       - run: python3 -m unittest discover -s scripts -p test_security_scan_summary.py -v
+      - run: python3 -m unittest discover -s scripts -p test_bci_candidate_bundle.py -v
       - id: images
         run: python3 scripts/security_supply_chain.py inventory
   python:
@@ -386,6 +391,30 @@ jobs:
         run: |
           docker compose down -v --remove-orphans
           rm -f "$RUNNER_TEMP/security-pilot.sql" .env
+      - name: Seal the two tested store images
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/security-evidence"
+          cat "$e/compiler-image.txt" "$e/store-compatibility.txt" > "$RUNNER_TEMP/db-build.txt"
+          docker run --rm --network none --entrypoint cat bakata-security-alternative:local /usr/local/share/gosu-build.txt >> "$RUNNER_TEMP/db-build.txt"
+          cat "$e/cli-packages.txt" "$e/store-compatibility.txt" > "$RUNNER_TEMP/cli-build.txt"
+          python3 scripts/security_candidate_bundle.py seal --target mariadb --image bakata-security-alternative:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/pilot.Dockerfile" --evidence "$RUNNER_TEMP/db-build.txt" --out "$RUNNER_TEMP/candidate-mariadb"
+          python3 scripts/security_candidate_bundle.py seal --target wordpress-cli --image bakata-security-cli:local --report "$e/cli-vulnerabilities.json" --sbom "$e/cli-sbom.cdx.json" --recipe "$RUNNER_TEMP/cli-context/Dockerfile" --evidence "$RUNNER_TEMP/cli-build.txt" --out "$RUNNER_TEMP/candidate-wordpress-cli"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-bundle-mariadb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-mariadb/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-bundle-wordpress-cli-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-wordpress-cli/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Summarize vulnerability findings
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
@@ -495,6 +524,21 @@ jobs:
       - name: Scan final application image
         if: always() && steps.runtime-build.outcome == 'success'
         run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-python:local
+      - name: Seal tested final application image
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/security-evidence"
+          python3 scripts/security_candidate_bundle.py seal --target "$TARGET" --image bakata-security-python:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/candidate.Dockerfile" --evidence "$e/packages.txt" --out "$RUNNER_TEMP/candidate-$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-bundle-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-${{ matrix.target }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Summarize findings
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
@@ -505,3 +549,31 @@ jobs:
           path: ${{ runner.temp }}/security-evidence/
           if-no-files-found: warn
           retention-days: 7
+
+  consolidated-candidates:
+    needs: [mariadb-gosu-pilot, python-alpine-compatibility]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: candidate-bundle-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-bundles
+          merge-multiple: false
+      - name: Independently verify all seven archives, reports and provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate-index"
+          python3 scripts/security_candidate_bundle.py index --root "$RUNNER_TEMP/candidate-bundles" --out "$RUNNER_TEMP/candidate-index/index.json"
+          (cd "$RUNNER_TEMP/candidate-index" && sha256sum index.json > SHA256SUMS && sha256sum -c SHA256SUMS)
+          cat "$RUNNER_TEMP/candidate-index/index.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: consolidated-candidate-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-index/
+          if-no-files-found: error
+          retention-days: 14

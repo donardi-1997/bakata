@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Seal and independently verify CI-only candidate bundles. No registry writes."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+
+TARGETS = {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+SHA = re.compile(r"[0-9a-f]{40}")
+HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def validate_reports(report, sbom, image_id):
+    if not DIGEST.fullmatch(image_id):
+        raise ValueError("invalid image identity")
+    if report.get("ArtifactType") != "container_image" or report.get("Metadata", {}).get("ImageID") != image_id:
+        raise ValueError("scan image identity mismatch")
+    results = report.get("Results")
+    if not isinstance(results, list) or not results:
+        raise ValueError("scan results missing")
+    if any(v.get("Severity") in {"HIGH", "CRITICAL"}
+           for result in results for v in result.get("Vulnerabilities") or []):
+        raise ValueError("high/critical vulnerabilities block packaging")
+    properties = sbom.get("metadata", {}).get("component", {}).get("properties", [])
+    if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("components") or not any(
+            p.get("name") == "aquasecurity:trivy:ImageID" and p.get("value") == image_id for p in properties):
+        raise ValueError("SBOM identity/coverage mismatch")
+
+
+def inspect_archive(path, image_id, tag):
+    # Never extract the archive; inspect only its Docker manifest and config blob.
+    with tarfile.open(path, "r:gz") as archive:
+        entry = archive.getmember("manifest.json")
+        if not entry.isfile() or entry.size > 1024 * 1024:
+            raise ValueError("invalid Docker manifest")
+        manifest = json.load(archive.extractfile(entry))
+        if len(manifest) != 1 or manifest[0].get("RepoTags") != [tag]:
+            raise ValueError("unexpected archive image or tag")
+        config = archive.getmember(manifest[0]["Config"])
+        if not config.isfile() or config.size > 10 * 1024 * 1024:
+            raise ValueError("invalid image config")
+        raw = archive.extractfile(config).read()
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != image_id:
+            raise ValueError("archive image ID mismatch")
+        data = json.loads(raw)
+        if data.get("os") != "linux" or data.get("architecture") != "amd64":
+            raise ValueError("unexpected platform")
+        if not manifest[0].get("Layers"):
+            raise ValueError("archive layers missing")
+        for name in manifest[0]["Layers"]:
+            if not archive.getmember(name).isfile():
+                raise ValueError("invalid archive layer")
+
+
+def seal(args):
+    target = args.target
+    if target not in TARGETS:
+        raise ValueError("unknown candidate")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if not SHA.fullmatch(commit) or commit != os.environ["GITHUB_SHA"]:
+        raise ValueError("checkout identity mismatch")
+    image_id = subprocess.check_output(
+        ["docker", "image", "inspect", args.image, "--format", "{{.Id}}"], text=True).strip()
+    validate_reports(read(args.report), read(args.sbom), image_id)
+    args.out.mkdir(parents=True, exist_ok=False)
+    tag = "bakata-candidate-" + target + ":" + commit
+    subprocess.run(["docker", "tag", args.image, tag], check=True)
+    archive = args.out / "image.tar.gz"
+    with archive.open("wb") as out:
+        save = subprocess.Popen(["docker", "save", tag], stdout=subprocess.PIPE)
+        try:
+            subprocess.run(["gzip", "-n", "-1"], stdin=save.stdout, stdout=out, check=True)
+        finally:
+            save.stdout.close()
+            code = save.wait()
+        if code:
+            raise ValueError("docker save failed")
+    inspect_archive(archive, image_id, tag)
+    for name, path in (("vulnerabilities.json", args.report), ("sbom.cdx.json", args.sbom),
+                       ("Dockerfile", args.recipe), ("build-evidence.txt", args.evidence)):
+        shutil.copyfile(path, args.out / name)
+    files = {p.name: sha256(p) for p in sorted(args.out.iterdir())}
+    manifest = {"schema": 1, "target": target, "source_commit": commit,
+                "repository": os.environ["GITHUB_REPOSITORY"], "run_id": os.environ["GITHUB_RUN_ID"],
+                "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "platform": "linux/amd64",
+                "image_id": image_id, "tag": tag, "sha256": files}
+    write(args.out / "manifest.json", manifest)
+    verify(args.out, commit, manifest["repository"], manifest["run_id"], manifest["run_attempt"])
+
+
+def verify(root, commit, repository, run_id, attempt):
+    m = read(root / "manifest.json")
+    target = m.get("target")
+    if (target not in TARGETS or m.get("schema") != 1 or m.get("source_commit") != commit
+            or m.get("repository") != repository or m.get("run_id") != run_id
+            or m.get("run_attempt") != attempt or m.get("platform") != "linux/amd64"
+            or m.get("tag") != "bakata-candidate-" + target + ":" + commit):
+        raise ValueError("candidate provenance mismatch")
+    expected = {"image.tar.gz", "vulnerabilities.json", "sbom.cdx.json", "Dockerfile", "build-evidence.txt"}
+    if set(m["sha256"]) != expected or {p.name for p in root.iterdir()} != expected | {"manifest.json"}:
+        raise ValueError("unexpected bundle contents")
+    for name, digest in m["sha256"].items():
+        p = root / name
+        if p.is_symlink() or not p.is_file() or not HASH.fullmatch(digest) or sha256(p) != digest:
+            raise ValueError("bundle checksum mismatch: " + name)
+    validate_reports(read(root / "vulnerabilities.json"), read(root / "sbom.cdx.json"), m["image_id"])
+    inspect_archive(root / "image.tar.gz", m["image_id"], m["tag"])
+    return m
+
+
+def index(root, out, commit, repository, run_id, attempt):
+    entries = {}
+    for directory in sorted(root.iterdir()):
+        if not directory.is_dir() or directory.is_symlink():
+            raise ValueError("unexpected artifact directory")
+        m = verify(directory, commit, repository, run_id, attempt)
+        if m["target"] in entries:
+            raise ValueError("duplicate candidate")
+        expected = f"candidate-bundle-{m['target']}-{run_id}-{attempt}"
+        if directory.name != expected:
+            raise ValueError("unexpected artifact name")
+        entries[m["target"]] = {"artifact": expected, "manifest_sha256": sha256(directory / "manifest.json"),
+                                "image_id": m["image_id"], "archive_sha256": m["sha256"]["image.tar.gz"]}
+    if set(entries) != TARGETS:
+        raise ValueError("incomplete candidate set")
+    write(out, {"schema": 1, "source_commit": commit, "repository": repository, "run_id": run_id,
+                "run_attempt": attempt, "platform": "linux/amd64", "candidates": entries,
+                "status": "verified-ci-candidates-not-deployment-approved"})
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("seal")
+    s.add_argument("--target", required=True, choices=sorted(TARGETS))
+    s.add_argument("--image", required=True)
+    for name in ("out", "report", "sbom", "recipe", "evidence"):
+        s.add_argument("--" + name, type=Path, required=True)
+    i = sub.add_parser("index")
+    i.add_argument("--root", type=Path, required=True)
+    i.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+    if args.command == "seal":
+        seal(args)
+    else:
+        index(args.root, args.out, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
+              os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+
+
+if __name__ == "__main__":
+    main()
