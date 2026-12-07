@@ -29,11 +29,52 @@ class PortalTests(unittest.TestCase):
     def test_shell_has_no_inventory(self):
         with patch.dict(os.environ,ENV):
             for route in ("GET /","GET /app.js","GET /config.json"):
-                r=portal.shell({"routeKey":route},None)
+                r=portal.shell({"routeKey":route,"requestContext":{"domainName":"example.execute-api.us-east-1.amazonaws.com"}},None)
                 self.assertEqual(r["statusCode"],200)
                 self.assertEqual(r["headers"]["Cache-Control"],"no-store")
             self.assertEqual(portal.shell({"routeKey":"GET /api/overview"},None)["statusCode"],404)
-            self.assertEqual(set(json.loads(portal.shell({"routeKey":"GET /config.json"},None)["body"])),{"origin","authOrigin","clientId"})
+            self.assertEqual(set(json.loads(portal.shell({"routeKey":"GET /config.json","requestContext":{"domainName":"example.execute-api.us-east-1.amazonaws.com"}},None)["body"])),{"origin","authOrigin","clientId"})
+    def test_config_origin_allowlist(self):
+        legacy="example.execute-api.us-east-1.amazonaws.com"
+        custom="control.bakata.store"
+        def config(domain, headers=None):
+            return portal.shell({"routeKey":"GET /config.json","requestContext":{"domainName":domain},
+                                 "headers":headers or {}},None)
+        with patch.dict(os.environ,dict(ENV,CUSTOM_PORTAL_ORIGIN="https://"+custom)):
+            for domain in (legacy,custom):
+                r=config(domain,{"host":"evil.invalid","x-forwarded-host":"evil.invalid"})
+                self.assertEqual(r["statusCode"],200)
+                self.assertEqual(json.loads(r["body"])["origin"],"https://"+domain)
+            for domain in (None,"evil.invalid",custom+".evil.invalid",custom+":443","https://"+custom):
+                self.assertEqual(config(domain,{"host":custom})["statusCode"],403)
+            self.assertEqual(portal.shell({"routeKey":"GET /config.json"},None)["statusCode"],403)
+        with patch.dict(os.environ,dict(ENV,CUSTOM_PORTAL_ORIGIN="")):
+            self.assertEqual(config(custom)["statusCode"],403)
+            self.assertEqual(config(legacy)["statusCode"],200)
+
+    def test_custom_domain_template_contract(self):
+        t=json.loads((ROOT/"infra/ops-control/template.json").read_text())
+        r=t["Resources"]
+        self.assertEqual(t["Parameters"]["CustomDomainCertificateArn"]["Default"],"")
+        self.assertEqual(t["Conditions"]["UseCustomDomain"],{"Fn::Not":[{"Fn::Equals":[{"Ref":"CustomDomainCertificateArn"},""]}]})
+        domain=r["PortalCustomDomain"]
+        self.assertEqual(domain["Type"],"AWS::ApiGatewayV2::DomainName")
+        self.assertEqual(domain["Condition"],"UseCustomDomain")
+        self.assertEqual(domain["Properties"]["DomainName"],"control.bakata.store")
+        self.assertEqual(domain["Properties"]["DomainNameConfigurations"],[{
+            "CertificateArn":{"Ref":"CustomDomainCertificateArn"},"EndpointType":"REGIONAL","SecurityPolicy":"TLS_1_2"}])
+        mapping=r["PortalCustomDomainMapping"]
+        self.assertEqual(mapping["Type"],"AWS::ApiGatewayV2::ApiMapping")
+        self.assertEqual(mapping["Condition"],"UseCustomDomain")
+        self.assertEqual(mapping["Properties"],{"ApiId":{"Ref":"HttpApi"},"DomainName":{"Ref":"PortalCustomDomain"},"Stage":{"Ref":"Stage"}})
+        for key in ("CallbackURLs","LogoutURLs"):
+            self.assertEqual(r["Client"]["Properties"][key],[{"Fn::Sub":"${HttpApi.ApiEndpoint}/"},
+                {"Fn::If":["UseCustomDomain","https://control.bakata.store/",{"Ref":"AWS::NoValue"}]}])
+        self.assertEqual(r["ShellFunction"]["Properties"]["Environment"]["Variables"]["CUSTOM_PORTAL_ORIGIN"],
+                         {"Fn::If":["UseCustomDomain","https://control.bakata.store",""]})
+        self.assertEqual(t["Outputs"]["CustomPortalDnsTarget"]["Value"],{"Fn::GetAtt":["PortalCustomDomain","RegionalDomainName"]})
+        self.assertNotIn("DisableExecuteApiEndpoint",r["HttpApi"]["Properties"])
+
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
         row={"name":"bakata-dev-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"development"}],

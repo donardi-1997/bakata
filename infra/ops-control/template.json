@@ -18,6 +18,12 @@
       "Type": "String",
       "AllowedPattern": "[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])",
       "Description": "Globally unique Cognito domain prefix"
+    },
+    "CustomDomainCertificateArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(|arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36})",
+      "Description": "Existing ISSUED ACM certificate for control.bakata.store in this account and us-east-1; empty disables custom domain"
     }
   },
   "Resources": {
@@ -131,11 +137,29 @@
         "CallbackURLs": [
           {
             "Fn::Sub": "${HttpApi.ApiEndpoint}/"
+          },
+          {
+            "Fn::If": [
+              "UseCustomDomain",
+              "https://control.bakata.store/",
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ],
         "LogoutURLs": [
           {
             "Fn::Sub": "${HttpApi.ApiEndpoint}/"
+          },
+          {
+            "Fn::If": [
+              "UseCustomDomain",
+              "https://control.bakata.store/",
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ],
         "AccessTokenValidity": 15,
@@ -263,6 +287,13 @@
             },
             "ISSUER": {
               "Fn::Sub": "https://cognito-idp.${AWS::Region}.amazonaws.com/${Users}"
+            },
+            "CUSTOM_PORTAL_ORIGIN": {
+              "Fn::If": [
+                "UseCustomDomain",
+                "https://control.bakata.store",
+                ""
+              ]
             }
           }
         }
@@ -585,6 +616,37 @@
         "ConfigRoute",
         "OverviewRoute"
       ]
+    },
+    "PortalCustomDomain": {
+      "Type": "AWS::ApiGatewayV2::DomainName",
+      "Condition": "UseCustomDomain",
+      "Properties": {
+        "DomainName": "control.bakata.store",
+        "DomainNameConfigurations": [
+          {
+            "CertificateArn": {
+              "Ref": "CustomDomainCertificateArn"
+            },
+            "EndpointType": "REGIONAL",
+            "SecurityPolicy": "TLS_1_2"
+          }
+        ]
+      }
+    },
+    "PortalCustomDomainMapping": {
+      "Type": "AWS::ApiGatewayV2::ApiMapping",
+      "Condition": "UseCustomDomain",
+      "Properties": {
+        "ApiId": {
+          "Ref": "HttpApi"
+        },
+        "DomainName": {
+          "Ref": "PortalCustomDomain"
+        },
+        "Stage": {
+          "Ref": "Stage"
+        }
+      }
     }
   },
   "Outputs": {
@@ -610,6 +672,34 @@
       "Value": {
         "Ref": "Client"
       }
+    },
+    "CustomPortalUrl": {
+      "Condition": "UseCustomDomain",
+      "Value": "https://control.bakata.store"
+    },
+    "CustomPortalDnsTarget": {
+      "Condition": "UseCustomDomain",
+      "Value": {
+        "Fn::GetAtt": [
+          "PortalCustomDomain",
+          "RegionalDomainName"
+        ]
+      },
+      "Description": "Spaceship CNAME target for control"
+    }
+  },
+  "Conditions": {
+    "UseCustomDomain": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "CustomDomainCertificateArn"
+            },
+            ""
+          ]
+        }
+      ]
     }
   }
 }
