@@ -2,7 +2,7 @@
 # review and rehearse on a disposable host before any production installation.
 [Unit]
 Description=Bakata guarded rehearsal independent boot stop
-After=local-fs.target nftables.service
+After=local-fs.target nftables.service ufw.service firewalld.service
 Before=docker.service bakata-guarded-boot-recovery.service
 StartLimitIntervalSec=300
 StartLimitBurst=3

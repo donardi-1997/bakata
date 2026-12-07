@@ -1,7 +1,7 @@
 # Cleanup-only candidate. Do not install/enable until boot ordering is reviewed.
 [Unit]
 Description=Bakata live catalog emergency egress stop
-After=local-fs.target nftables.service
+After=local-fs.target nftables.service ufw.service firewalld.service
 Before=docker.service bakata-live-pilot-recovery.service
 ConditionPathExists=/var/lib/bakata-research/live-egress
 StartLimitIntervalSec=300
@@ -30,4 +30,4 @@ StandardOutput=journal
 StandardError=journal
 
 [Install]
-WantedBy=multi-user.target
+RequiredBy=docker.service

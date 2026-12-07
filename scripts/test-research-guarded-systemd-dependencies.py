@@ -87,6 +87,79 @@ def exercise(fail):
             ctl("daemon-reload")
 
 
+def exercise_socket(failed):
+    """Real AF_UNIX socket activation, mock daemon and both mock guards."""
+    import socket
+    import time
+    prefix="bk-ci-"+uuid.uuid4().hex[:12]
+    daemon=prefix+".service"
+    trigger=prefix+".socket"
+    guards={kind:prefix+"-"+kind+".service" for kind in ("guarded","live")}
+    sources={"guarded":"bakata-guarded-boot-stop.service",
+             "live":"bakata-live-egress-stop.service"}
+    files=[]
+    requires=RUNTIME/(daemon+".requires")
+    with tempfile.TemporaryDirectory(prefix="bk-socket-") as temp:
+        address=str(Path(temp)/"docker.sock")
+        marker=Path(temp)/"order"
+        def write(name,text):
+            dest=RUNTIME/name
+            with dest.open("x") as f:
+                files.append(dest)
+                f.write(text)
+        try:
+            requires.mkdir()
+            for kind,name in guards.items():
+                raw=(SOURCE/sources[kind]).read_text()
+                unit=raw.split("[Unit]",1)[1].split("[Service]",1)[0]
+                assert "RequiredBy=docker.service" in raw.split("[Install]",1)[1].splitlines()
+                assert all(x in unit for x in ("nftables.service","ufw.service","firewalld.service"))
+                unit="\n".join(x for x in unit.splitlines() if not x.startswith("ConditionPath"))
+                unit=unit.replace("docker.service",daemon)
+                # Use real installed systemd ordering only for the mock units;
+                # never start or depend on the real research recovery units.
+                unit=unit.replace(" bakata-guarded-boot-recovery.service","").replace(" bakata-live-pilot-recovery.service","")
+                cmd="/usr/bin/false" if failed==kind else f"/bin/sh -c 'echo {kind} >> {marker}'"
+                write(name,"[Unit]\n"+unit+"\n[Service]\nType=oneshot\nExecStart="+cmd+"\n")
+                (requires/name).symlink_to(RUNTIME/name)
+            write(trigger,"[Socket]\nListenStream="+address+"\nService="+daemon+"\n")
+            write(daemon,"[Unit]\nRequires="+trigger+"\nAfter="+trigger+"\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/sh -c 'echo daemon >> "+str(marker)+"'\n")
+            ctl("daemon-reload")
+            ctl("start",trigger)
+            assert not marker.exists(), "Socket listen started a daemon"
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+                conn.settimeout(2)
+                conn.connect(address)
+                deadline=time.monotonic()+10
+                while time.monotonic()<deadline:
+                    rows=marker.read_text().splitlines() if marker.exists() else []
+                    if failed:
+                        if ctl("is-failed",guards[failed],check=False).returncode==0:
+                            # Wait for the activation transaction to settle.
+                            result=ctl("start",daemon,check=False)
+                            assert result.returncode!=0
+                            rows=marker.read_text().splitlines() if marker.exists() else []
+                            assert "daemon" not in rows
+                            print("SOCKET_ADMISSION_BLOCKED_"+failed.upper(),flush=True)
+                            break
+                    elif "daemon" in rows:
+                        assert rows[-1]=="daemon" and sorted(rows[:-1])==["guarded","live"]
+                        print("SOCKET_ADMISSION_BOTH_GUARDS_PASS",flush=True)
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("Socket activation did not settle")
+        finally:
+            ctl("stop",trigger,daemon,*guards.values(),check=False)
+            ctl("reset-failed",trigger,daemon,*guards.values(),check=False)
+            for name in guards.values():
+                link=requires/name
+                if link.is_symlink():link.unlink()
+            if requires.is_dir():requires.rmdir()
+            for dest in files:dest.unlink()
+            ctl("daemon-reload")
+
+
 if __name__=="__main__":
     if (os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true"
             or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted"
@@ -94,3 +167,6 @@ if __name__=="__main__":
         raise SystemExit("Disposable GitHub-hosted systemd runner required")
     exercise(True)
     exercise(False)
+    exercise_socket('guarded')
+    exercise_socket('live')
+    exercise_socket(None)
