@@ -321,6 +321,51 @@ class PortalTests(unittest.TestCase):
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
 
+    def test_packaged_collectors_execute_only_their_mode(self):
+        import types
+        template=json.loads((ROOT/"infra/ops-control/collectors-template.json").read_text())
+        boto=types.ModuleType("boto3")
+        boto.client=Mock(side_effect=AssertionError("unexpected AWS request"))
+        config=types.ModuleType("botocore.config")
+        config.Config=Mock()
+        fixtures={
+            "fast":({"fresh_host":Mock(return_value={"commit":"a"*40}),
+                     "probe":Mock(return_value="healthy"),
+                     "ci":Mock(return_value=[{}, {}, {}]),
+                     "agents":Mock(return_value={"executions":[],"schedule":"DISABLED",
+                                                 "alarms":dict.fromkeys(range(4),"OK")})},["p0","p2"]),
+            "slow":({"backup":Mock(return_value={"state":"inventory-complete"}),
+                     "cached_cost":Mock(return_value=None),
+                     "repository_activity":Mock(return_value=None)},["p1"]),
+            "billing":({"costs":Mock(return_value=None)},["billing"]),
+        }
+        with patch.dict(sys.modules,{"boto3":boto,"botocore.config":config}):
+            for mode,(stubs,keys) in fixtures.items():
+                with self.subTest(mode=mode):
+                    ns={}
+                    source=template["Resources"][mode.title()+"Function"]["Properties"]["Code"]["ZipFile"]
+                    exec(compile(source,"<packaged-"+mode+">","exec"),ns)
+                    for name,stub in stubs.items():
+                        self.assertTrue(callable(ns.get(name)),name)
+                        ns[name]=stub
+                    ns["write"]=Mock()
+                    ns["client"]=Mock(side_effect=AssertionError("unexpected AWS request"))
+                    with patch.dict(os.environ,{"MODE":mode}):
+                        self.assertEqual(ns["handler"]({},None),{"state":"published","mode":mode})
+                    self.assertEqual([c.args[0] for c in ns["write"].call_args_list],keys)
+                    for key,call in zip(keys,ns["write"].call_args_list):
+                        self.assertEqual(call.args[1]["schema"],"bakata-control-"+key+"-v1")
+                    ns["write"].reset_mock()
+                    for stub in stubs.values(): stub.reset_mock()
+                    for wrong in set(fixtures)-{mode}:
+                        with patch.dict(os.environ,{"MODE":wrong}):
+                            with self.assertRaisesRegex(ValueError,"wrong collector mode"):
+                                ns["handler"]({},None)
+                    ns["write"].assert_not_called()
+                    ns["client"].assert_not_called()
+                    for stub in stubs.values(): stub.assert_not_called()
+        boto.client.assert_not_called()
+
     def test_cloud_evidence_source_age_and_billing_cadence(self):
         import importlib.util
         import types
