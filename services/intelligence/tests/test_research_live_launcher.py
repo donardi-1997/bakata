@@ -1,7 +1,9 @@
 from pathlib import Path
 import unittest
-from intelligence.research_live_launcher import RuntimeBinding,create_arguments,verify_created_worker,WORKER_TMPFS
-from intelligence.research_live_resources import COMPACT_LAB
+from intelligence.research_live_launcher import RuntimeBinding,create_arguments,verify_created_worker,WORKER_TMPFS,verify_runtime_limits,DockerPageLauncher
+from intelligence.research_live_resources import COMPACT_LAB,STANDARD,ResourceProfile
+from intelligence.research_live_pilot import PilotLedger
+from intelligence.research_live_staging import DB_TMPFS,DB_OPTIONS
 
 
 class LauncherTests(unittest.TestCase):
@@ -28,6 +30,34 @@ class LauncherTests(unittest.TestCase):
         compact=create_arguments(self.binding,self.scope,3,profile=COMPACT_LAB)
         self.assertEqual(compact[compact.index("--memory")+1],"320m")
         self.assertEqual(compact[compact.index("--memory-swap")+1],"320m")
+
+    def test_fixed_runtime_caps(self):
+        db={"HostConfig":{"Memory":384*1024*1024,"MemorySwap":384*1024*1024,
+            "IpcMode":"private","Dns":["127.0.0.1"],"Tmpfs":{"/var/lib/mysql":DB_TMPFS.split(":",1)[1]}},
+            "Config":{"Cmd":list(DB_OPTIONS)}}
+        proxy={"HostConfig":{"Memory":64*1024*1024,"MemorySwap":64*1024*1024,
+            "IpcMode":"private","Dns":["127.0.0.1"]}}
+        verify_runtime_limits(db,"database",COMPACT_LAB)
+        verify_runtime_limits(proxy,"proxy",COMPACT_LAB)
+        for key,value in (("Memory",0),("MemorySwap",-1),("IpcMode","host"),("Dns",[]),("Tmpfs",{})):
+            with self.subTest(key=key):
+                changed={**db,"HostConfig":{**db["HostConfig"],key:value}}
+                with self.assertRaises(ValueError):
+                    verify_runtime_limits(changed,"database",COMPACT_LAB)
+        with self.assertRaises(ValueError):
+            verify_runtime_limits(db,"database",STANDARD)
+        with self.assertRaises(ValueError):
+            verify_runtime_limits({**db,"Config":{"Cmd":[]}},"database",COMPACT_LAB)
+        with self.assertRaises(ValueError):
+            verify_runtime_limits(proxy,"worker",COMPACT_LAB)
+
+    def test_launcher_profile_explicit_and_standard_default(self):
+        ledger=object.__new__(PilotLedger)
+        ledger.path=self.binding.root/"ledger.sqlite"
+        self.assertEqual(DockerPageLauncher(ledger,self.binding).profile,STANDARD)
+        self.assertEqual(DockerPageLauncher(ledger,self.binding,profile=COMPACT_LAB).profile,COMPACT_LAB)
+        with self.assertRaises(ValueError):
+            DockerPageLauncher(ledger,self.binding,profile=ResourceProfile(1,1,1,1))
 
     def test_scope_mutations_denied(self):
         for change in ({"run":"pilot-other"},{"page":4},{"page":True},{"store":"0"},{"attempt":"not-a-nonce"},{"until":1}):

@@ -16,7 +16,7 @@ import subprocess
 import time
 
 from .research_live_pilot import PilotLedger
-from .research_live_resources import STANDARD, memory_args, validate_profile, require_capacity
+from .research_live_resources import STANDARD, COMPACT_LAB, memory_args, validate_profile, require_capacity
 
 DOCKER=("/usr/bin/docker","--host","unix:///var/run/docker.sock")
 ENV={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":"/root","DOCKER_CONFIG":"/root/.docker"}
@@ -108,7 +108,26 @@ def _private_path(path,*,directory,uid,gid,mode):
         raise ValueError("Private mount type mismatch")
 
 
-def preflight(binding):
+def verify_runtime_limits(obj,role,profile):
+    """Do not discount running roles from host admission without their hard caps."""
+    validate_profile(profile)
+    if role not in ("database","proxy"):
+        raise ValueError("Unexpected fixed runtime role")
+    host=obj["HostConfig"]
+    limit=getattr(profile,role)*1024*1024
+    if (host.get("Memory")!=limit or host.get("MemorySwap")!=limit
+            or host.get("IpcMode")!="private" or host.get("Dns")!=["127.0.0.1"]):
+        raise ValueError("Fixed runtime resource mismatch")
+    if profile==COMPACT_LAB and role=="database":
+        # Import locally to avoid the staging/launcher dependency cycle.
+        from .research_live_staging import DB_TMPFS, DB_OPTIONS
+        if ((host.get("Tmpfs") or {})!={"/var/lib/mysql":DB_TMPFS.split(":",1)[1]}
+                or obj["Config"].get("Cmd")!=list(DB_OPTIONS)):
+            raise ValueError("Compact database configuration mismatch")
+
+
+def preflight(binding,*,profile=STANDARD):
+    validate_profile(profile)
     if os.geteuid()!=0 or time.time()>=binding.until:
         raise ValueError("Trusted current controller required")
     _private_path(binding.root,directory=True,uid=0,gid=0,mode=0o700)
@@ -123,6 +142,10 @@ def preflight(binding):
         or egress["Driver"]!="bridge" or set(net["Containers"] or {})!={binding.database,binding.proxy}
         or set(egress["Containers"] or {})!={binding.proxy}):
         raise ValueError("Unexpected network members")
+    if profile==COMPACT_LAB:
+        if (net.get("EnableIPv6") is not False or egress.get("EnableIPv6") is not False
+                or (net.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4")!="isolated"):
+            raise ValueError("Compact private network not isolated")
     for role,ident,image,net_ids in (
         ("database",binding.database,binding.database_image,{binding.private_network}),
         ("proxy",binding.proxy,binding.proxy_image,{binding.private_network,binding.egress_network})):
@@ -137,6 +160,7 @@ def preflight(binding):
             or host["RestartPolicy"]["Name"] not in ("","no")
             or any(m.get("Destination") in ("/var/run/docker.sock","/run/docker.sock") for m in obj["Mounts"])):
             raise ValueError("Unexpected live runtime")
+        verify_runtime_limits(obj,role,profile)
         if role=="proxy":
             if (host["ReadonlyRootfs"] is not True or host["CapAdd"]
                 or "ALL" not in (host["CapDrop"] or []) or cfg["User"]!="65534:65534"
@@ -251,10 +275,11 @@ class DockerPageLauncher:
     Caller must serialize access and must not restart the proxy or recreate
     the ledger. Controller death requires the independent supervisor.
     """
-    def __init__(self,ledger,binding):
+    def __init__(self,ledger,binding,*,profile=STANDARD):
+        validate_profile(profile)
         if type(ledger) is not PilotLedger or type(binding) is not RuntimeBinding or ledger.path!=binding.root/"ledger.sqlite":
             raise ValueError("Exact pilot ledger binding required")
-        self.ledger,self.binding=ledger,binding
+        self.ledger,self.binding,self.profile=ledger,binding,profile
 
     def __call__(self,scope,*,stdin,timeout):
         ident=None
@@ -267,18 +292,18 @@ class DockerPageLauncher:
                 s,p=self.ledger._reservation(scope,"reserved")
                 if not p["reserved_at"]<=int(time.time())<s["until"] or time.time()-p["reserved_at"]>45:
                     raise ValueError("Expired reservation")
-            preflight(self.binding)
-            require_capacity(STANDARD,active=("database","proxy"))
+            preflight(self.binding,profile=self.profile)
+            require_capacity(self.profile,active=("database","proxy"))
             left=deadline-time.monotonic()
             if left<=0:raise TimeoutError()
-            created=_command(create_arguments(self.binding,scope,s["last"]),timeout=min(left,8))
+            created=_command(create_arguments(self.binding,scope,s["last"],profile=self.profile),timeout=min(left,8))
             value=created.stdout.decode().strip()
             if created.returncode or not re.fullmatch(r"[0-9a-f]{64}",value):
                 # Creation outcome may be ambiguous. Keep reservation; do not
                 # guess a container ID or retry. External supervisor reconciles.
                 raise ValueError("Worker creation uncertain")
             obj=_inspect("container",value)
-            verify_created_worker(obj,self.binding,scope,s["last"])
+            verify_created_worker(obj,self.binding,scope,s["last"],profile=self.profile)
             ident=value
             if deadline<=time.monotonic():raise TimeoutError()
             return _attach(ident,stdin,deadline)

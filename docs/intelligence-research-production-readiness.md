@@ -132,3 +132,44 @@ The AWS connector provides scoped presigned S3 upload/download support
 for a private handoff; no persistent GitHub token on the server is
 needed. A reviewed root-owned installer and private transfer remain
 required.
+
+
+## 2026-12-07 — credential saved, live admission candidate (not activated)
+
+Administrator successfully saved the Intelligence Dropi credential in Secrets
+Manager. Read-only DescribeSecret confirmed exactly one AWSCURRENT version,
+store name bakata.store and local reader store ID 1. Never read the token from
+an administrative console or return it to the operator. The deployed writer
+remains write-only. The production instance has 1145 MiB available RAM, 46 GiB
+free disk and all three previously approved OCI image IDs, with the commercial
+containers healthy. This is a point-in-time measurement, not a guarantee.
+
+The compact launcher now takes an explicit reviewed profile (default STANDARD),
+passes it through capacity admission, creation and inspection, checks hard
+DB/proxy memory and swap caps, private IPC and loopback DNS before counting
+those roles as active, and checks the compact DB tuning and private network.
+The standard profile remains 1984 MiB; compact is 1024 MiB including host reserve.
+This does not approve compact live use or provision a runtime.
+
+The CloudFormation candidate `infra/research-worker/reader-identity.template.json`
+creates an independent reader-only CA trust anchor, role, and profile, disabled
+by default. No writer trust/profile change. It requires the exact secret ARN,
+exact AWSCURRENT VersionId and only the public PEM of a separate dedicated CA.
+The role and session policy both allow only GetSecretValue with exact ARN,
+VersionId and AWSCURRENT conditions. The CA must be different from the writer's
+CA; use a root-controlled signing procedure and never export private keys or
+mount reader AWS credentials in WordPress, the DB, proxy or page worker.
+AWS ValidateTemplate passed; actual stack creation and policy/runtime tests
+remain pending. Do not enable the profile merely because syntax validation
+passed. Rotation of the saved secret invalidates the old pilot binding.
+
+Remaining NO-GO gates: review and approve the compact live configuration,
+provision and test the distinct reader identity, verify host egress (only
+numeric approved public provider IPv4 TCP 443 from proxy; all other traffic,
+metadata and host/other networks blocked; DNS containment and IPv6 verified),
+implement versioned one-shot provisioning and independent recovery with
+late-create protection, rehearse the complete real-shaped runtime synthetically
+on production under exact memory caps, then bind explicit authorization to one
+run (max 3 pages of 10, offsets 0/10/20, no retry or schedule, no commerce writes).
+Do not reuse synthetic state/claim or mark a synthetic image receipt as live
+approval. Keep the WordPress test button disabled until all these gates pass.
