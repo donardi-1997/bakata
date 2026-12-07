@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 
 from .research_proxy import PilotProxy, HEADER_LIMIT, close
@@ -85,6 +86,43 @@ def pinned_resolver(address):
     return resolve
 
 
+GATE=Path("/run/bakata-proxy-gate/ready")
+MAX_GATE_WAIT=25
+
+
+def start_gate_ready(path,run,until):
+    """Only an exact, root-owned marker in a private per-run mount admits bind.
+
+    The trusted controller publishes the marker atomically AFTER installing
+    and independently verifying the proxy namespace's DNS and egress guards.
+    Never reuse the marker, directory or pilot. A missing marker is closed;
+    malformed, linked or unexpected content is a terminal error.
+    """
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd,"rb") as f:
+        s=os.fstat(f.fileno())
+        if (not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_gid!=0
+                or s.st_nlink!=1 or stat.S_IMODE(s.st_mode)!=0o444
+                or not 0<s.st_size<=128):
+            raise ValueError("Invalid proxy start marker")
+        raw=f.read(129)
+    if raw!=f"{run} {until}\n".encode("ascii"):
+        raise ValueError("Proxy start marker scope mismatch")
+    return True
+
+
+async def wait_start_gate(run,until):
+    deadline=time.monotonic()+MAX_GATE_WAIT
+    while time.time()<until and time.monotonic()<deadline:
+        if start_gate_ready(GATE,run,until):
+            return
+        await asyncio.sleep(.1)
+    raise ValueError("Proxy start authorization missing or expired")
+
+
 async def main():
     # Separate, explicit live candidate; never select via fixture flags.
     if os.environ.get("BAKATA_RESEARCH_LIVE_PROXY")!="1" or "BAKATA_RESEARCH_PROXY_FIXTURE" in os.environ or "BAKATA_RESEARCH_FIXTURE" in os.environ:
@@ -101,6 +139,9 @@ async def main():
     resolve=pinned_resolver(os.environ.get("BAKATA_LIVE_PROVIDER_IPV4"))
     relay=PilotProxy(until=until,resolve=resolve)
     handler=authenticated_handler(ReservedProxy(admission,relay),pin)
+    await wait_start_gate(run,until)
+    if time.time()>=until:
+        raise ValueError("Proxy start deadline expired")
     async with await asyncio.start_server(handler,str(bind),8443,ssl=ctx,
             ssl_handshake_timeout=3,ssl_shutdown_timeout=1,limit=HEADER_LIMIT,backlog=2):
         await asyncio.sleep(max(0,until-time.time()))
