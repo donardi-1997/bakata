@@ -106,7 +106,7 @@ def collect(client):
 
 # One fixed, private, versioned evidence object; no host execution or GitHub secrets.
 P0_KEY = "observability/p0/current.json"
-P0_WORKFLOWS = ("ci.yml", "ops-portal-validation.yml", "ops-portal-preflight.yml")
+P0_WORKFLOWS = ("foundation", "portal", "preflight")
 P0_STATES = ("healthy", "unhealthy", "unknown")
 P0_MAX_BYTES = 16384
 
