@@ -1,4 +1,5 @@
 import json
+import datetime as dt
 import os
 from pathlib import Path
 import sys
@@ -10,6 +11,10 @@ import zipfile
 from package_bakata_control_portal import ROOT, FILES, build
 sys.path.insert(0,str(ROOT/"infra/ops-control"))
 import portal
+import collect_p0
+import collect_p1
+import collect_p2
+import collect_all
 
 ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
 def event(**overrides):
@@ -96,6 +101,115 @@ class PortalTests(unittest.TestCase):
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
         with self.assertRaises(ValueError):
             portal.pages(client,"get_instances","instances")
+    def test_p0_evidence_and_freshness(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        evidence={"schema":"bakata-control-p0-v1","captured":now.isoformat(),
+                  "production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear",
+                                "wordpress":"healthy","database":"healthy","storefront":"healthy","woo_store_api":"unknown",
+                                "private":"do-not-expose"},
+                  "workflows":[{"workflow":"foundation","run_id":42,"head_sha":"b"*40,"status":"completed","conclusion":"success","url":"evil"}]}
+        result=portal.p0_evidence(evidence,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["production"]["commit"],"a"*40)
+        self.assertNotIn("do-not-expose",json.dumps(result))
+        self.assertNotIn("evil",json.dumps(result))
+        self.assertEqual(portal.p0_evidence(evidence,now+dt.timedelta(minutes=6))["state"],"stale")
+        self.assertEqual(portal.p0_evidence(evidence,now-dt.timedelta(minutes=1))["state"],"unknown")
+        evidence["production"]["tracked"]="dirty"
+        self.assertIsNone(portal.p0_evidence(evidence,now)["production"]["commit"])
+        evidence["workflows"][0]["workflow"]="arbitrary"
+        self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
+        self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
+
+    def test_p0_host_parser_and_iam(self):
+        text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
+        self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
+        with self.assertRaises(ValueError):
+            collect_p0.parse_host(text+"secret=bad")
+        r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
+        statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        s3=[s for s in statements if "s3:GetObject" in s["Action"]]
+        self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
+             "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/"+key+"/current.json"},
+             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1","p2")])
+        self.assertEqual(r["DataFunction"]["Properties"]["Environment"]["Variables"]["P0_BUCKET"],{"Ref":"PackageBucket"})
+        self.assertNotIn("P0_BUCKET",r["ShellFunction"]["Properties"]["Environment"]["Variables"])
+
+    def test_p1_evidence_never_authorizes_deploy_or_restore(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        raw={"schema":"bakata-control-p1-v1","captured":now.isoformat(),
+             "backup":{"state":"inventory-complete","count":17,"latest":now.isoformat(),"files":6,"bytes":100,
+                       "integrity":"verified","restore":"verified","secret":"never-show"},
+             "costs":{"scope":"account","metric":"UnblendedCost","start":"2026-12-01","end_exclusive":"2026-12-07",
+                      "estimated":True,"usd_micros":2000000,"services":[{"service":"lightsail","usd_micros":2000000}]},
+             "release":{"decision":"approved","commit":"a"*40}}
+        result=portal.p1_evidence(raw,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["release"]["decision"],"blocked")
+        self.assertEqual(result["backup"]["restore"],"not-verified")
+        self.assertEqual(result["backup"]["integrity"],"not-verified")
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertEqual(result["costs"]["usd_micros"],2000000)
+        raw["costs"]["usd_micros"]=1
+        self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
+        self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
+        self.assertEqual(collect_p1.gate(None)["decision"],"blocked")
+
+    def test_p2_evidence_qa_scope_and_bounded_execution_counts(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        counts={k:0 for k in portal.P2_EXECUTIONS}
+        counts["SUCCEEDED"]=10
+        raw={"schema":"bakata-control-p2-v1","captured":now.isoformat(),
+             "agents":{"scope":"qa","schedule":"DISABLED",
+                       "executions":{"sample_count":10,"counts":counts,"latest_start":now.isoformat()},
+                       "alarms":{"runtime-errors":"ALARM","unknown-alarm":"OK"},
+                       "secret":"never-show","execution_authorized":True}}
+        result=portal.p2_evidence(raw,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["agents"]["executions"]["counts"]["SUCCEEDED"],10)
+        self.assertEqual(result["agents"]["alarms"],{"runtime-errors":"ALARM"})
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertNotIn("execution_authorized",json.dumps(result))
+        self.assertEqual(portal.p2_evidence(raw,now+dt.timedelta(minutes=6))["state"],"stale")
+        counts["SUCCEEDED"]=11
+        self.assertIsNone(portal.p2_evidence(raw,now)["agents"]["executions"])
+        raw["agents"]["scope"]="production"
+        self.assertEqual(portal.p2_evidence(raw,now)["state"],"unknown")
+
+    def test_p2_collector_fixed_sources(self):
+        def read(profile,*args):
+            if args[:2]==("scheduler","get-schedule"):
+                return {"Name":collect_p2.SCHEDULE,"GroupName":"default","Target":{"Arn":collect_p2.MACHINE},"State":"DISABLED"}
+            if args[:2]==("stepfunctions","list-executions"):
+                return {"executions":[{"stateMachineArn":collect_p2.MACHINE,"status":"SUCCEEDED","startDate":"2026-12-05T22:44:44Z"}]}
+            if args[:2]==("cloudwatch","describe-alarms"):
+                return {"MetricAlarms":[{"AlarmName":"bakata-bba-qa-runtime-errors","StateValue":"OK"},{"AlarmName":"unrelated","StateValue":"ALARM"}]}
+            raise AssertionError("unexpected API")
+        with patch.object(collect_p2,"aws",side_effect=read):
+            result=collect_p2.agents("fixture")
+        self.assertEqual(result["scope"],"qa")
+        self.assertEqual(result["schedule"],"DISABLED")
+        self.assertEqual(result["executions"]["sample_count"],1)
+        self.assertEqual(result["alarms"],{"runtime-errors":"OK"})
+
+    def test_unified_collection_isolated_failure_and_cost_opt_in(self):
+        calls=[]
+        def runner(cmd,**kwargs):
+            key=cmd[1].split("/")[-1].replace("collect_","").replace(".py","")
+            key=Path(cmd[1]).stem.removeprefix("collect_")
+            calls.append((key,cmd))
+            if key=="p0":
+                return Mock(returncode=1,stdout=b"private")
+            return Mock(returncode=0,stdout=json.dumps({"evidence":{"schema":"bakata-control-"+key+"-v1","captured":"2026-12-07T14:40:00Z"},"published_version":"v1"}))
+        result=collect_all.collect("all","fixture",True,True,runner=runner)
+        self.assertEqual(result["decision"],"partial")
+        self.assertEqual([k for k,_ in calls],["p0","p1","p2"])
+        self.assertEqual([k for k,cmd in calls if "--costs" in cmd],["p1"])
+        self.assertEqual(result["collectors"]["p2"]["state"],"published")
+        self.assertNotIn("private",json.dumps(result))
+        with self.assertRaises(ValueError):
+            collect_all.collect("fast","fixture",costs=True,runner=runner)
+
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationType"],"JWT")
@@ -110,7 +224,7 @@ class PortalTests(unittest.TestCase):
             statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={x for statement in statements for x in statement["Action"]}
             expected={"logs:CreateLogStream","logs:PutLogEvents"}
-            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots"}
+            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject"}
             self.assertEqual(actions,expected)
         with tempfile.TemporaryDirectory() as tmp:
             a,b=Path(tmp)/"a.zip",Path(tmp)/"b.zip"
