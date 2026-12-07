@@ -1,6 +1,6 @@
 # BIF-06B — registro local de revisiones de costos
 
-Primer incremento de persistencia para el expediente observado. Usa MariaDB de WordPress; no crea servicio, recurso AWS ni motor económico. Complementa la preparación offline de #281 y el expediente de #280; no depende de sus ramas para cargar la clase. No registra endpoints, formularios, cron, CLI público ni publicaciones en este incremento.
+Primer incremento de persistencia para el expediente observado. Usa MariaDB de WordPress; no crea servicio, recurso AWS ni motor económico. Complementa la preparación offline de #281 y el expediente de #280; no depende de sus ramas para cargar la clase. Incluye dos handlers admin-post y formulario del expediente; no registra cron, CLI público ni publicaciones.
 
 ## Contrato y autoridad
 
@@ -16,4 +16,9 @@ current consulta exclusivamente la revisión más reciente de la observación ac
 
 Fixture exclusivo CI en WordPress/MariaDB desechable, ejecutado por workflow Dropify visible catalog panel. Prueba permiso, entradas inválidas, captura/digest, vigencia, idempotencia, identidad del actor, sustitución CAS, revocación irreversible, historial, corrupción, captura nueva y ausencia de mutaciones WooCommerce. No hay DDL ni escrituras productivas durante desarrollo. Requiere Full CI exacto, Dropify dedicado y revisión del esquema antes de integrar.
 
-Siguiente incremento: formularios de registro/revocación/historial en expediente con POST+nonce y mensajes de estados, luego proyección autenticada de solo lectura al motor Python. Mantener autorización comercial/gasto/dispatch falsas; no convertir registro o cálculo en aprobación. La implementación no garantiza autenticidad de referencia, registro de costos de campaña, retención administrativa o respaldo/restauración de la nueva tabla; validar operación y restauración antes de usar en vivo.
+Siguiente incremento: proyección autenticada de solo lectura al motor Python. Mantener autorización comercial/gasto/dispatch falsas; no convertir registro o cálculo en aprobación. La implementación no garantiza autenticidad de referencia, registro de costos de campaña, retención administrativa o respaldo/restauración de la nueva tabla; validar operación y restauración antes de usar en vivo.
+
+
+## Formulario administrativo
+
+ObservedCostReviewPanel agrega dos acciones admin-post autenticadas, solo POST, con capability y nonce por identidad (revocación también por revisión). El actor y la fecha vienen del servidor. El formulario usa la observación y predecessor exactos y propone expiración absoluta de una hora, limitada a la captura +24h; el ledger valida todos los límites nuevamente. Importes en pesos COP y porcentajes con punto decimal opcional (hasta 2 posiciones), convertidos con enteros; vacío requiere referencia vacía, cero exige evidencia. No se prellenan con precios del proveedor. Solo la revisión actual registrada puede prellenar una sucesora; vencida o revocada no se reutiliza. Historial muestra costos, referencias, operador, estado y revocación; cada versión no revocada permite revocar con referencia de motivo. Se mantiene intacto el cálculo y autorización comercial del expediente. Se comprueba el binding al leer la revisión actual; el resumen e historial son lecturas separadas, no una vista transaccional. El POST usa CAS y revalida captura, expiración y permisos. Se añade prueba de conversión y binding y recorrido Playwright de guardar, sustituir y revocar; debe reconciliarse con las modificaciones de expediente/navegación de otros PRs. No implica autenticación de costos subyacentes ni cálculo en producción.

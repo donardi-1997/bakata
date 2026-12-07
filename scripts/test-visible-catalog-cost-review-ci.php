@@ -14,6 +14,12 @@ $reject=static function(callable $fn):void {
 $before=wp_count_posts('product');$orders=count(wc_get_orders(['limit'=>10,'return'=>'ids']));
 $admins=get_users(['role'=>'administrator','number'=>1,'fields'=>'ID']);
 $ck(count($admins)===1,'administrator fixture');
+$form=\Bakata\Core\Intelligence\ObservedCostReviewPanel::class;
+$ck($form::minor('')===null && $form::minor('0')===0 && $form::minor('129900.01')===12990001,'exact COP parse');
+$ck($form::minor('5.25',true)===525 && $form::minor('100',true)===10000,'exact bps parse');
+foreach (['1,000','1e2','-1','01','1.001',' 1','10000000000.01'] as $badAmount)
+    $reject(static fn()=>$form::minor($badAmount));
+$reject(static fn()=>$form::minor('100.01',true));
 $prior=get_current_user_id();
 $now=time();
 $raw=['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z',
@@ -76,6 +82,7 @@ try {
     $raw['captured_at']=gmdate('Y-m-d\TH:i:s',$now+6).'.000Z';
     $catalog::persist($catalog::decode(json_encode($raw,JSON_THROW_ON_ERROR),$now+6),(int)$admins[0]);
     $ck($ledger::current($id,$now+6)['status']==='missing','new capture no inherited review');
+    $reject(static fn()=>$ledger::current($id,$now+6,['observed_at'=>$at,'digest'=>$digest]));
     $reject(static fn()=>$ledger::record($id,$at,$digest,$r3,$changed,$now+6,$until));
     $ck(count($ledger::history($id))===3,'history retained after capture');
     $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders,'Woo unchanged');

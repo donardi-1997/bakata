@@ -10,6 +10,7 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchRequest.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchAttempt.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedCostReview.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedCostReviewPanel.php'
       - 'wp-content/plugins/bakata-core/bakata-core.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'

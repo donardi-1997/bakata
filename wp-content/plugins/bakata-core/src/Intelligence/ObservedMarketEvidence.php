@@ -179,6 +179,7 @@ final class ObservedMarketEvidence
             $entries=self::entries($id);
             echo self::productOverview($row,$c,$entries);
             ObservedResearchRequest::render($row,$c);
+            ObservedCostReviewPanel::render($row,$c,time());
             echo '<section class="bk-card" id="bk-product-add-reference"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
             $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];
             $result=isset($_GET['bk_result'])&&is_string($_GET['bk_result'])?$_GET['bk_result']:'';

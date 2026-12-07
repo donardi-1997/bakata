@@ -198,12 +198,14 @@ final class ObservedCostReview
     /** Read exact latest revision only; never fall back after expiry/revocation.
      * Same lock order as writes. Read result is not a lease or approval.
      */
-    public static function current(string $id,int $now): array
+    public static function current(string $id,int $now,?array $binding=null): array
     {
         self::actor();self::hex($id);
         if ($now<1||$now>=4102444800) throw new \InvalidArgumentException('Time');
-        return self::locked(static function(string $t) use ($id,$now): array {
+        return self::locked(static function(string $t) use ($id,$now,$binding): array {
             $row=VisibleCatalogPanel::observedLatest($id);
+            if ($binding!==null && (!$row||($binding['observed_at']??null)!==$row['observed_at']
+                ||($binding['digest']??null)!==$row['digest'])) throw new \InvalidArgumentException('Observation changed');
             if (!$row) return ['status'=>'missing','revision_id'=>null,'review'=>null];
             if (!self::exists($t)) return ['status'=>'missing','revision_id'=>null,'review'=>null];
             $r=self::latest($t,$id,$row['observed_at'],$row['digest']);
