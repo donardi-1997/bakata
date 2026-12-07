@@ -62,10 +62,10 @@ class EgressBinding:
         if allow_provider:
             established=("-m","conntrack","--ctstate","ESTABLISHED")
             rules=(
-                tagged(outgoing+("-o",u,"-s",self.proxy+"/32","-d",self.provider+"/32",
+                tagged(("-s",self.proxy+"/32","-d",self.provider+"/32","-i",b,"-o",u,
                                 "-p","tcp","-m","tcp","--dport","443",
                                 "-m","conntrack","--ctstate","NEW,ESTABLISHED"),"ACCEPT"),
-                tagged(incoming+("-i",u,"-s",self.provider+"/32","-d",self.proxy+"/32",
+                tagged(("-s",self.provider+"/32","-d",self.proxy+"/32","-i",u,"-o",b,
                                 "-p","tcp","-m","tcp","--sport","443")+established,"ACCEPT"),
             )+denied
         return {"ipv4":{"INPUT":host,"DOCKER-USER":rules},
@@ -85,3 +85,29 @@ class EgressBinding:
                 if not isinstance(actual,(tuple,list)) or tuple(tuple(r) for r in actual[:len(rules)])!=rules:
                     raise ValueError("Scoped firewall prefix unverified")
         return True
+
+
+    def transition_payload(self,observed,*,allow_provider):
+        """Build one atomic IPv4 filter transaction, never execute it.
+
+        Opening requires the exact closed prefix; closing requires the exact
+        open prefix. Both require unique owned rules and unchanged IPv6/INPUT.
+        Caller must independently verify backend, topology, route, DNS, live
+        authorization, recovery/watchdog and quiescence before opening.
+        On uncertain state, cut egress independently and reconcile; do not retry.
+        """
+        if type(allow_provider) is not bool:
+            raise ValueError("Explicit transition required")
+        prior=self.rules(allow_provider=not allow_provider)
+        self.verify_prefixes(observed,allow_provider=not allow_provider)
+        for family,chains in prior.items():
+            for chain,rules in chains.items():
+                actual=observed[family][chain]
+                if tuple(tuple(r) for r in actual if self.tag in r)!=rules:
+                    raise ValueError("Duplicate or unexpected scoped rule")
+        accepts=self.rules(allow_provider=True)["ipv4"]["DOCKER-USER"][:2]
+        if allow_provider:
+            commands=["-I DOCKER-USER 1 "+" ".join(r) for r in reversed(accepts)]
+        else:
+            commands=["-D DOCKER-USER "+" ".join(r) for r in accepts]
+        return ("*filter\n"+"\n".join(commands)+"\nCOMMIT\n").encode("ascii")
