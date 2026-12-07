@@ -199,6 +199,22 @@ def read_p0(client, bucket, now):
 P1_KEY = "observability/p1/current.json"
 P1_SERVICES = ("lightsail","route53","ssm","bedrock","secrets","cost_explorer","s3","lambda","other")
 
+def daily_cost_evidence(c,start,end):
+    rows=c.get("daily")
+    if type(rows) is not list or len(rows)!=(end-start).days or not 1<=len(rows)<=31:
+        return None
+    out=[]
+    for i,row in enumerate(rows):
+        expected=(start+dt.timedelta(days=i)).isoformat()
+        if (type(row) is not dict or row.get("date")!=expected
+            or type(row.get("estimated")) is not bool or type(row.get("usd_micros")) is not int
+            or abs(row["usd_micros"])>10**14):
+            return None
+        out.append({k:row[k] for k in ("date","usd_micros","estimated")})
+    if sum(r["usd_micros"] for r in out)!=c["usd_micros"] or any(r["estimated"] for r in out)!=c["estimated"]:
+        return None
+    return out
+
 def p1_evidence(value, now):
     """Sanitized planning data only. A manifest pass never authorizes a deploy."""
     import re
@@ -237,6 +253,14 @@ def p1_evidence(value, now):
                 and c["usd_micros"]==sum(r["usd_micros"] for r in rows)):
                 costs={k:c[k] for k in ("start","end_exclusive","estimated","scope","metric","usd_micros")}
                 costs["services"]=[{"service":r["service"],"usd_micros":r["usd_micros"]} for r in rows]
+                try:
+                    billing=dt.datetime.fromisoformat(c["billing_captured"])
+                    if billing.tzinfo is not None and end<=billing.date() and 0<=(captured-billing).total_seconds()<=108000 and 0<=(now-billing).total_seconds()<=108000:
+                        costs["billing_captured"]=billing.isoformat()
+                        daily=daily_cost_evidence(c,start,end)
+                        if daily is not None: costs["daily"]=daily
+                except (KeyError,ValueError,TypeError,OverflowError):
+                    pass
         release={"decision":"blocked"}
         r=value.get("release")
         if type(r) is dict and r.get("decision")=="review-required" and r.get("reason")=="manifest-only":
