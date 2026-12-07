@@ -48,3 +48,10 @@ The fast collector reuses its existing main-branch workflow request (at most 50 
 The UI distinguishes the observed main SHA, mounted production checkout and eligible promotion candidate. Different SHAs do not prove ancestry, deployment lag or a failed release. An approximate completed-run elapsed time uses run_started_at to updated_at, not billable job time. Existing backup inventory is metadata only, without restoration or integrity certification. Historical CI data expires with P0 and repository data expires independently within one hour. The collector template is 41,856 bytes, below the direct CloudFormation size limit.
 
 Review exact-head CI and the code-only change set. Confirm a fast and slow scheduled capture, check evidence against public GitHub pages, and verify that failures or unavailable data do not block the independent backup and billing observations. No deployment controls are added.
+
+
+## Consolidated V3.01–V3.05 release checklist
+
+PR #258 consolidates the workspace (#254), resource observations (#256), FinOps (#257), and DevOps (#258) into one review against main. The individual pull requests are retained until the consolidated change is accepted. Do not publish separate intermediate collector/portal releases. Review Foundation, portal offline/browser, and preflight results on the exact consolidated head against main; do not treat the earlier stacked-branch runs as the integration gate.
+
+After approval and merge, use the existing exact-SHA portal package publication path and review the collector stack change set separately. Install the compatible host observer only from the approved source. Check fresh P0, P1 and P2 observations, one daily billing capture, and a subsequent slow collection. Validate read-only access and stale-data behavior. Preserve the existing IAM, schedules, and deployment controls; no automatic production promotion is authorized by the dashboard. Close superseded PRs only after verifying their changes are represented in the accepted consolidated commit.
