@@ -103,12 +103,91 @@ def collect(client):
             "instance_count":len(rows),"environments":list(selected.values()),
             "scope":"aws-inventory-only","deploy_enabled":False}
 
+
+# One fixed, private, versioned evidence object; no host execution or GitHub secrets.
+P0_KEY = "observability/p0/current.json"
+P0_WORKFLOWS = ("ci.yml", "ops-portal-validation.yml", "ops-portal-preflight.yml")
+P0_STATES = ("healthy", "unhealthy", "unknown")
+P0_MAX_BYTES = 16384
+
+def p0_evidence(value, now):
+    """Return only typed, allowlisted evidence. Never trust labels or URLs in S3."""
+    import re
+    unknown = {"state":"unknown","captured":None,"production":None,"workflows":[]}
+    try:
+        if type(value) is not dict or value.get("schema") != "bakata-control-p0-v1":
+            return unknown
+        captured = dt.datetime.fromisoformat(value["captured"])
+        if captured.tzinfo is None:
+            return unknown
+        age = (now-captured).total_seconds()
+        if age < -30 or age > 86400:
+            return unknown
+        host = value["production"]
+        if type(host) is not dict:
+            return unknown
+        commit = host.get("commit")
+        verified = (isinstance(commit,str) and re.fullmatch(r"[a-f0-9]{40}",commit)
+                    and host.get("tracked") == "clean" and host.get("mounts") == "verified"
+                    and host.get("release_marker") == "clear")
+        health = {k:host.get(k) if host.get(k) in P0_STATES else "unknown"
+                  for k in ("wordpress","database","storefront","woo_store_api")}
+        health["commit"] = commit if verified else None
+        health["commit_basis"] = "mounted-checkout" if verified else "unknown"
+        workflows = []
+        rows = value["workflows"]
+        if type(rows) is not list or len(rows) > len(P0_WORKFLOWS):
+            return unknown
+        seen = set()
+        for row in rows:
+            if type(row) is not dict or row.get("workflow") not in P0_WORKFLOWS or row["workflow"] in seen:
+                return unknown
+            seen.add(row["workflow"])
+            run = row.get("run_id")
+            sha = row.get("head_sha")
+            state = row.get("status")
+            conclusion = row.get("conclusion")
+            if (type(run) is not int or not 0 < run < 10**18 or not isinstance(sha,str)
+                or not re.fullmatch(r"[a-f0-9]{40}",sha) or state not in ("queued","in_progress","completed","waiting","pending","requested")
+                or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")):
+                return unknown
+            workflows.append({"workflow":row["workflow"],"run_id":run,"head_sha":sha,
+                              "status":state,"conclusion":conclusion})
+        return {"state":"fresh" if age <= 300 else "stale","captured":captured.isoformat(),
+                "production":health,"workflows":workflows}
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        return unknown
+
+def read_p0(client, bucket, now):
+    unknown = p0_evidence(None,now)
+    if not bucket:
+        return unknown
+    try:
+        obj=client.get_object(Bucket=bucket,Key=P0_KEY,ExpectedBucketOwner=os.environ["AWS_ACCOUNT_ID"])
+        stream=obj["Body"]
+        try:
+            if not 0 < obj.get("ContentLength",0) <= P0_MAX_BYTES:
+                return unknown
+            raw=stream.read(P0_MAX_BYTES+1)
+            if len(raw)>P0_MAX_BYTES:
+                return unknown
+            return p0_evidence(json.loads(raw),now)
+        finally:
+            stream.close()
+    except Exception:
+        return unknown
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
     try:
         import boto3
-        return response(200,collect(boto3.client("lightsail",region_name=REGION)))
+        data=collect(boto3.client("lightsail",region_name=REGION))
+        try:
+            data["p0"]=read_p0(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+        except Exception:
+            data["p0"]=p0_evidence(None,dt.datetime.now(dt.timezone.utc))
+        return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
         return response(503,{"error":"inventory_unavailable"})
