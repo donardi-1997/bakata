@@ -153,7 +153,11 @@ try{
   assert.match(await page.locator("#p2").innerText(),/Sintética/);
   const catalogMetrics=page.locator("#catalog-metrics");
   assert.match(await catalogMetrics.innerText(),/Identidades observadas/i);
-  assert.deepEqual(await catalogMetrics.locator(".metric strong").allTextContents(),["12","24",await catalogMetrics.locator(".metric strong").nth(2).innerText()]);
+  const catalogValues=catalogMetrics.locator(".metric strong");
+  assert.equal(await catalogValues.count(),3);
+  assert.equal(await catalogValues.nth(0).innerText(),"12");
+  assert.equal(await catalogValues.nth(1).innerText(),"24");
+  assert.doesNotMatch(await catalogValues.nth(2).innerText(),/Sin evidencia|Catálogo vacío/);
   assert.match(await page.locator("#p2").innerText(),/Productos filtrados\s+Sin evidencia/);
   assert.match(await page.locator("#p2").innerText(),/Errores de runtime: Alarma activa/);
   assert.equal(await page.locator("#environments script").count(),0);
@@ -172,6 +176,12 @@ try{
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await page.locator("#p1").innerText(),/Facturación vencida/);
   assert.equal(await page.locator("#p1 progress").count(),0);
+  for(const state of ["stale-catalog","missing-catalog","empty-catalog"]){
+    mode=state;
+    await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+    assert.deepEqual(await catalogValues.allTextContents(),state==="empty-catalog"?["0","0","Catálogo vacío"]:["Sin evidencia","Sin evidencia","Sin evidencia"]);
+    assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
+  }
   mode="stale-resources";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await resourceCards.nth(0).innerText(),/Sin verificar/);
