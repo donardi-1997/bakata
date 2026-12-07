@@ -1,0 +1,199 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Disabled production Dropi reader identity; dedicated CA and one pinned secret version; no writer changes",
+  "Parameters": {
+    "ReaderCaCertificate": {
+      "Type": "String",
+      "Description": "Public PEM of a separate reader-only CA; never supply private keys",
+      "AllowedPattern": "(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----[\\r\\n]*"
+    },
+    "SecretArn": {
+      "Type": "String",
+      "AllowedPattern": "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/research/dropify/intelligence-[A-Za-z0-9]{6}"
+    },
+    "SecretVersionId": {
+      "Type": "String",
+      "AllowedPattern": "[A-Za-z0-9-]{32,64}"
+    },
+    "EnableReader": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Enable only after local identity, egress and lifecycle approval; default false"
+    }
+  },
+  "Conditions": {
+    "ReaderEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableReader"
+        },
+        "true"
+      ]
+    }
+  },
+  "Resources": {
+    "ReaderAnchor": {
+      "Type": "AWS::RolesAnywhere::TrustAnchor",
+      "Properties": {
+        "Name": "bakata-prod-dropi-reader-ca",
+        "Enabled": {
+          "Fn::If": [
+            "ReaderEnabled",
+            true,
+            false
+          ]
+        },
+        "Source": {
+          "SourceType": "CERTIFICATE_BUNDLE",
+          "SourceData": {
+            "X509CertificateData": {
+              "Ref": "ReaderCaCertificate"
+            }
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Environment",
+            "Value": "prod"
+          }
+        ]
+      }
+    },
+    "ReaderRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "BakataIntelligenceDropiCatalogReader",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "OnlyReaderCertificate",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "rolesanywhere.amazonaws.com"
+              },
+              "Action": [
+                "sts:AssumeRole",
+                "sts:SetSourceIdentity",
+                "sts:TagSession"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  },
+                  "aws:PrincipalTag/x509Subject/CN": "bakata-prod-dropi-catalog-reader"
+                },
+                "ArnEquals": {
+                  "aws:SourceArn": {
+                    "Fn::GetAtt": [
+                      "ReaderAnchor",
+                      "TrustAnchorArn"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "PinnedCurrentSecretReadOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadOnlyPinnedCurrentDropiSecret",
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "SecretArn"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "secretsmanager:VersionId": {
+                        "Ref": "SecretVersionId"
+                      },
+                      "secretsmanager:VersionStage": "AWSCURRENT"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Environment",
+            "Value": "prod"
+          }
+        ]
+      }
+    },
+    "ReaderProfile": {
+      "Type": "AWS::RolesAnywhere::Profile",
+      "Properties": {
+        "Name": "bakata-prod-dropi-catalog-reader",
+        "Enabled": {
+          "Fn::If": [
+            "ReaderEnabled",
+            true,
+            false
+          ]
+        },
+        "DurationSeconds": 900,
+        "AcceptRoleSessionName": false,
+        "RoleArns": [
+          {
+            "Fn::GetAtt": [
+              "ReaderRole",
+              "Arn"
+            ]
+          }
+        ],
+        "SessionPolicy": {
+          "Fn::Sub": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ReadOnlyPinnedCurrentDropiSecret\",\"Effect\":\"Allow\",\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"${SecretArn}\",\"Condition\":{\"StringEquals\":{\"secretsmanager:VersionId\":\"${SecretVersionId}\",\"secretsmanager:VersionStage\":\"AWSCURRENT\"}}}]}"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ReaderRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ReaderRole",
+          "Arn"
+        ]
+      }
+    },
+    "ReaderProfileArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ReaderProfile",
+          "ProfileArn"
+        ]
+      }
+    },
+    "ReaderAnchorArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ReaderAnchor",
+          "TrustAnchorArn"
+        ]
+      }
+    }
+  }
+}
