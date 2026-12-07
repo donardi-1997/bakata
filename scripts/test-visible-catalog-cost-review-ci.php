@@ -21,7 +21,7 @@ foreach (['1,000','1e2','-1','01','1.001',' 1','10000000000.01'] as $badAmount)
     $reject(static fn()=>$form::minor($badAmount));
 $reject(static fn()=>$form::minor('100.01',true));
 $prior=get_current_user_id();
-$now=time();
+$now=time()-10;
 $raw=['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z',
  'rows'=>[['external_id'=>'999999981','sku'=>'COST-CI-1','title'=>'Cost review fixture','display_price'=>'12000',
  'suggested_price'=>'39900','display_stock'=>'10','category'=>'Fixture','warehouse'=>'Fixture','store'=>'Cost review fixture']]];
@@ -37,6 +37,7 @@ try {
     $reject(static fn()=>$ledger::record($id,$at,$digest,'',$input,$now,$until));
     $reject(static fn()=>$ledger::current($id,$now));
     $reject(static fn()=>$ledger::history($id));
+    $reject(static fn()=>$ledger::project($id,str_repeat('a',64),$now));
     $reject(static fn()=>$ledger::revoke($id,str_repeat('a',64),'reason',$now));
     wp_set_current_user((int)$admins[0]);
     $ck($ledger::current($id,$now)['status']==='missing','initial missing');
@@ -70,6 +71,18 @@ try {
     $ck($ledger::current($id,$now+4)['status']==='revoked','still revoked');
     $r3=$ledger::record($id,$at,$digest,$r2,$changed,$now+5,$until)['revision_id'];
     $ck($ledger::current($id,$now+5)['revision_id']===$r3,'explicit successor');
+    $reject(static fn()=>$ledger::project($id,$r3,$now+5));
+    $intent=\Bakata\Core\Intelligence\ObservedResearchRequest::class;
+    $ck($intent::request($id,$at,$digest,(int)$admins[0],$now+5)==='saved','local intent');
+    $reject(static fn()=>$ledger::project($id,$r1,$now+5));
+    $reject(static fn()=>$ledger::project($id,$r2,$now+5));
+    $reject(static fn()=>$ledger::project($id,$r3,$until));
+    $packet=$ledger::project($id,$r3,time());
+    $ck($packet['schema']==='bakata-local-cost-handoff-v1' && $packet['revision_id']===$r3,'projection');
+    $ck(hash('sha256',$packet['review_payload'])===$packet['review_payload_sha256'],'exact stored bytes');
+    $ck($packet['snapshot']['observation_digest']===$digest && $packet['snapshot']['payload']===$row['payload'],'observation binding');
+    $ck($packet['commercial_authorized']===false && $packet['dispatch_authorized']===false && $packet['spend_authorized']===false,'no approval');
+
     $h=$ledger::history($id);
     $ck(count($h)===3 && $h[0]['revision_id']===$r3 && $h[1]['revocation_ref']==='fixture-correction' && $h[2]['revision_id']===$r1,'history');
     $ck(!isset($h[0]['payload']) && $h[1]['review']['review_ref']===$r2,'history retains review');
@@ -85,6 +98,9 @@ try {
     $reject(static fn()=>$ledger::current($id,$now+6,['observed_at'=>$at,'digest'=>$digest]));
     $reject(static fn()=>$ledger::record($id,$at,$digest,$r3,$changed,$now+6,$until));
     $ck(count($ledger::history($id))===3,'history retained after capture');
+    $reject(static fn()=>$ledger::project($id,$r3,$now+6));
     $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders,'Woo unchanged');
 } finally { wp_set_current_user($prior); }
-echo "Observed cost review persistence, access, revision CAS, revocation and history PASS\n";
+if (getenv('BAKATA_COST_PACKET_FIXTURE')==='1') {
+    echo json_encode($packet,JSON_THROW_ON_ERROR)."\n";
+} else echo "Observed cost review persistence, access, revision CAS, revocation, history and projection PASS\n";

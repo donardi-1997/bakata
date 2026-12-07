@@ -15,6 +15,10 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
+      - 'services/intelligence/intelligence/observed_cost_handoff.py'
+      - 'services/intelligence/intelligence/observed_economics.py'
+      - 'services/intelligence/intelligence/observed_market.py'
+      - 'services/intelligence/intelligence/scoring.py'
       - 'qa/dropify-visible-save.mjs'
       - 'qa/dropify-visible-export.mjs'
       - 'qa/package.json'
@@ -43,8 +47,26 @@ jobs:
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
         run: docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-persistence-ci.php)"
-      - name: Cost review ledger on disposable MariaDB
-        run: docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-review-ci.php)"
+      - name: Cost review ledger and PHP-Python private handoff on disposable MariaDB
+        run: |
+          set -euo pipefail
+          umask 077
+          packet=$(mktemp)
+          result=$(mktemp)
+          trap 'rm -f "$packet" "$result"' EXIT
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_PACKET_FIXTURE=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-review-ci.php)" > "$packet"
+          PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_handoff < "$packet" > "$result"
+          python3 - "$result" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding="utf-8") as f:
+              r=json.load(f)
+          assert r["schema"]=="bakata-local-cost-calculation-v1"
+          assert r["unit"]["status"]=="scenario-prepared"
+          assert r["unit"]["contribution_minor"]==5540500
+          assert r["unit"]["unit_break_even_ad_cost_minor"]==5540500
+          assert not any(r[k] for k in ("transport_verified","live_revision_verified","commercial_authorized","dispatch_authorized","spend_authorized"))
+          print("Private PHP-Python economic handoff fixture PASS")
+          PY
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export
         run: |

@@ -211,11 +211,41 @@ final class ObservedCostReview
             $r=self::latest($t,$id,$row['observed_at'],$row['digest']);
             if (!$r) return ['status'=>'missing','revision_id'=>null,'review'=>null];
             $p=self::checked($r);
-            $state=$r['revoked_at']!==null?'revoked':($p['reviewed_at']>$now?'invalid':
-                ($p['valid_until']<=$now?'expired':(FunnelPanel::observedCandidate($row,$now)['status']!=='review'?'held':'recorded')));
+            $state=self::state($r,$p,$row,$now);
             return ['status'=>$state,'revision_id'=>$r['revision_id'],'review'=>$state==='recorded'?$p:null];
         });
     }
+    private static function state(array $r,array $p,array $row,int $now): string
+    {
+        return $r['revoked_at']!==null?'revoked':($p['reviewed_at']>$now?'invalid':
+            ($p['valid_until']<=$now?'expired':(FunnelPanel::observedCandidate($row,$now)['status']!=='review'?'held':'recorded')));
+    }
+    /** Private WP-CLI handoff only. The caller must explicitly select a revision.
+     * Reads capture, intent and review under the existing owner-side locks.
+     * Not a lease: later revocation/supersession invalidates future consumption.
+     */
+    public static function project(string $id,string $revision,int $now): array
+    {
+        if (!defined('WP_CLI')||!WP_CLI) throw new \RuntimeException('CLI only');
+        self::actor();self::hex($id);self::hex($revision);
+        if ($now<1||$now>=4102444800) throw new \InvalidArgumentException('Time');
+        return self::locked(static function(string $t) use ($id,$revision,$now): array {
+            $row=VisibleCatalogPanel::observedLatest($id);
+            if (!$row||!self::exists($t)) throw new \InvalidArgumentException('Review unavailable');
+            $r=self::latest($t,$id,$row['observed_at'],$row['digest']);
+            if (!$r||$r['revision_id']!==$revision) throw new \InvalidArgumentException('Review changed');
+            $p=self::checked($r);
+            if (self::state($r,$p,$row,$now)!=='recorded') throw new \InvalidArgumentException('Review not current');
+            $snapshot=ObservedResearchRequest::snapshot($id,$now);
+            if (!$snapshot||$snapshot['observed_at']!==$row['observed_at']
+                ||$snapshot['observation_digest']!==$row['digest']||$snapshot['payload']!==$row['payload'])
+                throw new \InvalidArgumentException('Current research intent required');
+            return ['schema'=>'bakata-local-cost-handoff-v1','exported_at'=>$now,'snapshot'=>$snapshot,
+                'revision_id'=>$revision,'review_payload'=>$r['payload'],'review_payload_sha256'=>$r['payload_sha256'],
+                'commercial_authorized'=>false,'dispatch_authorized'=>false,'spend_authorized'=>false];
+        });
+    }
+
     /** Bounded history, includes superseded and revoked revisions; admin only. */
     public static function history(string $id): array
     {
