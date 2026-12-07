@@ -11,8 +11,8 @@ import re
 from .research_reader_identity import ACCOUNT, REGION, ANCHOR, PROFILE
 
 GROUP="bakata-prod-reader-stop"
-ACTIONS=(("profile","disableProfile","profileId",PROFILE.rsplit("/",1)[1]),
-         ("anchor","disableTrustAnchor","trustAnchorId",ANCHOR.rsplit("/",1)[1]))
+ACTIONS=(("profile","disableProfile","ProfileId",PROFILE.rsplit("/",1)[1]),
+         ("anchor","disableTrustAnchor","TrustAnchorId",ANCHOR.rsplit("/",1)[1]))
 
 
 def requests(run,at,role_arn,*,now):

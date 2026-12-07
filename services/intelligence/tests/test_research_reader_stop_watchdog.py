@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from datetime import datetime,timedelta,timezone
 import unittest
 from unittest.mock import Mock
@@ -20,6 +21,9 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(len(plan),2)
         self.assertTrue(all(x["State"]=="ENABLED" and x["FlexibleTimeWindow"]=={"Mode":"OFF"} for x in plan))
         self.assertEqual([x["Target"]["Arn"].split(":")[-1] for x in plan],["disableProfile","disableTrustAnchor"])
+        self.assertEqual([json.loads(x["Target"]["Input"]) for x in plan],
+                         [{"ProfileId":"e4832a27-3259-44e5-a53d-92bd746fa470"},
+                          {"TrustAnchorId":"bab496f6-d084-4b2b-903a-4766c7f692f2"}])
         self.assertTrue(all(w.verify_schedule(x,x) for x in plan))
 
     def test_invalid_window_and_scope(self):
