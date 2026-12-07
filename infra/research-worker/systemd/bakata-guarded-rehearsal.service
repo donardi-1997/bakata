@@ -1,8 +1,8 @@
 # Manual synthetic-only rehearsal. No install target, timer or restart.
 [Unit]
 Description=Bakata guarded catalog rehearsal (no provider traffic)
-Requires=docker.service
-After=docker.service
+Requires=docker.service bakata-guarded-boot-stop.service bakata-guarded-boot-recovery.service
+After=docker.service bakata-guarded-boot-stop.service bakata-guarded-boot-recovery.service
 ConditionPathExists=/etc/bakata/research/candidate-images-47883755047.json
 ConditionPathIsDirectory=/var/lib/bakata-research/guarded-rehearsal
 
