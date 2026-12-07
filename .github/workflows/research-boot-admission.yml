@@ -13,6 +13,7 @@ on:
       - 'scripts/test-research-boot-systemd-install.py'
       - 'scripts/research_boot_production_preflight.py'
       - 'scripts/test_research_boot_production_preflight.py'
+      - 'scripts/test-research-historical-stop.py'
       - 'services/intelligence/intelligence/**'
       - 'infra/research-worker/systemd/**'
       - 'services/intelligence/intelligence/research_live_*.py'
@@ -42,6 +43,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo -n test -x /usr/sbin/nft || (sudo -n apt-get update && sudo -n apt-get install -y nftables)
           systemctl cat docker.service docker.socket
+      - name: Rehearse exact historical guard restoration on real nftables
+        run: sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env PYTHONPATH=services/intelligence /usr/bin/python3 scripts/test-research-historical-stop.py
       - name: Rehearse versioned systemd install and rollback without restarting Docker
         run: |
           package="$RUNNER_TEMP/bakata-boot-release.zip"
