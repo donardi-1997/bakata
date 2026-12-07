@@ -246,10 +246,10 @@ final class ObservedCostReview
         });
     }
 
-    private static function resultTable(): string
+    private static function resultTable(bool $campaign=false): string
     {
         global $wpdb;
-        $t=$wpdb->prefix.'bakata_observed_cost_result';
+        $t=$wpdb->prefix.($campaign?'bakata_observed_campaign_result':'bakata_observed_cost_result');
         if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$t)) throw new \RuntimeException('Table');
         return $t;
     }
@@ -288,26 +288,113 @@ final class ObservedCostReview
         return $v;
     }
 
+    /** Preserve the unit validation and verify bounded campaign projection, not a second financial engine. */
+    private static function checkedCampaign(string $raw,array $row,array $r,array $p,int $now): array
+    {
+        if (strlen($raw)>16384) throw new \InvalidArgumentException('Campaign size');
+        $v=json_decode($raw,true,16,JSON_THROW_ON_ERROR);
+        if (!is_array($v)||($v['schema']??null)!=='bakata-observed-campaign-return-v1') throw new \InvalidArgumentException('Campaign schema');
+        $unit=$v;$extra=['assumptions_payload','assumption_sha256','campaign_valid_until','campaign_status','scenarios'];
+        foreach ($extra as $field) {
+            if (!array_key_exists($field,$unit)) throw new \InvalidArgumentException('Campaign fields');
+            unset($unit[$field]);
+        }
+        $unit['schema']='bakata-observed-cost-return-v1';
+        self::checkedResult(json_encode($unit,JSON_THROW_ON_ERROR),$row,$r,$p,$now);
+        if ($unit['missing_inputs']!==[]||!is_string($v['assumptions_payload'])||strlen($v['assumptions_payload'])>8192
+            ||!is_string($v['assumption_sha256'])||!hash_equals(hash('sha256',$v['assumptions_payload']),$v['assumption_sha256']))
+            throw new \InvalidArgumentException('Campaign inputs');
+        $a=json_decode($v['assumptions_payload'],true,12,JSON_THROW_ON_ERROR);
+        self::shape($a,['schema','identity','observed_at','observation_digest','review_sha256','currency','unit','assumption_ref',
+            'reviewer_ref','reviewed_at','valid_until','allocation','losses','plan','scenarios','evidence_refs']);
+        if ($a['schema']!=='bakata-observed-campaign-assumptions-v1'||$a['identity']!==$row['identity']
+            ||$a['observed_at']!==$row['observed_at']||$a['observation_digest']!==$row['digest']
+            ||$a['currency']!=='COP'||$a['unit']!=='minor-100-per-peso'||$a['allocation']!=='exclusive-outcomes-v1'
+            ||!is_int($a['reviewed_at'])||$a['reviewed_at']<$p['reviewed_at']||$a['reviewed_at']>$v['calculated_at']
+            ||!is_int($a['valid_until'])||$a['valid_until']!==$v['campaign_valid_until']
+            ||$a['valid_until']>$p['valid_until']||$now>=$a['valid_until'])
+            throw new \InvalidArgumentException('Campaign validity');
+        self::hex($a['review_sha256']);
+        // Python review hash sorts object keys recursively; all review strings
+        // are bounded ASCII by the existing ledger contract.
+        $sort=static function(array $value) use (&$sort): array {
+            ksort($value,SORT_STRING);
+            foreach ($value as &$item) if (is_array($item)) $item=$sort($item);
+            unset($item);
+            return $value;
+        };
+        if (!hash_equals(hash('sha256',json_encode($sort($p),JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE)),$a['review_sha256']))
+            throw new \InvalidArgumentException('Campaign cost review digest');
+        self::ref($a['assumption_ref']);self::ref($a['reviewer_ref']);
+        self::shape($a['evidence_refs'],['failed_delivery_loss_minor','return_loss_minor','retained_cost_allocation','plan','base','stress']);
+        foreach ($a['evidence_refs'] as $ref) self::ref($ref);
+        self::shape($a['losses'],['failed_delivery_loss_minor','return_loss_minor']);
+        self::shape($a['plan'],['placed_orders','ad_cpa_minor','fixed_test_cost_minor','max_loss_minor','target_profit_per_placed_order_minor']);
+        foreach ($a['losses']+$a['plan'] as $key=>$value) {
+            if (!is_int($value)||$value<($key==='placed_orders'?1:0)||$value>($key==='placed_orders'?100000:1000000000000))
+                throw new \InvalidArgumentException('Campaign amount');
+        }
+        self::shape($a['scenarios'],['base','stress']);self::shape($v['scenarios'],['base','stress']);
+        $blocked=false;
+        foreach (['base','stress'] as $name) {
+            $mix=$a['scenarios'][$name];self::shape($mix,['retained_bps','failed_delivery_bps','returned_bps']);
+            foreach ($mix as $n) if (!is_int($n)||$n<0||$n>10000) throw new \InvalidArgumentException('Mix');
+            if (array_sum($mix)!==10000) throw new \InvalidArgumentException('Mix total');
+            $m=$v['scenarios'][$name];
+            self::shape($m,['expected_net_test_floor_minor','max_break_even_cpa_minor','max_target_cpa_minor','max_loss_cap_cpa_minor',
+                'max_orders_under_loss_cap','planned_ad_spend_minor','worst_case_test_loss_minor','loss_cap_respected_in_model','status','reasons']);
+            foreach (['expected_net_test_floor_minor','planned_ad_spend_minor','worst_case_test_loss_minor','max_orders_under_loss_cap'] as $field) {
+                $n=$m[$field];
+                if (!is_int($n)||$n<($field==='expected_net_test_floor_minor'?-300000000000000000:0)
+                    ||$n>($field==='max_orders_under_loss_cap'?100000:300000000000000000)) throw new \InvalidArgumentException('Campaign metric');
+            }
+            foreach (['max_break_even_cpa_minor','max_target_cpa_minor','max_loss_cap_cpa_minor'] as $field)
+                if ($m[$field]!==null&&(!is_int($m[$field])||$m[$field]<0||$m[$field]>1000000000000)) throw new \InvalidArgumentException('CPA');
+            if (!is_array($m['reasons'])||!array_is_list($m['reasons'])||count($m['reasons'])>3
+                ||count(array_unique($m['reasons'],SORT_REGULAR))!==count($m['reasons'])) throw new \InvalidArgumentException('Reasons');
+            foreach ($m['reasons'] as $reason)
+                if (!in_array($reason,['nonpositive-expected-test-profit','below-target-profit','declared-loss-cap-exceeded'],true))
+                    throw new \InvalidArgumentException('Reason');
+            $respected=$m['worst_case_test_loss_minor']<=$a['plan']['max_loss_minor'];
+            if ($m['loss_cap_respected_in_model']!==$respected
+                ||in_array('declared-loss-cap-exceeded',$m['reasons'],true)===$respected
+                ||$m['status']!==($m['reasons']?'blocked-by-assumptions':'scenario-review-ready'))
+                throw new \InvalidArgumentException('Campaign status');
+            $blocked=$blocked||$m['reasons']!==[];
+        }
+        if ($a['scenarios']['stress']['retained_bps']>$a['scenarios']['base']['retained_bps']
+            ||$v['scenarios']['stress']['expected_net_test_floor_minor']>$v['scenarios']['base']['expected_net_test_floor_minor']
+            ||$v['campaign_status']!==($blocked?'blocked-by-assumptions':'scenario-review-ready'))
+            throw new \InvalidArgumentException('Campaign aggregate');
+        return $v;
+    }
+
     /** Accept only a dedicated-key authenticated calculation via privileged CLI.
      * One immutable result per revision; no overwrite or fallback.
      */
     public static function acceptResult(string $raw,int $now): string
+    { return self::acceptProjection($raw,$now,false); }
+
+    public static function acceptCampaign(string $raw,int $now): string
+    { return self::acceptProjection($raw,$now,true); }
+
+    private static function acceptProjection(string $raw,int $now,bool $campaign): string
     {
         if (!defined('WP_CLI')||!WP_CLI) throw new \RuntimeException('CLI only');
         $actor=self::actor();
-        if ($now<1||$now>=4102444800||strlen($raw)>16384) throw new \InvalidArgumentException('Result');
+        if ($now<1||$now>=4102444800||strlen($raw)>($campaign?32768:16384)) throw new \InvalidArgumentException('Result');
         $envelope=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
         self::shape($envelope,['payload','mac']);
         $key=getenv('BAKATA_COST_RETURN_KEY_HEX');
         if (!is_string($key)||!preg_match('/\A[a-f0-9]{64}\z/D',$key)||!is_string($envelope['payload'])
             ||!is_string($envelope['mac'])||!preg_match('/\A[a-f0-9]{64}\z/D',$envelope['mac'])
-            ||!hash_equals(hash_hmac('sha256',"bakata-cost-return-v1\0".$envelope['payload'],hex2bin($key)),$envelope['mac']))
+            ||!hash_equals(hash_hmac('sha256',($campaign?"bakata-campaign-return-v1\0":"bakata-cost-return-v1\0").$envelope['payload'],hex2bin($key)),$envelope['mac']))
             throw new \InvalidArgumentException('Result authentication');
         $payload=$envelope['payload'];
         $v=json_decode($payload,true,12,JSON_THROW_ON_ERROR);
         if (!is_array($v)||!is_string($v['identity']??null)||!is_string($v['revision_id']??null)) throw new \InvalidArgumentException('Result identity');
         self::hex($v['identity']);self::hex($v['revision_id']);
-        return self::locked(static function(string $t) use ($payload,$v,$now,$actor): string {
+        return self::locked(static function(string $t) use ($payload,$v,$now,$actor,$campaign): string {
             global $wpdb;
             $row=VisibleCatalogPanel::observedLatest($v['identity']);
             if (!$row||!self::exists($t)) throw new \InvalidArgumentException('Review unavailable');
@@ -315,9 +402,9 @@ final class ObservedCostReview
             if (!$r||$r['revision_id']!==$v['revision_id']) throw new \InvalidArgumentException('Review changed');
             $p=self::checked($r);
             if (self::state($r,$p,$row,$now)!=='recorded') throw new \InvalidArgumentException('Review not current');
-            $v=self::checkedResult($payload,$row,$r,$p,$now);
+            $v=$campaign?self::checkedCampaign($payload,$row,$r,$p,$now):self::checkedResult($payload,$row,$r,$p,$now);
             if ($now-$v['calculated_at']>60) throw new \InvalidArgumentException('Result age');
-            $out=self::resultTable();
+            $out=self::resultTable($campaign);
             if (!self::exists($out)) {
                 $sql="CREATE TABLE IF NOT EXISTS `$out` (revision_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
                     payload LONGTEXT NOT NULL,payload_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -343,10 +430,16 @@ final class ObservedCostReview
      * No key in the browser; trust the same private DB boundary as the review ledger.
      */
     public static function currentResult(string $id,array $binding,string $revision,int $now): ?array
+    { return self::currentProjection($id,$binding,$revision,$now,false); }
+
+    public static function currentCampaign(string $id,array $binding,string $revision,int $now): ?array
+    { return self::currentProjection($id,$binding,$revision,$now,true); }
+
+    private static function currentProjection(string $id,array $binding,string $revision,int $now,bool $campaign): ?array
     {
         self::actor();self::hex($id);self::hex($revision);
         if ($now<1||$now>=4102444800) throw new \InvalidArgumentException('Time');
-        return self::locked(static function(string $t) use ($id,$binding,$revision,$now): ?array {
+        return self::locked(static function(string $t) use ($id,$binding,$revision,$now,$campaign): ?array {
             global $wpdb;
             $row=VisibleCatalogPanel::observedLatest($id);
             if (!$row||($binding['observed_at']??null)!==$row['observed_at']||($binding['digest']??null)!==$row['digest']
@@ -355,13 +448,17 @@ final class ObservedCostReview
             if (!$r||$r['revision_id']!==$revision) return null;
             $p=self::checked($r);
             if (self::state($r,$p,$row,$now)!=='recorded') return null;
-            $out=self::resultTable();
+            $out=self::resultTable($campaign);
             if (!self::exists($out)) return null;
             $record=$wpdb->get_row($wpdb->prepare("SELECT payload,payload_sha256,accepted_at FROM `$out` WHERE revision_id=%s",$revision),ARRAY_A);
             if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
             if (!$record) return null;
             if (!hash_equals($record['payload_sha256'],hash('sha256',$record['payload']))) throw new \RuntimeException('Result digest');
-            $v=self::checkedResult($record['payload'],$row,$r,$p,$now);
+            if ($campaign) {
+                $stored=json_decode($record['payload'],true,16,JSON_THROW_ON_ERROR);
+                if (is_int($stored['campaign_valid_until']??null)&&$stored['campaign_valid_until']<=$now) return null;
+            }
+            $v=$campaign?self::checkedCampaign($record['payload'],$row,$r,$p,$now):self::checkedResult($record['payload'],$row,$r,$p,$now);
             if ((int)$record['accepted_at']<$v['calculated_at']||(int)$record['accepted_at']>$now
                 ||(int)$record['accepted_at']-$v['calculated_at']>60) throw new \RuntimeException('Result metadata');
             return $v;

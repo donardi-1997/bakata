@@ -17,6 +17,9 @@ on:
       - 'scripts/test-visible-catalog*.php'
       - 'services/intelligence/intelligence/observed_cost_handoff.py'
       - 'services/intelligence/intelligence/observed_cost_return.py'
+      - 'services/intelligence/intelligence/observed_campaign_return.py'
+      - 'services/intelligence/intelligence/observed_campaign.py'
+      - 'services/intelligence/intelligence/campaign_economics.py'
       - 'services/intelligence/tests/test_observed_cost_handoff.py'
       - 'services/intelligence/intelligence/observed_economics.py'
       - 'services/intelligence/intelligence/observed_market.py'
@@ -56,7 +59,8 @@ jobs:
           packet=$(mktemp)
           result=$(mktemp)
           signed=$(mktemp)
-          trap 'rm -f "$packet" "$result" "$signed"; unset BAKATA_COST_RETURN_KEY_HEX' EXIT
+          combined=$(mktemp)
+          trap 'rm -f "$packet" "$result" "$signed" "$combined"; unset BAKATA_COST_RETURN_KEY_HEX' EXIT
           export BAKATA_COST_RETURN_KEY_HEX=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_PACKET_FIXTURE=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-review-ci.php)" > "$packet"
           PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_handoff < "$packet" > "$result"
@@ -72,7 +76,30 @@ jobs:
           print("Private PHP-Python economic handoff fixture PASS")
           PY
           PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_return < "$packet" > "$signed"
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$signed"
+          PYTHONPATH=services/intelligence python3 - "$packet" "$signed" > "$combined" <<'PY'
+          import json,os,sys,time
+          from intelligence.observed_cost_handoff import consume
+          from intelligence.observed_campaign_return import sign
+          from intelligence.observed_campaign import SCHEMA,ALLOCATION,EVIDENCE
+          with open(sys.argv[1],"rb") as f:
+              raw=f.read()
+          with open(sys.argv[2],encoding="utf-8") as f:
+              unit=json.load(f)
+          now=int(time.time())
+          u=consume(raw,now=now)["unit"]
+          a=dict(schema=SCHEMA,identity=u["identity"],observed_at=u["observed_at"],
+              observation_digest=u["observation_digest"],review_sha256=u["review_sha256"],
+              currency="COP",unit="minor-100-per-peso",assumption_ref="cod-ci",reviewer_ref="fixture",
+              reviewed_at=now,valid_until=min(now+900,u["valid_until"]),allocation=ALLOCATION,
+              losses=dict(failed_delivery_loss_minor=1800000,return_loss_minor=3000000),
+              plan=dict(placed_orders=20,ad_cpa_minor=2000000,fixed_test_cost_minor=10000000,
+                        max_loss_minor=50000000,target_profit_per_placed_order_minor=100000),
+              scenarios=dict(base=dict(retained_bps=8000,failed_delivery_bps=1500,returned_bps=500),
+                             stress=dict(retained_bps=6500,failed_delivery_bps=2500,returned_bps=1000)),
+              evidence_refs={k:"fixture-"+k for k in EVIDENCE})
+          print(json.dumps(dict(unit=unit,campaign=sign(raw,a,now=now,key=bytes.fromhex(os.environ["BAKATA_COST_RETURN_KEY_HEX"])))))
+          PY
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$combined"
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export
         run: |

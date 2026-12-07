@@ -133,10 +133,40 @@ final class ObservedCostReviewPanel
                             echo '</dl>';
                             if ($result['status']==='nonpositive-contribution') echo '<p>Contribución no positiva. No existe un techo publicitario positivo.</p>';
                         }
-                        echo '<p class="bk-muted">No incorpora todavía el escenario de pedidos contraentrega ni demuestra el cumplimiento de un presupuesto.</p>';
+                        echo '<p class="bk-muted">Esta evaluación unitaria no incorpora las pérdidas por pedido contraentrega ni demuestra el cumplimiento de un presupuesto.</p>';
                     }
                 } catch (\Throwable) { echo '<p role="status">Cálculo no disponible. No se muestran métricas.</p>'; }
             } else echo '<p>Sin cálculo vigente vinculado.</p>';
+            echo '</section>';
+            echo '<section id="bk-campaign-calculation"><h3>Escenarios contraentrega · Base y estrés</h3>';
+            try {
+                $campaign=$review===null?null:ObservedCostReview::currentCampaign($id,['observed_at'=>$row['observed_at'],'digest'=>$row['digest']],$review['review_ref'],$now);
+                if ($campaign===null) echo '<p>Sin simulación contraentrega vigente vinculada.</p>';
+                else {
+                    $a=json_decode($campaign['assumptions_payload'],true,12,JSON_THROW_ON_ERROR);
+                    $money=static fn(?int $n):string=>$n===null?'No disponible':($n<0?'-':'').self::display(abs($n)).' COP';
+                    $plan=$a['plan'];
+                    echo '<p>Supuestos declarados · cálculo UTC '.esc_html(gmdate('Y-m-d H:i:s',$campaign['calculated_at'])).' · Vigencia UTC '.esc_html(gmdate('Y-m-d H:i:s',$campaign['campaign_valid_until'])).'. No es un pronóstico ni un límite de gasto activo.</p>';
+                    echo '<p>Pedidos modelados: '.esc_html((string)$plan['placed_orders']).' · CPA declarado: '.esc_html($money($plan['ad_cpa_minor'])).' · Límite de pérdida: '.esc_html($money($plan['max_loss_minor'])).'</p>';
+                    echo '<p><strong>'.($campaign['campaign_status']==='blocked-by-assumptions'?'Bloqueado por supuestos':'Escenario para revisión · sin autorización').'</strong></p>';
+                    $reasonLabels=['nonpositive-expected-test-profit'=>'Resultado esperado no positivo','below-target-profit'=>'Por debajo del objetivo','declared-loss-cap-exceeded'=>'Límite de pérdida excedido'];
+                    foreach (['base'=>'Base','stress'=>'Estrés'] as $name=>$title) {
+                        $m=$campaign['scenarios'][$name];$mix=$a['scenarios'][$name];
+                        echo '<h4>'.esc_html($title).'</h4><p>Retenidos '.esc_html(self::display($mix['retained_bps'])).'% · Fallidos '.esc_html(self::display($mix['failed_delivery_bps'])).'% · Devueltos '.esc_html(self::display($mix['returned_bps'])).'%</p><dl class="bk-detail-facts">';
+                        foreach (['Resultado neto esperado de la prueba'=>$money($m['expected_net_test_floor_minor']),
+                            'CPA de equilibrio por pedido'=>$money($m['max_break_even_cpa_minor']),
+                            'CPA objetivo por pedido'=>$money($m['max_target_cpa_minor']),
+                            'CPA máximo según pérdida'=>$money($m['max_loss_cap_cpa_minor']),
+                            'Peor pérdida modelada'=>$money($m['worst_case_test_loss_minor']),
+                            'Máximo de pedidos según pérdida'=>(string)$m['max_orders_under_loss_cap'],
+                            'Gasto publicitario modelado'=>$money($m['planned_ad_spend_minor'])] as $label=>$value)
+                            echo '<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value).'</dd></div>';
+                        echo '</dl>';
+                        foreach ($m['reasons'] as $reason) echo '<p>'.esc_html($reasonLabels[$reason]).'</p>';
+                    }
+                    echo '<p class="bk-muted">El máximo de pedidos es una cota condicional, no un volumen recomendado ni una autorización de inversión.</p>';
+                }
+            } catch (\Throwable) { echo '<p role="status">Simulación contraentrega no disponible. No se muestran métricas.</p>'; }
             echo '</section>';
             $until=min($now+3600,(new \DateTimeImmutable($row['observed_at']))->getTimestamp()+86400);
             if ($candidate['status']==='review' && $until>$now && $current['status']!=='invalid') {

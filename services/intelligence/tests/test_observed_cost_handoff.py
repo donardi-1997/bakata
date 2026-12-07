@@ -106,3 +106,47 @@ class HandoffTests(unittest.TestCase):
                 sign(encode(packet()), now=NOW, key=bad)
         with self.assertRaises(ValueError):
             sign(encode(packet()), now=NOW+MAX_AGE+1, key=key)
+
+
+    def test_signed_campaign_reuses_engine_and_preserves_risk_gate(self):
+        import hashlib
+        import hmac
+        from intelligence.observed_campaign_return import sign, DOMAIN
+        from intelligence.observed_campaign import SCHEMA, ALLOCATION, EVIDENCE
+        from unittest.mock import patch
+        key = bytes(range(32))
+        data = packet()
+        raw = encode(data)
+        u = consume(raw, now=NOW)["unit"]
+        assumptions = dict(schema=SCHEMA, identity=u["identity"], observed_at=u["observed_at"],
+            observation_digest=u["observation_digest"], review_sha256=u["review_sha256"],
+            currency="COP", unit="minor-100-per-peso", assumption_ref="cod-fixture", reviewer_ref="fixture",
+            reviewed_at=NOW, valid_until=NOW+900, allocation=ALLOCATION,
+            losses=dict(failed_delivery_loss_minor=1800000, return_loss_minor=3000000),
+            plan=dict(placed_orders=20, ad_cpa_minor=2000000, fixed_test_cost_minor=10000000,
+                      max_loss_minor=50000000, target_profit_per_placed_order_minor=100000),
+            scenarios=dict(base=dict(retained_bps=8000,failed_delivery_bps=1500,returned_bps=500),
+                           stress=dict(retained_bps=6500,failed_delivery_bps=2500,returned_bps=1000)),
+            evidence_refs={k:"fixture-"+k for k in EVIDENCE})
+        from intelligence.observed_campaign import prepare_campaign
+        with patch("intelligence.observed_campaign_return.prepare_campaign", wraps=prepare_campaign) as engine:
+            signed=sign(raw,assumptions,now=NOW,key=key)
+            engine.assert_called_once()
+        self.assertEqual(signed["mac"],hmac.new(key,DOMAIN+signed["payload"].encode(),hashlib.sha256).hexdigest())
+        p=json.loads(signed["payload"])
+        self.assertEqual(p["schema"],"bakata-observed-campaign-return-v1")
+        self.assertEqual(p["assumption_sha256"],digest(p["assumptions_payload"]))
+        self.assertEqual(p["campaign_status"],"blocked-by-assumptions")
+        self.assertEqual(p["scenarios"]["base"]["expected_net_test_floor_minor"],33448000)
+        self.assertEqual(p["scenarios"]["stress"]["expected_net_test_floor_minor"],9626500)
+        self.assertEqual(p["scenarios"]["stress"]["max_orders_under_loss_cap"],8)
+        self.assertEqual(p["scenarios"]["stress"]["worst_case_test_loss_minor"],110000000)
+        self.assertFalse(p["spend_authorized"])
+        self.assertFalse(p["commercial_authorized"])
+        self.assertFalse(p["dispatch_authorized"])
+        with self.assertRaises(ValueError):
+            sign(raw,{**assumptions,"review_sha256":"0"*64},now=NOW,key=key)
+        with self.assertRaises(ValueError):
+            sign(raw,{**assumptions,"valid_until":NOW},now=NOW,key=key)
+        with self.assertRaises(ValueError):
+            sign(raw,{**assumptions,"scenarios":{"base":{},"stress":{}}},now=NOW,key=key)

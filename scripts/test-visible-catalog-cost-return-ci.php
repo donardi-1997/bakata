@@ -8,9 +8,12 @@ $reject=static function(callable $fn):void {
     try { $fn(); } catch (InvalidArgumentException) { return; }
     throw new RuntimeException('Invalid result accepted');
 };
-$raw=stream_get_contents(STDIN,16385);
-$ck(is_string($raw) && strlen($raw)<=16384,'bounded fixture');
-$envelope=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+$combined=stream_get_contents(STDIN,65537);
+$ck(is_string($combined) && strlen($combined)<=65536,'bounded fixture');
+$pair=json_decode($combined,true,16,JSON_THROW_ON_ERROR);
+$envelope=$pair['unit'];
+$raw=json_encode($envelope,JSON_THROW_ON_ERROR);
+$campaignRaw=json_encode($pair['campaign'],JSON_THROW_ON_ERROR);
 $v=json_decode($envelope['payload'],true,12,JSON_THROW_ON_ERROR);
 $id=$v['identity'];$revision=$v['revision_id'];$now=time();
 $binding=['observed_at'=>$v['observed_at'],'digest'=>$v['observation_digest']];
@@ -23,6 +26,7 @@ $before=wp_count_posts('product');$orders=count(wc_get_orders(['limit'=>10,'retu
 try {
     wp_set_current_user(0);
     $reject(static fn()=>$ledger::acceptResult($raw,$now));
+    $reject(static fn()=>$ledger::acceptCampaign($campaignRaw,$now));
     $reject(static fn()=>$ledger::currentResult($id,$binding,$revision,$now));
     wp_set_current_user((int)$admins[0]);
     $ck($ledger::currentResult($id,$binding,$revision,$now)===null,'initial missing');
@@ -52,13 +56,31 @@ try {
     try { $ledger::currentResult($id,$binding,$revision,$now); } catch (RuntimeException) { $blocked=true; }
     $ck($blocked,'corrupt result blocked');
     $wpdb->query($wpdb->prepare("UPDATE `$table` SET payload_sha256=%s WHERE revision_id=%s",hash('sha256',$envelope['payload']),$revision));
+    $ck($ledger::currentCampaign($id,$binding,$revision,$now)===null,'no campaign before import');
+    $reject(static fn()=>$ledger::acceptCampaign($raw,$now)); // cross-domain replay
+    $reject(static fn()=>$ledger::acceptResult($campaignRaw,$now));
+    $badCampaign=$pair['campaign'];$badCampaign['mac']=str_repeat('0',64);
+    $reject(static fn()=>$ledger::acceptCampaign(json_encode($badCampaign,JSON_THROW_ON_ERROR),$now));
+    $ck($ledger::acceptCampaign($campaignRaw,$now)==='saved','signed campaign accepted');
+    $ck($ledger::acceptCampaign($campaignRaw,$now)==='replay','campaign replay');
+    $campaign=$ledger::currentCampaign($id,$binding,$revision,$now);
+    $ck($campaign['campaign_status']==='blocked-by-assumptions','loss gate');
+    $ck($campaign['scenarios']['base']['expected_net_test_floor_minor']===35048000,'base result');
+    $ck($campaign['scenarios']['stress']['expected_net_test_floor_minor']===10926500,'stress result');
+    $ck($campaign['scenarios']['stress']['max_orders_under_loss_cap']===8,'conditional volume');
+    $ck($campaign['scenarios']['stress']['worst_case_test_loss_minor']===110000000,'worst loss');
+    $ck($ledger::currentCampaign($id,$binding,$revision,$campaign['campaign_valid_until'])===null,'campaign expiration');
+    $ck($ledger::currentCampaign($id,['observed_at'=>$binding['observed_at'],'digest'=>str_repeat('0',64)],$revision,$now)===null,'campaign capture binding');
     $review=$ledger::current($id,$now)['review'];
     $data=['variant_ref'=>$review['variant_ref'],'variant_evidence_ref'=>$review['variant_evidence_ref'],'inputs'=>$review['inputs']];
     $ck($ledger::revoke($id,$revision,'fixture-return-revocation',$now)==='revoked','revocation');
     $ck($ledger::currentResult($id,$binding,$revision,$now)===null,'revoked result hidden');
+    $ck($ledger::currentCampaign($id,$binding,$revision,$now)===null,'revoked campaign hidden');
+    $reject(static fn()=>$ledger::acceptCampaign($campaignRaw,$now));
     $reject(static fn()=>$ledger::acceptResult($raw,$now));
     $next=$ledger::record($id,$binding['observed_at'],$binding['digest'],$revision,$data,$now,$review['valid_until'])['revision_id'];
     $ck($next!==$revision && $ledger::currentResult($id,$binding,$next,$now)===null,'no inherited result');
+    $ck($ledger::currentCampaign($id,$binding,$next,$now)===null,'no inherited campaign');
     $reject(static fn()=>$ledger::acceptResult($raw,$now));
     $ck((int)$wpdb->get_var("SELECT COUNT(*) FROM `$table`")===1,'immutable result history');
     $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders,'Woo unchanged');
