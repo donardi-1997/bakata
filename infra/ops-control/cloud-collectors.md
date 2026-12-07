@@ -21,3 +21,37 @@ Planning envelope $2–6/month incremental, target <= $10/month, excluding tax a
 ## Failed initial provisioning
 
 The initial disabled stack at e2018eea rolled back completely: reserved concurrency was rejected because the account has ten shared executions. The storage retention update succeeded independently; all five evidence keys are covered. Before recreating the collectors stack, confirm ROLLBACK_COMPLETE and no residual collector resources or role policy, then delete only the failed stack record. Recreate using a reviewed change set from the approved shared-concurrency fix, still disabled. If shared contention causes throttling in the pilot, keep schedules disabled and review the regional concurrency quota rather than competing with production.
+
+
+## V3 resource observations (optional extension)
+
+The host producer samples aggregate CPU utilization over one second, RAM usage from MemTotal minus MemAvailable, occupancy of the root filesystem excluding reserved blocks from available capacity, and Linux uptime. It sends only bounded integers and the original capture timestamp. The existing fast collector forwards the optional resource dictionary over the existing private P0 path; the portal validates each field independently and never exposes unexpected fields. Missing, malformed or old resource metrics do not invalidate the existing health checks. Resource timestamps must be within 180 seconds of the P0 capture and 300 seconds of the current time; the browser independently expires the sample. Uptime is not an availability SLA and QA has no host observation.
+
+Rollout order: approve exact-head CI, deploy the backward-compatible portal and updated collector stack through the existing reviewed change-set path, then replace only the approved host observer script through the existing root-owned installation procedure. Check the script hash, one successful host service invocation, and two scheduled fast captures before accepting the feature. No IAM expansion, new schedules or new AWS API calls. If the host extension is absent or rolled back, the portal shows unknown resource values while retaining prior health observations. Do not enable any additional deployment or agent capabilities.
+
+The deterministic mode-scoped packager (`python3 infra/ops-control/package_collectors.py`) generates the inline collector template from the canonical source; the FinOps increment reduces the template to 39,622 bytes. The offline test checks generated content and the direct API size limit.
+
+
+## V3 FinOps
+
+The scheduled billing collector uses one DAILY grouped Cost Explorer request instead of the previous MONTHLY request. It validates contiguous dates, USD amounts and estimated flags, reconciles daily and service totals in integer USD micros, and rejects paginated or incomplete responses without following additional pages. The slow collector consumes the cached snapshot and forwards its original billing timestamp. The portal accepts legacy monthly totals without a verified daily trend, and expires explicitly dated billing data after 30 hours.
+
+The portal provides signed cost magnitudes, daily spend, a linear month-end projection after at least three observed nonnegative days, and an illustrative increase rule (latest day at least twice the preceding three-day mean and at least USD 1 higher). A session-local USD planning reference is not AWS Budgets, creates no notifications, and resets on logout. Bedrock costs are account-level, not execution-level attribution. The projection is not an AWS forecast or a spending commitment.
+
+Verify the reviewed collector change set changes code only, with existing IAM and cadence preserved. Confirm one scheduled billing run and a subsequent slow capture, compare the period and totals against the actual AWS statement, and reject incomplete or paginated data. No production rollout until approved exact-head CI and reviewed change set.
+
+
+## V3 DevOps
+
+The fast collector reuses its existing main-branch workflow request (at most 50 runs) to retain up to five unique runs for each of the three fixed workflows. The slow collector adds at most three unauthenticated, bounded, nonredirecting requests to the fixed public GitHub repository every 30 minutes: up to 20 recently updated open pull requests, the latest published non-prerelease release, and the SHA of main. These are samples, not complete inventories; rate limits, private repository responses and missing releases yield unknown independently. No token, credentials or new IAM privileges are required. No response body, arbitrary URL, PR title or actor is published.
+
+The UI distinguishes the observed main SHA, mounted production checkout and eligible promotion candidate. Different SHAs do not prove ancestry, deployment lag or a failed release. An approximate completed-run elapsed time uses run_started_at to updated_at, not billable job time. Existing backup inventory is metadata only, without restoration or integrity certification. Historical CI data expires with P0 and repository data expires independently within one hour. The collector template is 41,856 bytes, below the direct CloudFormation size limit.
+
+Review exact-head CI and the code-only change set. Confirm a fast and slow scheduled capture, check evidence against public GitHub pages, and verify that failures or unavailable data do not block the independent backup and billing observations. No deployment controls are added.
+
+
+## Consolidated V3.01–V3.05 release checklist
+
+PR #258 consolidates the workspace (#254), resource observations (#256), FinOps (#257), and DevOps (#258) into one review against main. The individual pull requests are retained until the consolidated change is accepted. Do not publish separate intermediate collector/portal releases. Review Foundation, portal offline/browser, and preflight results on the exact consolidated head against main; do not treat the earlier stacked-branch runs as the integration gate.
+
+After approval and merge, use the existing exact-SHA portal package publication path and review the collector stack change set separately. Install the compatible host observer only from the approved source. Check fresh P0, P1 and P2 observations, one daily billing capture, and a subsequent slow collection. Validate read-only access and stale-data behavior. Preserve the existing IAM, schedules, and deployment controls; no automatic production promotion is authorized by the dashboard. Close superseded PRs only after verifying their changes are represented in the accepted consolidated commit.
