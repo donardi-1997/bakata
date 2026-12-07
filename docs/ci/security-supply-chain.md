@@ -117,3 +117,27 @@ Foundation Full CI run 47896068643 passed on `e80ffe7b503a7f90e2253784b1a9728cbb
 Security workflow 47895982235 on the same SHA passed candidate inventory, the seven-image and extended candidate-index verification, FPM/Nginx HTTP + WooCommerce REST and browser integration, and other candidate build/smoke/scan jobs. The six original pinned-image scans still failed at the unchanged HIGH/CRITICAL threshold on real findings. The three derived images built and all scanned with zero HIGH/CRITICAL findings, but the hosted runtime suite stopped in the live-worker nested TLS test: it inspected the original MariaDB registry digest even though this job had loaded and tested the same-run candidate under `bakata-candidate-mariadb:local`. Consequently no derived image bundle or complete thirteen-image release index was sealed. The live-worker harness now passes the exact database image used by its smoke run to the nested TLS test, which validates the allowed candidate or baseline reference before inspecting it.
 
 The root-store FPM recovery job also stopped before bootstrap: Compose required four `BAKATA_CANDIDATE_*_IMAGE` values that the job had not exported. The job now exports the exact verified MariaDB, FPM, CLI and Nginx local tags before invoking the shared store preparation action. Both fixes pass local `bci fast` (90 BCI tests), actionlint, Python compilation, Compose candidate contracts, inventory validation, `git diff --check` and warning-level ShellCheck. These follow-ups are not hosted-validated until CI completes on their new SHA. No images were published and no deployment was performed.
+
+## Hosted verification of derived images and root rollback — 2026-12-07
+
+Foundation Full CI run 47899407515 passed on PR head `dfc23da33491b0770bc79280c52067ea7e0765da`, including the required `checks` gate.
+
+Security run 47899393589 completed against synthetic PR merge commit `a734417a138d14ebe5479973002ea747b21631f1` (whose second parent is the PR head above). The corrected derived-image contract and root restore/rollback jobs passed. All three final derived WordPress images were built from verified same-run candidates, runtime-tested, SBOM-generated, scanned without suppressions and sealed. The root candidate store restored the synthetic DB/files snapshot to FPM and rehearsed rollback to the original Apache stack. FPM/Nginx storefront, WooCommerce REST, cart, checkout and accessibility integration also passed. The three candidate indexes and consolidated release evidence were independently verified. In total, the sealed candidate index contains 13 linux/amd64 images, all with zero HIGH/CRITICAL findings in their candidate scans.
+
+The overall security workflow correctly remains failed: each of the six unchanged operational pins still fails the unchanged HIGH/CRITICAL gate. Trivy's run summaries report package/advisory occurrences (not unique CVEs or exploitability):
+
+| Operational pin | HIGH | CRITICAL | With fixed version |
+|---|---:|---:|---:|
+| QA MariaDB `ae27b880` | 60 | 2 | 6 |
+| Official MariaDB `3142de55` | 25 | 1 | 26 |
+| Python `191083cd` | 54 | 0 | 7 |
+| WordPress `5514072b` | 249 | 4 | 135 |
+| WordPress `9b46af6a` | 249 | 4 | 135 |
+| WordPress CLI `fc50189a` | 25 | 0 | 25 |
+| **Total** | **662** | **11** | **334** |
+
+The critical details remain material: QA MariaDB reports gawk CVE-2026-40468 and CVE-2026-40469 without fixed versions; official MariaDB reports Go stdlib CVE-2025-68121; both Apache WordPress images include critical libxml2 CVE-2026-6653 and linux-libc-dev findings. No finding was suppressed and no operational pin was changed.
+
+Artifact `consolidated-release-evidence-47899393589-1` contains the 13-candidate index and path-level promotion plan. Its `SHA256SUMS` verified locally: `index.json` SHA-256 `8e055e6f63f3bad2c14462ec56e2569d35fc1d8a20ee6f7359163609ffbe605a`; `promotion-plan.json` SHA-256 `fb5f381ac3492196b779358362bbaf56b46a7108abf92cd804fc1983c7764d07`. The plan maps 11 tracked recipes, but is explicitly `blocked-pending-reviewed-promotion`; registry publication and deployment are false, and all 26 candidate registry-manifest-digest slots are null. The CI source is a synthetic PR merge commit, so the plan itself requires revalidation on a reviewed release commit. Local image IDs and archive hashes are not registry manifest digests or publication authorization.
+
+No images were published; no deployment, AWS change, permission change or merge occurred. The remaining blockers require authorized operational-pin replacement or upstream remediation, trusted signing and immutable registry digests, review on a protected release commit, and a separate operational migration/rollback approval.
