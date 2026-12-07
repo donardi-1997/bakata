@@ -4,6 +4,9 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import os
+import time
+from pathlib import Path
 import re
 import subprocess
 import boto3
@@ -51,11 +54,60 @@ def parse_host(raw):
             "database":rows["db"] if rows["db"] in ("healthy","unhealthy") else "unknown"}
 
 
+def cpu_ticks():
+    fields=Path("/proc/stat").read_text().splitlines()[0].split()
+    if fields[0]!="cpu" or len(fields)<9:
+        raise ValueError("cpu")
+    values=list(map(int,fields[1:9]))
+    return sum(values),values[3]+values[4]
+
+def percent(used,total):
+    if type(used) is not int or type(total) is not int or not 0<=used<=total or total<=0:
+        raise ValueError("ratio")
+    return (100*used+total//2)//total
+
+def cpu_percent():
+    before,idle_before=cpu_ticks()
+    time.sleep(1)
+    after,idle_after=cpu_ticks()
+    return percent((after-before)-(idle_after-idle_before),after-before)
+
+def memory_percent():
+    rows={}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        key,_,value=line.partition(":")
+        if key in ("MemTotal","MemAvailable"):
+            fields=value.split()
+            if len(fields)!=2 or fields[1]!="kB": raise ValueError("memory")
+            rows[key]=int(fields[0])
+    return percent(rows["MemTotal"]-rows["MemAvailable"],rows["MemTotal"])
+
+def root_disk_percent():
+    fs=os.statvfs("/")
+    return percent(fs.f_blocks-fs.f_bfree,fs.f_blocks-fs.f_bfree+fs.f_bavail)
+
+def uptime_seconds():
+    value=int(float(Path("/proc/uptime").read_text().split()[0]))
+    if not 0<=value<=3153600000: raise ValueError("uptime")
+    return value
+
+def resource_metrics():
+    # Independent optional observations; never publish raw /proc data.
+    result={}
+    for name,fn in (("cpu_pct",cpu_percent),("memory_pct",memory_percent),
+                    ("root_disk_pct",root_disk_percent),("uptime_seconds",uptime_seconds)):
+        try:
+            result[name]=fn()
+        except (OSError,ValueError,IndexError,KeyError,OverflowError):
+            continue
+    return result
+
 def main():
     try:
         now=dt.datetime.now(dt.timezone.utc)
         row=subprocess.run(["/bin/bash","-c",HOST_COMMAND],check=True,capture_output=True,timeout=20,text=True)
         host=parse_host(row.stdout)
+        host["resources"]=resource_metrics()
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
         if sts.get_caller_identity()["Arn"]!=SOURCE:
