@@ -44,3 +44,27 @@ custom domain later after DNS ownership and ACM validation.
 - Object transfer rejected with BadDigest; no exact object version existed after rejection. Do not disable checksum, upload base64 as ZIP or substitute a different build. Use standard binary file upload from an authenticated local AWS CLI session. The read-only preflight now accepts --version and checks the exact S3 version, full-object SHA256 and length against the local verified package, with expected bucket owner. A verified object is still not permission to execute a change set.
 - Owner revised the total Bakatá AWS budget to USD 30/month, inclusive of Control. bakata-total-monthly filters Project values bakata, Bakata, BakataBBA, bakata-control; ACTUAL absolute USD thresholds 10/20/30 sent to dedicated SNS bakata-budget-alerts. Budget and all thresholds verified; no confirmed SNS subscribers. Alert delivery is pending the owner-provided recipient. Existing sub-budgets unchanged; not additive limits. Untagged costs may be Bakatá or another workload; reconcile before claiming complete coverage. No budget actions or automatic service shutdown.
 - Live portal stack, Cognito user, DNS, custom domain and live acceptance remain pending. Both Lightsail hosts unchanged.
+
+## Operator-local publication
+
+The publisher downloads the exact successful main portal artifact, validates
+its outer digest, allowed entries, internal checksums and Git contents, and
+checks the newest Foundation run and exact portal jobs. It discovers the
+existing storage stack and verifies bucket policy/configuration. Default is
+read-only. Explicit --publish sends a binary file through authenticated AWS
+CLI (not through the connector's JSON serialization), with SHA256 and
+If-None-Match. A returned version must pass the existing object verifier.
+No replacement, no deletion, no deployment; ambiguous history blocks retry.
+No manual JSON download or upload. From the updated repo with existing
+GitHub CLI auth and AWS SSO profile bakata:
+
+    git fetch origin main
+    py -3 scripts/bakata_control_portal_publish.py --source 9ba43e698b3188bfdfaaf44e6dee01d1b5a56f0a --profile bakata --publish
+
+Use only a non-expired exact-run artifact; a newer reviewed main package
+may be selected with its exact SHA. A successful return is not a deploy
+approval. Actual transfer has not yet been executed through this helper.
+
+Budget notification subscription confirmed and verified by SNS on 2026-12-07;
+all three USD 10/20/30 thresholds configured. Untagged spend reconciliation
+remains open. No recipient address is stored in the public repository.
