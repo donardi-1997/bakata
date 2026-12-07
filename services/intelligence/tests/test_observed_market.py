@@ -58,3 +58,89 @@ class Tests(unittest.TestCase):
         out=collect(packet(),["easy","pepeganga"],now=NOW,searcher=result)
         self.assertEqual([r["status"] for r in out["receipts"]],["blocked","ok"])
         self.assertFalse(out["coverage_verified"])
+
+
+class ObservedEconomicsTests(unittest.TestCase):
+    def review(self, snapshot):
+        from intelligence.observed_economics import SCHEMA, FIELDS
+        values = (12_990_000, 4_500_000, 1_800_000, 100_000, 300_000, 200_000, 500)
+        return dict(schema=SCHEMA, identity=snapshot["identity"],
+                    observed_at=snapshot["observed_at"], observation_digest=snapshot["observation_digest"],
+                    currency="COP", variant_ref="variant-1", variant_evidence_ref="variant-review-1",
+                    reviewer_ref="operator-fixture", review_ref="cost-review-1",
+                    reviewed_at=NOW, valid_until=NOW+3600,
+                    inputs={key:dict(value=value,evidence_ref="fixture-"+key)
+                            for key,value in zip(FIELDS,values)})
+
+    def test_existing_engine_and_no_authorization(self):
+        from intelligence.observed_economics import prepare
+        from intelligence.scoring import UnitEconomics
+        snapshot=packet()
+        review=self.review(snapshot)
+        result=prepare(snapshot,review,now=NOW)
+        self.assertEqual(result["status"],"scenario-prepared")
+        self.assertEqual(result["contribution_minor"],5_440_500)
+        self.assertEqual(result["unit_break_even_ad_cost_minor"],5_440_500)
+        self.assertEqual(result["currency"],"COP")
+        self.assertEqual(result["unit"],"minor-100-per-peso")
+        self.assertEqual(result["observation_digest"],snapshot["observation_digest"])
+        self.assertEqual(result["missing_inputs"],[])
+        for key in ("cost_evidence_authenticated","variant_verified","latest_observation_verified",
+                    "market_equivalence_verified","forecast_validated","eligible_for_test",
+                    "commercial_authorized","spend_authorized","dispatch_authorized"):
+            self.assertIs(result[key],False)
+        self.assertIsNone(result["score"])
+        from unittest.mock import patch
+        with patch("intelligence.observed_economics.UnitEconomics",wraps=UnitEconomics) as engine:
+            self.assertEqual(prepare(snapshot,review,now=NOW),result)
+            engine.assert_called_once()
+
+    def test_missing_zero_negative_and_full_deduction(self):
+        from intelligence.observed_economics import prepare, FIELDS
+        snapshot=packet()
+        for key in FIELDS:
+            review=self.review(snapshot)
+            review["inputs"][key]=dict(value=None,evidence_ref=None)
+            result=prepare(snapshot,review,now=NOW)
+            self.assertEqual(result["missing_inputs"],[key])
+            self.assertEqual(result["status"],"incomplete")
+            for metric in ("contribution_minor","margin_pct","unit_break_even_ad_cost_minor"):
+                self.assertIsNone(result[metric])
+        review=self.review(snapshot)
+        review["inputs"]["fixed_fee_minor"]["value"]=0
+        self.assertEqual(prepare(snapshot,review,now=NOW)["contribution_minor"],5_540_500)
+        review["inputs"]["variable_deduction_bps"]["value"]=10000
+        result=prepare(snapshot,review,now=NOW)
+        self.assertEqual(result["status"],"nonpositive-contribution")
+        self.assertLess(result["contribution_minor"],0)
+        self.assertIsNone(result["unit_break_even_ad_cost_minor"])
+
+    def test_refuse_mismatched_stale_and_unreviewed_inputs(self):
+        from intelligence.observed_economics import prepare
+        snapshot=packet()
+        for key,value in (("identity","0"*64),("observation_digest","0"*64),
+                          ("observed_at","2026-12-06T01:00:00.000Z"),("currency","USD"),
+                          ("variant_ref",""),("variant_evidence_ref",None),("reviewer_ref","a b"),
+                          ("reviewed_at",NOW+1),("valid_until",NOW),("valid_until",NOW+86401),
+                          ("reviewed_at",NOW-1),("commercial_authorized",True)):
+            review=self.review(snapshot); review[key]=value
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                prepare(snapshot,review,now=NOW)
+        for item in (dict(value=True,evidence_ref="fixture"),dict(value=-1,evidence_ref="fixture"),
+                     dict(value=1,evidence_ref=None),dict(value=None,evidence_ref="fixture"),
+                     dict(value=10**12+1,evidence_ref="fixture"),dict(value=1.5,evidence_ref="fixture")):
+            review=self.review(snapshot);review["inputs"]["supplier_cost_minor"]=item
+            with self.assertRaises(ValueError):
+                prepare(snapshot,review,now=NOW)
+        review=self.review(snapshot)
+        with self.assertRaises(ValueError):
+            prepare(snapshot,review,now=NOW+3600)
+        bad=packet();bad["payload"]="{}"
+        with self.assertRaises(ValueError):
+            prepare(bad,review,now=NOW)
+        # A new capture with the same identity does not inherit an old review.
+        newer=packet();newer["observed_at"]="2026-12-06T02:00:01.000Z";newer["requested_at"]=NOW+1
+        newer["request_id"]=digest(canonical(["observed-research-intent-v1",newer["identity"],
+                                               newer["observed_at"],newer["observation_digest"]]))
+        with self.assertRaises(ValueError):
+            prepare(newer,review,now=NOW+1)
