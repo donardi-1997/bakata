@@ -36,3 +36,11 @@ Owner approval of portal-specific budget, authenticated user enrollment,
 versioned private package storage, object digest and reviewed change set
 remain required. First acceptance on default API Gateway HTTPS endpoint;
 custom domain later after DNS ownership and ACM validation.
+
+## Live provisioning record — 2026-12-07
+
+- #229 merged 9ba43e698b3188bfdfaaf44e6dee01d1b5a56f0a; Foundation 47821472054 and portal 47821471778 passed on main. Artifact 16060542352, outer SHA256 f1d67181b498bfa5c302e20cdb22a9f388825457b66aebbdb237a466c40264d1; portal.zip SHA256 2e2443dd4c8c2e117a3280f685200938d7da4ff2eae8ae3316ffe311a8fabfeb, 8406 bytes. Git blob contents were checked. #230 merged fa008f073e0dd83d3f01d4085f95d1df76e17000; main CI passed.
+- CloudFormation bakata-control-storage CREATE_COMPLETE. The committed storage-template.json is the existing stack's Original template, not a request to create a second bucket. Bucket bakata-control-storage-packagebucket-e2v3ayi3y7c3 in us-east-1: owner-enforced, AES256, versioning Enabled, four public access blocks, non-public policy, TLS required, Project=bakata-control.
+- Object transfer rejected with BadDigest; no exact object version existed after rejection. Do not disable checksum, upload base64 as ZIP or substitute a different build. Use standard binary file upload from an authenticated local AWS CLI session. The read-only preflight now accepts --version and checks the exact S3 version, full-object SHA256 and length against the local verified package, with expected bucket owner. A verified object is still not permission to execute a change set.
+- Owner revised the total Bakatá AWS budget to USD 30/month, inclusive of Control. bakata-total-monthly filters Project values bakata, Bakata, BakataBBA, bakata-control; ACTUAL absolute USD thresholds 10/20/30 sent to dedicated SNS bakata-budget-alerts. Budget and all thresholds verified; no confirmed SNS subscribers. Alert delivery is pending the owner-provided recipient. Existing sub-budgets unchanged; not additive limits. Untagged costs may be Bakatá or another workload; reconcile before claiming complete coverage. No budget actions or automatic service shutdown.
+- Live portal stack, Cognito user, DNS, custom domain and live acceptance remain pending. Both Lightsail hosts unchanged.

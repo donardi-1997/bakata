@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline package verification and read-only AWS portal preflight; never provisions."""
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -68,7 +69,7 @@ def verify_package(root,folder,source):
             if archive.read(entry)!=git_blob(root,source,FILES[entry.filename]):
                 raise ValueError("package-source-mismatch")
     return {"source_commit":source,"package_sha256":digest(raw["portal.zip"]),
-            "template_sha256":digest(raw["template.json"]),"files":len(FILES)}
+            "template_sha256":digest(raw["template.json"]),"package_bytes":len(raw["portal.zip"]),"files":len(FILES)}
 
 def aws_read(profile,*args):
     result=subprocess.run(["aws","--profile",profile,"--region",REGION,"--output","json","--no-cli-pager",*args],
@@ -104,6 +105,29 @@ def assess_aws(read,account,bucket=None):
     check("bucket-encryption",encrypted)
     return checks
 
+def assess_object(read,checks,account,bucket,evidence,version=None):
+    """Bind the exact version, checksum and length to a verified local package."""
+    if not version:
+        return {"state":"pending"}
+    if not bucket or not checks or any(value!="verified" for value in checks.values()):
+        return {"state":"blocked"}
+    if (not isinstance(version,str) or version=="null" or not version.strip()
+            or len(version)>1024 or any(ord(c)<32 or ord(c)==127 for c in version)):
+        return {"state":"blocked"}
+    key=f"releases/{evidence['source_commit']}/{evidence['package_sha256']}/portal.zip"
+    expected=base64.b64encode(bytes.fromhex(evidence["package_sha256"])).decode("ascii")
+    try:
+        head=read("s3api","head-object","--bucket",bucket,"--key",key,
+                  "--version-id",version,"--checksum-mode","ENABLED","--expected-bucket-owner",account)
+        if (head.get("VersionId")!=version or head.get("DeleteMarker") is True
+                or head.get("ChecksumSHA256")!=expected or head.get("ContentLength")!=evidence["package_bytes"]
+                or head.get("ServerSideEncryption") not in ("AES256","aws:kms","aws:kms:dsse")
+                or head.get("ChecksumType") not in (None,"FULL_OBJECT")):
+            return {"state":"blocked"}
+        return {"state":"verified","key":key,"version":version,"sha256":evidence["package_sha256"]}
+    except (ValueError,KeyError,TypeError,AttributeError,OSError,subprocess.SubprocessError):
+        return {"state":"unknown"}
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source",required=True)
@@ -112,6 +136,7 @@ def main():
     p.add_argument("--profile",default="bakata")
     p.add_argument("--account",required=True)
     p.add_argument("--bucket")
+    p.add_argument("--version",help="Explicit S3 object version, never latest")
     args=p.parse_args()
     if not SHA.fullmatch(args.source) or not ACCOUNT.fullmatch(args.account) or (args.bucket and not BUCKET.fullmatch(args.bucket)):
         p.error("invalid identity")
@@ -120,11 +145,15 @@ def main():
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,zipfile.BadZipFile):
         print(json.dumps({"decision":"NO-GO","package":"rejected","provisioned":False}))
         return 2
-    checks=assess_aws(lambda *cmd:aws_read(args.profile,*cmd),args.account,args.bucket)
-    print(json.dumps({"schema":"bakata-control-portal-preflight-v1","decision":"NO-GO","package":evidence,
-          "aws":checks,"pending":["exact-head-foundation-and-portal-run-review","approved-budget","versioned-s3-object-integrity",
-          "reviewed-cloudformation-change-set","authorized-user-and-live-mfa-acceptance"],"provisioned":False},indent=2,sort_keys=True))
-    return 0 if all(v=="verified" for v in checks.values()) else 2
+    read=lambda *cmd:aws_read(args.profile,*cmd)
+    checks=assess_aws(read,args.account,args.bucket)
+    obj=assess_object(read,checks,args.account,args.bucket,evidence,args.version)
+    pending=["exact-head-foundation-and-portal-run-review","approved-budget","reviewed-cloudformation-change-set","authorized-user-and-live-mfa-acceptance"]
+    if obj["state"]!="verified":
+        pending.append("versioned-s3-object-integrity")
+    print(json.dumps({"schema":"bakata-control-portal-preflight-v2","decision":"NO-GO","package":evidence,
+          "aws":checks,"object":obj,"pending":pending,"provisioned":False},indent=2,sort_keys=True))
+    return 0 if all(v=="verified" for v in checks.values()) and obj["state"]=="verified" else 2
 
 if __name__=="__main__":
     raise SystemExit(main())

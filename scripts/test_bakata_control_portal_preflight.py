@@ -1,4 +1,5 @@
 import hashlib
+import base64
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,29 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result["bucket-encryption"],"verified")
         for call in read.call_args_list[2:]:
             self.assertIn("--expected-bucket-owner",call.args)
+
+    def test_exact_s3_object_version(self):
+        evidence={"source_commit":"a"*40,"package_sha256":"b"*64,"package_bytes":123}
+        good={"VersionId":"opaque-version","ChecksumSHA256":base64.b64encode(bytes.fromhex("b"*64)).decode("ascii"),
+              "ContentLength":123,"ServerSideEncryption":"AES256","ChecksumType":"FULL_OBJECT"}
+        read=Mock(return_value=good)
+        args=(read,{"account":"verified","bucket-versioning":"verified"},"111111111111","fixture-bucket",evidence)
+        result=p.assess_object(*args,"opaque-version")
+        self.assertEqual(result["state"],"verified")
+        self.assertEqual(result["key"],"releases/"+"a"*40+"/"+"b"*64+"/portal.zip")
+        self.assertIn("--version-id",read.call_args.args)
+        self.assertIn("--checksum-mode",read.call_args.args)
+        for change in ({"VersionId":"other"},{"ChecksumSHA256":"wrong"},{"ContentLength":124},{"DeleteMarker":True},{"ChecksumType":"COMPOSITE"},{"ServerSideEncryption":None}):
+            read.return_value=dict(good,**change)
+            self.assertEqual(p.assess_object(*args,"opaque-version")["state"],"blocked")
+
+    def test_object_not_read_when_prerequisites_missing(self):
+        evidence={"source_commit":"a"*40,"package_sha256":"b"*64,"package_bytes":123}
+        read=Mock()
+        self.assertEqual(p.assess_object(read,{"account":"verified"},"111111111111","fixture-bucket",evidence)["state"],"pending")
+        self.assertEqual(p.assess_object(read,{"account":"blocked"},"111111111111","fixture-bucket",evidence,"version")["state"],"blocked")
+        self.assertEqual(p.assess_object(read,{"account":"verified"},"111111111111","fixture-bucket",evidence,"null")["state"],"blocked")
+        read.assert_not_called()
 
 if __name__=="__main__":
     unittest.main()
