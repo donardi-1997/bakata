@@ -2,6 +2,7 @@
 """Seal and independently verify CI-only candidate bundles. No registry writes."""
 import argparse
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+from collections import Counter
 
 TARGETS = {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -64,11 +66,44 @@ def inspect_archive(path, image_id, tag):
         data = json.loads(raw)
         if data.get("os") != "linux" or data.get("architecture") != "amd64":
             raise ValueError("unexpected platform")
-        if not manifest[0].get("Layers"):
-            raise ValueError("archive layers missing")
-        for name in manifest[0]["Layers"]:
-            if not archive.getmember(name).isfile():
+        layers = manifest[0].get("Layers")
+        diff_ids = data.get("rootfs", {}).get("diff_ids")
+        if not isinstance(layers, list) or not layers or not isinstance(diff_ids, list) or len(layers) != len(diff_ids):
+            raise ValueError("archive layer/config mismatch")
+        if any(not isinstance(d, str) or not DIGEST.fullmatch(d) for d in diff_ids):
+            raise ValueError("invalid rootfs diff ID")
+        # Validate the uncompressed layer content against the image config.
+        # Docker save can emit raw tar layers or gzip-compressed OCI blobs.
+        expected = dict(zip(layers, diff_ids))
+        if any(expected[name] != digest for name, digest in zip(layers, diff_ids)):
+            raise ValueError("inconsistent repeated layer")
+        counts = Counter(m.name for m in archive.getmembers())
+        if any(counts[name] != 1 for name in {"manifest.json", manifest[0]["Config"], *layers}):
+            raise ValueError("duplicate or missing archive member")
+    # A second sequential pass avoids repeatedly seeking backwards in the
+    # compressed archive. No extraction or execution of image content.
+    seen = set()
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            if member.name not in expected:
+                continue
+            if not member.isfile() or member.name in seen:
                 raise ValueError("invalid archive layer")
+            stream = archive.extractfile(member)
+            # BufferedReader supplies peek without consuming bytes.
+            import io
+            with io.BufferedReader(stream) as buffered:
+                prefix = buffered.peek(4)[:4]
+                if prefix.startswith(b"\x1f\x8b"):
+                    with gzip.GzipFile(fileobj=buffered) as decoded:
+                        digest = hashlib.file_digest(decoded, "sha256").hexdigest()
+                else:
+                    digest = hashlib.file_digest(buffered, "sha256").hexdigest()
+            if "sha256:" + digest != expected[member.name]:
+                raise ValueError("archive layer digest mismatch")
+            seen.add(member.name)
+    if seen != set(expected):
+        raise ValueError("missing archive layer")
 
 
 def seal(args):
@@ -94,7 +129,6 @@ def seal(args):
             code = save.wait()
         if code:
             raise ValueError("docker save failed")
-    inspect_archive(archive, image_id, tag)
     for name, path in (("vulnerabilities.json", args.report), ("sbom.cdx.json", args.sbom),
                        ("Dockerfile", args.recipe), ("build-evidence.txt", args.evidence)):
         shutil.copyfile(path, args.out / name)

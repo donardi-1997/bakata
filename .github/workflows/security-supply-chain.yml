@@ -577,3 +577,101 @@ jobs:
           path: ${{ runner.temp }}/candidate-index/
           if-no-files-found: error
           retention-days: 14
+
+  residual-remediation:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: wordpress-apache
+            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+          - target: wordpress-research
+            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
+          - target: mariadb-qa
+            base: ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build minimal-package remediation candidate
+        env:
+          BASE: ${{ matrix.base }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/residual-context" "$RUNNER_TEMP/security-evidence"
+          [[ "$BASE" =~ ^(wordpress|ghcr.io/dgcosenza/mariadb)@sha256:[a-f0-9]{64}$ ]]
+          printf 'FROM %s\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
+          if [[ "$TARGET" == mariadb-qa ]]; then
+            cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
+          RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
+              apt-get install -y --no-install-recommends mawk; \
+              apt-get -s purge gawk > /tmp/removal-plan; cat /tmp/removal-plan; \
+              awk '$1 == "Remv" || $1 == "Purg" { if ($2 != "gawk") exit 1 }' /tmp/removal-plan; \
+              apt-get purge -y gawk; \
+              awk 'BEGIN { if (1+1 != 2) exit 1 }'; \
+              rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
+          EOF
+          else
+            cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
+          RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
+              apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
+              awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|libc-dev-bin|linux-headers-[A-Za-z0-9.+-]+)$/) exit 1 }' /tmp/removal-plan; \
+              apt-get purge -y linux-libc-dev; \
+              rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
+          EOF
+          fi
+          docker build --platform linux/amd64 -t bakata-residual:local "$RUNNER_TEMP/residual-context"
+          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
+          docker image inspect bakata-residual:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W > "$RUNNER_TEMP/security-evidence/packages.txt"
+      - name: Check required runtime and removed package
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == mariadb-qa ]]; then
+            ! docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W gawk
+            docker run --rm --network none --entrypoint awk bakata-residual:local 'BEGIN { print "ok" }' | grep -qx ok
+            name="bakata-residual-db-$GITHUB_RUN_ID"
+            trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
+            docker run -d --name "$name" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 bakata-residual:local
+            for i in $(seq 1 60); do
+              if docker exec "$name" mariadb-admin --protocol=socket ping --silent && docker exec "$name" mariadb -N -e 'SELECT 1' | grep -qx 1; then
+                docker exec "$name" mariadb -e 'CREATE DATABASE synthetic; CREATE TABLE synthetic.t (id INT); INSERT INTO synthetic.t VALUES (1);'
+                docker exec "$name" mariadb-dump synthetic > "$RUNNER_TEMP/synthetic.sql"
+                docker exec "$name" mariadb -e 'CREATE DATABASE restored'
+                docker exec -i "$name" mariadb restored < "$RUNNER_TEMP/synthetic.sql"
+                docker exec "$name" mariadb -N restored -e 'SELECT id FROM t' | grep -qx 1
+                exit 0
+              fi
+              sleep 2
+            done
+            docker logs --tail 50 "$name"
+            exit 1
+          else
+            ! docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W linux-libc-dev
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
+          fi
+      - name: Generate candidate SBOM
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-residual:local
+      - name: Scan candidate without suppression
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-residual:local
+      - name: Summarize residual findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-residual-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
