@@ -141,6 +141,47 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
         self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
 
+    def test_devops_history_and_repository_evidence(self):
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        row={"workflow":"foundation","run_id":42,"head_sha":"a"*40,"status":"completed",
+             "conclusion":"success","run_started_at":(now-dt.timedelta(minutes=2)).isoformat(),
+             "updated_at":now.isoformat(),"run_attempt":1,"private":"never-show"}
+        history=portal.workflow_history([row],"foundation",now)
+        self.assertEqual(history[0]["run_attempt"],1)
+        self.assertNotIn("private",history[0])
+        self.assertEqual(portal.workflow_history([row,row],"foundation",now),[])
+        self.assertEqual(portal.workflow_history([row],"portal",now),[])
+        self.assertEqual(portal.workflow_history([row]*6,"foundation",now),[])
+        repo={"captured":now.isoformat(),"main":{"sha":"b"*40},
+              "pulls":[{"number":254,"draft":True,"base":"main","updated_at":now.isoformat(),"url":"never-show"}],
+              "release":{"id":1,"tag":"v3.0.0","published_at":now.isoformat()}}
+        result=portal.repository_evidence(repo,now,now)
+        self.assertEqual(result["pulls"][0]["number"],254)
+        self.assertEqual(result["main"]["sha"],"b"*40)
+        self.assertEqual(result["release"]["tag"],"v3.0.0")
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertIsNone(portal.repository_evidence(repo,now,now+dt.timedelta(hours=2)))
+        repo["pulls"].append(repo["pulls"][0])
+        self.assertIsNone(portal.repository_evidence(repo,now,now)["pulls"])
+        repo["release"]["tag"]="<script>"
+        self.assertIsNone(portal.repository_evidence(repo,now,now)["release"])
+
+    def test_resource_evidence_optional_bounded_and_source_aged(self):
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        sample={"captured":now.isoformat(),"cpu_pct":0,"memory_pct":52,
+                "root_disk_pct":100,"uptime_seconds":86401,"private":"omit"}
+        result=portal.resource_evidence(sample,now,now)
+        self.assertEqual(result,{"captured":now.isoformat(),"cpu_pct":0,"memory_pct":52,
+                                 "root_disk_pct":100,"uptime_seconds":86401})
+        self.assertIsNone(portal.resource_evidence(sample,now+dt.timedelta(seconds=181),now))
+        self.assertIsNone(portal.resource_evidence(sample,now,now+dt.timedelta(seconds=301)))
+        self.assertIsNone(portal.resource_evidence(None,now,now))
+        sample.update(cpu_pct=True,memory_pct=-1,root_disk_pct=101,uptime_seconds=1.5)
+        self.assertIsNone(portal.resource_evidence(sample,now,now))
+        sample.update(cpu_pct=45)
+        self.assertEqual(portal.resource_evidence(sample,now,now),
+                         {"captured":now.isoformat(),"cpu_pct":45})
+
     def test_p0_host_parser_and_iam(self):
         text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
@@ -170,6 +211,14 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["backup"]["integrity"],"not-verified")
         self.assertNotIn("never-show",json.dumps(result))
         self.assertEqual(result["costs"]["usd_micros"],2000000)
+        raw["costs"]["billing_captured"]=now.isoformat()
+        raw["costs"]["daily"]=[{"date":"2026-12-%02d"%i,"usd_micros":2000000 if i==1 else 0,"estimated":True} for i in range(1,7)]
+        self.assertEqual(len(portal.p1_evidence(raw,now)["costs"]["daily"]),6)
+        raw["costs"]["daily"][0]["usd_micros"]=1
+        self.assertNotIn("daily",portal.p1_evidence(raw,now)["costs"])
+        raw["costs"]["billing_captured"]=(now-dt.timedelta(hours=31)).isoformat()
+        self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
+        raw["costs"]["billing_captured"]=now.isoformat()
         raw["costs"]["usd_micros"]=1
         self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
         self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
@@ -237,10 +286,15 @@ class PortalTests(unittest.TestCase):
         self.assertLess(len((root/"collectors-template.json").read_bytes()),51200)
         r=template["Resources"]
         code=(root/"cloud_collector.py").read_text()
+        import importlib.util
+        spec=importlib.util.spec_from_file_location("package_collectors",root/"package_collectors.py")
+        pack=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pack)
+        self.assertEqual(pack.render(template,code),(root/"collectors-template.json").read_text())
         expected={"Fast":{"p0","p2"},"Slow":{"p1"},"Billing":{"billing"}}
         for mode,keys in expected.items():
             props=r[mode+"Function"]["Properties"]
-            self.assertEqual(props["Code"]["ZipFile"],code)
+            self.assertEqual(props["Code"]["ZipFile"],pack.inline(code,mode))
             self.assertNotIn("ReservedConcurrentExecutions",props)
             self.assertEqual(props["Timeout"],60)
             self.assertEqual(r[mode+"Schedule"]["Properties"]["State"],{"Fn::If":["CollectEnabled","ENABLED","DISABLED"]})
@@ -267,6 +321,51 @@ class PortalTests(unittest.TestCase):
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
 
+    def test_packaged_collectors_execute_only_their_mode(self):
+        import types
+        template=json.loads((ROOT/"infra/ops-control/collectors-template.json").read_text())
+        boto=types.ModuleType("boto3")
+        boto.client=Mock(side_effect=AssertionError("unexpected AWS request"))
+        config=types.ModuleType("botocore.config")
+        config.Config=Mock()
+        fixtures={
+            "fast":({"fresh_host":Mock(return_value={"commit":"a"*40}),
+                     "probe":Mock(return_value="healthy"),
+                     "ci":Mock(return_value=[{}, {}, {}]),
+                     "agents":Mock(return_value={"executions":[],"schedule":"DISABLED",
+                                                 "alarms":dict.fromkeys(range(4),"OK")})},["p0","p2"]),
+            "slow":({"backup":Mock(return_value={"state":"inventory-complete"}),
+                     "cached_cost":Mock(return_value=None),
+                     "repository_activity":Mock(return_value=None)},["p1"]),
+            "billing":({"costs":Mock(return_value=None)},["billing"]),
+        }
+        with patch.dict(sys.modules,{"boto3":boto,"botocore.config":config}):
+            for mode,(stubs,keys) in fixtures.items():
+                with self.subTest(mode=mode):
+                    ns={}
+                    source=template["Resources"][mode.title()+"Function"]["Properties"]["Code"]["ZipFile"]
+                    exec(compile(source,"<packaged-"+mode+">","exec"),ns)
+                    for name,stub in stubs.items():
+                        self.assertTrue(callable(ns.get(name)),name)
+                        ns[name]=stub
+                    ns["write"]=Mock()
+                    ns["client"]=Mock(side_effect=AssertionError("unexpected AWS request"))
+                    with patch.dict(os.environ,{"MODE":mode}):
+                        self.assertEqual(ns["handler"]({},None),{"state":"published","mode":mode})
+                    self.assertEqual([c.args[0] for c in ns["write"].call_args_list],keys)
+                    for key,call in zip(keys,ns["write"].call_args_list):
+                        self.assertEqual(call.args[1]["schema"],"bakata-control-"+key+"-v1")
+                    ns["write"].reset_mock()
+                    for stub in stubs.values(): stub.reset_mock()
+                    for wrong in set(fixtures)-{mode}:
+                        with patch.dict(os.environ,{"MODE":wrong}):
+                            with self.assertRaisesRegex(ValueError,"wrong collector mode"):
+                                ns["handler"]({},None)
+                    ns["write"].assert_not_called()
+                    ns["client"].assert_not_called()
+                    for stub in stubs.values(): stub.assert_not_called()
+        boto.client.assert_not_called()
+
     def test_cloud_evidence_source_age_and_billing_cadence(self):
         import importlib.util
         import types
@@ -283,10 +382,44 @@ class PortalTests(unittest.TestCase):
         host={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}}
         with patch.object(module,"read",return_value=host):
             self.assertEqual(module.fresh_host(now)["commit"],"a"*40)
+            self.assertNotIn("resources",module.fresh_host(now))
+            host["production"]["resources"]={"captured":now.isoformat(),"cpu_pct":25}
+            self.assertEqual(module.fresh_host(now)["resources"],host["production"]["resources"])
             with self.assertRaises(ValueError):
                 module.fresh_host(now+dt.timedelta(seconds=181))
             host["production"]["tracked"]="dirty"
             self.assertNotIn("commit",module.fresh_host(now))
+        ce=Mock()
+        ce.get_cost_and_usage.return_value={"ResultsByTime":[
+            {"TimePeriod":{"Start":"2026-12-01","End":"2026-12-02"},"Estimated":False,"Groups":[{"Keys":["Amazon Lightsail"],"Metrics":{"UnblendedCost":{"Amount":"1.25","Unit":"USD"}}}]},
+            {"TimePeriod":{"Start":"2026-12-02","End":"2026-12-03"},"Estimated":True,"Groups":[{"Keys":["Amazon Bedrock"],"Metrics":{"UnblendedCost":{"Amount":"0.75","Unit":"USD"}}}]}]}
+        with patch.object(module,"client",return_value=ce):
+            cost=module.costs(dt.date(2026,12,3))
+            self.assertEqual(cost["usd_micros"],2000000)
+            self.assertEqual([r["usd_micros"] for r in cost["daily"]],[1250000,750000])
+            self.assertTrue(cost["estimated"])
+            ce.get_cost_and_usage.assert_called_once()
+            self.assertEqual(ce.get_cost_and_usage.call_args.kwargs["Granularity"],"DAILY")
+            ce.get_cost_and_usage.return_value["NextPageToken"]="unread"
+            with self.assertRaises(ValueError): module.costs(dt.date(2026,12,3))
+        rows=[{"workflow_id":431132324,"id":i,"head_sha":"a"*40,"head_branch":"main","head_repository":{"full_name":module.REPO},
+               "repository":{"full_name":module.REPO},"status":"completed","conclusion":"success"} for i in range(10,0,-1)]
+        with patch.object(module,"get",return_value=json.dumps({"workflow_runs":rows}).encode()) as get:
+            observed=module.ci()
+            self.assertEqual(len(observed),1)
+            self.assertEqual([r["run_id"] for r in observed[0]["history"]],[10,9,8,7,6])
+            get.assert_called_once()
+        def get_repo(url,*args):
+            if "/pulls?" in url: return json.dumps([{"number":254,"draft":True,"updated_at":now.isoformat(),"state":"open","base":{"ref":"main","repo":{"full_name":module.REPO}}}]).encode()
+            if url.endswith("/releases/latest"): raise ValueError("unavailable")
+            if url.endswith("/commits/main"): return json.dumps({"sha":"a"*40}).encode()
+            raise AssertionError(url)
+        with patch.object(module,"get",side_effect=get_repo) as get:
+            repo=module.repository_activity(now)
+            self.assertEqual(repo["pulls"][0]["number"],254)
+            self.assertIsNone(repo["release"])
+            self.assertEqual(repo["main"]["sha"],"a"*40)
+            self.assertEqual(get.call_count,3)
         bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)
@@ -324,7 +457,7 @@ class PortalTests(unittest.TestCase):
             s.put_object.side_effect=RuntimeError("precondition failed")
             with self.assertRaises(RuntimeError):
                 module.write("p0",data)
-        with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
+        with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"repository_activity",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
             self.assertEqual(module.handler({},None)["state"],"published")
             self.assertEqual(write.call_args.args[0],"p1")
             self.assertEqual(write.call_args.args[1]["release"]["decision"],"blocked")
