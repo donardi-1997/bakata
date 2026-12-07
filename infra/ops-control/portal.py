@@ -113,6 +113,20 @@ P0_WORKFLOWS = ("foundation", "portal", "preflight")
 P0_STATES = ("healthy", "unhealthy", "unknown")
 P0_MAX_BYTES = 16384
 
+def resource_evidence(value, captured, now):
+    # Optional extension: old producers and invalid samples must not break P0.
+    try:
+        if type(value) is not dict:
+            return None
+        stamp=dt.datetime.fromisoformat(value["captured"])
+        if stamp.tzinfo is None or not -15<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
+            return None
+        limits={"cpu_pct":100,"memory_pct":100,"root_disk_pct":100,"uptime_seconds":3153600000}
+        valid={k:value[k] for k,limit in limits.items() if type(value.get(k)) is int and 0<=value[k]<=limit}
+        return dict(valid,captured=stamp.isoformat()) if valid else None
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
 def p0_evidence(value, now):
     """Return only typed, allowlisted evidence. Never trust labels or URLs in S3."""
     import re
@@ -137,6 +151,7 @@ def p0_evidence(value, now):
                   for k in ("wordpress","database","storefront","woo_store_api")}
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
+        health["resources"]=resource_evidence(host.get("resources"),captured,now)
         workflows = []
         rows = value["workflows"]
         if type(rows) is not list or len(rows) > len(P0_WORKFLOWS):
