@@ -211,6 +211,32 @@ class PortalTests(unittest.TestCase):
             run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
             self.assertIsNone(module.catalog_metrics(host))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
+        funnel=module.parse_funnel("12\t5\t3\t1\t1\t1\t2",now,12)
+        self.assertEqual(funnel["review"],5)
+        self.assertEqual(funnel["manual"],2)
+        self.assertEqual(module.parse_funnel("0\t0\t0\t0\t0\t0\t0",now,0)["products"],0)
+        self.assertIn("START TRANSACTION READ ONLY",module.FUNNEL_COMMAND)
+        self.assertIn("max_statement_time=1",module.FUNNEL_COMMAND)
+        self.assertIn("r.observation_digest=f.digest",module.FUNNEL_SQL)
+        self.assertIn("m.observation_digest=f.digest",module.FUNNEL_SQL)
+        for bad in ("11\t5\t3\t1\t1\t1\t2","12\t13\t3\t1\t1\t1\t2",
+                    "12\t5\t1\t1\t1\t1\t2","12\t-1\t3\t1\t1\t1\t2","12\t5"):
+            with self.assertRaises(ValueError):
+                module.parse_funnel(bad,now,12)
+        with patch.object(module.subprocess,"run",side_effect=module.subprocess.TimeoutExpired("funnel",5)) as run:
+            self.assertIsNone(module.funnel_metrics(sample))
+            self.assertEqual(run.call_args.kwargs["timeout"],5)
+        self.assertEqual(portal.funnel_evidence(funnel,now,now,12),funnel)
+        self.assertIsNone(portal.funnel_evidence(dict(funnel,review=True),now,now,12))
+        self.assertIsNone(portal.funnel_evidence(dict(funnel,completed=4),now,now,12))
+        self.assertIsNone(portal.funnel_evidence(dict(funnel,captured=(now+dt.timedelta(seconds=16)).isoformat()),now,now,12))
+        self.assertIsNone(portal.funnel_evidence(funnel,now,now+dt.timedelta(seconds=301),12))
+        self.assertIsNone(portal.funnel_evidence(funnel,now,now,13))
+        sample["funnel"]=dict(funnel,secret="never-show")
+        self.assertEqual(portal.catalog_evidence(sample,now,now)["funnel"],funnel)
+        sample["funnel"]=dict(funnel,review=13)
+        self.assertNotIn("funnel",portal.catalog_evidence(sample,now,now))
+        sample["funnel"]=funnel
         sample["secret"]="never-show"
         result=portal.catalog_evidence(sample,now,now)
         self.assertEqual(result["products"],12)

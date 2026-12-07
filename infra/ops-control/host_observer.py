@@ -61,6 +61,32 @@ docker exec bakata-db-1 sh -ec '
 '
 '''
 
+# Fixed second aggregate, optional and isolated from basic inventory.
+# Cohort: latest local observation per identity, not an all-time conversion funnel.
+FUNNEL_SQL="WITH latest AS (SELECT t.identity,t.observed_at,t.digest,t.payload FROM wp_bakata_visible_catalog t JOIN (SELECT identity,MAX(observed_at) AS latest_at FROM wp_bakata_visible_catalog GROUP BY identity) l ON l.identity=t.identity AND l.latest_at=t.observed_at), flags AS (SELECT l.identity,l.observed_at,l.digest,CASE WHEN l.observed_at BETWEEN CONCAT(DATE_FORMAT(UTC_TIMESTAMP()-INTERVAL 24 HOUR,0x25592d256d2d25645425483a25693a2573),0x2e3030305a) AND CONCAT(DATE_FORMAT(UTC_TIMESTAMP(),0x25592d256d2d25645425483a25693a2573),0x2e3939395a) AND CAST(JSON_VALUE(l.payload,0x242e646973706c61795f73746f636b) AS SIGNED)>0 AND JSON_VALUE(l.payload,0x242e646973706c61795f7072696365) IS NOT NULL THEN 1 ELSE 0 END AS eligible FROM latest l), cohorts AS (SELECT f.identity,f.eligible,EXISTS(SELECT 1 FROM wp_bakata_observed_research r WHERE r.identity=f.identity AND r.observed_at=f.observed_at AND r.observation_digest=f.digest AND r.state=0x70656e64696e675f696e746567726174696f6e) AS requested,EXISTS(SELECT 1 FROM wp_bakata_observed_research r JOIN wp_bakata_research_attempt a ON a.request_id=r.request_id WHERE r.identity=f.identity AND r.observed_at=f.observed_at AND r.observation_digest=f.digest AND r.state=0x70656e64696e675f696e746567726174696f6e AND a.state=0x636f6d706c65746564) AS completed,EXISTS(SELECT 1 FROM wp_bakata_observed_research r JOIN wp_bakata_research_attempt a ON a.request_id=r.request_id WHERE r.identity=f.identity AND r.observed_at=f.observed_at AND r.observation_digest=f.digest AND r.state=0x70656e64696e675f696e746567726174696f6e AND a.state=0x7265736572766564) AS reserved,EXISTS(SELECT 1 FROM wp_bakata_observed_research r JOIN wp_bakata_research_attempt a ON a.request_id=r.request_id WHERE r.identity=f.identity AND r.observed_at=f.observed_at AND r.observation_digest=f.digest AND r.state=0x70656e64696e675f696e746567726174696f6e AND a.state=0x756e6365727461696e) AS uncertain,EXISTS(SELECT 1 FROM wp_bakata_observed_market m WHERE m.identity=f.identity AND m.observed_at=f.observed_at AND m.observation_digest=f.digest) AS manual FROM flags f) SELECT COUNT(*),COALESCE(SUM(eligible),0),COALESCE(SUM(requested),0),COALESCE(SUM(completed),0),COALESCE(SUM(reserved),0),COALESCE(SUM(uncertain),0),COALESCE(SUM(manual),0) FROM cohorts"
+FUNNEL_COMMAND=CATALOG_COMMAND.replace(
+    "SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog",
+    FUNNEL_SQL)
+FUNNEL_FIELDS=("products","review","requested","completed","reserved","uncertain","manual")
+
+def parse_funnel(raw,now,products):
+    fields=raw.rstrip("\n").split("\t")
+    if len(fields)!=len(FUNNEL_FIELDS) or not all(re.fullmatch(r"[0-9]{1,10}",v) for v in fields):
+        raise ValueError("funnel shape")
+    counts=dict(zip(FUNNEL_FIELDS,map(int,fields)))
+    if counts["products"]!=products or not all(0<=v<=products for v in counts.values()):
+        raise ValueError("funnel cohort")
+    if sum(counts[k] for k in ("completed","reserved","uncertain"))>counts["requested"]:
+        raise ValueError("funnel states")
+    return dict(counts,captured=now.isoformat(),basis="latest-observation")
+
+def funnel_metrics(catalog):
+    try:
+        row=subprocess.run(["/bin/bash","-c",FUNNEL_COMMAND],check=True,capture_output=True,timeout=5,text=True)
+        return parse_funnel(row.stdout,dt.datetime.now(dt.timezone.utc),catalog["products"])
+    except (OSError,ValueError,OverflowError,subprocess.SubprocessError):
+        return None
+
 def parse_catalog(raw,now):
     parts=raw.rstrip("\n").split("\t")
     if len(parts)!=3 or not all(re.fullmatch(r"[0-9]{1,10}",x) for x in parts[:2]):
@@ -161,7 +187,10 @@ def main():
         host=parse_host(row.stdout)
         host["resources"]=dict(resource_metrics(),captured=now.isoformat())
         catalog=catalog_metrics(host)
-        if catalog is not None: host["catalog"]=catalog
+        if catalog is not None:
+            host["catalog"]=catalog
+            funnel=funnel_metrics(catalog)
+            if funnel is not None: catalog["funnel"]=funnel
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
         if sts.get_caller_identity()["Arn"]!=SOURCE:
