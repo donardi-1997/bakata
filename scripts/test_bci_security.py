@@ -41,7 +41,9 @@ class SecurityTest(unittest.TestCase):
         self.assertTrue(inspect_workflow("ci.yml", source, ALLOWED))
         self.assertTrue(inspect_workflow("other.yml", source, ALLOWED))
         self.assertTrue(inspect_workflow("ci.yml", source.replace("deploy_dev", "checks"), ALLOWED))
-        self.assertFalse(inspect_workflow("research-image-publish.yml", "permissions:\n  id-token: write", ALLOWED))
+        self.assertTrue(inspect_workflow("research-image-publish.yml", "permissions:\n  id-token: write", ALLOWED))
+        self.assertFalse(inspect_workflow("research-image-publish.yml", "jobs:\n  publish:\n    permissions:\n      id-token: write", ALLOWED))
+        self.assertTrue(inspect_workflow("research-image-publish.yml", "jobs:\n  other:\n    permissions:\n      id-token: write", ALLOWED))
         self.assertTrue(inspect_workflow("research-image-publish.yml", "permissions:\n  contents: write", ALLOWED))
 
     def test_candidate_oidc_grants_are_exact_and_job_scoped(self):

@@ -13,6 +13,16 @@ on:
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
       - 'qa/dropify-visible-save.mjs'
+      - 'qa/dropify-visible-export.mjs'
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
+      - 'scripts/bci_dependencies.py'
+      - '.github/actions/bci-store-prepare/**'
+      - '.github/actions/bci-store-bootstrap/**'
+      - '.github/actions/bci-qa-dependencies/**'
+      - 'compose.yaml'
+      - '.env.example'
+      - 'scripts/bootstrap.sh'
       - '.github/workflows/dropify-visible-panel.yml'
 permissions:
   contents: read

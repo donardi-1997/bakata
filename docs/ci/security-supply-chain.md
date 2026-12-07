@@ -9,3 +9,21 @@ Scope:
 - Weekly schedule, manual dispatch, and relevant PR/push paths. Matrix capped at two simultaneous image jobs.
 
 Limitations: Python transitive coverage is only as complete as the committed lists. WordPress plugins, other architectures, final built images, signing/attestation and deployment gates are follow-up work. Do not interpret this report as production certification. No required Foundation checks removed or weakened. Initial vulnerability findings may legitimately fail the candidate and must be triaged; do not bypass findings to merge.
+
+## First scan and remediation pilot — 2026-12-07
+
+Run 47864768410 produced valid reports and SBOMs for six digest-pinned images. Both Python declaration scans and inventory passed. Counts below are per image/package/advisory occurrence, not unique CVEs or verified exploitability:
+
+| Image digest prefix | HIGH | CRITICAL | With fixed version |
+|---|---:|---:|---:|
+| WordPress 5514072b | 249 | 4 | 135 |
+| WordPress 9b46af6a | 249 | 4 | 135 |
+| WordPress CLI fc50189a | 25 | 0 | 25 |
+| Python 191083cd | 54 | 0 | 7 |
+| MariaDB official 3142de55 | 25 | 1 | 26 |
+| MariaDB QA ae27b880 | 60 | 2 | 6 |
+| Total | 662 | 11 | 334 |
+
+All 25 CLI findings have reported fixes (Alpine packages); Python has seven fixable occurrences. WordPress Apache includes linux-libc-dev headers (158 per image) and libxml2; header findings require runtime applicability review, not blanket ignores. Official MariaDB 11.4.14 findings target Go stdlib embedded in gosu; updating OS packages alone does not remediate that binary. The already-reviewed third-party QA MariaDB 11.8.10 now has two critical gawk advisories without a reported fix; prior archived Scout results are not current clearance. Do not change its approved digest or switch database major versions without independent review and backup/restore compatibility tests.
+
+The pilot builds disposable patched CLI (apk upgrade, restores www-data user) and Python (apt upgrade) candidates from the exact original bases, then checks executable startup without network and scans the resulting local image. It reports SBOM, scan JSON, image config ID and recipe; package mirrors are mutable, so this is an experiment, not a reproducible release or an immutable published replacement. No deployment, publication, AWS credentials or production change. The original image scans retain their failure threshold; pilot success is not approval to deploy. The job summary exposes finding counts and bounded critical CVE details in logs for triage. Remaining unpatched findings require vendor updates or individual documented applicability/mitigation review, not automatic suppression.

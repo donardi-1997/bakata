@@ -43,10 +43,6 @@ def inspect_workflow(name, source, allowed):
         perm = PRIVILEGED.match(line)
         if perm:
             key = perm.group(1)
-            # Existing research workflow grants workflow-wide OIDC. Record debt,
-            # not a permission to add any other write scope.
-            if key == "id-token" and name == "research-image-publish.yml" and job is None:
-                continue
             if key != "id-token" or job not in allowed.get(name, []):
                 findings.append(f"{name}:{n}: unexpected literal write grant")
         if re.match(r"^\s*permissions:\s*write-all\b", line):

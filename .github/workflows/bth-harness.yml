@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/bth-harness.yml'
       - '.github/actions/bth-browser/**'
+      - 'scripts/bci_dependencies.py'
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
       - 'infra/bth/**'
       - 'scripts/bth*'
       - 'scripts/test_bth*.py'

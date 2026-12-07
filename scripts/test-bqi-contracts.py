@@ -258,7 +258,9 @@ def validate_workflows() -> None:
         require("00943011d9042930efac3dcd3a170e4273319bc8" in text, f"{name}: AWS action must be immutable-pinned")
     for path in (ROOT / ".github/workflows").glob("qa-*.yml"):
         text = path.read_text(encoding="utf-8")
-        require("workflow_run:" not in text and "push:" not in text and "pull_request:" not in text,
+        require(all(trigger not in text for trigger in (
+                    "workflow_run:", "push:", "pull_request:", "pull_request_target:", "schedule:", "workflow_call:", "repository_dispatch:",
+                )),
                 f"{path.name}: QA mutations may not run automatically")
         require("aws-region: us-east-1" in text,
                 f"{path.name}: AWS region must be explicit and BQI-scoped")
