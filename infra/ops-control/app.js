@@ -86,7 +86,7 @@ function renderP0(data){
   const age=Date.now()-Date.parse(resources?.captured||"");
   const valid=Number.isFinite(age)&&age>=-30000&&age<=300000;
   container.append(element("h3","Recursos del host de producción"));
-  const resourceGrid=element("div",null,"metrics");
+  const resourceGrid=element("div",null,"metrics");resourceGrid.id="host-resources";
   for(const [key,label,detail] of [["cpu_pct","CPU","Muestra de un segundo"],["memory_pct","Memoria","Memoria no disponible para nuevas cargas"],["root_disk_pct","Disco raíz","Ocupación del sistema de archivos raíz"]]){
     const v=valid?resources[key]:null;
     const ok=Number.isInteger(v)&&v>=0&&v<=100;
@@ -123,7 +123,7 @@ function renderWorkflowHistory(container,workflows){
   const rows=Array.isArray(workflows)?workflows:[];
   const success=rows.filter(r=>r.status==="completed"&&r.conclusion==="success").length;
   const failure=rows.filter(r=>r.status==="completed"&&["failure","timed_out","startup_failure"].includes(r.conclusion)).length;
-  const grid=element("div",null,"metrics");
+  const grid=element("div",null,"metrics");grid.id="ci-metrics";
   grid.append(metric("CI observado",rows.length+" / 3","Workflows objetivo"),metric("Últimas ejecuciones exitosas",success+" / "+rows.length,"No acredita despliegue"),metric("Fallos observados",String(failure),"Último resultado por workflow"));
   container.append(grid);
   for(const row of rows){
