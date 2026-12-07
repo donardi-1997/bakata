@@ -242,3 +242,12 @@ run a deny-only actual Docker bridge rehearsal under the production rules
 with independently verified teardown. Keep all allow transitions and real
 provider calls blocked until route/DNS isolation, independent watchdog,
 updated immutable proxy handoff and reader identity are approved.
+
+
+### Actual production Docker deny-bridge rehearsal — 2026-12-07
+
+PR #241 and stacked #243 synchronized with main b900732cc631e569c915cff3b6804ea8bf5b76d1 without overlapping files. SSM f16c58eb-1b53-4059-9151-a0ee5da2e755 succeeded against the exact adapter source in 05e61817d3b0704da50e04a75e06a89b5d10a3bf.
+
+The first preflight stopped before mutation because the candidate directory was root:root 0755; verified no intent, bridge, container or scoped rules had been created, then corrected it to 0700 inside the already private root-owned parent. The successful rehearsal verified the pinned source, available memory, non-overlapping host routes/Docker subnets and healthy commercial containers. A root-only durable intent was recorded before inserting the deny-only IPv4/IPv6 rules. Created one dedicated external bridge and one bounded nonroot PHP container from the previously approved immutable worker image. With an IPv4 default route present, TCP probes to IMDS, the host, bridge gateway and TEST-NET external address 192.0.2.1:443 were denied. No external IPv6 default route; both IPv4 INPUT and DOCKER-USER drop counters increased. Container exited zero. Exact owned container and network were removed, their absence verified, then only the owned deny rules were removed. Commercial IDs, start times and health were unchanged. The root-only audit evidence is retained.
+
+No supplier call, token read, real allow rule or QA change. This proves deny-only behavior of the actual production Docker path for those probes, not DNS containment, IPv6 packet filtering under a usable route, positive provider egress, or crash/late-create recovery. Those gates remain open. Existing live-reader activation remains NO-GO.
