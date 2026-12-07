@@ -20,6 +20,7 @@ from intelligence.research_live_guarded_recovery import load_shape
 from intelligence.research_live_recovery import _directory, load_binding
 from intelligence.research_live_staged_recovery import load_intent
 from intelligence.research_live_stop import EmergencyStop, load_intent as load_stop
+from intelligence.research_live_historical_stop import production as historical_stop
 
 BASE=Path("/var/lib/bakata-research")
 HOST="ip-172-26-1-7"
@@ -164,10 +165,12 @@ def inspect_production():
         now=int(time.time())
         first=guarded(BASE/"guarded-rehearsal",now)
         second=staged(BASE/"live-pilot",now)
+        historical=historical_stop()
         no_pilot()
         require(daemon()==initial_daemon and commerce()==initial_commerce,"Commercial runtime changed")
         require(absent(BASE/"live-egress"),"Live egress state changed")
         return {"state":"PRODUCTION_BOOT_MIGRATION_PREFLIGHT_PASS","guarded":first,"staged":second,
+                "historical_tables":historical,
                 "prior_unit_sha256":hashlib.sha256(old.read_bytes()).hexdigest(),
                 "docker":initial_daemon,"commerce":initial_commerce,
                 "identity_verified":False,"installation_authorized":False,"late_create_excluded":False}
