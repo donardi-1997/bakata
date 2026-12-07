@@ -81,7 +81,7 @@ final class ObservedCostReview
         $held=[];$prior=$wpdb->suppress_errors(true);
         try {
             foreach ($locks as $lock) {
-                if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1) throw new \RuntimeException('Busy');
+                if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1') throw new \RuntimeException('Busy');
                 $held[]=$lock;
             }
             return $work($t);
