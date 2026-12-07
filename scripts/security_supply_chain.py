@@ -8,6 +8,8 @@ import re
 import subprocess
 
 PIN = re.compile(r"([a-z0-9][a-z0-9./_-]*)(?::[A-Za-z0-9_.-]+)?@sha256:([a-f0-9]{64})")
+ARG = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=([^\s#]+)\s*$")
+ARG_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 REQ = re.compile(r"([A-Za-z0-9_.-]+)==([0-9][A-Za-z0-9_.+!-]*)(?: --hash=sha256:[a-f0-9]{64})?")
 LOCAL = {"bakata-bqi-qa-wp-cli:7.1.5", "bakata-lightsail-qa-wp-cli:7.1.5"}
 PYTHON_INPUTS = {
@@ -24,12 +26,26 @@ def image_refs(path, source):
     if not (docker or compose):
         return set()
     refs = set()
+    build_args = {}
+    if docker:
+        for line in source.splitlines():
+            argument = ARG.match(line)
+            if argument:
+                if argument[1] in build_args:
+                    raise ValueError(f"{path}: duplicate image build argument {argument[1]}")
+                build_args[argument[1]] = argument[2]
     for line in source.splitlines():
         match = (re.match(r"^\s*FROM\s+(\S+)", line, re.I) if docker
                  else re.match(r"^\s*image:\s*([^\s#]+)", line))
         if not match:
             continue
         ref = match[1].strip("'\"")
+        if docker:
+            variable = ARG_REF.fullmatch(ref)
+            if variable:
+                if variable[1] not in build_args:
+                    raise ValueError(f"{path}: FROM references an undefined image argument")
+                ref = build_args[variable[1]]
         if compose and ref in LOCAL:
             continue  # Locally built output, not a registry base image.
         if docker and ref == "scratch":

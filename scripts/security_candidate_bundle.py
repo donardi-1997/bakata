@@ -14,7 +14,8 @@ from collections import Counter
 
 TARGETS = {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
 NEXT_TARGETS = {"mariadb-qa", "wordpress-fpm", "nginx"}
-ALL_TARGETS = TARGETS | NEXT_TARGETS
+DERIVED_TARGETS = {"bqi-wp-cli", "research-worker", "research-live-worker"}
+ALL_TARGETS = TARGETS | NEXT_TARGETS | DERIVED_TARGETS
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -22,7 +23,14 @@ HASH = re.compile(r"[0-9a-f]{64}")
 
 def sha256(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream)
+
+
+def sha256_stream(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 def read(path):
@@ -98,9 +106,9 @@ def inspect_archive(path, image_id, tag):
                 prefix = buffered.peek(4)[:4]
                 if prefix.startswith(b"\x1f\x8b"):
                     with gzip.GzipFile(fileobj=buffered) as decoded:
-                        digest = hashlib.file_digest(decoded, "sha256").hexdigest()
+                        digest = sha256_stream(decoded)
                 else:
-                    digest = hashlib.file_digest(buffered, "sha256").hexdigest()
+                    digest = sha256_stream(buffered)
             if "sha256:" + digest != expected[member.name]:
                 raise ValueError("archive layer digest mismatch")
             seen.add(member.name)
@@ -236,10 +244,11 @@ def validate_receipt(data, entries, prov, config_hash, override_hash):
         raise ValueError("store receipt mismatch")
 
 
-def combine(base, next_index, evidence, nginx, out):
+def combine(base, next_index, derived_index, evidence, nginx, out):
     prov = provenance()
     entries = validate_index(read(base), TARGETS, "candidate-bundle", prov)
     entries.update(validate_index(read(next_index), NEXT_TARGETS, "next-candidate-bundle", prov))
+    entries.update(validate_index(read(derived_index), DERIVED_TARGETS, "derived-candidate-bundle", prov))
     receipt_path = evidence / "integration-receipt.json"
     config_hash = sha256(evidence / "default.conf")
     override_hash = sha256(evidence / "compose-override.yaml")
@@ -252,7 +261,8 @@ def combine(base, next_index, evidence, nginx, out):
             or "integration-receipt-sha256=" + sha256(receipt_path) not in (nginx / "build-evidence.txt").read_text().splitlines()):
         raise ValueError("receipt not bound to sealed Nginx image")
     write(out, {"schema": 1, **prov, "platform": "linux/amd64", "candidates": entries,
-                "input_index_sha256": {"base": sha256(base), "next": sha256(next_index)},
+                "input_index_sha256": {"base": sha256(base), "next": sha256(next_index),
+                                       "derived": sha256(derived_index)},
                 "integration_receipt_sha256": sha256(receipt_path), "nginx_config_sha256": config_hash,
                 "compose_override_sha256": override_hash,
                 "status": "verified-ci-candidates-not-deployment-approved"})
@@ -269,6 +279,7 @@ def main():
     i.add_argument("--root", type=Path, required=True)
     i.add_argument("--out", type=Path, required=True)
     i.add_argument("--next", action="store_true")
+    i.add_argument("--derived", action="store_true")
     v = sub.add_parser("verify-one")
     v.add_argument("--root", type=Path, required=True)
     v.add_argument("--target", choices=sorted(ALL_TARGETS), required=True)
@@ -276,7 +287,7 @@ def main():
     for name in ("out", "config", "override"):
         r.add_argument("--" + name, type=Path, required=True)
     c = sub.add_parser("combine")
-    for name in ("base", "next-index", "evidence", "nginx", "out"):
+    for name in ("base", "next-index", "derived-index", "evidence", "nginx", "out"):
         c.add_argument("--" + name, type=Path, required=True)
     args = p.parse_args()
     if args.command == "seal":
@@ -284,7 +295,7 @@ def main():
     elif args.command == "receipt":
         receipt(args.out, args.config, args.override)
     elif args.command == "combine":
-        combine(args.base, args.next_index, args.evidence, args.nginx, args.out)
+        combine(args.base, args.next_index, args.derived_index, args.evidence, args.nginx, args.out)
     elif args.command == "verify-one":
         m = verify(args.root, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
                    os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
@@ -292,10 +303,16 @@ def main():
             raise ValueError("unexpected candidate target")
         print(m["tag"])
     else:
+        if args.next and args.derived:
+            raise ValueError("candidate index target groups are mutually exclusive")
+        targets, prefix = (
+            (NEXT_TARGETS, "next-candidate-bundle") if args.next else
+            (DERIVED_TARGETS, "derived-candidate-bundle") if args.derived else
+            (TARGETS, "candidate-bundle")
+        )
         index(args.root, args.out, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
               os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-              NEXT_TARGETS if args.next else TARGETS,
-              "next-candidate-bundle" if args.next else "candidate-bundle")
+              targets, prefix)
 
 
 if __name__ == "__main__":

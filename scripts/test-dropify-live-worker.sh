@@ -2,13 +2,20 @@
 # GitHub-hosted disposable smoke. No credentials of Dropi, no live calls.
 set -Eeuo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
-[[ $# == 3 && -f $1 && -f $2 && -f $3 ]]
+prebuilt=""
+if [[ ${1:-} == --prebuilt ]]; then
+  [[ $# == 3 ]]
+  prebuilt="$2"
+  db_image="$3"
+else
+  [[ $# == 3 && -f $1 && -f $2 && -f $3 ]]
+fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tag="bk-live-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 [[ $tag =~ ^bk-live-candidate-[0-9]+-[0-9]+$ ]]
 temp=$(mktemp -d)
 image="$tag:smoke"; db="$tag-db"; net="$tag-net"; vol="$tag-data"
-for name in "$db"; do if docker inspect "$name" >/dev/null 2>&1; then exit 1; fi; done
+if docker inspect "$db" >/dev/null 2>&1; then exit 1; fi
 if docker image inspect "$image" >/dev/null 2>&1 || docker network inspect "$net" >/dev/null 2>&1 || docker volume inspect "$vol" >/dev/null 2>&1; then exit 1; fi
 cleanup(){
   docker rm -fv "$db" >/dev/null 2>&1 || true
@@ -18,14 +25,22 @@ cleanup(){
   rm -rf "$temp"
 }
 trap cleanup EXIT
-python3 "$repo/scripts/prepare-dropify-research-context.py" "$1" "$2" "$3" "$temp/context" --variant live --candidate-sha256 "$(sha256sum "$2"|cut -d' ' -f1)" --woo-sha256 "$(sha256sum "$3"|cut -d' ' -f1)"
-test ! -e "$temp/context/sandbox-fixture.php"
-test ! -e "$temp/context/run-fixture.sh"
-docker build --network none --tag "$image" "$temp/context"
+if [[ -n "$prebuilt" ]]; then
+  docker image inspect "$prebuilt" >/dev/null
+  docker image inspect "$db_image" >/dev/null
+  docker tag "$prebuilt" "$image"
+else
+  python3 "$repo/scripts/prepare-dropify-research-context.py" "$1" "$2" "$3" "$temp/context" --variant live --candidate-sha256 "$(sha256sum "$2"|cut -d' ' -f1)" --woo-sha256 "$(sha256sum "$3"|cut -d' ' -f1)"
+  test ! -e "$temp/context/sandbox-fixture.php"
+  test ! -e "$temp/context/run-fixture.sh"
+  docker build --network none --tag "$image" "$temp/context"
+fi
 test "$(docker image inspect --format '{{.Config.User}}' "$image")" = 33:33
 if docker run --rm --network none "$image" doctor; then exit 1; fi
-db_image='mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5'
-docker pull "$db_image" >/dev/null
+if [[ -z "$prebuilt" ]]; then
+  db_image='mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5'
+  docker pull "$db_image" >/dev/null
+fi
 docker network create --internal "$net" >/dev/null
 test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
 docker volume create "$vol" >/dev/null
@@ -42,7 +57,8 @@ for i in $(seq 1 60); do
   if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
   test "$i" -lt 60; sleep 2
 done
-common=(--rm --pull=never --network "container:$db" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 --memory 768m --cpus .75 --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges -e BAKATA_RESEARCH_LIVE_PILOT=1 -v "$temp/db-password:/run/bakata-private/db-password:ro")
+tmpfs_mount=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+common=(--rm --pull=never --network "container:$db" --read-only --tmpfs "$tmpfs_mount" --memory 768m --cpus .75 --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges -e BAKATA_RESEARCH_LIVE_PILOT=1 -v "$temp/db-password:/run/bakata-private/db-password:ro")
 timeout 90 docker run "${common[@]}" "$image" bootstrap
 test "$(timeout 30 docker run "${common[@]}" "$image" doctor)" = LIVE_CANDIDATE_BOOT_PASS
 if timeout 20 docker run "${common[@]}" "$image" bootstrap >/dev/null 2>&1; then exit 1; fi

@@ -9,14 +9,28 @@ umask 077
 [[ "$COMPOSE_FILE" == "$GITHUB_WORKSPACE/compose.yaml:$RUNNER_TEMP/fpm-compose.yaml" ]]
 source_project="$COMPOSE_PROJECT_NAME"
 target_project="$source_project-restore"
-work="$(mktemp -d "$RUNNER_TEMP/fpm-restore.XXXXXXXX")"
+rollback_project="$source_project-rollback"
+candidate_compose="$COMPOSE_FILE"
+rollback_compose="$GITHUB_WORKSPACE/compose.yaml"
 mkdir -p "$RUNNER_TEMP/fpm-restore-evidence"
+for project in "$target_project" "$rollback_project"; do
+  if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ||
+        -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]]; then
+    echo "Refusing to reuse pre-existing disposable resources for $project" >&2
+    exit 1
+  fi
+done
+work="$(mktemp -d "$RUNNER_TEMP/fpm-restore.XXXXXXXX")"
 cleanup() {
   local rc=$?
   trap - EXIT
-  COMPOSE_PROJECT_NAME="$target_project" docker compose down -v --remove-orphans || rc=1
-  COMPOSE_PROJECT_NAME="$source_project" docker compose down -v --remove-orphans || rc=1
-  for project in "$source_project" "$target_project"; do
+  COMPOSE_PROJECT_NAME="$rollback_project" COMPOSE_FILE="$rollback_compose" \
+    docker compose --profile tools down -v --remove-orphans || rc=1
+  COMPOSE_PROJECT_NAME="$target_project" COMPOSE_FILE="$candidate_compose" \
+    docker compose down -v --remove-orphans || rc=1
+  COMPOSE_PROJECT_NAME="$source_project" COMPOSE_FILE="$candidate_compose" \
+    docker compose down -v --remove-orphans || rc=1
+  for project in "$source_project" "$target_project" "$rollback_project"; do
     if [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ||
           -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$project")" ]]; then
       echo "Disposable resources remain for $project" >&2
@@ -86,7 +100,40 @@ docker compose run --rm -T -e BAKATA_RESTORE_MARKER cli wp eval '
 [[ "$(docker compose exec -T wordpress cat /var/www/html/wp-content/uploads/restore-drill.marker)" == "$marker" ]]
 [[ "$(curl --fail --silent --show-error --retry 10 --retry-all-errors --max-time 20 http://localhost:8080/wp-content/uploads/restore-drill.marker)" == "$marker" ]]
 curl --fail --silent --show-error --max-time 20 http://localhost:8080/wp-json/ | python3 -c 'import json,sys; assert "wc/store/v1" in json.load(sys.stdin)["namespaces"]'
+# Roll back the isolated snapshot to the original Apache + MariaDB Compose stack.
+# This proves the candidate backup can restore onto the pre-migration runtime.
+docker compose stop
+export COMPOSE_PROJECT_NAME="$rollback_project"
+export COMPOSE_FILE="$rollback_compose"
+docker compose --profile tools up -d --wait --wait-timeout 180 db
+docker compose run --rm -T --no-deps --user 0:0 --entrypoint tar wordpress \
+  -C /var/www/html -xzf - < "$work/snapshot/wordpress.tar.gz"
+gzip -dc "$work/snapshot/database.sql.gz" | docker compose exec -T db sh -ec '
+  export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; exec mariadb -uroot
+'
+docker compose exec -T db mariadb --version | grep -F '11.4.'
+db_check
+docker compose up -d --wait --wait-timeout 180 wordpress
+docker compose run --rm -T cli wp core is-installed
+docker compose run --rm -T cli wp plugin is-active woocommerce
+docker compose run --rm -T cli wp plugin is-active bakata-core
+docker compose run --rm -T cli wp theme is-active bakata
+docker compose run --rm -T -e BAKATA_RESTORE_MARKER cli wp eval '
+  $marker = getenv("BAKATA_RESTORE_MARKER");
+  $order = wc_get_order((int) get_option("bakata_restore_drill_order_id"));
+  if (get_option("bakata_restore_drill_marker") !== $marker || !$order ||
+      $order->get_status() !== "pending" || $order->get_meta("_bakata_restore_drill_marker") !== $marker ||
+      get_option("woocommerce_currency") !== "COP") {
+    throw new RuntimeException("Rollback database or synthetic order mismatch");
+  }
+'
+[[ "$(docker compose exec -T wordpress cat /var/www/html/wp-content/uploads/restore-drill.marker)" == "$marker" ]]
+curl --fail --silent --show-error --retry 10 --retry-all-errors --max-time 20 \
+  http://localhost:8080/wp-content/uploads/restore-drill.marker | grep -qx "$marker"
+curl --fail --silent --show-error --max-time 20 http://localhost:8080/wp-json/ \
+  | python3 -c 'import json,sys; assert "wc/store/v1" in json.load(sys.stdin)["namespaces"]'
+echo 'Snapshot rollback from candidate FPM stack to original Apache stack passed.'
 # Publish only checksums and synthetic success markers, never database/files/.env.
 cp "$work/SHA256SUMS" "$RUNNER_TEMP/fpm-restore-evidence/snapshot-sha256.txt"
-printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nstatus=isolated-11.4-db-files-order-http-restore-passed\n' \
+printf 'source_commit=%s\nrun_id=%s\nrun_attempt=%s\nrollback_runtime=original-compose-apache-mariadb-11.4\nstatus=isolated-11.4-db-files-order-http-restore-and-apache-rollback-passed\n' \
   "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/fpm-restore-evidence/restore.txt"

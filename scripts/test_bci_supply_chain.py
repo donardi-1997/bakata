@@ -12,6 +12,24 @@ class SupplyChainTests(unittest.TestCase):
         source = f"FROM wordpress:php8.3@sha256:{digest} AS core\nFROM wordpress@sha256:{digest}"
         self.assertEqual(image_refs("infra/worker.Dockerfile", source), {f"wordpress@sha256:{digest}"})
 
+    def test_digest_pinned_build_args_resolve_from(self):
+        cli = "a" * 64
+        fpm = "b" * 64
+        source = (
+            f"ARG WORDPRESS_CLI_IMAGE=wordpress:cli-php8.3@sha256:{cli}\n"
+            f"ARG WORDPRESS_FPM_IMAGE=wordpress@sha256:{fpm}\n"
+            "FROM ${WORDPRESS_CLI_IMAGE} AS cli\n"
+            "FROM ${WORDPRESS_FPM_IMAGE}\n"
+        )
+        self.assertEqual(
+            image_refs("infra/worker.Dockerfile", source),
+            {f"wordpress@sha256:{cli}", f"wordpress@sha256:{fpm}"},
+        )
+        with self.assertRaisesRegex(ValueError, "undefined image argument"):
+            image_refs("infra/worker.Dockerfile", "FROM ${UNPINNED_IMAGE}\n")
+        with self.assertRaisesRegex(ValueError, "unpinned"):
+            image_refs("infra/worker.Dockerfile", "ARG BASE=wordpress:latest\nFROM ${BASE}\n")
+
     def test_unpinned_external_inputs_rejected(self):
         for path, source in [("Dockerfile", "FROM python:3.12"), ("compose.yaml", "  image: mariadb:11.4")]:
             with self.subTest(path=path), self.assertRaises(ValueError):

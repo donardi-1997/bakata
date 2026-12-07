@@ -30,15 +30,15 @@ RULES = {
     "infra/bqi-lightsail/compose.yaml": rule([QA_DB, WP], ["mariadb-qa", "wordpress-fpm", "nginx", "wordpress-cli"],
                          "architecture-migration", ["validate actual Lightsail QA network, gateway and derived CLI",
                          "full database and file restore", "review QA resource limits and HTTP routing"]),
-    "infra/bqi/Dockerfile.wp-cli": rule([WP, CLI], ["wordpress-fpm", "wordpress-cli"],
-                         "derived-image", ["build and scan actual QA bootstrap image",
-                         "test UID, entrypoint and plugin bootstrap in both QA profiles"]),
-    "infra/research-worker/Dockerfile": rule([RESEARCH_WP, CLI], ["wordpress-fpm", "wordpress-cli"],
-                         "derived-image", ["verify pinned WooCommerce and hardened Dropify archives",
-                         "build and scan final fixture worker", "run isolated fixture contracts"]),
-    "infra/research-worker/live.Dockerfile": rule([WP, CLI], ["wordpress-fpm", "wordpress-cli"],
-                         "derived-image", ["verify pinned plugin artifacts", "build and scan final live worker",
-                         "validate synthetic credential, proxy and egress contracts without live credentials"]),
+    "infra/bqi/Dockerfile.wp-cli": rule([WP, CLI], ["wordpress-fpm", "wordpress-cli", "bqi-wp-cli"],
+                          "derived-image", ["build and scan actual QA bootstrap image",
+                          "test UID, entrypoint and plugin bootstrap in both QA profiles"]),
+    "infra/research-worker/Dockerfile": rule([RESEARCH_WP, CLI], ["wordpress-fpm", "wordpress-cli", "research-worker"],
+                          "derived-image", ["verify pinned WooCommerce and hardened Dropify archives",
+                          "build and scan final fixture worker", "run isolated fixture contracts"]),
+    "infra/research-worker/live.Dockerfile": rule([WP, CLI], ["wordpress-fpm", "wordpress-cli", "research-live-worker"],
+                          "derived-image", ["verify pinned plugin artifacts", "build and scan final live worker",
+                          "validate synthetic credential, proxy and egress contracts without live credentials"]),
 }
 for path, target in {
     "services/intelligence/Dockerfile": "intelligence",
@@ -73,7 +73,7 @@ def plan(actual, index, prov):
         raise ValueError("release evidence provenance mismatch")
     candidates = index["candidates"]
     if set(candidates) != ALL_TARGETS:
-        raise ValueError("incomplete ten-image evidence")
+        raise ValueError("incomplete thirteen-image evidence")
     for field in ("integration_receipt_sha256", "nginx_config_sha256", "compose_override_sha256"):
         if not HASH.fullmatch(index[field]):
             raise ValueError("invalid integration evidence")

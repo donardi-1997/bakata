@@ -81,3 +81,27 @@ Inspect actual tracked Compose/Dockerfile references, not just the ten clean can
 ## Root-store candidate recovery coverage
 
 Review of run 47877925708: Foundation checks and seven-image index passed; all fourteen completed failures at inspection were strict scans of the six operational original pins or eight rejected experiments. Do not suppress findings or treat historical alternatives as approved. The separate root-store recovery job uses exact verified archives for MariaDB 11.4, FPM, CLI and Nginx, checks the same-run HTTP integration receipt and Compose override, and rehearses the existing quiesced database/files snapshot into a fresh disposable project with synthetic order, file and HTTP/REST checks. It is restricted to a hosted runner and local Docker, with no backup data or credentials uploaded. This is a separate required review item before root-store promotion, not a successful test until its CI completes. No registry, production or AWS writes; no security gate relaxation.
+
+## Derived images, local verification and rollback coverage — 2026-12-07
+
+The latest remote run before these uncommitted changes was 47879300774 on `3a580a1d8673cd8e0c19025ec66d822458509ba2`. Its base six pinned-image scans and eight rejected remediation/alternative scans failed at their strict thresholds; the Python application matrix, MariaDB/FPM candidate jobs, FPM/Nginx storefront integration, seven-image consolidation, root-store 11.4 database/files restore and general CI suites passed. This run does not validate changes made after that SHA. The rejected experiments remain explicitly documented and manually dispatchable with the original HIGH/CRITICAL exit threshold; moving them out of every PR run is workflow scope control, not a claim that their findings are fixed. The six operational baseline scans remain blocking.
+
+Local builds used pinned source-image digests and synthetic inputs; no image was pushed. Trivy 0.77.0 produced CycloneDX and vulnerability reports for seven final local candidates, and report/SBOM image identities were independently checked against Docker config IDs. All seven had zero HIGH/CRITICAL findings in this scan:
+
+| Local final candidate | Docker config ID | HIGH/CRITICAL |
+|---|---|---:|
+| WordPress PHP 8.3 FPM | `sha256:ac93517f14f050cd52008f8f68f701be55ece81dffab569f27883ad55dd880a6` | 0 |
+| WordPress CLI | `sha256:5a55602d0bb0094ca61fab27aa2f9d049d729091f73be5c6eb1c8dc1adbd630a` | 0 |
+| BQI WP-CLI derived image | `sha256:6550ae61042c1584c7123492aaa3335f536fef0f439d0ac0997fbc3363c80b94` | 0 |
+| Research fixture worker | `sha256:ea5f4d45663abd666117eb9df8762ed278d24f45ce29979789ddec7b4840f3fe` | 0 |
+| Research live worker | `sha256:622606e2eb79ba7fed63113ddff30bdb5c69b89ae690485bc87c6e4da1797288` | 0 |
+| MariaDB 11.4 with rebuilt gosu | `sha256:02c1732014e38e02822128ecf71205f929c32366cb654d75c1f55e9e2d0bea41` | 0 |
+| Official MariaDB QA 11.8 candidate with rebuilt gosu | `sha256:0cf2508fc5b050c8b7826c6df43dce15751ae56119006d2cbcc1034c35e2fb63` | 0 |
+
+The CLI candidate passed PHP/WordPress version, extension and `wp --info` checks. Both worker images passed restricted read-only/non-root container checks for plugin versions, WordPress 7.1.5, PHP 8.3, entrypoints and fixture/live separation. Both MariaDB candidates passed isolated startup, health, synthetic SQL dump/restore and integrity checks; gosu privilege drop was verified. The scanner database is runtime-updated, and the JSON/SBOM artifacts live only under `%LOCALAPPDATA%\Temp\opencode\security-remediation-assets\scan-evidence`; local Docker config IDs are not registry manifest digests or publishable provenance.
+
+`bci fast` passed all 90 BCI unit tests and the remaining static checks with Node on PATH. The three Compose overlays resolved using synthetic values; their network, port, mount, UID/GID and resource contracts passed. The dedicated candidate-bundle/scan-summary suites, Python compilation, `git diff --check`, actionlint 1.7.12 and ShellCheck warning-level checks passed. The worker smoke scripts intentionally require a real GitHub-hosted runner; their full database, paginated fixture and live-reader/proxy suites have not been represented as local passes.
+
+The root-store restore rehearsal now adds a rollback leg: after testing the fresh FPM restore, it restores the same synthetic DB/files snapshot into a separate project using the original Apache/MariaDB Compose stack, verifies the marked WooCommerce order, file, HTTP and REST route, and removes all three disposable projects. Only syntax/static validation has run for this new leg locally; the hosted run on the exact updated SHA must pass before claiming rollback verification. The prior hosted run verified candidate restore only, not this rollback extension.
+
+Remaining blockers: no authorization exists to replace operational pins, publish images, or deploy; therefore no registry manifest digests are recorded and the original scans must keep failing until the affected pins are separately reviewed and authorized for replacement or remediated upstream. Package mirrors remain mutable. The complete 13-image candidate index, exact-SHA hosted worker/rollback suites and required PR checks must be observed after pushing this revision; no earlier SHA is evidence for those changes. No AWS, production configuration, registry or permission changes were made.

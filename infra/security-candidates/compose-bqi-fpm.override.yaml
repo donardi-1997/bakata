@@ -1,0 +1,28 @@
+# CI-only candidate overlay. QA networks and persistent volumes remain inherited from the base file.
+services:
+  db:
+    image: ${BAKATA_CANDIDATE_MARIADB_IMAGE:?Set a verified candidate image}
+    pull_policy: never
+  wordpress:
+    image: ${BAKATA_CANDIDATE_WP_FPM_IMAGE:?Set a verified candidate image}
+    ports: !reset []
+  cli:
+    image: ${BAKATA_CANDIDATE_BQI_WP_CLI_IMAGE:?Set a verified derived candidate image}
+    user: "82:82"
+  http:
+    image: ${BAKATA_CANDIDATE_NGINX_IMAGE:?Set a verified candidate image}
+    pull_policy: never
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - qa_wp_data:/var/www/html:ro
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ../../wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
+      - ../../wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+    networks: [qa_private]
+    security_opt: ["no-new-privileges:true"]

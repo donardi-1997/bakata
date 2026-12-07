@@ -19,6 +19,7 @@ on:
       - 'scripts/consistent-compose-snapshot.sh'
       - 'scripts/test_bci_promotion_plan.py'
       - 'scripts/test_bci_candidate_bundle.py'
+      - 'scripts/test_security_candidate_compose.py'
       - 'infra/security-candidates/**'
       - 'services/intelligence/**'
       - 'wp-content/**'
@@ -32,6 +33,14 @@ on:
       - 'scripts/bci_dependencies.py'
       - '.github/actions/security-trivy/**'
       - '.github/workflows/security-supply-chain.yml'
+      - '.github/workflows/security-remediation-experiments.yml'
+      - 'infra/research-worker/**'
+      - 'tools/dropify-quarantine/**'
+      - 'scripts/prepare-dropify-research-context.py'
+      - 'scripts/harden-dropify.py'
+      - 'scripts/dropify-capture-page.php'
+      - 'scripts/test-dropify-research-worker.sh'
+      - 'scripts/test-dropify-live-worker.sh'
   push:
     branches: [main]
     paths:
@@ -51,6 +60,7 @@ on:
       - 'scripts/consistent-compose-snapshot.sh'
       - 'scripts/test_bci_promotion_plan.py'
       - 'scripts/test_bci_candidate_bundle.py'
+      - 'scripts/test_security_candidate_compose.py'
       - 'infra/security-candidates/**'
       - 'services/intelligence/**'
       - 'wp-content/**'
@@ -64,6 +74,14 @@ on:
       - 'scripts/bci_dependencies.py'
       - '.github/actions/security-trivy/**'
       - '.github/workflows/security-supply-chain.yml'
+      - '.github/workflows/security-remediation-experiments.yml'
+      - 'infra/research-worker/**'
+      - 'tools/dropify-quarantine/**'
+      - 'scripts/prepare-dropify-research-context.py'
+      - 'scripts/harden-dropify.py'
+      - 'scripts/dropify-capture-page.php'
+      - 'scripts/test-dropify-research-worker.sh'
+      - 'scripts/test-dropify-live-worker.sh'
   schedule:
     - cron: '43 9 * * 1'
   workflow_dispatch:
@@ -86,6 +104,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_security_scan_summary.py -v
       - run: python3 -m unittest discover -s scripts -p test_bci_candidate_bundle.py -v
       - run: python3 -m unittest discover -s scripts -p test_bci_promotion_plan.py -v
+      - run: python3 scripts/test_security_candidate_compose.py
       - id: images
         run: python3 scripts/security_supply_chain.py inventory
   python:
@@ -172,145 +191,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  remediation-pilot:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - target: wordpress-cli
-            base: wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
-            os: alpine
-          - target: python-slim
-            base: python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
-            os: debian
-          - target: wordpress-apache
-            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
-            os: debian-apache
-          - target: wordpress-research
-            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
-            os: debian-apache
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/security-trivy
-      - name: Build disposable patched candidate
-        env:
-          BASE: ${{ matrix.base }}
-          OS_FAMILY: ${{ matrix.os }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/security-evidence" "$RUNNER_TEMP/patch-context"
-          [[ "$BASE" =~ ^(wordpress|python)@sha256:[a-f0-9]{64}$ ]]
-          case "$OS_FAMILY" in
-            alpine)
-              printf 'FROM %s\nUSER root\nRUN apk upgrade --no-cache\nUSER www-data\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
-              ;;
-            debian|debian-apache)
-              printf 'FROM %s\nRUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
-              ;;
-            *) exit 2 ;;
-          esac
-          docker build --pull --no-cache --platform linux/amd64 -t bakata-security-pilot:local "$RUNNER_TEMP/patch-context"
-          docker image inspect bakata-security-pilot:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
-          cp "$RUNNER_TEMP/patch-context/Dockerfile" "$RUNNER_TEMP/security-evidence/pilot.Dockerfile"
-      - name: Verify executable and original default user
-        env:
-          OS_FAMILY: ${{ matrix.os }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$OS_FAMILY" == alpine ]]; then
-            [[ "$(docker image inspect bakata-security-pilot:local --format '{{.Config.User}}')" == www-data ]]
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
-          elif [[ "$OS_FAMILY" == debian-apache ]]; then
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-security-pilot:local -v
-          else
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-pilot:local --version
-          fi
-      - name: Generate patched candidate SBOM
-        shell: bash
-        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-pilot:local
-      - name: Scan patched candidate with original severity threshold
-        shell: bash
-        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-pilot:local
-      - name: Summarize vulnerability findings
-        if: always()
-        shell: bash
-        run: |
-          python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: supply-remediation-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/security-evidence/
-          if-no-files-found: warn
-          retention-days: 7
-
-  upstream-alternative:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - target: wordpress-cli
-            tag: wordpress:cli-3.0.1-php8.3
-          - target: python-bookworm
-            tag: python:3.12.16-slim-bookworm
-          - target: python-alpine
-            tag: python:3.12.16-alpine3.24
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/security-trivy
-      - name: Resolve and test upstream candidate
-        env:
-          TARGET: ${{ matrix.target }}
-          SOURCE_TAG: ${{ matrix.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/security-evidence"
-          docker pull --platform linux/amd64 "$SOURCE_TAG"
-          resolved="$(docker image inspect "$SOURCE_TAG" --format '{{index .RepoDigests 0}}')"
-          [[ "$resolved" =~ ^(wordpress|python)@sha256:[a-f0-9]{64}$ ]]
-          printf '%s\n' "$resolved" > "$RUNNER_TEMP/security-evidence/resolved-image.txt"
-          echo "Candidate: $resolved"
-          docker tag "$resolved" bakata-security-alternative:local
-          if [[ "$TARGET" == wordpress-cli ]]; then
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-alternative:local --version
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint wp bakata-security-alternative:local --info
-          else
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-alternative:local -c 'import sys, ssl, sqlite3; assert sys.version_info[:2] == (3, 12)'
-          fi
-      - name: Generate candidate SBOM
-        shell: bash
-        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-alternative:local
-      - name: Scan candidate with original severity threshold
-        shell: bash
-        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-alternative:local
-      - name: Summarize vulnerability findings
-        if: always()
-        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: supply-alternative-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/security-evidence/
-          if-no-files-found: warn
-          retention-days: 7
-
   mariadb-gosu-pilot:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -357,7 +237,7 @@ jobs:
           name="bakata-gosu-test-$GITHUB_RUN_ID"
           trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
           docker run -d --name "$name" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 bakata-security-alternative:local
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if docker exec "$name" mariadb-admin --protocol=socket ping --silent && docker exec "$name" mariadb -N -e 'SELECT 1' | grep -qx 1; then
               exit 0
             fi
@@ -530,7 +410,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=32m --entrypoint python)
+          tmpfs_mount=/tmp:rw,noexec,nosuid,size=32m
+          opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs "$tmpfs_mount" --entrypoint python)
           docker run "${opts[@]}" bakata-security-python:local -c 'import sys, os, ssl, sqlite3; assert sys.version_info[:2] == (3, 12); assert os.getuid() != 0'
           case "$TARGET" in
             intelligence)
@@ -609,79 +490,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  residual-remediation:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - target: wordpress-apache
-            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
-          - target: wordpress-research
-            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/security-trivy
-      - name: Build minimal-package remediation candidate
-        env:
-          BASE: ${{ matrix.base }}
-          TARGET: ${{ matrix.target }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/residual-context" "$RUNNER_TEMP/security-evidence"
-          [[ "$BASE" =~ ^(wordpress|ghcr.io/dgcosenza/mariadb)@sha256:[a-f0-9]{64}$ ]]
-          docker pull --platform linux/amd64 "$BASE"
-          original_user="$(docker image inspect "$BASE" --format '{{.Config.User}}')"
-          [[ "$original_user" =~ ^([A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)?$ ]]
-          printf '%s\n' "$original_user" > "$RUNNER_TEMP/security-evidence/original-user.txt"
-          printf 'FROM %s\nUSER root\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
-          cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
-          RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
-              apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
-              awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|g[+][+]|g[+][+]-14|g[+][+]-x86-64-linux-gnu|g[+][+]-14-x86-64-linux-gnu|libstdc[+][+]-14-dev)$/) exit 1 }' /tmp/removal-plan; \
-              apt-get purge -y linux-libc-dev; \
-              rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
-          EOF
-          if [[ -n "$original_user" ]]; then
-            printf 'USER %s\n' "$original_user" >> "$RUNNER_TEMP/residual-context/Dockerfile"
-          fi
-          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
-          docker build --platform linux/amd64 -t bakata-residual:local "$RUNNER_TEMP/residual-context"
-          [[ "$(docker image inspect bakata-residual:local --format '{{.Config.User}}')" == "${original_user:-root}" ]]
-          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
-          docker image inspect bakata-residual:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
-          docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W > "$RUNNER_TEMP/security-evidence/packages.txt"
-      - name: Check required runtime and removed package
-        shell: bash
-        run: |
-          set -euo pipefail
-          if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
-            echo "linux-libc-dev remains installed"
-            exit 1
-          fi
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
-          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
-      - name: Generate candidate SBOM
-        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-residual:local
-      - name: Scan candidate without suppression
-        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-residual:local
-      - name: Summarize residual findings
-        if: always()
-        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: supply-residual-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/security-evidence/
-          if-no-files-found: warn
-          retention-days: 7
-
   mariadb-qa-official-alternative:
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -734,7 +542,7 @@ jobs:
           echo "::add-mask::$password"
           docker run -d --name "$name" --network none --security-opt no-new-privileges -e "MARIADB_ROOT_PASSWORD=$password" bakata-next:local
           sql() { docker exec -i -e "MYSQL_PWD=$password" "$name" mariadb -uroot "$@"; }
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if docker exec "$name" healthcheck.sh --connect --innodb_initialized && sql -N -e 'SELECT 1' | grep -qx 1; then
               sql -e 'CREATE DATABASE synthetic; CREATE TABLE synthetic.t (id INT); INSERT INTO synthetic.t VALUES (1); CREATE DATABASE restored;'
               docker exec -e "MYSQL_PWD=$password" "$name" mariadb-dump -uroot synthetic > "$RUNNER_TEMP/qa-candidate.sql"
@@ -895,33 +703,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/fpm-compose.yaml" <<'EOF'
-          services:
-            db:
-              image: bakata-fpm-db:local
-              pull_policy: never
-            wordpress:
-              image: bakata-fpm-fpm:local
-              pull_policy: never
-              ports: !reset []
-            cli:
-              image: bakata-fpm-cli:local
-              pull_policy: never
-              user: "82:82"
-            http:
-              image: bakata-fpm-http:local
-              pull_policy: never
-              depends_on:
-                wordpress:
-                  condition: service_healthy
-              ports:
-                - "127.0.0.1:${WP_PORT:-8080}:80"
-              volumes:
-                - wp_data:/var/www/html:ro
-                - ./wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
-                - ./wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
-              security_opt: ["no-new-privileges:true"]
-          EOF
+          cp infra/security-candidates/compose-root-fpm.override.yaml "$RUNNER_TEMP/fpm-compose.yaml"
+          {
+            echo 'BAKATA_CANDIDATE_MARIADB_IMAGE=bakata-fpm-db:local'
+            echo 'BAKATA_CANDIDATE_WP_FPM_IMAGE=bakata-fpm-fpm:local'
+            echo 'BAKATA_CANDIDATE_WP_CLI_IMAGE=bakata-fpm-cli:local'
+            echo 'BAKATA_CANDIDATE_NGINX_IMAGE=bakata-fpm-http:local'
+          } >> "$GITHUB_ENV"
           printf 'COMPOSE_FILE=%s:%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/fpm-compose.yaml" >> "$GITHUB_ENV"
           cp "$RUNNER_TEMP/fpm-compose.yaml" "$RUNNER_TEMP/nginx-evidence/compose-override.yaml"
       - uses: ./.github/actions/bci-store-prepare
@@ -1021,6 +809,272 @@ jobs:
           path: ${{ runner.temp }}/nginx-evidence/
           if-no-files-found: warn
           retention-days: 7
+
+  derived-wordpress-images:
+    needs: [mariadb-gosu-pilot, wordpress-fpm-alpine-alternative, fpm-store-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: candidate-bundle-wordpress-cli-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-input-cli
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: next-candidate-bundle-wordpress-fpm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-input-fpm
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: candidate-bundle-mariadb-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-input-db
+      - name: Build all three derived images from verified same-run FPM, CLI and MariaDB archives
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/derived-evidence"
+          mkdir -p "$evidence" "$RUNNER_TEMP/derived-contexts"
+          resolve_bundle() {
+            local root="$1" target="$2" alias="$3"
+            local tag expected actual
+            tag="$(python3 scripts/security_candidate_bundle.py verify-one --root "$root" --target "$target")"
+            docker load -i "$root/image.tar.gz"
+            expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_id"])' "$root/manifest.json")"
+            actual="$(docker image inspect "$tag" --format '{{.Id}}')"
+            [[ "$actual" == "$expected" ]]
+            docker tag "$tag" "$alias"
+            printf '%s\t%s\t%s\n' "$target" "$expected" "$tag" >> "$evidence/verified-input-images.tsv"
+          }
+          resolve_bundle "$RUNNER_TEMP/derived-input-cli" wordpress-cli bakata-candidate-wordpress-cli:local
+          resolve_bundle "$RUNNER_TEMP/derived-input-fpm" wordpress-fpm bakata-candidate-wordpress-fpm:local
+          resolve_bundle "$RUNNER_TEMP/derived-input-db" mariadb bakata-candidate-mariadb:local
+
+          mkdir -p "$RUNNER_TEMP/research-input"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 45 --max-filesize 1048576 \
+            https://downloads.wordpress.org/plugin/wc-dropi-integration.4.7.3.zip \
+            -o "$RUNNER_TEMP/research-input/dropify-original.zip"
+          printf '%s  %s\n' bf23c6b1c5dd640aab3d38e3f370a41fbd60139ac60a1ce5f0347a059e9b6700 \
+            "$RUNNER_TEMP/research-input/dropify-original.zip" | sha256sum -c -
+          python3 scripts/harden-dropify.py "$RUNNER_TEMP/research-input/dropify-original.zip" \
+            "$RUNNER_TEMP/research-input/dropify-catalog.zip" --catalog-only
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 90 --max-filesize 52428800 \
+            https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip \
+            -o "$RUNNER_TEMP/research-input/woocommerce.11.3.1.zip"
+          printf '%s  %s\n' 1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09 \
+            "$RUNNER_TEMP/research-input/woocommerce.11.3.1.zip" | sha256sum -c -
+          candidate_sha="$(sha256sum "$RUNNER_TEMP/research-input/dropify-catalog.zip" | cut -d' ' -f1)"
+          woo_sha=1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09
+          python3 scripts/prepare-dropify-research-context.py \
+            "$RUNNER_TEMP/research-input/dropify-original.zip" \
+            "$RUNNER_TEMP/research-input/dropify-catalog.zip" \
+            "$RUNNER_TEMP/research-input/woocommerce.11.3.1.zip" \
+            "$RUNNER_TEMP/derived-contexts/research-fixture" \
+            --candidate-sha256 "$candidate_sha" --woo-sha256 "$woo_sha"
+          python3 scripts/prepare-dropify-research-context.py \
+            "$RUNNER_TEMP/research-input/dropify-original.zip" \
+            "$RUNNER_TEMP/research-input/dropify-catalog.zip" \
+            "$RUNNER_TEMP/research-input/woocommerce.11.3.1.zip" \
+            "$RUNNER_TEMP/derived-contexts/research-live" \
+            --variant live --candidate-sha256 "$candidate_sha" --woo-sha256 "$woo_sha"
+
+          cli=bakata-candidate-wordpress-cli:local
+          fpm=bakata-candidate-wordpress-fpm:local
+          docker build --network none --pull=false --platform linux/amd64 \
+            --build-arg WORDPRESS_CLI_IMAGE="$cli" --build-arg WORDPRESS_FPM_IMAGE="$fpm" \
+            --file infra/bqi/Dockerfile.wp-cli --tag bakata-derived-bqi-wp-cli:local .
+          docker build --network none --pull=false --platform linux/amd64 \
+            --build-arg WORDPRESS_CLI_IMAGE="$cli" --build-arg WORDPRESS_FPM_IMAGE="$fpm" \
+            --tag bakata-derived-research-worker:local "$RUNNER_TEMP/derived-contexts/research-fixture"
+          docker build --network none --pull=false --platform linux/amd64 \
+            --build-arg WORDPRESS_CLI_IMAGE="$cli" --build-arg WORDPRESS_FPM_IMAGE="$fpm" \
+            --tag bakata-derived-research-live-worker:local "$RUNNER_TEMP/derived-contexts/research-live"
+
+          cp infra/bqi/Dockerfile.wp-cli "$evidence/bqi-wp-cli.Dockerfile"
+          cp "$RUNNER_TEMP/derived-contexts/research-fixture/Dockerfile" "$evidence/research-worker.Dockerfile"
+          cp "$RUNNER_TEMP/derived-contexts/research-live/Dockerfile" "$evidence/research-live-worker.Dockerfile"
+          sha256sum "$RUNNER_TEMP/research-input/dropify-original.zip" \
+            "$RUNNER_TEMP/research-input/dropify-catalog.zip" \
+            "$RUNNER_TEMP/research-input/woocommerce.11.3.1.zip" \
+            "$RUNNER_TEMP/derived-input-cli/manifest.json" \
+            "$RUNNER_TEMP/derived-input-fpm/manifest.json" \
+            "$RUNNER_TEMP/derived-input-db/manifest.json" > "$evidence/input-sha256.txt"
+          printf 'commit=%s\nrun_id=%s\nrun_attempt=%s\nwordpress_version=7.1.5\nphp_major_minor=8.3\nwoocommerce_version=11.3.1\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$evidence/build-evidence.txt"
+          cat "$evidence/verified-input-images.tsv" "$evidence/input-sha256.txt" >> "$evidence/build-evidence.txt"
+          for target_image in \
+            bqi-wp-cli:bakata-derived-bqi-wp-cli:local \
+            research-worker:bakata-derived-research-worker:local \
+            research-live-worker:bakata-derived-research-live-worker:local; do
+            target="${target_image%%:*}"
+            image="${target_image#*:}"
+            docker image inspect "$image" --format '{{.Id}}' > "$evidence/$target.image-id.txt"
+            docker image inspect "$image" --format '{{json .Config}}' > "$evidence/$target.image-config.json"
+          done
+      - name: Test PHP, WordPress, UID/GID, entrypoints, plugins and offline container contracts
+        id: runtime-tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmpfs_mount=/tmp:rw,noexec,nosuid,size=64m
+          opts=(--rm --network none --read-only --tmpfs "$tmpfs_mount" --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp)
+          docker run "${opts[@]}" --entrypoint php bakata-derived-bqi-wp-cli:local -r '
+            if (PHP_MAJOR_VERSION!==8 || PHP_MINOR_VERSION!==3) exit(1);
+            foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) if (!extension_loaded($ext)) exit(1);
+            require "/usr/src/wordpress/wp-includes/version.php";
+            if ($wp_version!=="7.1.5") exit(1);
+          '
+          docker run "${opts[@]}" --entrypoint wp bakata-derived-bqi-wp-cli:local --info
+          docker run "${opts[@]}" --entrypoint sh bakata-derived-research-worker:local -ec '
+            test "$(id -u)" = 33
+            test "$(id -g)" = 33
+            test -x /opt/bakata/run-fixture.sh
+            test -r /opt/bakata/wp/wp-config.php
+            test ! -w /opt/bakata/wp/wp-config.php
+            test "$(stat -c %u:%g /exchange)" = 33:33
+            grep -Eq "^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*11\.3\.1" /opt/bakata/wp/wp-content/plugins/woocommerce/woocommerce.php
+            grep -Eq "^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*4\.7\.3" /opt/bakata/wp/wp-content/plugins/wc-dropi-integration/wc-dropi-integration.php
+            php -r "require \"/opt/bakata/wp/wp-includes/version.php\"; if (\$wp_version!==\"7.1.5\" || PHP_MAJOR_VERSION!==8 || PHP_MINOR_VERSION!==3 || !class_exists(\"mysqli\") || !class_exists(\"SQLite3\")) exit(1);"
+          '
+          docker run "${opts[@]}" --entrypoint sh bakata-derived-research-live-worker:local -ec '
+            test -x /opt/bakata/run-live.sh
+            test -r /opt/bakata/wp/wp-config.php
+            test ! -e /opt/bakata/run-fixture.sh
+            test ! -e /opt/bakata/wp/wp-content/mu-plugins/sandbox-fixture.php
+            test "$(stat -c %u:%g /run/bakata-private)" = 0:0
+            grep -Eq "^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*11\.3\.1" /opt/bakata/wp/wp-content/plugins/woocommerce/woocommerce.php
+            grep -Eq "^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*4\.7\.3" /opt/bakata/wp/wp-content/plugins/wc-dropi-integration/wc-dropi-integration.php
+            php -r "require \"/opt/bakata/wp/wp-includes/version.php\"; if (\$wp_version!==\"7.1.5\" || PHP_MAJOR_VERSION!==8 || PHP_MINOR_VERSION!==3 || !class_exists(\"mysqli\") || !class_exists(\"SQLite3\")) exit(1);"
+          '
+          [[ "$(docker image inspect bakata-derived-research-worker:local --format '{{.Config.User}}')" == "33:33" ]]
+          [[ "$(docker image inspect bakata-derived-research-live-worker:local --format '{{.Config.User}}')" == "33:33" ]]
+          [[ "$(docker image inspect bakata-derived-research-worker:local --format '{{json .Config.Entrypoint}}')" == '["/bin/sh","/opt/bakata/run-fixture.sh"]' ]]
+          [[ "$(docker image inspect bakata-derived-research-live-worker:local --format '{{json .Config.Entrypoint}}')" == '["/bin/sh","/opt/bakata/run-live.sh"]' ]]
+          bash -n scripts/test-dropify-research-worker.sh scripts/test-dropify-live-worker.sh
+          bash scripts/test-dropify-research-worker.sh --prebuilt \
+            bakata-derived-research-worker:local bakata-candidate-mariadb:local container-smoke
+          BAKATA_EXPORT_READER_BUNDLE=0 bash scripts/test-dropify-live-worker.sh --prebuilt \
+            bakata-derived-research-live-worker:local bakata-candidate-mariadb:local
+      - name: Generate CycloneDX SBOMs and scan every final derived image without suppressions
+        id: scan
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -uo pipefail
+          evidence="$RUNNER_TEMP/derived-evidence"
+          result=0
+          for target_image in \
+            bqi-wp-cli:bakata-derived-bqi-wp-cli:local \
+            research-worker:bakata-derived-research-worker:local \
+            research-live-worker:bakata-derived-research-live-worker:local; do
+            target="${target_image%%:*}"
+            image="${target_image#*:}"
+            mkdir -p "$evidence/$target"
+            case "$target" in
+              bqi-wp-cli) recipe="$evidence/bqi-wp-cli.Dockerfile" ;;
+              research-worker) recipe="$evidence/research-worker.Dockerfile" ;;
+              research-live-worker) recipe="$evidence/research-live-worker.Dockerfile" ;;
+            esac
+            cp "$recipe" "$evidence/$target/Dockerfile"
+            cp "$evidence/build-evidence.txt" "$evidence/$target/build-evidence.txt"
+            trivy image --image-src docker --format cyclonedx \
+              --output "$evidence/$target/sbom.cdx.json" "$image" || result=1
+            trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+              --format json --output "$evidence/$target/vulnerabilities.json" "$image" || result=1
+          done
+          exit "$result"
+      - name: Summarize final derived-image findings
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in bqi-wp-cli research-worker research-live-worker; do
+            python3 scripts/security_scan_summary.py "$RUNNER_TEMP/derived-evidence/$target/vulnerabilities.json"
+          done
+      - name: Seal exact tested and scanned derived images
+        if: steps.runtime-tests.outcome == 'success' && steps.scan.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target_image in \
+            bqi-wp-cli:bakata-derived-bqi-wp-cli:local \
+            research-worker:bakata-derived-research-worker:local \
+            research-live-worker:bakata-derived-research-live-worker:local; do
+            target="${target_image%%:*}"
+            image="${target_image#*:}"
+            python3 scripts/security_candidate_bundle.py seal \
+              --target "$target" --image "$image" \
+              --report "$RUNNER_TEMP/derived-evidence/$target/vulnerabilities.json" \
+              --sbom "$RUNNER_TEMP/derived-evidence/$target/sbom.cdx.json" \
+              --recipe "$RUNNER_TEMP/derived-evidence/$target/Dockerfile" \
+              --evidence "$RUNNER_TEMP/derived-evidence/$target/build-evidence.txt" \
+              --out "$RUNNER_TEMP/derived-bundle-$target"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: derived-candidate-bundle-bqi-wp-cli-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-bundle-bqi-wp-cli/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: derived-candidate-bundle-research-worker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-bundle-research-worker/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: derived-candidate-bundle-research-live-worker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-bundle-research-live-worker/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-derived-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  consolidated-derived-candidates:
+    needs: [derived-wordpress-images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: derived-candidate-bundle-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-bundles
+          merge-multiple: false
+      - name: Independently verify all final derived image archives and provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/derived-index"
+          python3 scripts/security_candidate_bundle.py index --derived \
+            --root "$RUNNER_TEMP/derived-bundles" --out "$RUNNER_TEMP/derived-index/index.json"
+          (cd "$RUNNER_TEMP/derived-index" && sha256sum index.json > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: consolidated-derived-candidate-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-index/
+          if-no-files-found: error
+          retention-days: 14
+
   consolidated-next-candidates:
     needs: [fpm-store-integration]
     runs-on: ubuntu-24.04
@@ -1049,7 +1103,7 @@ jobs:
           retention-days: 14
 
   consolidated-release-evidence:
-    needs: [consolidated-candidates, consolidated-next-candidates]
+    needs: [consolidated-candidates, consolidated-next-candidates, consolidated-derived-candidates]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1066,20 +1120,25 @@ jobs:
           path: ${{ runner.temp }}/next-index
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          name: consolidated-derived-candidate-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/derived-index
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
           name: supply-fpm-integration-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/integration-evidence
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: next-candidate-bundle-nginx-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nginx-bundle
-      - name: Bind ten verified images to exact integrated runtime
+      - name: Bind thirteen verified images to exact integrated runtime
         shell: bash
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/base-index" && sha256sum -c SHA256SUMS)
           (cd "$RUNNER_TEMP/next-index" && sha256sum -c SHA256SUMS)
+          (cd "$RUNNER_TEMP/derived-index" && sha256sum -c SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/release-evidence"
-          python3 scripts/security_candidate_bundle.py combine --base "$RUNNER_TEMP/base-index/index.json" --next-index "$RUNNER_TEMP/next-index/index.json" --evidence "$RUNNER_TEMP/integration-evidence" --nginx "$RUNNER_TEMP/nginx-bundle" --out "$RUNNER_TEMP/release-evidence/index.json"
+          python3 scripts/security_candidate_bundle.py combine --base "$RUNNER_TEMP/base-index/index.json" --next-index "$RUNNER_TEMP/next-index/index.json" --derived-index "$RUNNER_TEMP/derived-index/index.json" --evidence "$RUNNER_TEMP/integration-evidence" --nginx "$RUNNER_TEMP/nginx-bundle" --out "$RUNNER_TEMP/release-evidence/index.json"
           python3 scripts/security_promotion_plan.py --index "$RUNNER_TEMP/release-evidence/index.json" --out "$RUNNER_TEMP/release-evidence/promotion-plan.json"
           (cd "$RUNNER_TEMP/release-evidence" && sha256sum index.json promotion-plan.json > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1142,7 +1201,7 @@ jobs:
           printf 'COMPOSE_FILE=%s:%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/fpm-compose.yaml" >> "$GITHUB_ENV"
       - uses: ./.github/actions/bci-store-prepare
       - uses: ./.github/actions/bci-store-bootstrap
-      - name: Restore isolated MariaDB 11.4 and WordPress files into fresh volumes
+      - name: Restore candidate data and rehearse rollback to the original Apache stack
         shell: bash
         run: |
           set -euo pipefail
