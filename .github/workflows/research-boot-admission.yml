@@ -9,6 +9,8 @@ on:
       - '.github/workflows/research-boot-admission.yml'
       - 'scripts/test-research-real-docker-admission.sh'
       - 'scripts/test-research-postboot-recovery.py'
+      - 'scripts/research_boot_release_package.py'
+      - 'services/intelligence/intelligence/**'
       - 'infra/research-worker/systemd/**'
       - 'services/intelligence/intelligence/research_live_*.py'
   workflow_dispatch:
@@ -22,6 +24,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Build and rehearse commit-bound recovery package
+        run: python3 scripts/research_boot_release_package.py --commit "$(git rev-parse HEAD)" --output "$RUNNER_TEMP/bakata-boot-release.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bakata-boot-release-${{ github.sha }}
+          path: ${{ runner.temp }}/bakata-boot-release.zip
+          retention-days: 7
+          if-no-files-found: error
       - name: Verify runner prerequisites
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
