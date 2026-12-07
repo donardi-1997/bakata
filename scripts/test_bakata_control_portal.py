@@ -241,7 +241,8 @@ class PortalTests(unittest.TestCase):
         for mode,keys in expected.items():
             props=r[mode+"Function"]["Properties"]
             self.assertEqual(props["Code"]["ZipFile"],code)
-            self.assertEqual(props["ReservedConcurrentExecutions"],1)
+            self.assertNotIn("ReservedConcurrentExecutions",props)
+            self.assertEqual(props["Timeout"],60)
             self.assertEqual(r[mode+"Schedule"]["Properties"]["State"],{"Fn::If":["CollectEnabled","ENABLED","DISABLED"]})
             statements=r[mode+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={a for st in statements for a in ([st["Action"]] if isinstance(st["Action"],str) else st["Action"])}
@@ -250,6 +251,12 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(len(writes),1)
             self.assertEqual({a.split("/")[-2] for a in writes[0]["Resource"]},keys)
             self.assertNotIn("s3:DeleteObject",actions)
+            cas=[st for st in statements if st["Action"]=="s3:ListBucket" and st["Resource"]=="arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3"]
+            self.assertEqual(len(cas),1)
+            self.assertEqual(set(cas[0]["Condition"]["StringEquals"]["s3:prefix"]),{"observability/"+k+"/current.json" for k in keys})
+            reads=[st for st in statements if st["Action"]=="s3:GetObject"]
+            self.assertEqual(len(reads),1)
+            self.assertTrue(set(writes[0]["Resource"]).issubset(reads[0]["Resource"]))
             self.assertEqual(r[mode+"Async"]["Properties"]["MaximumRetryAttempts"],0)
         self.assertEqual(r["FastSchedule"]["Properties"]["ScheduleExpression"],"rate(2 minutes)")
         self.assertEqual(r["SlowSchedule"]["Properties"]["ScheduleExpression"],"rate(30 minutes)")
@@ -284,6 +291,39 @@ class PortalTests(unittest.TestCase):
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)
             self.assertIsNone(module.cached_cost(now+dt.timedelta(hours=31)))
+        # An older invocation or duplicate must not overwrite newer evidence.
+        import io
+        import hashlib
+        import base64
+        data={"schema":"bakata-control-p0-v1","captured":now.isoformat()}
+        s=Mock()
+        objkey="observability/p0/current.json"
+        def stored(stamp):
+            raw=json.dumps(dict(data,captured=stamp.isoformat())).encode()
+            return {"Body":io.BytesIO(raw),"ContentLength":len(raw),"ChecksumSHA256":base64.b64encode(hashlib.sha256(raw).digest()).decode(),"VersionId":"old-version"}
+        def put(**kw):
+            return {"VersionId":"new-version","ChecksumSHA256":kw["ChecksumSHA256"]}
+        s.put_object.side_effect=put
+        with patch.object(module,"client",return_value=s):
+            s.list_objects_v2.return_value={"Contents":[]}
+            self.assertEqual(module.write("p0",data),"new-version")
+            self.assertEqual(s.put_object.call_args.kwargs["IfNoneMatch"],"*")
+            s.put_object.reset_mock()
+            s.list_objects_v2.return_value={"Contents":[{"Key":objkey,"ETag":'"old"'}]}
+            s.get_object.return_value=stored(now)
+            self.assertEqual(module.write("p0",data),"old-version")
+            s.put_object.assert_not_called()
+            s.get_object.return_value=stored(now+dt.timedelta(seconds=5))
+            self.assertEqual(module.write("p0",data),"old-version")
+            s.put_object.assert_not_called()
+            s.get_object.return_value=stored(now-dt.timedelta(seconds=1))
+            self.assertEqual(module.write("p0",data),"new-version")
+            self.assertEqual(s.put_object.call_args.kwargs["IfMatch"],'"old"')
+            self.assertEqual(s.get_object.call_args.kwargs["IfMatch"],'"old"')
+            s.get_object.return_value=stored(now-dt.timedelta(seconds=1))
+            s.put_object.side_effect=RuntimeError("precondition failed")
+            with self.assertRaises(RuntimeError):
+                module.write("p0",data)
         with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
             self.assertEqual(module.handler({},None)["state"],"published")
             self.assertEqual(write.call_args.args[0],"p1")
