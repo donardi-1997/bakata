@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
 MODES={"Fast":{"fresh_host","NoRedirect","get","probe","ci","agents"},
-       "Slow":{"backup","cached_cost","repository_activity"},
+       "Slow":{"backup","cached_cost","repository_activity","NoRedirect","get"},
        "Billing":{"costs"}}
 COMMON={"client","key","decode_object","read","write","optional","handler"}
 
