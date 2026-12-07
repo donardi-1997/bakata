@@ -3,10 +3,36 @@ const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
 function status(value){$("status").textContent=value;}
+const colombia=new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"medium"});
+function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(ms)?colombia.format(ms)+" (Colombia)":"Sin verificar";}
+function freshEvidence(e,limit){const age=Date.now()-Date.parse(e?.captured||"");return e?.state==="fresh"&&Number.isFinite(age)&&age>=-30000&&age<=limit;}
+function heading(text,id){const h=element("h3",text);h.id=id;return h;}
+function metric(label,value,detail){const card=element("article",null,"metric");card.append(element("div",label,"label"),element("strong",value),element("div",detail,"note"));return card;}
+function renderSummary(data){
+  const panel=$("metrics");panel.replaceChildren();
+  const p0=freshEvidence(data.p0,300000),p1=freshEvidence(data.p1,3600000),p2=freshEvidence(data.p2,300000);
+  const checks=["wordpress","database","storefront","woo_store_api"];
+  const healthy=p0?checks.filter(k=>data.p0.production?.[k]==="healthy").length:0;
+  const failed=p0?checks.filter(k=>data.p0.production?.[k]==="unhealthy").length:0;
+  const known=p0?healthy+failed:0;
+  const b=p1?data.p1.backup:null,cost=p1?data.p1.costs:null,a=p2?data.p2.agents:null;
+  const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",maximumFractionDigits:4});
+  panel.append(metric("Salud de producción",p0?healthy+" / 4":"Sin verificar",p0?failed+" con incidencia · "+(4-known)+" sin verificar":"P0 sin evidencia reciente"),
+    metric("Evidencias P0–P2",[p0,p1,p2].filter(Boolean).length+" / 3","Capturas recientes, no certificación integral"),
+    metric("Respaldos",b?.state==="inventory-complete"?"Completo":b?"Incompleto":"Sin verificar",b?"Inventario · restauración sin verificar":"Sin inventario reciente"),
+    metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
+    metric("Agentes BBA · QA",a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar","Programación diaria, no resultados comerciales"));
+}
+function toggleTheme(){
+  const dark=document.documentElement.dataset.theme!=="dark";
+  document.documentElement.dataset.theme=dark?"dark":"light";
+  $("theme").setAttribute("aria-pressed",String(dark));
+  $("theme").textContent=dark?"Modo claro":"Modo oscuro";
+}
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -53,7 +79,7 @@ function renderP0(data){
   const evidence=data.p0, fresh=evidence?.state==="fresh"&&Number.isFinite(Date.parse(evidence.captured))
     && Date.now()-Date.parse(evidence.captured)<=300000&&Date.now()-Date.parse(evidence.captured)>=-30000;
   container.append(element("h2","Observabilidad operativa"));
-  container.append(element("p",fresh?"Captura verificada: "+evidence.captured:"Sin evidencia reciente; actualiza el colector.","note"));
+  container.append(element("p",fresh?"Captura verificada: "+localDate(evidence.captured):"Sin evidencia reciente; actualiza el colector.","note"));
   if(!fresh)return;
   const states={healthy:"Saludable",unhealthy:"Con incidencia",unknown:"Sin verificar"};
   const host=evidence.production||{};
@@ -80,9 +106,9 @@ function renderP1(data){
   const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
   container.append(element("h2","Releases, respaldos y costos"));
   if(e?.state!=="fresh"||!Number.isFinite(age)||age< -30000||age>3600000){
-    container.append(element("p","Sin evidencia P1 reciente. Despliegues bloqueados.","note"));return;
+    container.append(element("p","Sin evidencia P1 reciente. Despliegues bloqueados.","note"),heading("Costos AWS · cuenta completa","finops"),element("p","Sin datos de facturación recientes.","note"));return;
   }
-  container.append(element("p","Captura: "+e.captured,"note"));
+  container.append(element("p","Captura: "+localDate(e.captured),"note"));
   container.append(element("h3","Control de despliegues"));
   const release=e.release||{};
   container.append(element("p",release.decision==="review-required"?"Manifiesto estructuralmente válido; requiere verificación y aprobación humana.":"Despliegue bloqueado: sin manifiesto elegible."));
@@ -92,10 +118,10 @@ function renderP1(data){
   const b=e.backup;
   if(b){
     const dl=element("dl");
-    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",b.latest],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl);
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
-  container.append(element("h3","Costos AWS · cuenta completa"));
+  container.append(heading("Costos AWS · cuenta completa","finops"));
   const cost=e.costs, money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4});
   if(cost&&Number.isSafeInteger(cost.usd_micros)&&Array.isArray(cost.services)){
     container.append(element("p",money.format(cost.usd_micros/1000000)+" · "+cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · Estimado":"")));
@@ -113,7 +139,7 @@ function renderP2(data){
   container.append(element("h2","Inteligencia comercial y alertas"));
   const e=data.p2, ok=fresh(e,300000), a=ok?e.agents:null;
   container.append(element("h3","Agentes BBA · QA"));
-  container.append(element("p",ok?"Captura: "+e.captured:"Sin evidencia reciente de agentes.","note"));
+  container.append(element("p",ok?"Captura: "+localDate(e.captured):"Sin evidencia reciente de agentes.","note"));
   const dl=element("dl");
   const schedule={ENABLED:"Habilitada",DISABLED:"Deshabilitada",unknown:"Sin verificar"};
   dl.append(element("dt","Programación diaria"),element("dd",schedule[a?.schedule]||"Sin verificar"));
@@ -122,14 +148,14 @@ function renderP2(data){
     dl.append(element("dt","Ejecuciones observadas (máximo 10)"),element("dd",x.sample_count),
       element("dt","Finalizadas con éxito"),element("dd",x.counts?.SUCCEEDED??"Sin verificar"),
       element("dt","Fallidas, abortadas o vencidas"),element("dd",(x.counts?.FAILED||0)+(x.counts?.ABORTED||0)+(x.counts?.TIMED_OUT||0)),
-      element("dt","Último inicio"),element("dd",x.latest_start||"Sin ejecuciones observadas"));
+      element("dt","Último inicio"),element("dd",x.latest_start?localDate(x.latest_start):"Sin ejecuciones observadas"));
   }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
   container.append(dl,element("p","Un flujo exitoso no certifica resultados comerciales ni la ejecución de todos los agentes.","note"));
   container.append(element("h3","Embudo BIF → BBA"));
   const funnel=element("dl");
   for(const [k,v] of [["Integración técnica","Sintética / sin fuente comercial conectada"],["Productos capturados","Sin evidencia"],["Productos filtrados","Sin evidencia"],["Productos elegibles para pruebas","Sin evidencia"],["Resultados de campañas","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
   container.append(funnel,element("p","Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
-  container.append(element("h3","Alertas operativas"));
+  container.append(heading("Alertas operativas","alerts"));
   const alarms={"blocked-agents":"Agentes bloqueados","runtime-errors":"Errores de runtime","dropped-invocations":"Invocaciones descartadas","schedule-target-errors":"Errores del programador"};
   const list=element("ul");
   for(const [k,v] of Object.entries(alarms)){
@@ -155,7 +181,7 @@ function renderP2(data){
 
 function render(data){
   const environments=$("environments");environments.replaceChildren();
-  $("capture").textContent="Captura UTC: "+data.captured+" · Instancias en la región: "+data.instance_count;
+  $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
   const states={running:"Encendida",stopped:"Detenida",pending:"Pendiente",stopping:"Deteniéndose",unknown:"Sin verificar"};
   const urls={production:"https://bakata.store",qa:"https://qa.bakata.store"};
   for(const item of data.environments){
@@ -167,7 +193,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderP0(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -184,7 +210,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
@@ -193,7 +219,7 @@ function schedulePoll(){
   pollTimer=setTimeout(async()=>{
     expireIfNeeded();if(!access)return;
     if(!document.hidden){
-      if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+      if(evidence){renderSummary(evidence);renderP0(evidence);renderP1(evidence);renderP2(evidence);}
       if(!$("refresh").disabled)await refresh();
     }
     schedulePoll();
@@ -202,7 +228,7 @@ function schedulePoll(){
 function onVisible(){
   expireIfNeeded();
   if(access&&!document.hidden){
-    if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+    if(evidence){renderSummary(evidence);renderP0(evidence);renderP1(evidence);renderP2(evidence);}
     if(!$("refresh").disabled)void refresh();
   }
 }
@@ -210,5 +236,5 @@ function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status(
 document.addEventListener("visibilitychange",onVisible);
 window.addEventListener("pageshow",expireIfNeeded);
 function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
-$("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
+$("theme").addEventListener("click",toggleTheme);$("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
 (async()=>{try{const r=await fetch("/config.json",{cache:"no-store",credentials:"omit",redirect:"error"});if(!r.ok)throw Error("config");const c=await r.json();if(!validConfig(c))throw Error("config");config=c;$("login").disabled=false;if(!await callback())status("Acceso requerido.");}catch{clearSession();status("No fue posible completar el acceso.");}})();
