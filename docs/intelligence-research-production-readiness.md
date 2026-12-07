@@ -212,3 +212,33 @@ The older installed image set is synthetic evidence; the updated live proxy
 must be built, tested and handed off as an exact immutable candidate. No real
 provider request, credential read, firewall mutation or live enablement has
 been performed in this change.
+
+
+## Deny-only host adapter rehearsal (2026-12-07)
+
+The internal DenyAdapter accepts only a validated per-run EgressBinding and
+root controller. It requires nf_tables and DOCKER-USER as first FORWARD rule
+for IPv4 and IPv6, bridge absence and no existing scoped rules. It installs
+only exact top-of-chain DROP rules, verifies their order and uniqueness, and
+leaves partial rules in place after uncertain mutations. Removal rejects an
+existing interface, unexpected owned rule or duplicate and removes only exact
+owned drops. The caller must maintain durable intent, lifecycle lock and
+independently prove creator quiescence; this adapter alone cannot exclude late
+Docker creates. No live allow operation or CLI is included.
+
+Production SSM 2ca7b196-e54f-4785-9969-306c401b34ff verified exact source
+12d6f4d82a6ac9730a3b45834176a2bcdca8a76a (not installed in active runtime).
+Ten offline tests passed. A disposable Linux network namespace, checked to
+differ from PID 1's namespace, used actual iptables/ip6tables nf_tables with
+a synthetic DOCKER-USER chain. Install, prefix verification, refusal to remove
+with a dummy interface present, then exact cleanup and baseline restoration
+passed. Both commercial container IDs, start times and healthy status were
+unchanged. No provider requests, credentials, active host firewall changes,
+or QA mutations. The namespace exercise does not verify production's actual
+Docker forwarding/NAT/DNS path or permit real egress.
+
+Next: integrate durable intent and ownership proof before bridge creation;
+run a deny-only actual Docker bridge rehearsal under the production rules
+with independently verified teardown. Keep all allow transitions and real
+provider calls blocked until route/DNS isolation, independent watchdog,
+updated immutable proxy handoff and reader identity are approved.
