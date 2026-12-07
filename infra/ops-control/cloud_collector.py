@@ -31,8 +31,7 @@ def client(name):
 def key(name):
     return "observability/"+name+"/current.json"
 
-def read(name):
-    r=client("s3").get_object(Bucket=BUCKET,Key=key(name),ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED")
+def decode_object(r):
     stream=r["Body"]
     try:
         if not 0<r["ContentLength"]<=16384: raise ValueError("size")
@@ -41,11 +40,38 @@ def read(name):
         return json.loads(raw)
     finally: stream.close()
 
+def read(name):
+    return decode_object(client("s3").get_object(Bucket=BUCKET,Key=key(name),ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED"))
+
 def write(name,data):
+    # Scheduler delivery is at least once. No reserved concurrency is required:
+    # compare the capture timestamp and use an atomic conditional S3 write.
     raw=json.dumps(data,sort_keys=True,separators=(",",":")).encode()
-    if len(raw)>16384: raise ValueError("size")
+    if not 0<len(raw)<=16384: raise ValueError("size")
+    captured=dt.datetime.fromisoformat(data["captured"])
+    if captured.tzinfo is None: raise ValueError("timestamp")
+    s=client("s3")
+    object_key=key(name)
+    args={"Bucket":BUCKET,"ExpectedBucketOwner":ACCOUNT}
+    listing=s.list_objects_v2(**args,Prefix=object_key,MaxKeys=2)
+    if listing.get("IsTruncated"): raise ValueError("ambiguous-prefix")
+    current=[x for x in listing.get("Contents",[]) if x["Key"]==object_key]
+    if len(current)>1: raise ValueError("ambiguous-object")
+    if current:
+        etag=current[0]["ETag"]
+        previous=s.get_object(**args,Key=object_key,IfMatch=etag,ChecksumMode="ENABLED")
+        previous_version=previous.get("VersionId")
+        old=decode_object(previous)
+        old_stamp=dt.datetime.fromisoformat(old["captured"])
+        if old_stamp.tzinfo is None or old.get("schema")!=data["schema"]: raise ValueError("invalid-existing-evidence")
+        if old_stamp>=captured:
+            if not previous_version or previous_version=="null": raise ValueError("version")
+            return previous_version
+        conditional={"IfMatch":etag}
+    else:
+        conditional={"IfNoneMatch":"*"}
     checksum=base64.b64encode(hashlib.sha256(raw).digest()).decode()
-    r=client("s3").put_object(Bucket=BUCKET,Key=key(name),Body=raw,ExpectedBucketOwner=ACCOUNT,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum)
+    r=s.put_object(**args,Key=object_key,Body=raw,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum,**conditional)
     if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=checksum: raise ValueError("write")
     return r["VersionId"]
 
