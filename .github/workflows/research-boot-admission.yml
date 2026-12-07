@@ -1,0 +1,27 @@
+name: Research boot admission rehearsal
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/research-boot-admission.yml'
+      - 'scripts/test-research-real-docker-admission.sh'
+      - 'infra/research-worker/systemd/**'
+      - 'services/intelligence/intelligence/research_live_*.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disposable-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify runner prerequisites
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo -n test -x /usr/sbin/nft || (sudo -n apt-get update && sudo -n apt-get install -y nftables)
+          systemctl cat docker.service docker.socket
+      - name: Exercise actual Docker admission with scoped synthetic guards
+        run: sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /bin/bash scripts/test-research-real-docker-admission.sh
