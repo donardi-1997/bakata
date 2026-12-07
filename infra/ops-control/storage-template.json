@@ -89,6 +89,24 @@
                     "NoncurrentDays": 30,
                     "NewerNoncurrentVersions": 10
                   }
+                },
+                {
+                  "Id": "ControlEvidenceHOST",
+                  "Prefix": "observability/host/current.json",
+                  "Status": "Enabled",
+                  "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 30,
+                    "NewerNoncurrentVersions": 10
+                  }
+                },
+                {
+                  "Id": "ControlEvidenceBILLING",
+                  "Prefix": "observability/billing/current.json",
+                  "Status": "Enabled",
+                  "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 30,
+                    "NewerNoncurrentVersions": 10
+                  }
                 }
               ]
             },

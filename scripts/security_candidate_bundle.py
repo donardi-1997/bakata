@@ -13,6 +13,8 @@ import tarfile
 from collections import Counter
 
 TARGETS = {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
+NEXT_TARGETS = {"mariadb-qa", "wordpress-fpm", "nginx"}
+ALL_TARGETS = TARGETS | NEXT_TARGETS
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -108,7 +110,7 @@ def inspect_archive(path, image_id, tag):
 
 def seal(args):
     target = args.target
-    if target not in TARGETS:
+    if target not in ALL_TARGETS:
         raise ValueError("unknown candidate")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if not SHA.fullmatch(commit) or commit != os.environ["GITHUB_SHA"]:
@@ -144,7 +146,7 @@ def seal(args):
 def verify(root, commit, repository, run_id, attempt):
     m = read(root / "manifest.json")
     target = m.get("target")
-    if (target not in TARGETS or m.get("schema") != 1 or m.get("source_commit") != commit
+    if (target not in ALL_TARGETS or m.get("schema") != 1 or m.get("source_commit") != commit
             or m.get("repository") != repository or m.get("run_id") != run_id
             or m.get("run_attempt") != attempt or m.get("platform") != "linux/amd64"
             or m.get("tag") != "bakata-candidate-" + target + ":" + commit):
@@ -161,7 +163,7 @@ def verify(root, commit, repository, run_id, attempt):
     return m
 
 
-def index(root, out, commit, repository, run_id, attempt):
+def index(root, out, commit, repository, run_id, attempt, targets=TARGETS, prefix='candidate-bundle'):
     entries = {}
     for directory in sorted(root.iterdir()):
         if not directory.is_dir() or directory.is_symlink():
@@ -169,12 +171,12 @@ def index(root, out, commit, repository, run_id, attempt):
         m = verify(directory, commit, repository, run_id, attempt)
         if m["target"] in entries:
             raise ValueError("duplicate candidate")
-        expected = f"candidate-bundle-{m['target']}-{run_id}-{attempt}"
+        expected = f"{prefix}-{m['target']}-{run_id}-{attempt}"
         if directory.name != expected:
             raise ValueError("unexpected artifact name")
         entries[m["target"]] = {"artifact": expected, "manifest_sha256": sha256(directory / "manifest.json"),
                                 "image_id": m["image_id"], "archive_sha256": m["sha256"]["image.tar.gz"]}
-    if set(entries) != TARGETS:
+    if set(entries) != targets:
         raise ValueError("incomplete candidate set")
     write(out, {"schema": 1, "source_commit": commit, "repository": repository, "run_id": run_id,
                 "run_attempt": attempt, "platform": "linux/amd64", "candidates": entries,
@@ -185,19 +187,31 @@ def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("seal")
-    s.add_argument("--target", required=True, choices=sorted(TARGETS))
+    s.add_argument("--target", required=True, choices=sorted(ALL_TARGETS))
     s.add_argument("--image", required=True)
     for name in ("out", "report", "sbom", "recipe", "evidence"):
         s.add_argument("--" + name, type=Path, required=True)
     i = sub.add_parser("index")
     i.add_argument("--root", type=Path, required=True)
     i.add_argument("--out", type=Path, required=True)
+    i.add_argument("--next", action="store_true")
+    v = sub.add_parser("verify-one")
+    v.add_argument("--root", type=Path, required=True)
+    v.add_argument("--target", choices=sorted(ALL_TARGETS), required=True)
     args = p.parse_args()
     if args.command == "seal":
         seal(args)
+    elif args.command == "verify-one":
+        m = verify(args.root, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
+                   os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+        if m["target"] != args.target:
+            raise ValueError("unexpected candidate target")
+        print(m["tag"])
     else:
         index(args.root, args.out, os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"],
-              os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+              os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+              NEXT_TARGETS if args.next else TARGETS,
+              "next-candidate-bundle" if args.next else "candidate-bundle")
 
 
 if __name__ == "__main__":

@@ -666,9 +666,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/next-context" "$RUNNER_TEMP/security-evidence"
-          docker pull --platform linux/amd64 mariadb:11.8.10-noble
-          base="$(docker image inspect mariadb:11.8.10-noble --format '{{index .RepoDigests 0}}')"
-          [[ "$base" =~ ^mariadb@sha256:[a-f0-9]{64}$ ]]
+          base="mariadb@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24"
+          docker pull --platform linux/amd64 "$base"
           compiler="golang@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52"
           printf '%s\n' "$base" "$compiler" > "$RUNNER_TEMP/security-evidence/inputs.txt"
           git init "$RUNNER_TEMP/next-context/source"
@@ -725,6 +724,21 @@ jobs:
       - name: Scan candidate without suppression
         if: always() && steps.build.outcome == 'success'
         run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-next:local
+      - name: Seal exact tested candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/security-evidence"
+          cat "$e/inputs.txt" > "$RUNNER_TEMP/next-build.txt"
+          cat "$e/compatibility.txt" >> "$RUNNER_TEMP/next-build.txt"
+          python3 scripts/security_candidate_bundle.py seal --target mariadb-qa --image bakata-next:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/candidate.Dockerfile" --evidence "$RUNNER_TEMP/next-build.txt" --out "$RUNNER_TEMP/next-mariadb-qa"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-candidate-bundle-mariadb-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-mariadb-qa/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Summarize findings
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
@@ -751,9 +765,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/next-context" "$RUNNER_TEMP/security-evidence"
-          docker pull --platform linux/amd64 wordpress:7.1.5-php8.3-fpm-alpine
-          base="$(docker image inspect wordpress:7.1.5-php8.3-fpm-alpine --format '{{index .RepoDigests 0}}')"
-          [[ "$base" =~ ^wordpress@sha256:[a-f0-9]{64}$ ]]
+          base="wordpress@sha256:c1d63e0e720c5713fac5370c3fe576406724a4e1d67b7029b65993e080a142cb"
+          docker pull --platform linux/amd64 "$base"
           printf '%s\n' "$base" > "$RUNNER_TEMP/security-evidence/inputs.txt"
           printf 'FROM %s\nRUN apk upgrade --no-cache\n' "$base" > "$RUNNER_TEMP/next-context/Dockerfile"
           cp "$RUNNER_TEMP/next-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
@@ -771,6 +784,21 @@ jobs:
       - name: Scan candidate without suppression
         if: always() && steps.build.outcome == 'success'
         run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-next:local
+      - name: Seal exact tested candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/security-evidence"
+          cat "$e/inputs.txt" > "$RUNNER_TEMP/next-build.txt"
+          docker run --rm --network none --entrypoint apk bakata-next:local info -v | sort >> "$RUNNER_TEMP/next-build.txt"
+          python3 scripts/security_candidate_bundle.py seal --target wordpress-fpm --image bakata-next:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/candidate.Dockerfile" --evidence "$RUNNER_TEMP/next-build.txt" --out "$RUNNER_TEMP/next-wordpress-fpm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-candidate-bundle-wordpress-fpm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-wordpress-fpm/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Summarize findings
         if: always()
         run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
@@ -782,3 +810,195 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+
+  fpm-store-integration:
+    needs: [mariadb-qa-official-alternative, wordpress-fpm-alpine-alternative, mariadb-gosu-pilot]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: next-candidate-bundle-mariadb-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/input-db
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: next-candidate-bundle-wordpress-fpm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/input-fpm
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: candidate-bundle-wordpress-cli-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/input-cli
+      - name: Verify and load exact scanned images
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in 'mariadb-qa:db' 'wordpress-fpm:fpm' 'wordpress-cli:cli'; do
+            target="${pair%:*}"
+            alias="${pair#*:}"
+            dir="$RUNNER_TEMP/input-$alias"
+            tag="$(python3 scripts/security_candidate_bundle.py verify-one --root "$dir" --target "$target")"
+            docker load -i "$dir/image.tar.gz"
+            expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_id"])' "$dir/manifest.json")"
+            [[ "$(docker image inspect "$tag" --format '{{.Id}}')" == "$expected" ]]
+            docker tag "$tag" "bakata-fpm-$alias:local"
+          done
+      - name: Build and scan minimal Nginx HTTP candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nginx-context" "$RUNNER_TEMP/nginx-evidence"
+          docker pull --platform linux/amd64 nginx:1.30.8-alpine-slim
+          base="$(docker image inspect nginx:1.30.8-alpine-slim --format '{{index .RepoDigests 0}}')"
+          [[ "$base" =~ ^nginx@sha256:[a-f0-9]{64}$ ]]
+          printf 'FROM %s\nRUN apk upgrade --no-cache\n' "$base" > "$RUNNER_TEMP/nginx-context/Dockerfile"
+          docker build --platform linux/amd64 -t bakata-fpm-http:local "$RUNNER_TEMP/nginx-context"
+          trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/nginx-evidence/sbom.cdx.json" bakata-fpm-http:local
+          trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/nginx-evidence/vulnerabilities.json" bakata-fpm-http:local
+          docker run --rm --network none --entrypoint apk bakata-fpm-http:local info -v | sort > "$RUNNER_TEMP/nginx-evidence/packages.txt"
+      - name: Configure disposable FPM store and HTTP routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/fpm-nginx.conf" <<'EOF'
+          server {
+              listen 80;
+              server_name localhost;
+              root /var/www/html;
+              index index.php;
+              client_max_body_size 16m;
+              location / { try_files $uri $uri/ /index.php?$args; }
+              location ~* ^/wp-content/uploads/.*\.php$ { deny all; }
+              location = /wp-config.php { deny all; }
+              location ~ /\. { deny all; }
+              location ~ \.php$ {
+                  try_files $uri =404;
+                  include fastcgi_params;
+                  fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+                  fastcgi_pass wordpress:9000;
+              }
+          }
+          EOF
+          chmod 644 "$RUNNER_TEMP/fpm-nginx.conf"
+          cat > "$RUNNER_TEMP/fpm-compose.yaml" <<'EOF'
+          services:
+            db:
+              image: bakata-fpm-db:local
+              pull_policy: never
+            wordpress:
+              image: bakata-fpm-fpm:local
+              pull_policy: never
+              ports: !reset []
+            cli:
+              image: bakata-fpm-cli:local
+              pull_policy: never
+              user: "82:82"
+            http:
+              image: bakata-fpm-http:local
+              pull_policy: never
+              depends_on:
+                wordpress:
+                  condition: service_healthy
+              ports:
+                - "127.0.0.1:${WP_PORT:-8080}:80"
+              volumes:
+                - wp_data:/var/www/html:ro
+                - ./wp-content/themes/bakata:/var/www/html/wp-content/themes/bakata:ro
+                - ./wp-content/plugins/bakata-core:/var/www/html/wp-content/plugins/bakata-core:ro
+                - ${FPM_NGINX_CONF:?}:/etc/nginx/conf.d/default.conf:ro
+              security_opt: ["no-new-privileges:true"]
+          EOF
+          printf 'COMPOSE_FILE=%s:%s\nFPM_NGINX_CONF=%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/fpm-compose.yaml" "$RUNNER_TEMP/fpm-nginx.conf" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/bci-store-prepare
+      - name: Verify Alpine WordPress file ownership and start HTTP
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait --wait-timeout 180 db wordpress
+          docker compose exec -T wordpress id www-data | grep -F 'uid=82('
+          docker compose run --rm -T --entrypoint sh cli -ec 'test -w /var/www/html && test -w /var/www/html/wp-content'
+          docker compose up -d http
+      - uses: ./.github/actions/bci-store-bootstrap
+      - name: Verify actual HTTP storefront and WooCommerce REST routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose exec -T http nginx -t
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --max-time 20 http://localhost:8080/ > "$RUNNER_TEMP/home.html"
+          grep -qi 'bakata\|bakatá' "$RUNNER_TEMP/home.html"
+          curl --fail --silent --show-error --max-time 20 http://localhost:8080/wp-json/ | python3 -c 'import json,sys; assert "wc/store/v1" in json.load(sys.stdin)["namespaces"]'
+          code="$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8080/wp-config.php)"
+          [[ "$code" == 403 ]]
+          docker compose run --rm -T cli wp core is-installed
+          docker compose run --rm -T cli wp plugin is-active woocommerce
+          docker compose run --rm -T cli wp plugin is-active bakata-core
+          docker compose run --rm -T cli wp theme is-active bakata
+      - uses: ./.github/actions/bci-qa-dependencies
+      - name: Run existing cart and checkout browser scenarios
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node qa/cart.mjs
+          node qa/checkout.mjs
+          echo 'FPM, Nginx, MariaDB QA and CLI storefront/browser compatibility passed.' >> "$RUNNER_TEMP/nginx-evidence/packages.txt"
+      - name: Seal HTTP image after integrated checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          e="$RUNNER_TEMP/nginx-evidence"
+          python3 scripts/security_candidate_bundle.py seal --target nginx --image bakata-fpm-http:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$RUNNER_TEMP/nginx-context/Dockerfile" --evidence "$e/packages.txt" --out "$RUNNER_TEMP/next-nginx"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-candidate-bundle-nginx-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-nginx/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Summarize Nginx scan
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/nginx-evidence/vulnerabilities.json"
+      - name: Clean up disposable integration store
+        if: always() && env.COMPOSE_PROJECT_NAME != ''
+        shell: bash
+        run: |
+          docker compose down -v --remove-orphans
+          rm -f .env
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-fpm-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nginx-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  consolidated-next-candidates:
+    needs: [fpm-store-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: next-candidate-bundle-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-bundles
+          merge-multiple: false
+      - name: Verify extended candidate index
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/next-index"
+          python3 scripts/security_candidate_bundle.py index --next --root "$RUNNER_TEMP/next-bundles" --out "$RUNNER_TEMP/next-index/index.json"
+          (cd "$RUNNER_TEMP/next-index" && sha256sum index.json > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: consolidated-next-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/next-index/
+          if-no-files-found: error
+          retention-days: 14
