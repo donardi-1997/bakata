@@ -127,6 +127,18 @@ def resource_evidence(value, captured, now):
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
+def retention_evidence(value, retained):
+    if type(value) is not dict:
+        return None
+    keys=("stale","future","stock_zero","stock_unknown","price_missing")
+    counts={k:value.get(k) for k in keys}
+    if (any(type(v) is not int or not 0<=v<=retained for v in counts.values())
+            or sum(counts.values())<retained
+            or counts["stale"]+counts["future"]>retained
+            or counts["stock_zero"]+counts["stock_unknown"]>retained):
+        return None
+    return counts
+
 def funnel_evidence(value, catalog_stamp, now, products):
     # Independent aggregate over the latest local observations; no inferred conversions.
     try:
@@ -141,7 +153,10 @@ def funnel_evidence(value, catalog_stamp, now, products):
             return None
         if sum(counts[k] for k in ("completed","reserved","uncertain"))>counts["requested"]:
             return None
-        return dict(counts,captured=stamp.isoformat(),basis="latest-observation")
+        result=dict(counts,captured=stamp.isoformat(),basis="latest-observation")
+        reasons=retention_evidence(value.get("reasons"),products-counts["review"])
+        if reasons is not None: result["reasons"]=reasons
+        return result
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
