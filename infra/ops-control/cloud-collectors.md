@@ -21,3 +21,12 @@ Planning envelope $2–6/month incremental, target <= $10/month, excluding tax a
 ## Failed initial provisioning
 
 The initial disabled stack at e2018eea rolled back completely: reserved concurrency was rejected because the account has ten shared executions. The storage retention update succeeded independently; all five evidence keys are covered. Before recreating the collectors stack, confirm ROLLBACK_COMPLETE and no residual collector resources or role policy, then delete only the failed stack record. Recreate using a reviewed change set from the approved shared-concurrency fix, still disabled. If shared contention causes throttling in the pilot, keep schedules disabled and review the regional concurrency quota rather than competing with production.
+
+
+## V3 resource observations (optional extension)
+
+The host producer samples aggregate CPU utilization over one second, RAM usage from MemTotal minus MemAvailable, occupancy of the root filesystem excluding reserved blocks from available capacity, and Linux uptime. It sends only bounded integers and the original capture timestamp. The existing fast collector forwards the optional resource dictionary over the existing private P0 path; the portal validates each field independently and never exposes unexpected fields. Missing, malformed or old resource metrics do not invalidate the existing health checks. Resource timestamps must be within 180 seconds of the P0 capture and 300 seconds of the current time; the browser independently expires the sample. Uptime is not an availability SLA and QA has no host observation.
+
+Rollout order: approve exact-head CI, deploy the backward-compatible portal and updated collector stack through the existing reviewed change-set path, then replace only the approved host observer script through the existing root-owned installation procedure. Check the script hash, one successful host service invocation, and two scheduled fast captures before accepting the feature. No IAM expansion, new schedules or new AWS API calls. If the host extension is absent or rolled back, the portal shows unknown resource values while retaining prior health observations. Do not enable any additional deployment or agent capabilities.
+
+The inline collector template is 51,189 bytes (11 bytes below the direct CloudFormation template limit); further collector changes must first address packaging size rather than silently exceed that limit.
