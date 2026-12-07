@@ -114,6 +114,30 @@ final class ObservedCostReviewPanel
                 }
                 echo '</dl>';
             }
+            echo '<section id="bk-cost-calculation"><h3>Evaluación económica unitaria</h3>';
+            if ($review!==null) {
+                try {
+                    $result=ObservedCostReview::currentResult($id,['observed_at'=>$row['observed_at'],'digest'=>$row['digest']],$review['review_ref'],$now);
+                    if ($result===null) echo '<p>Sin cálculo vigente vinculado.</p>';
+                    else {
+                        echo '<p>Simulación sobre costos declarados · cálculo UTC '.esc_html(gmdate('Y-m-d H:i:s',$result['calculated_at'])).'. No es rentabilidad verificada ni autorización comercial.</p>';
+                        if ($result['status']==='incomplete') {
+                            echo '<p>Insumos pendientes: '.esc_html(implode(', ',array_map(static fn($key)=>self::LABELS[$key],$result['missing_inputs']))).'.</p>';
+                        } else {
+                            $money=static fn(?int $n):string=>$n===null?'No disponible':number_format($n/100,2,',','.').' COP';
+                            echo '<dl class="bk-detail-facts">';
+                            foreach (['Contribución antes de publicidad'=>$money($result['contribution_minor']),
+                                'Margen de contribución'=>number_format((float)$result['margin_pct'],2,',','.').' %',
+                                'Techo de publicidad por unidad'=>$money($result['unit_break_even_ad_cost_minor'])] as $label=>$value)
+                                echo '<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value).'</dd></div>';
+                            echo '</dl>';
+                            if ($result['status']==='nonpositive-contribution') echo '<p>Contribución no positiva. No existe un techo publicitario positivo.</p>';
+                        }
+                        echo '<p class="bk-muted">No incorpora todavía el escenario de pedidos contraentrega ni demuestra el cumplimiento de un presupuesto.</p>';
+                    }
+                } catch (\Throwable) { echo '<p role="status">Cálculo no disponible. No se muestran métricas.</p>'; }
+            } else echo '<p>Sin cálculo vigente vinculado.</p>';
+            echo '</section>';
             $until=min($now+3600,(new \DateTimeImmutable($row['observed_at']))->getTimestamp()+86400);
             if ($candidate['status']==='review' && $until>$now && $current['status']!=='invalid') {
                 echo '<details'.($review===null?' open':'').'><summary>Registrar nueva revisión de costos</summary><p>Los importes se ingresan en COP, sin separadores de miles y con punto decimal opcional. Deja importe y referencia vacíos si son desconocidos. Un cero exige referencia. Las referencias son identificadores privados, no enlaces ni secretos. Vigencia de esta propuesta UTC: '.esc_html(gmdate('Y-m-d H:i:s',$until)).'.</p>';

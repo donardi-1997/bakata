@@ -99,6 +99,15 @@ try {
     $reject(static fn()=>$ledger::record($id,$at,$digest,$r3,$changed,$now+6,$until));
     $ck(count($ledger::history($id))===3,'history retained after capture');
     $reject(static fn()=>$ledger::project($id,$r3,$now+6));
+    // Export a current successor for the cross-process return fixture. The old
+    // packet above remains useful for the supersession assertions only.
+    if (getenv('BAKATA_COST_PACKET_FIXTURE')==='1') {
+        $clock=time();
+        $fresh=$catalog::observedLatest($id);
+        $r4=$ledger::record($id,$fresh['observed_at'],$fresh['digest'],'',$changed,$clock,$clock+1800)['revision_id'];
+        $ck($intent::request($id,$fresh['observed_at'],$fresh['digest'],(int)$admins[0],$clock)==='saved','current intent');
+        $packet=$ledger::project($id,$r4,$clock);
+    }
     $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders,'Woo unchanged');
 } finally { wp_set_current_user($prior); }
 if (getenv('BAKATA_COST_PACKET_FIXTURE')==='1') {

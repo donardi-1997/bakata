@@ -82,3 +82,27 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result["missing_inputs"], ["shipping_minor"])
         self.assertIsNone(result["contribution_minor"])
         self.assertIsNone(result["unit_break_even_ad_cost_minor"])
+
+
+    def test_signed_return_is_calculated_and_scoped(self):
+        import hashlib
+        import hmac
+        from intelligence.observed_cost_return import sign, DOMAIN
+        key = bytes(range(32))
+        result = sign(encode(packet()), now=NOW, key=key)
+        self.assertEqual(set(result), {"payload", "mac"})
+        self.assertEqual(result["mac"], hmac.new(key, DOMAIN+result["payload"].encode(), hashlib.sha256).hexdigest())
+        v = json.loads(result["payload"])
+        self.assertEqual(v["schema"], "bakata-observed-cost-return-v1")
+        self.assertEqual(v["contribution_minor"], 5_440_500)
+        self.assertEqual(v["revision_id"], "a"*64)
+        self.assertNotIn("review_payload", v)
+        self.assertNotIn("reviewer_ref", v)
+        self.assertFalse(v["commercial_authorized"])
+        self.assertFalse(v["dispatch_authorized"])
+        self.assertFalse(v["spend_authorized"])
+        for bad in (b"", b"short", "a"*32):
+            with self.assertRaises(ValueError):
+                sign(encode(packet()), now=NOW, key=bad)
+        with self.assertRaises(ValueError):
+            sign(encode(packet()), now=NOW+MAX_AGE+1, key=key)

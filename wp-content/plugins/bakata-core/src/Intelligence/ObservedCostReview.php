@@ -246,6 +246,128 @@ final class ObservedCostReview
         });
     }
 
+    private static function resultTable(): string
+    {
+        global $wpdb;
+        $t=$wpdb->prefix.'bakata_observed_cost_result';
+        if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$t)) throw new \RuntimeException('Table');
+        return $t;
+    }
+    /** Validate projection shape and live binding; no independent economic calculation. */
+    private static function checkedResult(string $raw,array $row,array $r,array $p,int $now): array
+    {
+        if (strlen($raw)>8192) throw new \InvalidArgumentException('Result size');
+        $v=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
+        self::shape($v,['schema','revision_id','review_payload_sha256','exported_at','calculated_at','identity','observed_at',
+            'observation_digest','request_id','valid_until','currency','unit','status','missing_inputs',
+            'contribution_minor','margin_pct','unit_break_even_ad_cost_minor','commercial_authorized','dispatch_authorized','spend_authorized']);
+        if ($v['schema']!=='bakata-observed-cost-return-v1'||$v['revision_id']!==$r['revision_id']
+            ||$v['review_payload_sha256']!==$r['payload_sha256']||$v['identity']!==$row['identity']
+            ||$v['observed_at']!==$row['observed_at']||$v['observation_digest']!==$row['digest']
+            ||$v['currency']!=='COP'||$v['unit']!=='minor-100-per-peso'||$v['valid_until']!==$p['valid_until']
+            ||$v['commercial_authorized']!==false||$v['dispatch_authorized']!==false||$v['spend_authorized']!==false
+            ||!is_int($v['exported_at'])||!is_int($v['calculated_at'])||$v['exported_at']<$p['reviewed_at']
+            ||$v['calculated_at']<$v['exported_at']||$v['calculated_at']-$v['exported_at']>60
+            ||$v['calculated_at']>$now||$now>=$v['valid_until'])
+            throw new \InvalidArgumentException('Result binding');
+        $intent=ObservedResearchRequest::current($row['identity'],$row['observed_at'],$row['digest']);
+        if (!$intent||$intent['request_id']!==$v['request_id']||(int)$intent['requested_at']>$v['exported_at'])
+            throw new \InvalidArgumentException('Request binding');
+        $missing=[];
+        foreach (self::FIELDS as $field) if ($p['inputs'][$field]['value']===null) $missing[]=$field;
+        if ($v['missing_inputs']!==$missing) throw new \InvalidArgumentException('Missing inputs');
+        $c=$v['contribution_minor'];$m=$v['margin_pct'];$ceiling=$v['unit_break_even_ad_cost_minor'];
+        if ($missing) {
+            if ($v['status']!=='incomplete'||$c!==null||$m!==null||$ceiling!==null) throw new \InvalidArgumentException('Incomplete metrics');
+        } elseif (!is_int($c)||$c < -6000000000000||$c>1000000000000
+            ||!is_string($m)||strlen($m)>80||!preg_match('/\A-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]{1,3})?\z/D',$m)
+            ||!is_finite((float)$m)||$ceiling!==($c>0?$c:null)
+            ||$v['status']!==($c>0?'scenario-prepared':'nonpositive-contribution')) {
+            throw new \InvalidArgumentException('Result metrics');
+        }
+        return $v;
+    }
+
+    /** Accept only a dedicated-key authenticated calculation via privileged CLI.
+     * One immutable result per revision; no overwrite or fallback.
+     */
+    public static function acceptResult(string $raw,int $now): string
+    {
+        if (!defined('WP_CLI')||!WP_CLI) throw new \RuntimeException('CLI only');
+        $actor=self::actor();
+        if ($now<1||$now>=4102444800||strlen($raw)>16384) throw new \InvalidArgumentException('Result');
+        $envelope=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
+        self::shape($envelope,['payload','mac']);
+        $key=getenv('BAKATA_COST_RETURN_KEY_HEX');
+        if (!is_string($key)||!preg_match('/\A[a-f0-9]{64}\z/D',$key)||!is_string($envelope['payload'])
+            ||!is_string($envelope['mac'])||!preg_match('/\A[a-f0-9]{64}\z/D',$envelope['mac'])
+            ||!hash_equals(hash_hmac('sha256',"bakata-cost-return-v1\0".$envelope['payload'],hex2bin($key)),$envelope['mac']))
+            throw new \InvalidArgumentException('Result authentication');
+        $payload=$envelope['payload'];
+        $v=json_decode($payload,true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($v)||!is_string($v['identity']??null)||!is_string($v['revision_id']??null)) throw new \InvalidArgumentException('Result identity');
+        self::hex($v['identity']);self::hex($v['revision_id']);
+        return self::locked(static function(string $t) use ($payload,$v,$now,$actor): string {
+            global $wpdb;
+            $row=VisibleCatalogPanel::observedLatest($v['identity']);
+            if (!$row||!self::exists($t)) throw new \InvalidArgumentException('Review unavailable');
+            $r=self::latest($t,$row['identity'],$row['observed_at'],$row['digest']);
+            if (!$r||$r['revision_id']!==$v['revision_id']) throw new \InvalidArgumentException('Review changed');
+            $p=self::checked($r);
+            if (self::state($r,$p,$row,$now)!=='recorded') throw new \InvalidArgumentException('Review not current');
+            $v=self::checkedResult($payload,$row,$r,$p,$now);
+            if ($now-$v['calculated_at']>60) throw new \InvalidArgumentException('Result age');
+            $out=self::resultTable();
+            if (!self::exists($out)) {
+                $sql="CREATE TABLE IF NOT EXISTS `$out` (revision_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                    payload LONGTEXT NOT NULL,payload_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                    accepted_at BIGINT UNSIGNED NOT NULL,operator_id BIGINT UNSIGNED NOT NULL,PRIMARY KEY(revision_id))
+                    ENGINE=InnoDB ".$wpdb->get_charset_collate();
+                if ($wpdb->query($sql)===false) throw new \RuntimeException('Result schema');
+            }
+            $engine=$wpdb->get_row($wpdb->prepare('SHOW TABLE STATUS WHERE Name=%s',$out),ARRAY_A);
+            if (!is_array($engine)||strcasecmp((string)($engine['Engine']??''),'InnoDB')!==0) throw new \RuntimeException('Engine');
+            $existing=$wpdb->get_row($wpdb->prepare("SELECT payload,payload_sha256 FROM `$out` WHERE revision_id=%s",$r['revision_id']),ARRAY_A);
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            $digest=hash('sha256',$payload);
+            if ($existing!==null) {
+                if ($existing['payload']!==$payload||!hash_equals($existing['payload_sha256'],$digest)) throw new \InvalidArgumentException('Result already recorded');
+                return 'replay';
+            }
+            if ($wpdb->insert($out,['revision_id'=>$r['revision_id'],'payload'=>$payload,'payload_sha256'=>$digest,
+                'accepted_at'=>$now,'operator_id'=>$actor],['%s','%s','%s','%d','%d'])!==1) throw new \RuntimeException('Write');
+            return 'saved';
+        });
+    }
+    /** Only an authenticated local import, rechecked against the current observation/revision.
+     * No key in the browser; trust the same private DB boundary as the review ledger.
+     */
+    public static function currentResult(string $id,array $binding,string $revision,int $now): ?array
+    {
+        self::actor();self::hex($id);self::hex($revision);
+        if ($now<1||$now>=4102444800) throw new \InvalidArgumentException('Time');
+        return self::locked(static function(string $t) use ($id,$binding,$revision,$now): ?array {
+            global $wpdb;
+            $row=VisibleCatalogPanel::observedLatest($id);
+            if (!$row||($binding['observed_at']??null)!==$row['observed_at']||($binding['digest']??null)!==$row['digest']
+                ||!self::exists($t)) return null;
+            $r=self::latest($t,$id,$row['observed_at'],$row['digest']);
+            if (!$r||$r['revision_id']!==$revision) return null;
+            $p=self::checked($r);
+            if (self::state($r,$p,$row,$now)!=='recorded') return null;
+            $out=self::resultTable();
+            if (!self::exists($out)) return null;
+            $record=$wpdb->get_row($wpdb->prepare("SELECT payload,payload_sha256,accepted_at FROM `$out` WHERE revision_id=%s",$revision),ARRAY_A);
+            if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+            if (!$record) return null;
+            if (!hash_equals($record['payload_sha256'],hash('sha256',$record['payload']))) throw new \RuntimeException('Result digest');
+            $v=self::checkedResult($record['payload'],$row,$r,$p,$now);
+            if ((int)$record['accepted_at']<$v['calculated_at']||(int)$record['accepted_at']>$now
+                ||(int)$record['accepted_at']-$v['calculated_at']>60) throw new \RuntimeException('Result metadata');
+            return $v;
+        });
+    }
+
     /** Bounded history, includes superseded and revoked revisions; admin only. */
     public static function history(string $id): array
     {
