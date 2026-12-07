@@ -310,6 +310,13 @@
                 "https://control.bakata.store",
                 ""
               ]
+            },
+            "MANAGED_LOGIN_LANGUAGE": {
+              "Fn::If": [
+                "UseManagedLogin",
+                "es",
+                ""
+              ]
             }
           }
         }
