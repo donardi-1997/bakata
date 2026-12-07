@@ -300,6 +300,35 @@ function currentFunnel(catalog){
     ||f.completed+f.reserved+f.uncertain>f.requested)return null;
   return f;
 }
+function currentRetention(funnel){
+  const reasons=funnel?.reasons,retained=funnel?funnel.products-funnel.review:0;
+  const keys=["stale","future","stock_zero","stock_unknown","price_missing"];
+  if(!reasons||!keys.every(k=>Number.isSafeInteger(reasons[k])&&reasons[k]>=0&&reasons[k]<=retained)
+    ||keys.reduce((sum,k)=>sum+reasons[k],0)<retained||reasons.stale+reasons.future>retained
+    ||reasons.stock_zero+reasons.stock_unknown>retained)return null;
+  return reasons;
+}
+function renderRetention(container,funnel){
+  const panel=element("section",null,"card");panel.id="retention-reasons";
+  panel.append(element("h3","Motivos de retención"));
+  const reasons=currentRetention(funnel);
+  if(!reasons){
+    panel.append(element("p","Sin evidencia reciente de motivos de retención.","note"));
+  }else{
+    const retained=funnel.products-funnel.review;
+    panel.append(element("p",retained+" identidades retenidas · motivos no excluyentes."));
+    const labels={stale:"Observación mayor a 24 horas",stock_zero:"Stock reportado en cero",stock_unknown:"Stock desconocido o inválido",price_missing:"Precio visible ausente",future:"Observación con fecha futura"};
+    for(const [key,label] of Object.entries(labels)){
+      const item=element("div",null,"cost-row"),line=element("div",null,"cost-line");
+      line.append(element("span",label),element("strong",String(reasons[key])));
+      const bar=element("progress");bar.max=Math.max(1,retained);bar.value=reasons[key];
+      bar.setAttribute("aria-label",label+": "+reasons[key]+" de "+retained+" retenidos");
+      item.append(line,bar);panel.append(item);
+    }
+    panel.append(element("p","Un producto puede tener varios motivos. No se suman como identidades distintas ni se consideran descartes definitivos.","note"));
+  }
+  container.append(panel);
+}
 function alertRows(data){
   const rows=[];
   const add=(level,scope,text,target)=>rows.push({level,scope,text,target});
@@ -439,6 +468,7 @@ function renderP2(data){
   for(const [k,v] of stages)funnel.append(element("dt",k),element("dd",v));
   container.append(funnel,element("p",observed?"Cohorte local de últimas observaciones, consultada: "+localDate(observed.captured):"Sin evidencia reciente de filtros e investigación.","note"),
     element("p","Los retenidos pueden volver a ser elegibles. Solicitudes, búsquedas y evidencia manual se vinculan a la última observación y pueden solaparse; no son etapas acumulativas ni acreditan equivalencia, rentabilidad o autorización comercial. No se calculan tasas de conversión.","note"));
+  renderRetention(container,observed);
   const links=element("div",null,"actions");
   links.append(link("Catálogo Dropi","https://bakata.store/wp-admin/admin.php?page=bakata-visible-catalog"),
     link("Embudo de inteligencia","https://bakata.store/wp-admin/admin.php?page=bakata-funnel"),
