@@ -10,7 +10,6 @@ import urllib.request
 import urllib.error
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
 
 ACCOUNT="765761474007"
 REGION="us-east-1"
@@ -44,34 +43,32 @@ def read(name):
     return decode_object(client("s3").get_object(Bucket=BUCKET,Key=key(name),ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED"))
 
 def write(name,data):
-    # Scheduler delivery is at least once. No reserved concurrency is required:
-    # compare the capture timestamp and use an atomic conditional S3 write.
     raw=json.dumps(data,sort_keys=True,separators=(",",":")).encode()
     if not 0<len(raw)<=16384: raise ValueError("size")
     captured=dt.datetime.fromisoformat(data["captured"])
     if captured.tzinfo is None: raise ValueError("timestamp")
     s=client("s3")
-    object_key=key(name)
+    k=key(name)
     args={"Bucket":BUCKET,"ExpectedBucketOwner":ACCOUNT}
-    listing=s.list_objects_v2(**args,Prefix=object_key,MaxKeys=2)
-    if listing.get("IsTruncated"): raise ValueError("ambiguous-prefix")
-    current=[x for x in listing.get("Contents",[]) if x["Key"]==object_key]
-    if len(current)>1: raise ValueError("ambiguous-object")
+    listing=s.list_objects_v2(**args,Prefix=k,MaxKeys=2)
+    if listing.get("IsTruncated"): raise ValueError("prefix")
+    current=[x for x in listing.get("Contents",[]) if x["Key"]==k]
+    if len(current)>1: raise ValueError("object")
     if current:
         etag=current[0]["ETag"]
-        previous=s.get_object(**args,Key=object_key,IfMatch=etag,ChecksumMode="ENABLED")
-        previous_version=previous.get("VersionId")
+        previous=s.get_object(**args,Key=k,IfMatch=etag,ChecksumMode="ENABLED")
+        version=previous.get("VersionId")
         old=decode_object(previous)
-        old_stamp=dt.datetime.fromisoformat(old["captured"])
-        if old_stamp.tzinfo is None or old.get("schema")!=data["schema"]: raise ValueError("invalid-existing-evidence")
-        if old_stamp>=captured:
-            if not previous_version or previous_version=="null": raise ValueError("version")
-            return previous_version
+        stamp=dt.datetime.fromisoformat(old["captured"])
+        if stamp.tzinfo is None or old.get("schema")!=data["schema"]: raise ValueError("existing")
+        if stamp>=captured:
+            if not version or version=="null": raise ValueError("version")
+            return version
         conditional={"IfMatch":etag}
     else:
         conditional={"IfNoneMatch":"*"}
     checksum=base64.b64encode(hashlib.sha256(raw).digest()).decode()
-    r=s.put_object(**args,Key=object_key,Body=raw,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum,**conditional)
+    r=s.put_object(**args,Key=k,Body=raw,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum,**conditional)
     if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=checksum: raise ValueError("write")
     return r["VersionId"]
 
@@ -114,7 +111,6 @@ def probe(woo=False):
     except Exception: return "unknown"
 
 def ci():
-    # One public API request per invocation; no token, no redirects, no retries.
     rows=json.loads(get("https://api.github.com/repos/"+REPO+"/actions/runs?branch=main&per_page=50",1048576,"application/vnd.github+json"))["workflow_runs"]
     found={}
     for r in rows:
