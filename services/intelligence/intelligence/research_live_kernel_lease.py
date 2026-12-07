@@ -20,7 +20,7 @@ class KernelLease:
 
     def install_payload(self):
         b=self.binding
-        return f'''add table inet {self.table}
+        return f'''create table inet {self.table}
 add set inet {self.table} lease {{ type ipv4_addr; flags timeout; }}
 add chain inet {self.table} guard_forward {{ type filter hook forward priority -10; policy accept; }}
 add chain inet {self.table} guard_input {{ type filter hook input priority -10; policy accept; }}
@@ -34,7 +34,11 @@ add rule inet {self.table} guard_output oifname "{b.bridge}" drop
 '''.encode("ascii")
 
     def grant_payload(self,*,now,until):
-        """One short grant, no renewal API; exact absolute integer deadline."""
+        """One short grant; the trusted caller must durably prevent re-grants.
+
+        Caller supplies a fresh current clock and must bound command latency.
+        The kernel timeout begins when the transaction commits, not at now.
+        """
         if type(now) is not int or type(until) is not int or not 0<until-now<=MAX_LEASE_SECONDS:
             raise ValueError("Bounded kernel lease required")
         return f"add element inet {self.table} lease {{ {self.binding.provider} timeout {until-now}s }}\n".encode("ascii")
