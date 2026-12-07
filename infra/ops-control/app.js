@@ -6,7 +6,7 @@ function status(value){$("status").textContent=value;}
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
 async function login(){
   if(!config)return;
@@ -45,6 +45,33 @@ function validInventory(data){
   const ids=new Set(data.environments.map(item=>item&&item.environment));
   return ids.size===2&&ids.has("production")&&ids.has("qa");
 }
+
+function renderP0(data){
+  const container=$("p0");container.replaceChildren();
+  const evidence=data.p0, fresh=evidence?.state==="fresh"&&Number.isFinite(Date.parse(evidence.captured))
+    && Date.now()-Date.parse(evidence.captured)<=300000&&Date.now()-Date.parse(evidence.captured)>=-30000;
+  container.append(element("h2","Observabilidad operativa"));
+  container.append(element("p",fresh?"Captura verificada: "+evidence.captured:"Sin evidencia reciente; actualiza el colector.","note"));
+  if(!fresh)return;
+  const states={healthy:"Saludable",unhealthy:"Con incidencia",unknown:"Sin verificar"};
+  const host=evidence.production||{};
+  const dl=element("dl");
+  for(const [name,value] of [["WordPress",states[host.wordpress]],["MariaDB",states[host.database]],["Tienda HTTPS",states[host.storefront]],["WooCommerce Store API",states[host.woo_store_api]],["Checkout montado de producción",host.commit_basis==="mounted-checkout"&&/^[a-f0-9]{40}$/.test(host.commit||"")?host.commit:"Sin verificar"]]){
+    dl.append(element("dt",name),element("dd",value||"Sin verificar"));
+  }
+  container.append(dl,element("p","El checkout observado no certifica cada componente instalado; QA no se observa en esta fase.","note"));
+  container.append(element("h3","GitHub Actions · última captura"));
+  const names={foundation:"Foundation checks",portal:"Portal validation",preflight:"Portal preflight"};
+  const rows=Array.isArray(evidence.workflows)?evidence.workflows:[];
+  for(const row of rows){
+    if(!Object.hasOwn(names,row.workflow)||!Number.isSafeInteger(row.run_id)||row.run_id<=0)continue;
+    const item=element("div",null,"actions");
+    item.append(element("span",names[row.workflow]+" · "+(row.conclusion||row.status)+" · "+String(row.head_sha||"").slice(0,7)));
+    item.append(link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+row.run_id));container.append(item);
+  }
+  if(!rows.length)container.append(element("p","Sin evidencia de CI.","note"));
+}
+
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura UTC: "+data.captured+" · Instancias en la región: "+data.instance_count;
@@ -55,11 +82,11 @@ function render(data){
     const url=urls[item.environment];
     const card=element("article",null,"card");card.append(element("div",item.label,"label"),element("h2",item.desired),element("p",states[item.state]||"Sin verificar"));
     const dl=element("dl");
-    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit activo","Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
+    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit observado",item.environment==="production"?"Ver observabilidad":"Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  $("overview").hidden=false;status("Inventario actualizado.");
+  renderP0(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -76,7 +103,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     render(data);
-  }catch{if(g===generation){$("environments").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){$("environments").replaceChildren();$("p0").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");}}
