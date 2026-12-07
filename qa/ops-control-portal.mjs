@@ -132,7 +132,10 @@ try{
   assert.match(await page.locator("#p1").innerText(),/6 \/ 6/);
   assert.match(await page.locator("#p1").innerText(),/Integridad y restauración/);
   assert.match(await page.locator("#p1").innerText(),/Lightsail/);
-  assert.match(await page.locator("#p1").innerText(),/Proyección de cierre/);
+  const forecastCard=page.locator("#p1 .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
+  assert.equal(await forecastCard.count(),1);
+  assert.equal(await forecastCard.locator(".label").textContent(),"Proyección de cierre");
+  assert.match(await forecastCard.locator("strong").innerText(),/USD\s+10,3333/);
   assert.equal(await page.locator("#p1 progress").count(),7);
   await page.locator("#planning-budget").fill("5");
   assert.match(await page.locator("#p1").innerText(),/40\.0 %/);
