@@ -211,22 +211,36 @@ class PortalTests(unittest.TestCase):
             run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
             self.assertIsNone(module.catalog_metrics(host))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
-        funnel=module.parse_funnel("12\t5\t3\t1\t1\t1\t2",now,12)
+        funnel=module.parse_funnel("12\t5\t3\t1\t1\t1\t2\t4\t0\t5\t0\t0",now,12)
         self.assertEqual(funnel["review"],5)
         self.assertEqual(funnel["manual"],2)
-        self.assertEqual(module.parse_funnel("0\t0\t0\t0\t0\t0\t0",now,0)["products"],0)
+        self.assertEqual(module.parse_funnel("0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",now,0)["products"],0)
         self.assertIn("START TRANSACTION READ ONLY",module.FUNNEL_COMMAND)
         self.assertIn("max_statement_time=1",module.FUNNEL_COMMAND)
         self.assertIn("r.observation_digest=f.digest",module.FUNNEL_SQL)
         self.assertIn("m.observation_digest=f.digest",module.FUNNEL_SQL)
-        for bad in ("11\t5\t3\t1\t1\t1\t2","12\t13\t3\t1\t1\t1\t2",
-                    "12\t5\t1\t1\t1\t1\t2","12\t-1\t3\t1\t1\t1\t2","12\t5"):
+        self.assertEqual(funnel["reasons"],{"stale":4,"future":0,"stock_zero":5,"stock_unknown":0,"price_missing":0})
+        for bad in ("11\t5\t3\t1\t1\t1\t2\t4\t0\t5\t0\t0",
+                    "12\t13\t3\t1\t1\t1\t2\t4\t0\t5\t0\t0",
+                    "12\t5\t1\t1\t1\t1\t2\t4\t0\t5\t0\t0",
+                    "12\t5\t3\t1\t1\t1\t2\t8\t0\t0\t0\t0",
+                    "12\t5\t3\t1\t1\t1\t2\t1\t0\t1\t0\t0",
+                    "12\t5\t3\t1\t1\t1\t2\t4\t4\t0\t0\t0",
+                    "12\t5\t3\t1\t1\t1\t2\t0\t0\t5\t3\t0",
+                    "12\t5\t3\t1\t1\t1\t2\t4\t0\t-1\t0\t0","12\t5"):
             with self.assertRaises(ValueError):
                 module.parse_funnel(bad,now,12)
         with patch.object(module.subprocess,"run",side_effect=module.subprocess.TimeoutExpired("funnel",5)) as run:
             self.assertIsNone(module.funnel_metrics(sample))
             self.assertEqual(run.call_args.kwargs["timeout"],5)
         self.assertEqual(portal.funnel_evidence(funnel,now,now,12),funnel)
+        old_funnel={k:v for k,v in funnel.items() if k!="reasons"}
+        self.assertEqual(portal.funnel_evidence(old_funnel,now,now,12),old_funnel)
+        self.assertEqual(portal.funnel_evidence(dict(funnel,reasons={"stale":100}),now,now,12),old_funnel)
+        self.assertEqual(portal.funnel_evidence(dict(funnel,reasons=dict(funnel["reasons"],secret="omit")),now,now,12),funnel)
+        self.assertIsNone(portal.retention_evidence(dict(funnel["reasons"],stale=True),7))
+        self.assertIsNone(portal.retention_evidence(dict(funnel["reasons"],future=4),7))
+        self.assertIsNone(portal.retention_evidence(dict(funnel["reasons"],stock_unknown=3),7))
         self.assertIsNone(portal.funnel_evidence(dict(funnel,review=True),now,now,12))
         self.assertIsNone(portal.funnel_evidence(dict(funnel,completed=4),now,now,12))
         self.assertIsNone(portal.funnel_evidence(dict(funnel,captured=(now+dt.timedelta(seconds=16)).isoformat()),now,now,12))
