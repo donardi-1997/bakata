@@ -95,3 +95,14 @@ into the container or grant a long-lived AWS key. The supported broker
 credential provider and effective session must be established by an
 authorized execution environment before enabling the socket. No secret
 creation until the operator submits their actual credential.
+
+The updated service requires a reviewed non-secret AWS configuration file
+at /etc/bakata/credential-broker/aws-config and the named profile
+bakata-dropi-writer. It disables IMDS, ambient key variables and the normal
+shared-credentials path. The profile must obtain short-lived credentials
+through an approved provider, not static keys or direct access to the SSM
+agent's source credentials. On startup the broker verifies GetCallerIdentity
+against the exact account and assumed role BakataIntelligenceDropiCredentialWriter
+before accepting socket requests. Keep the unit/socket disabled until the
+profile exists and is verified. The IAM policy simulation does not prove
+the actual runtime session.
