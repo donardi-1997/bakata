@@ -29,4 +29,13 @@ The host producer samples aggregate CPU utilization over one second, RAM usage f
 
 Rollout order: approve exact-head CI, deploy the backward-compatible portal and updated collector stack through the existing reviewed change-set path, then replace only the approved host observer script through the existing root-owned installation procedure. Check the script hash, one successful host service invocation, and two scheduled fast captures before accepting the feature. No IAM expansion, new schedules or new AWS API calls. If the host extension is absent or rolled back, the portal shows unknown resource values while retaining prior health observations. Do not enable any additional deployment or agent capabilities.
 
-The inline collector template is 51,189 bytes (11 bytes below the direct CloudFormation template limit); further collector changes must first address packaging size rather than silently exceed that limit.
+The deterministic mode-scoped packager (`python3 infra/ops-control/package_collectors.py`) generates the inline collector template from the canonical source; the FinOps increment reduces the template to 39,622 bytes. The offline test checks generated content and the direct API size limit.
+
+
+## V3 FinOps
+
+The scheduled billing collector uses one DAILY grouped Cost Explorer request instead of the previous MONTHLY request. It validates contiguous dates, USD amounts and estimated flags, reconciles daily and service totals in integer USD micros, and rejects paginated or incomplete responses without following additional pages. The slow collector consumes the cached snapshot and forwards its original billing timestamp. The portal accepts legacy monthly totals without a verified daily trend, and expires explicitly dated billing data after 30 hours.
+
+The portal provides signed cost magnitudes, daily spend, a linear month-end projection after at least three observed nonnegative days, and an illustrative increase rule (latest day at least twice the preceding three-day mean and at least USD 1 higher). A session-local USD planning reference is not AWS Budgets, creates no notifications, and resets on logout. Bedrock costs are account-level, not execution-level attribution. The projection is not an AWS forecast or a spending commitment.
+
+Verify the reviewed collector change set changes code only, with existing IAM and cadence preserved. Confirm one scheduled billing run and a subsequent slow capture, compare the period and totals against the actual AWS statement, and reject incomplete or paginated data. No production rollout until approved exact-head CI and reviewed change set.
