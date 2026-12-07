@@ -24,6 +24,15 @@
       "Default": "",
       "AllowedPattern": "(|arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36})",
       "Description": "Existing ISSUED ACM certificate for control.bakata.store in this account and us-east-1; empty disables custom domain"
+    },
+    "EnableManagedLogin": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "Opt in to Cognito managed login v2 after reviewing domain-wide impact and MFA acceptance"
     }
   },
   "Resources": {
@@ -96,6 +105,13 @@
         },
         "UserPoolId": {
           "Ref": "Users"
+        },
+        "ManagedLoginVersion": {
+          "Fn::If": [
+            "UseManagedLogin",
+            2,
+            1
+          ]
         }
       }
     },
@@ -701,6 +717,80 @@
           "Ref": "Stage"
         }
       }
+    },
+    "ManagedLoginStyle": {
+      "Type": "AWS::Cognito::ManagedLoginBranding",
+      "Condition": "UseManagedLogin",
+      "DependsOn": "Domain",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "Users"
+        },
+        "ClientId": {
+          "Ref": "Client"
+        },
+        "ReturnMergedResources": false,
+        "Settings": {
+          "categories": {
+            "global": {
+              "colorSchemeMode": "LIGHT",
+              "spacingDensity": "REGULAR"
+            },
+            "form": {
+              "displayGraphics": true,
+              "location": {
+                "horizontal": "CENTER",
+                "vertical": "CENTER"
+              }
+            }
+          },
+          "componentClasses": {
+            "buttons": {
+              "borderRadius": 8
+            }
+          },
+          "components": {
+            "pageBackground": {
+              "image": {
+                "enabled": false
+              },
+              "lightMode": {
+                "color": "f1f4f0ff"
+              }
+            },
+            "form": {
+              "borderRadius": 12,
+              "lightMode": {
+                "backgroundColor": "ffffffff",
+                "borderColor": "d6dfd8ff"
+              }
+            },
+            "pageText": {
+              "lightMode": {
+                "bodyColor": "17382fff",
+                "headingColor": "17382fff",
+                "descriptionColor": "465d54ff"
+              }
+            },
+            "primaryButton": {
+              "lightMode": {
+                "defaults": {
+                  "backgroundColor": "17382fff",
+                  "textColor": "ffffffff"
+                },
+                "active": {
+                  "backgroundColor": "102b23ff",
+                  "textColor": "ffffffff"
+                },
+                "hover": {
+                  "backgroundColor": "245546ff",
+                  "textColor": "ffffffff"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "Outputs": {
@@ -753,6 +843,14 @@
             ""
           ]
         }
+      ]
+    },
+    "UseManagedLogin": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableManagedLogin"
+        },
+        "true"
       ]
     }
   }
