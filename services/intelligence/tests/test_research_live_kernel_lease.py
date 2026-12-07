@@ -12,6 +12,7 @@ class KernelLeaseTests(unittest.TestCase):
 
     def test_empty_set_and_independent_scoped_drop(self):
         payload=self.lease.install_payload().decode()
+        self.assertTrue(payload.startswith("create table inet bk_guard_0123456789abcdef\n"))
         self.assertIn("add set inet bk_guard_0123456789abcdef lease { type ipv4_addr; flags timeout; }",payload)
         self.assertNotIn("add element",payload)
         self.assertEqual(payload.count("priority -10; policy accept;"),3)
