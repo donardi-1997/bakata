@@ -1,3 +1,4 @@
+import json
 import hashlib
 import base64
 import tempfile
@@ -34,6 +35,21 @@ class PreflightTests(unittest.TestCase):
         read=Mock(return_value={"Account":"000000000000"})
         self.assertEqual(p.assess_aws(read,"111111111111"),{"account":"blocked"})
         read.assert_called_once_with("sts","get-caller-identity")
+    def test_storage_retention_preserves_release_versions(self):
+        template=json.loads((ROOT/"infra/ops-control/storage-template.json").read_text())
+        self.assertEqual(template["Parameters"]["EnableEvidenceRetention"]["Default"],"false")
+        bucket=template["Resources"]["PackageBucket"]
+        self.assertEqual(bucket["DeletionPolicy"],"Retain")
+        self.assertEqual(bucket["UpdateReplacePolicy"],"Retain")
+        policy=bucket["Properties"]["LifecycleConfiguration"]["Fn::If"]
+        self.assertEqual(policy[0],"EvidenceRetentionEnabled")
+        self.assertEqual(policy[2],{"Ref":"AWS::NoValue"})
+        self.assertEqual(policy[1]["Rules"],[{"Id":"ControlEvidence"+key.upper(),
+            "Prefix":"observability/"+key+"/current.json","Status":"Enabled",
+            "NoncurrentVersionExpiration":{"NoncurrentDays":30,"NewerNoncurrentVersions":10}}
+            for key in ("p0","p1","p2")])
+        self.assertEqual(bucket["Properties"]["VersioningConfiguration"]["Status"],"Enabled")
+
     def test_missing_bucket_is_pending(self):
         read=Mock(side_effect=[{"Account":"111111111111"},{"AccountLimit":{"UnreservedConcurrentExecutions":10}}])
         self.assertEqual(p.assess_aws(read,"111111111111")["private-versioned-package-bucket"],"pending")
