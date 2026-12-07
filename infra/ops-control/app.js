@@ -40,6 +40,11 @@ async function callback(){
   return true;
 }
 function link(text,url){const a=element("a",text,"link secondary");a.href=url;return a;}
+function validInventory(data){
+  if(!data||data.scope!=="aws-inventory-only"||data.deploy_enabled!==false||!Array.isArray(data.environments)||data.environments.length!==2||!Number.isSafeInteger(data.instance_count)||data.instance_count<0||typeof data.captured!=="string"||!Number.isFinite(Date.parse(data.captured)))return false;
+  const ids=new Set(data.environments.map(item=>item&&item.environment));
+  return ids.size===2&&ids.has("production")&&ids.has("qa");
+}
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura UTC: "+data.captured+" · Instancias en la región: "+data.instance_count;
@@ -63,13 +68,15 @@ async function refresh(){
   try{
     const r=await fetch("/api/overview",{headers:{Authorization:"Bearer "+access},credentials:"omit",cache:"no-store",redirect:"error"});
     if(g!==generation)return;
+    if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(r.status===401||r.status===403){clearSession();status("Acceso no autorizado o sesión vencida.");return;}
     if(!r.ok)throw Error("inventory");
     const data=await r.json();
     if(g!==generation)return;
-    if(!Array.isArray(data.environments)||data.scope!=="aws-inventory-only"||data.deploy_enabled!==false)throw Error("data");
+    if(!access||Date.now()>=expires){expireIfNeeded();return;}
+    if(!validInventory(data))throw Error("data");
     render(data);
-  }catch{if(g===generation){$("overview").hidden=true;$("environments").replaceChildren();status("Inventario no disponible.");}}
+  }catch{if(g===generation){$("environments").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");}}

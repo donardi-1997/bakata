@@ -236,7 +236,6 @@
         },
         "Timeout": 5,
         "MemorySize": 128,
-        "ReservedConcurrentExecutions": 2,
         "Code": {
           "S3Bucket": {
             "Ref": "PackageBucket"
@@ -363,7 +362,6 @@
         },
         "Timeout": 15,
         "MemorySize": 128,
-        "ReservedConcurrentExecutions": 2,
         "Code": {
           "S3Bucket": {
             "Ref": "PackageBucket"
@@ -577,8 +575,8 @@
         "StageName": "$default",
         "AutoDeploy": true,
         "DefaultRouteSettings": {
-          "ThrottlingBurstLimit": 8,
-          "ThrottlingRateLimit": 3
+          "ThrottlingBurstLimit": 4,
+          "ThrottlingRateLimit": 2
         }
       },
       "DependsOn": [

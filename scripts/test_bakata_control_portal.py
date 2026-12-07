@@ -63,7 +63,9 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(r["Users"]["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"])
         self.assertEqual(r["Users"]["Properties"]["MfaConfiguration"],"ON")
         self.assertEqual(r["Client"]["Properties"]["AllowedOAuthFlows"],["code"])
+        self.assertEqual(r["Stage"]["Properties"]["DefaultRouteSettings"]["ThrottlingBurstLimit"],4)
         for kind in ("Shell","Data"):
+            self.assertNotIn("ReservedConcurrentExecutions",r[kind+"Function"]["Properties"])
             statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={x for statement in statements for x in statement["Action"]}
             expected={"logs:CreateLogStream","logs:PutLogEvents"}
