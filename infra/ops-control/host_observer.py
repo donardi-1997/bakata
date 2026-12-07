@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Fixed production observation; assume only the evidence writer role, no persistent new keys."""
+import base64
+import datetime as dt
+import hashlib
+import json
+import re
+import subprocess
+import boto3
+from botocore.config import Config
+
+ACCOUNT="765761474007"
+REGION="us-east-1"
+BUCKET="bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+KEY="observability/host/current.json"
+ROLE="arn:aws:iam::765761474007:role/bakata-control-host-evidence"
+SOURCE="arn:aws:sts::765761474007:assumed-role/BakataDevSSMRole/mi-03c850e1e5e8f0cc5"
+CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
+HOST_COMMAND=r'''set -eu
+test "$(hostname -s)" = ip-172-26-1-7
+repo=/home/ubuntu/bakata
+wp=bakata-wordpress-1
+db=bakata-db-1
+test -f /run/lock/bakata-deploy.lock
+test ! -L /run/lock/bakata-deploy.lock
+test "$(stat -c %u /run/lock/bakata-deploy.lock)" = 0
+exec 9</run/lock/bakata-deploy.lock
+flock -s -n 9
+printf 'commit=%s\n' "$(runuser -u ubuntu -- git -C "$repo" rev-parse HEAD)"
+if runuser -u ubuntu -- git -C "$repo" diff --quiet && runuser -u ubuntu -- git -C "$repo" diff --cached --quiet; then echo tracked=clean; else echo tracked=dirty_or_unknown; fi
+printf 'wp=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$wp" 2>/dev/null || true)"
+printf 'db=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$db" 2>/dev/null || true)"
+if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/plugins/bakata-core"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/plugins/bakata-core:false" ] && [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/themes/bakata"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/themes/bakata:false" ]; then echo mounts=verified; else echo mounts=unknown; fi
+if [ ! -e /var/lib/bakata-production-release/in-progress ] && [ ! -L /var/lib/bakata-production-release/in-progress ]; then echo release_marker=clear; else echo release_marker=present; fi
+'''
+
+def parse_host(raw):
+    keys={"commit","tracked","wp","db","mounts","release_marker"}
+    rows={}
+    for line in raw.splitlines():
+        k,sep,v=line.partition("=")
+        if not sep or k not in keys or k in rows:
+            raise ValueError("invalid-host-evidence")
+        rows[k]=v
+    if set(rows)!=keys or not re.fullmatch(r"[a-f0-9]{40}",rows["commit"]):
+        raise ValueError("invalid-host-evidence")
+    return {"commit":rows["commit"],"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
+            "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
+            "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
+            "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",
+            "database":rows["db"] if rows["db"] in ("healthy","unhealthy") else "unknown"}
+
+
+def main():
+    try:
+        now=dt.datetime.now(dt.timezone.utc)
+        row=subprocess.run(["/bin/bash","-c",HOST_COMMAND],check=True,capture_output=True,timeout=20,text=True)
+        host=parse_host(row.stdout)
+        session=boto3.Session()
+        sts=session.client("sts",region_name=REGION,config=CONFIG)
+        if sts.get_caller_identity()["Arn"]!=SOURCE:
+            raise ValueError("unexpected-source-identity")
+        c=sts.assume_role(RoleArn=ROLE,RoleSessionName="control-host-evidence",DurationSeconds=900)["Credentials"]
+        s3=boto3.client("s3",region_name=REGION,config=CONFIG,aws_access_key_id=c["AccessKeyId"],
+                        aws_secret_access_key=c["SecretAccessKey"],aws_session_token=c["SessionToken"])
+        data={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":host}
+        raw=json.dumps(data,sort_keys=True,separators=(",",":")).encode()
+        digest=base64.b64encode(hashlib.sha256(raw).digest()).decode()
+        if len(raw)>2048: raise ValueError("oversized")
+        r=s3.put_object(Bucket=BUCKET,Key=KEY,Body=raw,ExpectedBucketOwner=ACCOUNT,
+                        ServerSideEncryption="AES256",ContentType="application/json",ChecksumSHA256=digest,
+                        ChecksumAlgorithm="SHA256")
+        if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=digest:
+            raise ValueError("publication-unverified")
+        print("host-evidence-published")
+        return 0
+    except Exception:
+        # Do not write credentials, command output or arbitrary exceptions to journal.
+        print("host-evidence-unavailable")
+        return 2
+
+if __name__=="__main__":
+    raise SystemExit(main())

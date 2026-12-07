@@ -47,7 +47,7 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(policy[1]["Rules"],[{"Id":"ControlEvidence"+key.upper(),
             "Prefix":"observability/"+key+"/current.json","Status":"Enabled",
             "NoncurrentVersionExpiration":{"NoncurrentDays":30,"NewerNoncurrentVersions":10}}
-            for key in ("p0","p1","p2")])
+            for key in ("p0","p1","p2","host","billing")])
         self.assertEqual(bucket["Properties"]["VersioningConfiguration"]["Status"],"Enabled")
 
     def test_missing_bucket_is_pending(self):
