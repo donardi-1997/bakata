@@ -125,20 +125,41 @@ for scope in guarded-rehearsal/stop live-egress; do
     echo "Unexpected Docker admission" >&2
     exit 1
   fi
-  systemctl stop docker.socket
-  systemctl stop docker.service
+  # The dependency failure can return to the socket client before the
+  # sibling oneshot finishes its nft transaction. Do not stop/reset the
+  # transaction or inspect its table until that exact invocation finishes.
+  if [[ $scope == live-egress ]]; then
+    other=guarded-rehearsal/stop
+    sibling=${guards[0]}
+    run=pilot-1122334455667788
+  else
+    other=live-egress
+    sibling=${guards[1]}
+    run=pilot-8877665544332211
+  fi
+  deadline=$((SECONDS+15))
+  until journalctl --after-cursor="$cursor" -u "$sibling" --no-pager -o cat | grep -F "$run" | grep -F 'emergency-drop-verified' >/dev/null &&
+        [[ $(systemctl show "$sibling" -p ActiveState --value) == inactive ]] &&
+        [[ $(systemctl show "$sibling" -p Result --value) == success ]]; do
+    if ((SECONDS >= deadline)); then
+      echo "Valid sibling guard did not finish successfully: $sibling" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
   journalctl --after-cursor="$cursor" -u "$guard" --no-pager | grep -F "$expected"
   journalctl --after-cursor="$cursor" -u docker.service --no-pager | grep -F "Job docker.service/start failed with result 'dependency'"
   if systemctl is-active --quiet docker.service; then exit 1; fi
-  # Prove the other valid guard actually ran; a generic client error or
-  # both guards failing is not sufficient evidence.
-  if [[ $scope == live-egress ]]; then other=guarded-rehearsal/stop; else other=live-egress; fi
+  # Read only: never recreate the table to make the assertion pass.
   /usr/bin/python3 - "$other" <<'PY'
 import sys
 from pathlib import Path
 from intelligence.research_live_stop import EmergencyStop,load_intent
 assert EmergencyStop(load_intent(Path("/var/lib/bakata-research")/sys.argv[1])).verify()
 PY
+  systemctl stop docker.socket
+  systemctl stop docker.service
+  if systemctl is-active --quiet docker.service; then exit 1; fi
   echo "REAL_DOCKER_SOCKET_BLOCKED_$scope"
   mv -f "$intent.good" "$intent"
 done
