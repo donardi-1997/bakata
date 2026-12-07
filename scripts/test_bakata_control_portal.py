@@ -12,6 +12,7 @@ from package_bakata_control_portal import ROOT, FILES, build
 sys.path.insert(0,str(ROOT/"infra/ops-control"))
 import portal
 import collect_p0
+import collect_p1
 
 ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
 def event(**overrides):
@@ -127,10 +128,30 @@ class PortalTests(unittest.TestCase):
         statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         s3=[s for s in statements if "s3:GetObject" in s["Action"]]
         self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
-             "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/p0/current.json"},
-             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}}])
+             "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/"+key+"/current.json"},
+             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1")])
         self.assertEqual(r["DataFunction"]["Properties"]["Environment"]["Variables"]["P0_BUCKET"],{"Ref":"PackageBucket"})
         self.assertNotIn("P0_BUCKET",r["ShellFunction"]["Properties"]["Environment"]["Variables"])
+
+    def test_p1_evidence_never_authorizes_deploy_or_restore(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        raw={"schema":"bakata-control-p1-v1","captured":now.isoformat(),
+             "backup":{"state":"inventory-complete","count":17,"latest":now.isoformat(),"files":6,"bytes":100,
+                       "integrity":"verified","restore":"verified","secret":"never-show"},
+             "costs":{"scope":"account","metric":"UnblendedCost","start":"2026-12-01","end_exclusive":"2026-12-07",
+                      "estimated":True,"usd_micros":2000000,"services":[{"service":"lightsail","usd_micros":2000000}]},
+             "release":{"decision":"approved","commit":"a"*40}}
+        result=portal.p1_evidence(raw,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["release"]["decision"],"blocked")
+        self.assertEqual(result["backup"]["restore"],"not-verified")
+        self.assertEqual(result["backup"]["integrity"],"not-verified")
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertEqual(result["costs"]["usd_micros"],2000000)
+        raw["costs"]["usd_micros"]=1
+        self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
+        self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
+        self.assertEqual(collect_p1.gate(None)["decision"],"blocked")
 
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
