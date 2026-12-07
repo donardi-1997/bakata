@@ -428,6 +428,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/security-trivy
       - name: Build real application recipe with patched Alpine base
+        id: runtime-build
         env:
           SOURCE_FILE: ${{ matrix.file }}
           BUILD_CONTEXT: ${{ matrix.context }}
@@ -448,6 +449,21 @@ jobs:
           docker build --platform linux/amd64 -f "$RUNNER_TEMP/security-evidence/candidate.Dockerfile" -t bakata-security-python:local "$BUILD_CONTEXT"
           docker image inspect bakata-security-python:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
           docker run --rm --network none --entrypoint apk bakata-security-python:local info -v | sort > "$RUNNER_TEMP/security-evidence/packages.txt"
+      - name: Build isolated TLS test tooling layer
+        if: matrix.target == 'intelligence'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tls-test-context"
+          cat > "$RUNNER_TEMP/tls-test-context/Dockerfile" <<'EOF'
+          FROM bakata-security-python:local
+          USER root
+          RUN apk add --no-cache openssl
+          USER 65532:65532
+          EOF
+          docker build --pull=false --platform linux/amd64 -t bakata-security-python-tests:local "$RUNNER_TEMP/tls-test-context"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint openssl bakata-security-python-tests:local version
+          docker image inspect bakata-security-python-tests:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/test-image-id.txt"
       - name: Verify runtime dependencies and application behavior
         env:
           TARGET: ${{ matrix.target }}
@@ -458,7 +474,8 @@ jobs:
           docker run "${opts[@]}" bakata-security-python:local -c 'import sys, os, ssl, sqlite3; assert sys.version_info[:2] == (3, 12); assert os.getuid() != 0'
           case "$TARGET" in
             intelligence)
-              docker run "${opts[@]}" bakata-security-python:local -m unittest discover -s tests -v
+              docker run "${opts[@]}" bakata-security-python:local -c 'import intelligence, intelligence.research_proxy_auth; print("Runtime imports passed")'
+              docker run "${opts[@]}" bakata-security-python-tests:local -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/security-evidence/intelligence-tests.log"
               ;;
             coordinator|proxy-aws)
               docker run "${opts[@]}" bakata-security-python:local -c 'import boto3, botocore; import intelligence; print(boto3.__version__)'
@@ -473,8 +490,10 @@ jobs:
             *) exit 2 ;;
           esac
       - name: Generate final application SBOM
+        if: always() && steps.runtime-build.outcome == 'success'
         run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-python:local
       - name: Scan final application image
+        if: always() && steps.runtime-build.outcome == 'success'
         run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-python:local
       - name: Summarize findings
         if: always()
