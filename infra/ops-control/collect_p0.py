@@ -120,7 +120,7 @@ def collect_ci():
     return result
 
 def publish(profile,evidence,*,key=KEY):
-    if key not in (KEY,"observability/p1/current.json"):
+    if key not in (KEY,"observability/p1/current.json","observability/p2/current.json"):
         raise ValueError("invalid-evidence-key")
     args=("--bucket",BUCKET,"--expected-bucket-owner",ACCOUNT)
     if aws(profile,"s3api","get-bucket-versioning",*args).get("Status")!="Enabled":
