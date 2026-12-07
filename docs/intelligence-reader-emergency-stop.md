@@ -46,3 +46,34 @@ established. Do not enable this unit before deployment and boot review.
 Actual controller, exact image-bound proxy startup, all guards integrated
 together, reader authentication, full synthetic rehearsal and one-shot live
 authorization remain required. No existing synthetic claim may be reused.
+
+
+## Integrated egress lifecycle evidence
+
+The internal EgressLifecycle adapter ties together durable emergency intent,
+deny-only installation, an empty kernel lease table, exact nftables JSON rule
+and deadline inspection, single-use claim, atomic ordinary allow and final
+timed lease grant. It reserves 15 seconds of deadline budget for command
+latency and checks observed remaining time after commit. The supervisor
+observes egress and invokes emergency closure before any Docker cleanup.
+Cleanup failures do not skip other scoped cleanup actions. Existing
+synthetic supervision remains supported without managed egress.
+
+SSM 91c438a4-324a-46fe-bad4-c33d5bc313bd passed at exact 0279738:
+24 unit tests passed (grant, kernel lease, emergency stop, supervisor).
+The checked-in scripts/research_live_egress_lifecycle_lab.py ran in a fresh
+disconnected Linux network namespace with actual iptables/nftables:
+prepare dual guard, consume a real fsynced synthetic claim, open and verify
+the exact timed kernel set, supervise completion, confirm emergency drop
+before synthetic cleanup callbacks, reject both same-object and new-object
+reopen, and retain the stop table. No external route or real provider
+traffic. A dummy interface and synthetic runtime callbacks were used;
+this is not an actual Docker provisioner or full pilot rehearsal.
+The commercial container identities/start times/health were unchanged
+and the host namespace contained no residual audit guard.
+
+The remaining trusted provisioner must own the exclusive lifecycle lock,
+provide real runtime/DNS/NAT/identity checks, wire the independent stop hook,
+and prove actual scoped Docker cleanup, including delayed create recovery.
+No live activation CLI, credential access, production firewall enablement
+or new reader session was performed. The boot unit remains a candidate.
