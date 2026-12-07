@@ -1,0 +1,97 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Disable-only independent watchdog foundation for the production reader. No schedules or activation.",
+  "Parameters": {
+    "ReaderProfileArn": {
+      "Type": "String",
+      "AllowedValues": [
+        "arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470"
+      ]
+    },
+    "ReaderAnchorArn": {
+      "Type": "String",
+      "AllowedValues": [
+        "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2"
+      ]
+    }
+  },
+  "Resources": {
+    "StopGroup": {
+      "Type": "AWS::Scheduler::ScheduleGroup",
+      "Properties": {
+        "Name": "bakata-prod-reader-stop"
+      }
+    },
+    "StopRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "scheduler.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnEquals": {
+                  "aws:SourceArn": {
+                    "Fn::GetAtt": [
+                      "StopGroup",
+                      "Arn"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "DisableExactReaderOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "rolesanywhere:DisableProfile",
+                  "Resource": {
+                    "Ref": "ReaderProfileArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "rolesanywhere:DisableTrustAnchor",
+                  "Resource": {
+                    "Ref": "ReaderAnchorArn"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "StopRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "StopRole",
+          "Arn"
+        ]
+      }
+    },
+    "StopGroupName": {
+      "Value": {
+        "Ref": "StopGroup"
+      }
+    }
+  }
+}
