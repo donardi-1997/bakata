@@ -290,16 +290,6 @@ function currentCatalog(data){
   return c;
 }
 
-function currentFunnel(catalog){
-  const f=catalog?.funnel;
-  const age=Date.now()-Date.parse(f?.captured||"");
-  const skew=Date.parse(f?.captured||"")-Date.parse(catalog?.captured||"");
-  const keys=["products","review","requested","completed","reserved","uncertain","manual"];
-  if(f?.basis!=="latest-observation"||!Number.isFinite(age)||age < -30000||age>300000||!Number.isFinite(skew)||skew < -30000||skew>15000
-    ||!keys.every(k=>Number.isSafeInteger(f[k])&&f[k]>=0&&f[k]<=catalog.products)||f.products!==catalog.products
-    ||f.completed+f.reserved+f.uncertain>f.requested)return null;
-  return f;
-}
 function alertRows(data){
   const rows=[];
   const add=(level,scope,text,target)=>rows.push({level,scope,text,target});
@@ -425,20 +415,7 @@ function renderP2(data){
     metric("Observaciones acumuladas",valid?String(catalog.observations):"Sin evidencia","Incluye observaciones repetidas"),
     metric("Última observación",valid?(catalog.latest_observation?localDate(catalog.latest_observation):"Catálogo vacío"):"Sin evidencia","Fecha de origen; distinta de la captura del inventario"));
   container.append(stats,element("p",valid?"Inventario consultado: "+localDate(catalog.captured):"Sin lectura reciente y verificable del catálogo local.","note"));
-  const observed=currentFunnel(catalog);
-  const funnel=element("dl");funnel.id="observed-funnel";
-  const count=k=>observed?String(observed[k]):"Sin evidencia";
-  const stages=[["Integración BIF → BBA","Sintética / sin evidencia comercial de extremo a extremo"],
-    ["Productos capturados (identidades locales)",valid?String(catalog.products):"Sin evidencia"],
-    ["Productos filtrados",count("products")],["Por investigar",count("review")],
-    ["Retenidos",observed?String(observed.products-observed.review):"Sin evidencia"],
-    ["Solicitudes de investigación registradas",count("requested")],["Búsquedas finalizadas · por revisar",count("completed")],
-    ["Intentos reservados",count("reserved")],["Resultados inciertos",count("uncertain")],
-    ["Identidades con evidencia manual de mercado",count("manual")],
-    ["Rentabilidad evaluada","Sin evidencia"],["Productos aprobados o elegibles para pruebas","Sin evidencia"],["Pruebas y resultados de campañas","Sin evidencia"],["Productos escalados","Sin evidencia"]];
-  for(const [k,v] of stages)funnel.append(element("dt",k),element("dd",v));
-  container.append(funnel,element("p",observed?"Cohorte local de últimas observaciones, consultada: "+localDate(observed.captured):"Sin evidencia reciente de filtros e investigación.","note"),
-    element("p","Los retenidos pueden volver a ser elegibles. Solicitudes, búsquedas y evidencia manual se vinculan a la última observación y pueden solaparse; no son etapas acumulativas ni acreditan equivalencia, rentabilidad o autorización comercial. No se calculan tasas de conversión.","note"));
+  container.append(element("p","Intelligence es el propietario del embudo, motivos de retención, investigación y rentabilidad. Control supervisa el catálogo local y los agentes; no calcula reglas comerciales.","note"));
   const links=element("div",null,"actions");
   links.append(link("Catálogo Dropi","https://bakata.store/wp-admin/admin.php?page=bakata-visible-catalog"),
     link("Embudo de inteligencia","https://bakata.store/wp-admin/admin.php?page=bakata-funnel"),

@@ -127,24 +127,6 @@ def resource_evidence(value, captured, now):
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
-def funnel_evidence(value, catalog_stamp, now, products):
-    # Independent aggregate over the latest local observations; no inferred conversions.
-    try:
-        if type(value) is not dict or value.get("basis")!="latest-observation":
-            return None
-        stamp=dt.datetime.fromisoformat(value["captured"])
-        if stamp.tzinfo is None or not -30<=(stamp-catalog_stamp).total_seconds()<=15 or not -30<=(now-stamp).total_seconds()<=300:
-            return None
-        keys=("products","review","requested","completed","reserved","uncertain","manual")
-        counts={k:value[k] for k in keys}
-        if any(type(v) is not int or not 0<=v<=products for v in counts.values()) or counts["products"]!=products:
-            return None
-        if sum(counts[k] for k in ("completed","reserved","uncertain"))>counts["requested"]:
-            return None
-        return dict(counts,captured=stamp.isoformat(),basis="latest-observation")
-    except (KeyError,ValueError,TypeError,OverflowError):
-        return None
-
 def catalog_evidence(value,captured,now):
     """Optional aggregate only; catalog presence does not verify provider coverage."""
     try:
@@ -164,12 +146,9 @@ def catalog_evidence(value,captured,now):
                 return None
         elif value["latest_observation"] is not None:
             return None
-        result={"source":"wp-visible-catalog","scope":"production","mode":"observed-visible",
+        return {"source":"wp-visible-catalog","scope":"production","mode":"observed-visible",
                 "captured":stamp.isoformat(),"products":products,"observations":observations,
                 "latest_observation":latest.isoformat() if latest else None}
-        funnel=funnel_evidence(value.get("funnel"),stamp,now,products)
-        if funnel is not None: result["funnel"]=funnel
-        return result
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
