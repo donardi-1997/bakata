@@ -69,6 +69,7 @@ try {
   await page.getByRole('heading',{name:'Conexión Dropi',exact:true}).waitFor();
   assert.equal(await page.getByLabel('Nombre de la tienda',{exact:true}).count(),2);
   assert.equal(await page.locator('#bk-dropi-store').getAttribute('maxlength'),'64');
+  assert.equal(await page.locator('#bk-dropi-store').inputValue(),'bakata.store');
   assert.equal(await page.locator('#bk-dropi-token').getAttribute('type'),'password');
   assert.equal(await page.locator('#bk-dropi-token').inputValue(),'');
   assert(await page.getByRole('button',{name:'Guardar token'}).isDisabled(),'credential form fail-closed without HTTPS/socket');
