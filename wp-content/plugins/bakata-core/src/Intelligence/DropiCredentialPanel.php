@@ -172,7 +172,7 @@ final class DropiCredentialPanel
         nocache_headers();
         $store=self::storeName();
         // A socket alone is not proof of an operational Secrets Manager session.
-        // Metadata-only preflight: no token is sent and no provider call is made.
+        // Metadata-only AWS preflight: no token is sent and Dropi is never called.
         $connection=self::available()?self::exchange(self::request('status',$store)):'blocked';
         $ready=in_array($connection,['configured','missing'],true);
         $result=get_transient(self::resultKey());

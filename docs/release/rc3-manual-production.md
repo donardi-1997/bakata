@@ -27,6 +27,24 @@ Este cambio de código no realizó esa instalación ni consultó producción.
 
 Usar primero `--preflight`, y solo con aprobación del propietario y código del adapter verificado `--execute`, en el host fijado. No ejecutar desde una rama mutable o como script descargado sin verificar. No extender a otros commits sin revisar evidencia, esquema y compatibilidad. BPR genérico sigue bloqueado hasta completar su adaptador y cadena de release.
 
+## Dropi credential overlay procedure
+
+The historical RC3 adapter is a one-time, commit-pinned release and is not the
+ongoing Dropi deploy path. Use
+`scripts/deploy-production-dropi-overlay.sh preflight` followed by `apply` for
+the one-time production mount, and install its reviewed, root-owned copy at
+`/usr/local/sbin/bakata-deploy-dropi-overlay` for future WordPress recreation.
+Every apply uses the production base Compose file plus
+`infra/research-worker/compose.credential-broker.yaml`, project `bakata`, and
+`--no-deps` with only the WordPress service. The script takes the shared
+production lock and marker, records container/image/volume IDs and config
+hashes without database contents, verifies the database container ID remains
+unchanged, and automatically recreates only WordPress from base Compose if its
+health checks fail. `rollback` restores the base WordPress configuration and
+leaves the broker UI fail-closed. Never use on QA/CI, restart MariaDB, rename
+volumes or remove the overlay during a code rollback. Verify the installed
+script's SHA-256 after each reviewed update.
+
 ## Incidente y recuperación de la primera transición
 
 SSM 6e8ff649-e0ea-4a63-b93e-41810327d36e: backup nuevo íntegro, fast-forward y rollback de Git ejecutados, smoke incompleto. Causa comprobada: umask 077 heredado por Git dejó PHP y CSS/JS afectados con modo 600, ilegibles por UID 33. El contenedor volvió a arrancar con HTTP 200 pero Bakatá Core no podía cargar; su opción de activación seguía intacta. Se restauraron exclusivamente los modos Git de nueve archivos rastreados, sin cambiar contenidos, permisos de secretos ni DB. SSM dd1af05a-6dc7-4d68-82f3-a57b8ad3acf1: READABILITY, WP/Woo/Core/theme, identidad, DB y HTTP PASS; marker reconciliado. Se preservó el respaldo y tres fuentes locales. La nueva revisión separa umask Git 022 de backup 077, añade comprobación de legibilidad UID 33 antes de arranque y diagnóstico de smoke por etapa. No presentar el primer intento como deploy exitoso.
