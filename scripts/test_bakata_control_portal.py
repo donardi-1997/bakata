@@ -141,6 +141,31 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
         self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
 
+    def test_devops_history_and_repository_evidence(self):
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        row={"workflow":"foundation","run_id":42,"head_sha":"a"*40,"status":"completed",
+             "conclusion":"success","run_started_at":(now-dt.timedelta(minutes=2)).isoformat(),
+             "updated_at":now.isoformat(),"run_attempt":1,"private":"never-show"}
+        history=portal.workflow_history([row],"foundation",now)
+        self.assertEqual(history[0]["run_attempt"],1)
+        self.assertNotIn("private",history[0])
+        self.assertEqual(portal.workflow_history([row,row],"foundation",now),[])
+        self.assertEqual(portal.workflow_history([row],"portal",now),[])
+        self.assertEqual(portal.workflow_history([row]*6,"foundation",now),[])
+        repo={"captured":now.isoformat(),"main":{"sha":"b"*40},
+              "pulls":[{"number":254,"draft":True,"base":"main","updated_at":now.isoformat(),"url":"never-show"}],
+              "release":{"id":1,"tag":"v3.0.0","published_at":now.isoformat()}}
+        result=portal.repository_evidence(repo,now,now)
+        self.assertEqual(result["pulls"][0]["number"],254)
+        self.assertEqual(result["main"]["sha"],"b"*40)
+        self.assertEqual(result["release"]["tag"],"v3.0.0")
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertIsNone(portal.repository_evidence(repo,now,now+dt.timedelta(hours=2)))
+        repo["pulls"].append(repo["pulls"][0])
+        self.assertIsNone(portal.repository_evidence(repo,now,now)["pulls"])
+        repo["release"]["tag"]="<script>"
+        self.assertIsNone(portal.repository_evidence(repo,now,now)["release"])
+
     def test_resource_evidence_optional_bounded_and_source_aged(self):
         now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
         sample={"captured":now.isoformat(),"cpu_pct":0,"memory_pct":52,
@@ -332,6 +357,24 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(ce.get_cost_and_usage.call_args.kwargs["Granularity"],"DAILY")
             ce.get_cost_and_usage.return_value["NextPageToken"]="unread"
             with self.assertRaises(ValueError): module.costs(dt.date(2026,12,3))
+        rows=[{"workflow_id":431132324,"id":i,"head_sha":"a"*40,"head_branch":"main","head_repository":{"full_name":module.REPO},
+               "repository":{"full_name":module.REPO},"status":"completed","conclusion":"success"} for i in range(10,0,-1)]
+        with patch.object(module,"get",return_value=json.dumps({"workflow_runs":rows}).encode()) as get:
+            observed=module.ci()
+            self.assertEqual(len(observed),1)
+            self.assertEqual([r["run_id"] for r in observed[0]["history"]],[10,9,8,7,6])
+            get.assert_called_once()
+        def get_repo(url,*args):
+            if "/pulls?" in url: return json.dumps([{"number":254,"draft":True,"updated_at":now.isoformat(),"state":"open","base":{"ref":"main","repo":{"full_name":module.REPO}}}]).encode()
+            if url.endswith("/releases/latest"): raise ValueError("unavailable")
+            if url.endswith("/commits/main"): return json.dumps({"sha":"a"*40}).encode()
+            raise AssertionError(url)
+        with patch.object(module,"get",side_effect=get_repo) as get:
+            repo=module.repository_activity(now)
+            self.assertEqual(repo["pulls"][0]["number"],254)
+            self.assertIsNone(repo["release"])
+            self.assertEqual(repo["main"]["sha"],"a"*40)
+            self.assertEqual(get.call_count,3)
         bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)
@@ -369,7 +412,7 @@ class PortalTests(unittest.TestCase):
             s.put_object.side_effect=RuntimeError("precondition failed")
             with self.assertRaises(RuntimeError):
                 module.write("p0",data)
-        with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
+        with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"repository_activity",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
             self.assertEqual(module.handler({},None)["state"],"published")
             self.assertEqual(write.call_args.args[0],"p1")
             self.assertEqual(write.call_args.args[1]["release"]["decision"],"blocked")
