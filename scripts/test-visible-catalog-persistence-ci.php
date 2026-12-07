@@ -61,6 +61,13 @@ foreach($rows as $row) {
     $ck($future['status']==='blocked' && in_array('future-observation',$future['flags'],true));
 }
 $ck(count($panel::observedPage(2))===0);
+$overview=$panel::observedOverview($now+3);
+$ck($overview['products']===2 && $overview['review']===1 && $overview['retained']===1);
+$ck($overview['reasons']===['stale'=>0,'future'=>0,'stock_zero'=>0,'stock_unknown'=>1,'price_missing'=>1]);
+$ck($overview['review']===$panel::observedSearch(['bk_status'=>'review'],1,$now+3)['total']);
+$ck($overview['retained']===$panel::observedSearch(['bk_status'=>'blocked'],1,$now+3)['total']);
+$ck($panel::observedOverview($now+86410)['reasons']['stale']===2);
+$ck($panel::observedOverview($now-60)['reasons']['future']===2);
 echo "Observed funnel evidence separation and blockers PASS\n";
 
 $market=\Bakata\Core\Intelligence\ObservedMarketEvidence::class;
@@ -200,10 +207,18 @@ $ck($observed::researchPresentation(null,null,false)['label']==='Estado no dispo
 $ck($observed::researchPresentation($batch[$new['identity']],['state'=>'reserved'])['tone']==='warning');
 $ck($observed::researchPresentation($batch[$new['identity']],['state'=>'uncertain'])['tone']==='error');
 $ck($request::pageRequests([])===[] && $attempt::pageAttempts([])===[]);
+$beforeOverview=$panel::observedOverview($now+7);
+$ck($beforeOverview['research']!==null && $beforeOverview['research']['completed']===1);
+$ck($beforeOverview['research']['manual']>=1);
 $notRequested=$second;$notRequested['captured_at']=gmdate('Y-m-d\TH:i:s',$now+8).'.000Z';
 $ck($panel::persist($decode($notRequested),1)['inserted']===1);
 $next=$panel::observedLatest($new['identity']);
 $ck($request::pageRequests([$observed::observedCandidate($next,$now+9)])===[]);
+$afterOverview=$panel::observedOverview($now+9);
+$ck($afterOverview['research']['completed']===0);
+$ck($afterOverview['research']['requested']===$beforeOverview['research']['requested']-1);
+$ck($afterOverview['research']['manual']===$beforeOverview['research']['manual']-1);
+
 try {$request::pageRequests(array_fill(0,21,$observed::observedCandidate($next,$now+9)));throw new LogicException('Unbounded request batch');} catch(InvalidArgumentException) {}
 try {$attempt::pageAttempts(array_fill(0,21,$snapshot['request_id']));throw new LogicException('Unbounded attempt batch');} catch(InvalidArgumentException) {}
 $bad=$next;$bad['digest']=str_repeat('0',64);
