@@ -7,9 +7,10 @@ No storage, network, dispatch, scoring decision or commercial authorization.
 """
 from datetime import datetime, timezone
 import re
+import json
 
 from .economics_contract import COST_FIELDS
-from .observed_market import validate, canonical, digest
+from .observed_market import validate, digest
 from .scoring import UnitEconomics, MAX_MINOR
 
 SCHEMA = "bakata-observed-cost-review-v1"
@@ -51,7 +52,8 @@ def prepare(snapshot, review, *, now):
     observed = int(datetime.fromisoformat(snapshot["observed_at"].replace("Z", "+00:00")).timestamp())
     if (type(reviewed) is not int or type(until) is not int
             or not observed <= reviewed <= now < until < 4102444800
-            or until - reviewed > MAX_REVIEW_AGE):
+            or until - reviewed > MAX_REVIEW_AGE
+            or now >= observed + MAX_REVIEW_AGE):
         raise ValueError("Expired, future or unbounded review")
     inputs = review["inputs"]
     if type(inputs) is not dict or set(inputs) != set(FIELDS):
@@ -86,7 +88,7 @@ def prepare(snapshot, review, *, now):
         "identity": snapshot["identity"], "observed_at": snapshot["observed_at"],
         "observation_digest": snapshot["observation_digest"],
         "request_id": snapshot["request_id"], "prepared_at": now,
-        "review_sha256": digest(canonical(review)),
+        "review_sha256": digest(json.dumps(review, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)),
         "reviewed_at": reviewed, "valid_until": min(until, observed + MAX_REVIEW_AGE),
         "currency": "COP", "unit": "minor-100-per-peso",
         "variant_ref": review["variant_ref"],
