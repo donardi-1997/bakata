@@ -44,3 +44,28 @@ kernel lease inspection, independent supervision and crash/late-create
 reconciliation. Prevent any grant replay; keep guard drops while resources
 or late creators may exist. Reader identity stays disabled until effective
 local authentication and complete real-shaped synthetic rehearsals pass.
+
+
+### Dual-homed production Docker rehearsal
+
+SSM d1727abe-7e5b-4e96-9d17-d5db09f32a76 succeeded against consolidated
+head 1d0389affd61beb3dd0f146731445456378982e8. A root-only durable audit
+intent preceded deny-only firewall installation, subnet/route overlap
+checks and creation of an internal isolated bridge plus an external
+bridge with deny-only host rules. One disposable nonroot PHP container
+from the approved worker image was attached to both networks; it ran only
+synthetic sleep/probe code, not the live proxy. Exact namespace identity
+and actual IPv4 default route were verified. Raw OUTPUT DNS drops installed
+before probes. Static provider hostname resolved to the local synthetic
+mapping, embedded UDP/TCP resolver queries were blocked, pre-NAT counter
+increased, and TEST-NET external TCP and IMDS probes were denied. Both
+bridges, container and scoped host rules removed after successful scoped
+inventory; commercial container IDs/start times/health unchanged.
+No token access, real supplier traffic, or QA change. This establishes
+dual-network DNS containment for the fixture, not live proxy image/startup
+or positive NAT egress; the operational integration gates remain open.
+
+The three stacked PRs #245/#247/#248 are consolidated on #248 against main
+586a4dea16bb3e7d121cda7c106c2e7e9bb8fe88, preserving all nine original
+changed files byte-for-byte at the synchronization commit. Older PRs
+remain open until consolidated CI and merge are confirmed.
