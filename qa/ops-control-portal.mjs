@@ -63,7 +63,7 @@ try{
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success"}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}]}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
+      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success"}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -132,6 +132,13 @@ try{
   assert.match(await page.locator("#p1").innerText(),/6 \/ 6/);
   assert.match(await page.locator("#p1").innerText(),/Integridad y restauración/);
   assert.match(await page.locator("#p1").innerText(),/Lightsail/);
+  assert.match(await page.locator("#p1").innerText(),/Proyección de cierre/);
+  assert.equal(await page.locator("#p1 progress").count(),7);
+  await page.locator("#planning-budget").fill("5");
+  assert.match(await page.locator("#p1").innerText(),/40\.0 %/);
+  assert.match(await page.locator("#p1").innerText(),/Proyección supera la referencia/);
+  await page.locator("#planning-budget").fill("");
+
   assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
   assert.match(await page.locator("#p2").innerText(),/Deshabilitada/);
   assert.match(await page.locator("#p2").innerText(),/Sintética/);
@@ -144,6 +151,10 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await page.screenshot({path:new URL("inventory-mobile.png",reports).pathname,fullPage:true});
+  mode="stale-billing";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await page.locator("#p1").innerText(),/Facturación vencida/);
+  assert.equal(await page.locator("#p1 progress").count(),0);
   mode="stale-resources";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await resourceCards.nth(0).innerText(),/Sin verificar/);
