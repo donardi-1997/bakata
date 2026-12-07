@@ -47,3 +47,24 @@ abrupt/late-create reconciliation, bounded service deployment, reader
 authentication and full real-shaped synthetic rehearsal remain mandatory.
 Reader trust anchor and profile must remain disabled until those gates pass.
 No reuse of old synthetic claims. No QA or commercial firewall changes.
+
+
+## Durable grant consumption
+
+The new research_live_grant.consume_grant records the exact binding, deadline
+and SHA-256 of the grant payload in a root-only 0600 exclusive claim, with
+file and directory fsync, before returning the payload. Existing partial
+records and symlinks fail closed. Persistence errors or clock changes leave
+the claim consumed; never delete or recreate the run directory to retry.
+This is a building block for the lifecycle controller, not independent
+authorization or an executable grant. The future caller must hold the
+exclusive lifecycle lock, validate authorization and clock, bound command
+latency, inspect actual kernel expiry, and independently revoke on uncertainty.
+
+SSM 7371cf58-2059-437d-9649-39efe7ad5edf, exact fc0bcb6: six unit tests passed,
+including partial claim, fsync failure, time drift, symlink and replay.
+Actual root-owned state write and fsync passed; second consumption denied.
+No firewall command executed, no provider traffic, no token read.
+WordPress and MariaDB remained healthy. Integration into a supervised
+one-shot service, crash/late-create reconciliation and reader authentication
+remain pending.
