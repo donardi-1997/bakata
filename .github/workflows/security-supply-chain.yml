@@ -1198,7 +1198,13 @@ jobs:
           expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["compose_override_sha256"])' "$evidence/integration-receipt.json")"
           [[ "$(sha256sum "$evidence/compose-override.yaml" | cut -d' ' -f1)" == "$expected" ]]
           cp "$evidence/compose-override.yaml" "$RUNNER_TEMP/fpm-compose.yaml"
-          printf 'COMPOSE_FILE=%s:%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/fpm-compose.yaml" >> "$GITHUB_ENV"
+          {
+            echo 'BAKATA_CANDIDATE_MARIADB_IMAGE=bakata-fpm-db:local'
+            echo 'BAKATA_CANDIDATE_WP_FPM_IMAGE=bakata-fpm-fpm:local'
+            echo 'BAKATA_CANDIDATE_WP_CLI_IMAGE=bakata-fpm-cli:local'
+            echo 'BAKATA_CANDIDATE_NGINX_IMAGE=bakata-fpm-http:local'
+            printf 'COMPOSE_FILE=%s:%s\n' "$GITHUB_WORKSPACE/compose.yaml" "$RUNNER_TEMP/fpm-compose.yaml"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/bci-store-prepare
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Restore candidate data and rehearse rollback to the original Apache stack

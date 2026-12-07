@@ -20,6 +20,10 @@ from research_live_capture_lab import rehearse_capture
 ROOT=Path(__file__).resolve().parents[1]
 DOCKER=["docker","--host","unix:///var/run/docker.sock"]
 ENV={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":"/root","DOCKER_CONFIG":"/root/.docker"}
+DATABASE_IMAGE=re.compile(
+    r"(?:mariadb|ghcr\.io/dgcosenza/mariadb)@sha256:[0-9a-f]{64}"
+    r"|bakata-candidate-mariadb:local"
+)
 
 def call(args,*,timeout=30,check=True):
     return subprocess.run(DOCKER+args,env=ENV,cwd=ROOT,timeout=timeout,check=check,
@@ -31,9 +35,13 @@ def output(args,timeout=30):
 def main():
     if os.geteuid()!=0 or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise ValueError("Hosted disposable CI only")
-    image,=sys.argv[1:]
+    if len(sys.argv)!=3:
+        raise ValueError("Exact CI worker and database images required")
+    image,database_image=sys.argv[1:]
     if not re.fullmatch(r"bk-live-candidate-[0-9]+-[0-9]+:smoke",image):
         raise ValueError("Exact CI image required")
+    if not DATABASE_IMAGE.fullmatch(database_image):
+        raise ValueError("Exact CI database image required")
     image_id=output(["image","inspect","--format","{{.Id}}",image])
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image_id):
         raise ValueError("Image identity unavailable")
@@ -47,9 +55,9 @@ def main():
             raise ValueError("Unexpected proxy user")
         if call(["run","--rm","--network","none",proxy_image],check=False).returncode==0:
             raise ValueError("Proxy should be disabled by default")
-        # The live-worker smoke has already pulled this exact MariaDB image.
-        database_id=output(["image","inspect","--format","{{.Id}}",
-            "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"])
+        # Use the same exact database image as the worker smoke (baseline pin
+        # or verified same-run candidate); never resolve a different registry tag.
+        database_id=output(["image","inspect","--format","{{.Id}}",database_image])
         proxy_id=output(["image","inspect","--format","{{.Id}}",proxy_image])
         rehearse(image_id,database_id,proxy_id)
         rehearse(image_id,database_id,proxy_id,interrupt=True)

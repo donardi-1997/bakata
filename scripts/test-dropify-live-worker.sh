@@ -72,4 +72,4 @@ sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
   BAKATA_EXPORT_READER_BUNDLE="${BAKATA_EXPORT_READER_BUNDLE:-0}" \
   GITHUB_SHA="${GITHUB_SHA:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
   GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
-  PYTHONPATH="$repo/services/intelligence" /usr/bin/python3 "$repo/scripts/test-dropify-live-proxy.py" "$image"
+  PYTHONPATH="$repo/services/intelligence" /usr/bin/python3 "$repo/scripts/test-dropify-live-proxy.py" "$image" "$db_image"
