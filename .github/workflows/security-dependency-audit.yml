@@ -1,0 +1,52 @@
+name: QA dependency vulnerability audit
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
+      - 'scripts/bci_dependencies.py'
+      - '.github/workflows/security-dependency-audit.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'qa/package.json'
+      - 'qa/package-lock.json'
+      - 'scripts/bci_dependencies.py'
+      - '.github/workflows/security-dependency-audit.yml'
+  schedule:
+    - cron: '29 9 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: security-dependency-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  npm-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate committed dependency contract
+        run: python3 scripts/bci_dependencies.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.5
+          package-manager-cache: false
+      - name: Audit QA lock without installing dependencies
+        working-directory: qa
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm audit --package-lock-only --ignore-scripts --audit-level=high --registry=https://registry.npmjs.org --json > "$RUNNER_TEMP/qa-npm-audit.json"
+      - name: Upload vulnerability report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-npm-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-npm-audit.json
+          if-no-files-found: warn
+          retention-days: 7

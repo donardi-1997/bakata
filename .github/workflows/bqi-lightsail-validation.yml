@@ -16,7 +16,6 @@ on:
       - 'docs/bqi-lightsail-browser-e2e-results.md'
       - 'docs/mercado-pago-qa-acceptance-2026-12-04.md'
       - 'docs/mercado-pago-qa-policy-and-relay-2026-12-05.md'
-      - 'wp-content/plugins/bakata-core/src/Payments/PreferenceRecovery.php'
       - 'wp-content/plugins/bakata-core/src/Payments/PaymentPreview.php'
       - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookSignature.php'
       - 'wp-content/plugins/bakata-core/src/Payments/MercadoPagoWebhookReceipt.php'
@@ -29,7 +28,6 @@ on:
       - 'infra/bqi/nginx-qa-https.conf'
       - 'scripts/test-mp-webhook-runtime.php'
       - 'scripts/test-mp-webhook-queue-ci.php'
-      - 'scripts/test-mp-preference-recovery.php'
       - 'scripts/test-payment-preview.php'
       - 'scripts/test-bpr-mercadopago-signature.php'
       - 'qa/cart-write-guard*'
@@ -109,7 +107,7 @@ jobs:
       - name: Check isolated live browser runner guard offline
         working-directory: qa
         run: |
-          npm ci
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           npm run test:cart-write-guard
           npm run test:product-link
           npm run test:bqa08-readonly
@@ -126,7 +124,7 @@ jobs:
       - name: Record release gate
         run: echo 'NO-GO — offline validation only; no image pulls, AWS, checkout or provider calls.' >> "$GITHUB_STEP_SUMMARY"
   windows-profile-cleanup:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +139,7 @@ jobs:
         working-directory: qa
         shell: pwsh
         run: |
-          npm ci
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx playwright install --only-shell chromium
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
