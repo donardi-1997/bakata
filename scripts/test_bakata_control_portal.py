@@ -13,6 +13,7 @@ sys.path.insert(0,str(ROOT/"infra/ops-control"))
 import portal
 import collect_p0
 import collect_p1
+import collect_p2
 
 ENV={"PORTAL_ORIGIN":"https://example.execute-api.us-east-1.amazonaws.com","AUTH_ORIGIN":"https://example.auth.us-east-1.amazoncognito.com","ISSUER":"issuer","CLIENT_ID":"client"}
 def event(**overrides):
@@ -129,7 +130,7 @@ class PortalTests(unittest.TestCase):
         s3=[s for s in statements if "s3:GetObject" in s["Action"]]
         self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
              "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/"+key+"/current.json"},
-             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1")])
+             "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1","p2")])
         self.assertEqual(r["DataFunction"]["Properties"]["Environment"]["Variables"]["P0_BUCKET"],{"Ref":"PackageBucket"})
         self.assertNotIn("P0_BUCKET",r["ShellFunction"]["Properties"]["Environment"]["Variables"])
 
@@ -152,6 +153,43 @@ class PortalTests(unittest.TestCase):
         self.assertIsNone(portal.p1_evidence(raw,now)["costs"])
         self.assertEqual(portal.p1_evidence(raw,now+dt.timedelta(hours=2))["state"],"stale")
         self.assertEqual(collect_p1.gate(None)["decision"],"blocked")
+
+    def test_p2_evidence_qa_scope_and_bounded_execution_counts(self):
+        now=dt.datetime(2026,12,7,14,40,tzinfo=dt.timezone.utc)
+        counts={k:0 for k in portal.P2_EXECUTIONS}
+        counts["SUCCEEDED"]=10
+        raw={"schema":"bakata-control-p2-v1","captured":now.isoformat(),
+             "agents":{"scope":"qa","schedule":"DISABLED",
+                       "executions":{"sample_count":10,"counts":counts,"latest_start":now.isoformat()},
+                       "alarms":{"runtime-errors":"ALARM","unknown-alarm":"OK"},
+                       "secret":"never-show","execution_authorized":True}}
+        result=portal.p2_evidence(raw,now)
+        self.assertEqual(result["state"],"fresh")
+        self.assertEqual(result["agents"]["executions"]["counts"]["SUCCEEDED"],10)
+        self.assertEqual(result["agents"]["alarms"],{"runtime-errors":"ALARM"})
+        self.assertNotIn("never-show",json.dumps(result))
+        self.assertNotIn("execution_authorized",json.dumps(result))
+        self.assertEqual(portal.p2_evidence(raw,now+dt.timedelta(minutes=6))["state"],"stale")
+        counts["SUCCEEDED"]=11
+        self.assertIsNone(portal.p2_evidence(raw,now)["agents"]["executions"])
+        raw["agents"]["scope"]="production"
+        self.assertEqual(portal.p2_evidence(raw,now)["state"],"unknown")
+
+    def test_p2_collector_fixed_sources(self):
+        def read(profile,*args):
+            if args[:2]==("scheduler","get-schedule"):
+                return {"Name":collect_p2.SCHEDULE,"GroupName":"default","Target":{"Arn":collect_p2.MACHINE},"State":"DISABLED"}
+            if args[:2]==("stepfunctions","list-executions"):
+                return {"executions":[{"stateMachineArn":collect_p2.MACHINE,"status":"SUCCEEDED","startDate":"2026-12-05T22:44:44Z"}]}
+            if args[:2]==("cloudwatch","describe-alarms"):
+                return {"MetricAlarms":[{"AlarmName":"bakata-bba-qa-runtime-errors","StateValue":"OK"},{"AlarmName":"unrelated","StateValue":"ALARM"}]}
+            raise AssertionError("unexpected API")
+        with patch.object(collect_p2,"aws",side_effect=read):
+            result=collect_p2.agents("fixture")
+        self.assertEqual(result["scope"],"qa")
+        self.assertEqual(result["schedule"],"DISABLED")
+        self.assertEqual(result["executions"]["sample_count"],1)
+        self.assertEqual(result["alarms"],{"runtime-errors":"OK"})
 
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
