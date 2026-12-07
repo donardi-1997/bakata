@@ -80,6 +80,20 @@ function renderP0(data){
     && Date.now()-Date.parse(evidence.captured)<=300000&&Date.now()-Date.parse(evidence.captured)>=-30000;
   container.append(element("h2","Observabilidad operativa"));
   container.append(element("p",fresh?"Captura verificada: "+localDate(evidence.captured):"Sin evidencia reciente; actualiza el colector.","note"));
+  const resources=fresh?evidence.production?.resources:null;
+  const age=Date.now()-Date.parse(resources?.captured||"");
+  const valid=Number.isFinite(age)&&age>=-30000&&age<=300000;
+  container.append(element("h3","Recursos del host de producción"));
+  const resourceGrid=element("div",null,"metrics");
+  for(const [key,label,detail] of [["cpu_pct","CPU","Muestra de un segundo"],["memory_pct","Memoria","Memoria no disponible para nuevas cargas"],["root_disk_pct","Disco raíz","Ocupación del sistema de archivos raíz"]]){
+    const v=valid?resources[key]:null;
+    const ok=Number.isInteger(v)&&v>=0&&v<=100;
+    resourceGrid.append(metric(label,ok?v+" %":"Sin verificar",detail));
+  }
+  const uptime=valid?resources.uptime_seconds:null;
+  const up=Number.isInteger(uptime)&&uptime>=0&&uptime<=3153600000;
+  resourceGrid.append(metric("Tiempo encendido",up?Math.floor(uptime/86400)+" d "+Math.floor(uptime%86400/3600)+" h":"Sin verificar","Uptime del host; no SLA"));
+  container.append(resourceGrid,element("p",valid?"Muestra del host: "+localDate(resources.captured):"Sin muestra reciente de recursos del host. No se infiere el uso de QA.","note"));
   if(!fresh)return;
   const states={healthy:"Saludable",unhealthy:"Con incidencia",unknown:"Sin verificar"};
   const host=evidence.production||{};
@@ -101,6 +115,12 @@ function renderP0(data){
 }
 
 
+function backupAgeLabel(value){
+  const age=Date.now()-Date.parse(value||"");
+  if(!Number.isFinite(age)||age<0)return "Sin verificar";
+  const hours=Math.floor(age/3600000);
+  return hours+" h "+Math.floor(age%3600000/60000)+" min"+(age>86400000?" · mayor de 24 h":"");
+}
 function renderP1(data){
   const container=$("p1");container.replaceChildren();
   const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
@@ -118,7 +138,7 @@ function renderP1(data){
   const b=e.backup;
   if(b){
     const dl=element("dl");
-    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl);
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
   container.append(heading("Costos AWS · cuenta completa","finops"));
