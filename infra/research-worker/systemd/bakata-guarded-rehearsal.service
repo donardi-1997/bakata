@@ -1,0 +1,32 @@
+# Manual synthetic-only rehearsal. No install target, timer or restart.
+[Unit]
+Description=Bakata guarded catalog rehearsal (no provider traffic)
+Requires=docker.service bakata-guarded-boot-stop.service bakata-guarded-boot-recovery.service
+After=docker.service bakata-guarded-boot-stop.service bakata-guarded-boot-recovery.service
+ConditionPathExists=/etc/bakata/research/candidate-images-47883755047.json
+ConditionPathIsDirectory=/var/lib/bakata-research/guarded-rehearsal
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/bakata/research/scripts/research_live_guarded_service.py run
+ExecStopPost=/usr/bin/python3 /opt/bakata/research/scripts/research_live_guarded_service.py recover
+TimeoutStartSec=300
+TimeoutStopSec=180
+KillMode=control-group
+KillSignal=SIGTERM
+SendSIGKILL=yes
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bakata-research/guarded-rehearsal
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal

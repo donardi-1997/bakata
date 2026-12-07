@@ -102,6 +102,47 @@ def main():
                 os.chown(trust/"upstream.pem",0,33);(trust/"upstream.pem").chmod(0o440)
                 common=["--pull","never","--dns","127.0.0.1","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","64","--memory","192m"]
                 def mount(src,dst):return ["--mount",f"type=bind,src={src},dst={dst},readonly"]
+                # Exercise the exact immutable production entrypoint before exporting.
+                # No reservation exists and both networks are internal; no upstream dial.
+                gate=parent/"startup-gate";gate.mkdir(mode=0o755)
+                guarded=tag+"-guarded"
+                if call(["container","inspect",guarded],check=False).returncode==0:
+                    raise ValueError("Unexpected guarded proxy")
+                try:
+                    call(["create","--name",guarded,"--network",net,"--ip",private_ip,
+                          "--group-add",str(PROXY_UID),"-e","BAKATA_RESEARCH_LIVE_PROXY=1",
+                          "-e","BAKATA_PILOT_RUN=pilot-ci-tls","-e",f"BAKATA_PILOT_UNTIL={until}",
+                          "-e",f"BAKATA_LIVE_PROXY_BIND={private_ip}","-e","BAKATA_LIVE_PROVIDER_IPV4=8.8.8.8"]
+                         +common+mount(pki/"server","/run/bakata-proxy-server")
+                         +mount(ledger_file,"/run/bakata-pilot/ledger.sqlite")
+                         +mount(gate,"/run/bakata-proxy-gate")+[proxy_id])
+                    call(["network","connect",outnet,guarded])
+                    call(["start",guarded])
+                    probe="import socket,sys; s=socket.socket(); s.settimeout(.5); r=s.connect_ex((sys.argv[1],8443)); s.close(); sys.exit(0 if r==0 else 1)"
+                    if call(["exec",guarded,"python","-c",probe,private_ip],check=False).returncode==0:
+                        raise ValueError("Proxy listened before gate release")
+                    marker=gate/"pending"
+                    with marker.open("xb") as f:
+                        f.write(f"pilot-ci-tls {until}\n".encode("ascii"))
+                        f.flush();os.fsync(f.fileno())
+                    marker.chmod(0o444);marker.rename(gate/"ready")
+                    fd=os.open(gate,os.O_DIRECTORY);os.fsync(fd);os.close(fd)
+                    for _ in range(20):
+                        if call(["exec",guarded,"python","-c",probe,private_ip],check=False).returncode==0:break
+                        time.sleep(.25)
+                    else:raise ValueError("Guarded proxy not ready")
+                    code=("import socket,ssl,sys; c=ssl.create_default_context(cafile='/client/ca.pem'); "
+                          "c.load_cert_chain('/client/client.pem','/client/client.key'); "
+                          "s=c.wrap_socket(socket.create_connection((sys.argv[1],8443),timeout=3),server_hostname='proxy.research.invalid'); "
+                          "s.settimeout(3); s.sendall(b'CONNECT api.dropi.co:443 HTTP/1.1\\r\\nHost: api.dropi.co:443\\r\\n\\r\\n'); "
+                          "assert s.recv(1)==b''; s.close(); print('GUARDED_PROXY_MTLS_NO_RESERVATION_DENIED')")
+                    result=output(["run","--rm","--network",net,"--user","33:33","--entrypoint","python"]
+                                  +common+mount(pki/"client","/client")+[proxy_id,"-c",code,private_ip],timeout=15)
+                    if result!="GUARDED_PROXY_MTLS_NO_RESERVATION_DENIED" or ledger.status()["state"]!="ready":
+                        raise ValueError("Unexpected guarded proxy result")
+                    print(result,flush=True)
+                finally:
+                    call(["rm","-fv",guarded],check=False)
                 call(["run","-d","--name",origin,"--network",outnet,"--ip",upstream_ip,
                       "--network-alias","upstream.research.invalid",
                       "-e","BAKATA_CI_LIVE_UPSTREAM=1","--entrypoint","python"]+common

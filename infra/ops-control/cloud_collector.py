@@ -84,6 +84,8 @@ def fresh_host(now):
     out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
     if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
         out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
+    if type(h.get("resources")) is dict: out["resources"]=h["resources"]
+    if out.get("commit") and type(h.get("catalog")) is dict: out["catalog"]=h["catalog"]
     return out
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -113,11 +115,33 @@ def probe(woo=False):
 def ci():
     rows=json.loads(get("https://api.github.com/repos/"+REPO+"/actions/runs?branch=main&per_page=50",1048576,"application/vnd.github+json"))["workflow_runs"]
     found={}
-    for r in rows:
+    for r in rows[:50]:
         wid=r.get("workflow_id")
-        if wid not in WORKFLOWS or wid in found or r.get("head_branch")!="main" or r.get("head_repository",{}).get("full_name")!=REPO or r.get("repository",{}).get("full_name")!=REPO: continue
-        found[wid]={"workflow":WORKFLOWS[wid],"run_id":r["id"],"head_sha":r["head_sha"],"status":r["status"],"conclusion":r["conclusion"]}
+        if wid not in WORKFLOWS or r.get("head_branch")!="main" or r.get("head_repository",{}).get("full_name")!=REPO or r.get("repository",{}).get("full_name")!=REPO: continue
+        item={"workflow":WORKFLOWS[wid],"run_id":r["id"],"head_sha":r["head_sha"],"status":r["status"],"conclusion":r["conclusion"]}
+        for k in ("created_at","run_started_at","updated_at","event","run_attempt"):
+            if k in r: item[k]=r[k]
+        if wid not in found: found[wid]=dict(item,history=[])
+        history=found[wid]["history"]
+        if len(history)<5 and not any(x["run_id"]==item["run_id"] for x in history): history.append(item)
     return list(found.values())
+
+def repository_activity(now):
+    # Fixed public repository; no credentials, pagination or arbitrary URLs.
+    root="https://api.github.com/repos/"+REPO
+    accept="application/vnd.github+json"
+    def pull_requests():
+        rows=json.loads(get(root+"/pulls?state=open&sort=updated&direction=desc&per_page=20",524288,accept))
+        if type(rows) is not list or len(rows)>20: raise ValueError("pulls")
+        return [{"number":r["number"],"draft":r["draft"],"updated_at":r["updated_at"],"base":r["base"]["ref"]} for r in rows if r.get("state")=="open" and r.get("base",{}).get("repo",{}).get("full_name")==REPO]
+    def release():
+        r=json.loads(get(root+"/releases/latest",131072,accept))
+        if r.get("draft") or r.get("prerelease"): raise ValueError("release")
+        return {"id":r["id"],"tag":r["tag_name"],"published_at":r["published_at"]}
+    def main_head():
+        r=json.loads(get(root+"/commits/main",524288,accept))
+        return {"sha":r["sha"]}
+    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head)}
 
 def agents():
     a={"scope":"qa","schedule":"unknown","executions":None,"alarms":{}}
@@ -149,24 +173,37 @@ def backup():
 def costs(today):
     start=today.replace(day=1)
     if start==today: return None
-    row=client("ce").get_cost_and_usage(TimePeriod={"Start":str(start),"End":str(today)},Granularity="MONTHLY",Metrics=["UnblendedCost"],GroupBy=[{"Type":"DIMENSION","Key":"SERVICE"}])
+    row=client("ce").get_cost_and_usage(TimePeriod={"Start":str(start),"End":str(today)},Granularity="DAILY",Metrics=["UnblendedCost"],GroupBy=[{"Type":"DIMENSION","Key":"SERVICE"}])
     rows=row["ResultsByTime"]
-    if row.get("NextPageToken") or len(rows)!=1 or rows[0]["TimePeriod"]!={"Start":str(start),"End":str(today)}: raise ValueError("period")
+    if row.get("NextPageToken") or len(rows)!=(today-start).days: raise ValueError("period")
     by={}
-    for g in rows[0]["Groups"]:
-        m=g["Metrics"]["UnblendedCost"]; v=decimal.Decimal(m["Amount"])
-        if not v.is_finite() or m["Unit"]!="USD": raise ValueError("cost")
-        label=SERVICES.get(g["Keys"][0],"other")
-        by[label]=by.get(label,decimal.Decimal(0))+v
-    values=[{"service":k,"usd_micros":int((v*1000000).quantize(decimal.Decimal(1)))} for k,v in sorted(by.items())]
-    return {"start":str(start),"end_exclusive":str(today),"estimated":bool(rows[0]["Estimated"]),"scope":"account","metric":"UnblendedCost","usd_micros":sum(x["usd_micros"] for x in values),"services":values}
+    daily=[]
+    estimated=False
+    for i,day in enumerate(rows):
+        stamp=start+dt.timedelta(days=i)
+        if day["TimePeriod"]!={"Start":str(stamp),"End":str(stamp+dt.timedelta(days=1))} or type(day["Estimated"]) is not bool:
+            raise ValueError("period")
+        estimated=estimated or day["Estimated"]
+        grouped={}
+        for g in day["Groups"]:
+            m=g["Metrics"]["UnblendedCost"]; v=decimal.Decimal(m["Amount"])
+            if not v.is_finite() or m["Unit"]!="USD": raise ValueError("cost")
+            label=SERVICES.get(g["Keys"][0],"other")
+            grouped[label]=grouped.get(label,decimal.Decimal(0))+v
+        amounts={k:int((v*1000000).quantize(decimal.Decimal(1))) for k,v in grouped.items()}
+        if any(abs(v)>10**14 for v in amounts.values()): raise ValueError("amount")
+        for k,v in amounts.items(): by[k]=by.get(k,0)+v
+        daily.append({"date":str(stamp),"usd_micros":sum(amounts.values()),"estimated":day["Estimated"]})
+    if not by: by={"other":0}
+    values=[{"service":k,"usd_micros":v} for k,v in sorted(by.items())]
+    return {"start":str(start),"end_exclusive":str(today),"estimated":estimated,"scope":"account","metric":"UnblendedCost","usd_micros":sum(x["usd_micros"] for x in values),"services":values,"daily":daily}
 
 def cached_cost(now):
     x=read("billing")
     if x.get("schema")!="bakata-control-billing-v1" or not 0<=(now-dt.datetime.fromisoformat(x["captured"])).total_seconds()<=108000: return None
     c=x.get("costs")
     if not c or c.get("start")!=str(now.date().replace(day=1)) or c.get("end_exclusive") not in (str(now.date()),str(now.date()-dt.timedelta(days=1))): return None
-    return c
+    return dict(c,billing_captured=x["captured"])
 
 def handler(event,context):
     now=dt.datetime.now(dt.timezone.utc)
@@ -184,7 +221,8 @@ def handler(event,context):
     elif mode=="slow":
         b=optional(backup)
         c=optional(lambda:cached_cost(now))
-        write("p1",{"schema":"bakata-control-p1-v1","captured":captured,"backup":b,"costs":c,"release":{"decision":"blocked","reason":"no-promotion-manifest"}})
+        repo=optional(lambda:repository_activity(now))
+        write("p1",{"schema":"bakata-control-p1-v1","captured":captured,"backup":b,"costs":c,"repository":repo,"release":{"decision":"blocked","reason":"no-promotion-manifest"}})
         if not b: raise RuntimeError("partial-backup-evidence")
     elif mode=="billing":
         c=costs(now.date())

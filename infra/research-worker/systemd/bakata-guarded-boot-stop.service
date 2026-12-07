@@ -1,0 +1,33 @@
+# Candidate only. Enabling creates a hard dependency for Docker;
+# review and rehearse on a disposable host before any production installation.
+[Unit]
+Description=Bakata guarded rehearsal independent boot stop
+After=local-fs.target nftables.service ufw.service firewalld.service
+Before=docker.service bakata-guarded-boot-recovery.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m intelligence.research_live_guarded_boot_stop
+TimeoutStartSec=30
+TimeoutStopSec=10
+KillMode=control-group
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+RequiredBy=docker.service

@@ -113,6 +113,87 @@ P0_WORKFLOWS = ("foundation", "portal", "preflight")
 P0_STATES = ("healthy", "unhealthy", "unknown")
 P0_MAX_BYTES = 16384
 
+def resource_evidence(value, captured, now):
+    # Optional extension: old producers and invalid samples must not break P0.
+    try:
+        if type(value) is not dict:
+            return None
+        stamp=dt.datetime.fromisoformat(value["captured"])
+        if stamp.tzinfo is None or not -15<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
+            return None
+        limits={"cpu_pct":100,"memory_pct":100,"root_disk_pct":100,"uptime_seconds":3153600000}
+        valid={k:value[k] for k,limit in limits.items() if type(value.get(k)) is int and 0<=value[k]<=limit}
+        return dict(valid,captured=stamp.isoformat()) if valid else None
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+def catalog_evidence(value,captured,now):
+    """Optional aggregate only; catalog presence does not verify provider coverage."""
+    try:
+        if type(value) is not dict or any(value.get(k)!=v for k,v in (
+            ("source","wp-visible-catalog"),("scope","production"),("mode","observed-visible"))):
+            return None
+        stamp=dt.datetime.fromisoformat(value["captured"])
+        if stamp.tzinfo is None or not -30<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
+            return None
+        products,observations=value["products"],value["observations"]
+        if type(products) is not int or type(observations) is not int or not 0<=products<=observations<=10**9 or bool(products)!=bool(observations):
+            return None
+        latest=None
+        if observations:
+            latest=dt.datetime.fromisoformat(value["latest_observation"])
+            if latest.tzinfo is None or latest>stamp+dt.timedelta(seconds=30):
+                return None
+        elif value["latest_observation"] is not None:
+            return None
+        return {"source":"wp-visible-catalog","scope":"production","mode":"observed-visible",
+                "captured":stamp.isoformat(),"products":products,"observations":observations,
+                "latest_observation":latest.isoformat() if latest else None}
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+def devops_stamp(value, captured):
+    try:
+        stamp=dt.datetime.fromisoformat(value)
+        if stamp.tzinfo is not None and stamp<=captured+dt.timedelta(seconds=30):
+            return stamp
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+def workflow_detail(row,captured):
+    detail={}
+    for key in ("created_at","run_started_at","updated_at"):
+        stamp=devops_stamp(row.get(key),captured)
+        if stamp is not None: detail[key]=stamp.isoformat()
+    event=row.get("event")
+    if event in ("push","pull_request","workflow_dispatch","schedule","workflow_run","merge_group"):
+        detail["event"]=event
+    attempt=row.get("run_attempt")
+    if type(attempt) is int and 1<=attempt<=1000: detail["run_attempt"]=attempt
+    return detail
+
+def workflow_history(rows, workflow, captured):
+    import re
+    if type(rows) is not list or not 1<=len(rows)<=5: return []
+    result=[]
+    seen=set()
+    for r in rows:
+        if type(r) is not dict or r.get("workflow")!=workflow: return []
+        run=r.get("run_id")
+        sha=r.get("head_sha")
+        state=r.get("status")
+        conclusion=r.get("conclusion")
+        if (type(run) is not int or not 0<run<10**18 or run in seen or not isinstance(sha,str)
+            or not re.fullmatch(r"[a-f0-9]{40}",sha)
+            or state not in ("queued","in_progress","completed","waiting","pending","requested")
+            or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")): return []
+        seen.add(run)
+        item={k:r[k] for k in ("workflow","run_id","head_sha","status","conclusion")}
+        item.update(workflow_detail(r,captured))
+        result.append(item)
+    return result
+
 def p0_evidence(value, now):
     """Return only typed, allowlisted evidence. Never trust labels or URLs in S3."""
     import re
@@ -137,6 +218,8 @@ def p0_evidence(value, now):
                   for k in ("wordpress","database","storefront","woo_store_api")}
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
+        health["resources"]=resource_evidence(host.get("resources"),captured,now)
+        health["catalog"]=catalog_evidence(host.get("catalog"),captured,now) if verified else None
         workflows = []
         rows = value["workflows"]
         if type(rows) is not list or len(rows) > len(P0_WORKFLOWS):
@@ -154,8 +237,13 @@ def p0_evidence(value, now):
                 or not re.fullmatch(r"[a-f0-9]{40}",sha) or state not in ("queued","in_progress","completed","waiting","pending","requested")
                 or conclusion not in (None,"success","failure","cancelled","skipped","timed_out","action_required","neutral","stale","startup_failure")):
                 return unknown
-            workflows.append({"workflow":row["workflow"],"run_id":run,"head_sha":sha,
-                              "status":state,"conclusion":conclusion})
+            item={"workflow":row["workflow"],"run_id":run,"head_sha":sha,
+                  "status":state,"conclusion":conclusion}
+            item.update(workflow_detail(row,captured))
+            history=workflow_history(row.get("history"),row["workflow"],captured)
+            if history and all(history[0][k]==item[k] for k in ("run_id","head_sha","status","conclusion")):
+                item["history"]=history
+            workflows.append(item)
         return {"state":"fresh" if age <= 300 else "stale","captured":captured.isoformat(),
                 "production":health,"workflows":workflows}
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -183,6 +271,53 @@ def read_p0(client, bucket, now):
 
 P1_KEY = "observability/p1/current.json"
 P1_SERVICES = ("lightsail","route53","ssm","bedrock","secrets","cost_explorer","s3","lambda","other")
+
+def daily_cost_evidence(c,start,end):
+    rows=c.get("daily")
+    if type(rows) is not list or len(rows)!=(end-start).days or not 1<=len(rows)<=31:
+        return None
+    out=[]
+    for i,row in enumerate(rows):
+        expected=(start+dt.timedelta(days=i)).isoformat()
+        if (type(row) is not dict or row.get("date")!=expected
+            or type(row.get("estimated")) is not bool or type(row.get("usd_micros")) is not int
+            or abs(row["usd_micros"])>10**14):
+            return None
+        out.append({k:row[k] for k in ("date","usd_micros","estimated")})
+    if sum(r["usd_micros"] for r in out)!=c["usd_micros"] or any(r["estimated"] for r in out)!=c["estimated"]:
+        return None
+    return out
+
+def repository_evidence(value,captured,now):
+    import re
+    if type(value) is not dict: return None
+    stamp=devops_stamp(value.get("captured"),captured)
+    if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
+    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None}
+    main=value.get("main")
+    if type(main) is dict and isinstance(main.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",main["sha"]):
+        result["main"]={"sha":main["sha"]}
+    release=value.get("release")
+    if type(release) is dict and type(release.get("id")) is int and 0<release["id"]<10**18:
+        tag=release.get("tag")
+        published=devops_stamp(release.get("published_at"),stamp)
+        if isinstance(tag,str) and re.fullmatch(r"[A-Za-z0-9._/+-]{1,100}",tag) and published:
+            result["release"]={"id":release["id"],"tag":tag,"published_at":published.isoformat()}
+    pulls=value.get("pulls")
+    if type(pulls) is list and len(pulls)<=20:
+        seen=set()
+        clean=[]
+        for r in pulls:
+            if type(r) is not dict: break
+            number=r.get("number")
+            base=r.get("base")
+            updated=devops_stamp(r.get("updated_at"),stamp)
+            if (type(number) is not int or not 0<number<10**9 or number in seen or type(r.get("draft")) is not bool
+                or not isinstance(base,str) or not re.fullmatch(r"[A-Za-z0-9._/+-]{1,120}",base) or not updated): break
+            seen.add(number)
+            clean.append({"number":number,"draft":r["draft"],"base":base,"updated_at":updated.isoformat()})
+        else: result["pulls"]=clean
+    return result
 
 def p1_evidence(value, now):
     """Sanitized planning data only. A manifest pass never authorizes a deploy."""
@@ -222,13 +357,23 @@ def p1_evidence(value, now):
                 and c["usd_micros"]==sum(r["usd_micros"] for r in rows)):
                 costs={k:c[k] for k in ("start","end_exclusive","estimated","scope","metric","usd_micros")}
                 costs["services"]=[{"service":r["service"],"usd_micros":r["usd_micros"]} for r in rows]
+                try:
+                    billing=dt.datetime.fromisoformat(c["billing_captured"])
+                    if billing.tzinfo is not None and end<=billing.date() and 0<=(captured-billing).total_seconds()<=108000 and 0<=(now-billing).total_seconds()<=108000:
+                        costs["billing_captured"]=billing.isoformat()
+                        daily=daily_cost_evidence(c,start,end)
+                        if daily is not None: costs["daily"]=daily
+                    else:
+                        costs=None
+                except (KeyError,ValueError,TypeError,OverflowError):
+                    if "billing_captured" in c: costs=None
         release={"decision":"blocked"}
         r=value.get("release")
         if type(r) is dict and r.get("decision")=="review-required" and r.get("reason")=="manifest-only":
             if isinstance(r.get("commit"),str) and re.fullmatch(r"[a-f0-9]{40}",r["commit"]) and isinstance(r.get("manifest_sha256"),str) and re.fullmatch(r"[a-f0-9]{64}",r["manifest_sha256"]):
                 release={"decision":"review-required","commit":r["commit"],"manifest_sha256":r["manifest_sha256"]}
         return {"state":"fresh" if age<=3600 else "stale","captured":captured.isoformat(),
-                "backup":backup,"costs":costs,"release":release}
+                "backup":backup,"costs":costs,"release":release,"repository":repository_evidence(value.get("repository"),captured,now)}
     except (KeyError,ValueError,TypeError,AttributeError,OverflowError):
         return unknown
 

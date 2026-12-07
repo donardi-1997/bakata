@@ -4,6 +4,9 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import os
+import time
+from pathlib import Path
 import re
 import subprocess
 import boto3
@@ -34,6 +37,58 @@ if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www
 if [ ! -e /var/lib/bakata-production-release/in-progress ] && [ ! -L /var/lib/bakata-production-release/in-progress ]; then echo release_marker=clear; else echo release_marker=present; fi
 '''
 
+# Fixed aggregate only; no WordPress bootstrap, product payloads or credential output.
+# Recognize the default configured table prefix; unsupported configurations fail closed.
+CATALOG_COMMAND=r'''set -eu
+test "$(hostname -s)" = ip-172-26-1-7
+test -f /run/lock/bakata-deploy.lock
+test ! -L /run/lock/bakata-deploy.lock
+test "$(stat -c %u /run/lock/bakata-deploy.lock)" = 0
+exec 9</run/lock/bakata-deploy.lock
+flock -s -n 9
+test ! -e /var/lib/bakata-production-release/in-progress
+test ! -L /var/lib/bakata-production-release/in-progress
+docker exec bakata-wordpress-1 sh -ec '
+    test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_
+    q=$(printf "\\047")
+    grep -Fxq "\$table_prefix = getenv_docker(${q}WORDPRESS_TABLE_PREFIX${q}, ${q}wp_${q});" /var/www/html/wp-config.php ||
+    grep -Fxq "\$table_prefix = ${q}wp_${q};" /var/www/html/wp-config.php
+'
+docker exec bakata-db-1 sh -ec '
+    test -n "$MARIADB_USER" && test -n "$MARIADB_PASSWORD" && test -n "$MARIADB_DATABASE"
+    export MYSQL_PWD="$MARIADB_PASSWORD"
+    exec mariadb --protocol=socket --connect-timeout=2 --user="$MARIADB_USER" --database="$MARIADB_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
+'
+'''
+
+def parse_catalog(raw,now):
+    parts=raw.rstrip("\n").split("\t")
+    if len(parts)!=3 or not all(re.fullmatch(r"[0-9]{1,10}",x) for x in parts[:2]):
+        raise ValueError("catalog")
+    products,observations=map(int,parts[:2])
+    if not 0<=products<=observations<=10**9 or bool(products)!=bool(observations):
+        raise ValueError("catalog counts")
+    latest=None
+    if observations:
+        latest=dt.datetime.fromisoformat(parts[2].replace("Z","+00:00"))
+        if latest.tzinfo is None or latest>now+dt.timedelta(seconds=30):
+            raise ValueError("catalog timestamp")
+    elif parts[2]!="NULL":
+        raise ValueError("catalog empty")
+    return {"source":"wp-visible-catalog","scope":"production","mode":"observed-visible",
+            "captured":now.isoformat(),"products":products,"observations":observations,
+            "latest_observation":latest.isoformat() if latest else None}
+
+def catalog_metrics(host):
+    if not (host.get("tracked")=="clean" and host.get("mounts")=="verified" and host.get("release_marker")=="clear"
+            and host.get("wordpress")=="healthy" and host.get("database")=="healthy"):
+        return None
+    try:
+        row=subprocess.run(["/bin/bash","-c",CATALOG_COMMAND],check=True,capture_output=True,timeout=5,text=True)
+        return parse_catalog(row.stdout,dt.datetime.now(dt.timezone.utc))
+    except (OSError,ValueError,OverflowError,subprocess.SubprocessError):
+        return None
+
 def parse_host(raw):
     keys={"commit","tracked","wp","db","mounts","release_marker"}
     rows={}
@@ -51,11 +106,62 @@ def parse_host(raw):
             "database":rows["db"] if rows["db"] in ("healthy","unhealthy") else "unknown"}
 
 
+def cpu_ticks():
+    fields=Path("/proc/stat").read_text().splitlines()[0].split()
+    if fields[0]!="cpu" or len(fields)<9:
+        raise ValueError("cpu")
+    values=list(map(int,fields[1:9]))
+    return sum(values),values[3]+values[4]
+
+def percent(used,total):
+    if type(used) is not int or type(total) is not int or not 0<=used<=total or total<=0:
+        raise ValueError("ratio")
+    return (100*used+total//2)//total
+
+def cpu_percent():
+    before,idle_before=cpu_ticks()
+    time.sleep(1)
+    after,idle_after=cpu_ticks()
+    return percent((after-before)-(idle_after-idle_before),after-before)
+
+def memory_percent():
+    rows={}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        key,_,value=line.partition(":")
+        if key in ("MemTotal","MemAvailable"):
+            fields=value.split()
+            if len(fields)!=2 or fields[1]!="kB": raise ValueError("memory")
+            rows[key]=int(fields[0])
+    return percent(rows["MemTotal"]-rows["MemAvailable"],rows["MemTotal"])
+
+def root_disk_percent():
+    fs=os.statvfs("/")
+    return percent(fs.f_blocks-fs.f_bfree,fs.f_blocks-fs.f_bfree+fs.f_bavail)
+
+def uptime_seconds():
+    value=int(float(Path("/proc/uptime").read_text().split()[0]))
+    if not 0<=value<=3153600000: raise ValueError("uptime")
+    return value
+
+def resource_metrics():
+    # Independent optional observations; never publish raw /proc data.
+    result={}
+    for name,fn in (("cpu_pct",cpu_percent),("memory_pct",memory_percent),
+                    ("root_disk_pct",root_disk_percent),("uptime_seconds",uptime_seconds)):
+        try:
+            result[name]=fn()
+        except (OSError,ValueError,IndexError,KeyError,OverflowError):
+            continue
+    return result
+
 def main():
     try:
         now=dt.datetime.now(dt.timezone.utc)
         row=subprocess.run(["/bin/bash","-c",HOST_COMMAND],check=True,capture_output=True,timeout=20,text=True)
         host=parse_host(row.stdout)
+        host["resources"]=dict(resource_metrics(),captured=now.isoformat())
+        catalog=catalog_metrics(host)
+        if catalog is not None: host["catalog"]=catalog
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
         if sts.get_caller_identity()["Arn"]!=SOURCE:
