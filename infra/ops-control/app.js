@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
+let planningBudget="";
 function status(value){$("status").textContent=value;}
 const colombia=new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"medium"});
 function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(ms)?colombia.format(ms)+" (Colombia)":"Sin verificar";}
@@ -32,7 +33,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -142,16 +143,69 @@ function renderP1(data){
     container.append(dl);
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
   container.append(heading("Costos AWS · cuenta completa","finops"));
-  const cost=e.costs, money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4});
-  if(cost&&Number.isSafeInteger(cost.usd_micros)&&Array.isArray(cost.services)){
-    container.append(element("p",money.format(cost.usd_micros/1000000)+" · "+cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · Estimado":"")));
-    const names={lightsail:"Lightsail",route53:"Route 53",ssm:"Systems Manager",bedrock:"Bedrock",secrets:"Secrets Manager",cost_explorer:"Cost Explorer",s3:"S3",lambda:"Lambda",other:"Otros"};
-    const dl=element("dl");
-    for(const row of cost.services)if(Object.hasOwn(names,row.service)&&Number.isSafeInteger(row.usd_micros))dl.append(element("dt",names[row.service]),element("dd",money.format(row.usd_micros/1000000)));
-    container.append(dl,element("p","UnblendedCost; puede incluir otros proyectos de la cuenta y retrasos de facturación.","note"));
-  }else container.append(element("p","Sin datos de facturación recientes.","note"));
+  renderFinops(container,e.costs);
+
 }
 
+
+const usd=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",minimumFractionDigits:2,maximumFractionDigits:4});
+function cash(micros){return usd.format(micros/1000000);}
+function costBar(label,value,max){
+  const item=element("div",null,"cost-row"),line=element("div",null,"cost-line");
+  line.append(element("span",label),element("strong",cash(value)));
+  const bar=element("progress");
+  bar.max=Math.max(1,max);bar.value=Math.abs(value);
+  bar.setAttribute("aria-label",label+" · magnitud del costo "+cash(value));
+  item.append(line,bar);return item;
+}
+function renderFinops(container,cost){
+  if(!cost||!Number.isSafeInteger(cost.usd_micros)||!Array.isArray(cost.services)){
+    container.append(element("p","Sin datos de facturación recientes.","note"));return;
+  }
+  const billingAge=Date.now()-Date.parse(cost.billing_captured||"");
+  const recent=Number.isFinite(billingAge)&&billingAge>=0&&billingAge<=108000000;
+  if(cost.billing_captured&&!recent){container.append(element("p","Facturación vencida; sin datos recientes.","note"));return;}
+  const daily=recent&&Array.isArray(cost.daily)?cost.daily:[];
+  const days=daily.length;
+  const start=new Date(cost.start+"T00:00:00Z");
+  const monthDays=new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).getUTCDate();
+  const forecast=days>=3&&days<=monthDays&&cost.usd_micros>=0&&daily.every(r=>Number.isSafeInteger(r.usd_micros)&&r.usd_micros>=0)?Math.round(cost.usd_micros/days*monthDays):null;
+  const cards=element("div",null,"metrics");
+  cards.append(metric("Acumulado del mes",cash(cost.usd_micros),cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · Estimado":"")),
+    metric("Promedio diario",days?cash(cost.usd_micros/days):"Sin verificar",days+" días con facturación"),
+    metric("Proyección de cierre",forecast===null?"Sin verificar":cash(forecast),"Extrapolación lineal; no es un pronóstico de AWS"));
+  container.append(cards,element("p",recent?"Captura de facturación: "+localDate(cost.billing_captured):"Fuente histórica sin fecha de captura de facturación independiente.","note"));
+  const names={lightsail:"Lightsail",route53:"Route 53",ssm:"Systems Manager",bedrock:"Bedrock",secrets:"Secrets Manager",cost_explorer:"Cost Explorer",s3:"S3",lambda:"Lambda",other:"Otros"};
+  const rows=cost.services.filter(r=>Object.hasOwn(names,r.service)&&Number.isSafeInteger(r.usd_micros)).sort((a,b)=>Math.abs(b.usd_micros)-Math.abs(a.usd_micros));
+  container.append(element("h3","Distribución por servicio"));
+  const max=Math.max(1,...rows.map(r=>Math.abs(r.usd_micros)));
+  for(const row of rows)container.append(costBar(names[row.service],row.usd_micros,max));
+  container.append(element("p","Las barras muestran magnitudes; los créditos conservan su signo. UnblendedCost de toda la cuenta, no atribuido exclusivamente a Bakatá ni a agentes individuales.","note"));
+  container.append(element("h3","Evolución diaria"));
+  if(days){
+    const maxDay=Math.max(1,...daily.map(r=>Math.abs(r.usd_micros)));
+    for(const row of daily)container.append(costBar(row.date+(row.estimated?" · estimado":""),row.usd_micros,maxDay));
+    const prior=daily.slice(-4,-1),last=daily.at(-1);
+    const average=prior.length===3?prior.reduce((sum,r)=>sum+r.usd_micros,0)/3:0;
+    if(prior.length===3&&prior.every(r=>r.usd_micros>=0)&&average>0&&last.usd_micros>=average*2&&last.usd_micros-average>=1000000)
+      container.append(element("p","Aviso orientativo: el último día supera el doble del promedio de los tres anteriores y aumenta al menos USD 1."));
+    else container.append(element("p","Sin señal de incremento según la regla orientativa (no sustituye AWS Cost Anomaly Detection).","note"));
+  }else container.append(element("p","Sin histórico diario reconciliado.","note"));
+  const budget=element("section",null,"card");
+  budget.append(element("h3","Referencia de presupuesto mensual"));
+  const label=element("label","Presupuesto de planificación (USD)");label.htmlFor="planning-budget";
+  const input=element("input");input.id="planning-budget";input.type="number";input.min="0.01";input.max="1000000";input.step="0.01";input.value=planningBudget;
+  const result=element("p",null,"note");
+  const update=()=>{
+    const value=Number(input.value);
+    if(input.value===""||!input.validity.valid||!Number.isFinite(value)||value<=0){planningBudget="";result.textContent="Introduce una referencia válida; no modifica AWS Budgets.";return;}
+    planningBudget=input.value;
+    const limit=Math.round(value*1000000),remaining=limit-cost.usd_micros;
+    result.textContent="Consumido: "+(cost.usd_micros/limit*100).toFixed(1)+" % · "+(remaining>=0?"Disponible: "+cash(remaining):"Excedido: "+cash(-remaining))+(forecast===null?"":forecast>limit?" · Proyección supera la referencia":" · Proyección dentro de la referencia");
+  };
+  input.addEventListener("input",update);update();
+  budget.append(label,input,result,element("p","Referencia local, no persistente y no vinculada a AWS Budgets.","note"));container.append(budget);
+}
 
 function renderP2(data){
   const container=$("p2");container.replaceChildren();
