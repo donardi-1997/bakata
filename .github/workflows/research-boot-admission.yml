@@ -10,6 +10,7 @@ on:
       - 'scripts/test-research-real-docker-admission.sh'
       - 'scripts/test-research-postboot-recovery.py'
       - 'scripts/research_boot_release_package.py'
+      - 'scripts/test-research-boot-systemd-install.py'
       - 'services/intelligence/intelligence/**'
       - 'infra/research-worker/systemd/**'
       - 'services/intelligence/intelligence/research_live_*.py'
@@ -37,5 +38,10 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo -n test -x /usr/sbin/nft || (sudo -n apt-get update && sudo -n apt-get install -y nftables)
           systemctl cat docker.service docker.socket
+      - name: Rehearse versioned systemd install and rollback without restarting Docker
+        run: |
+          package="$RUNNER_TEMP/bakata-boot-release.zip"
+          digest=$(sha256sum "$package" | cut -d' ' -f1)
+          sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" /usr/bin/python3 scripts/test-research-boot-systemd-install.py --commit "$(git rev-parse HEAD)" --package "$package" --sha256 "$digest"
       - name: Exercise actual Docker admission with scoped synthetic guards
         run: sudo -n --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT /bin/bash scripts/test-research-real-docker-admission.sh
