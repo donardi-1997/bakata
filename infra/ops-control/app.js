@@ -407,8 +407,8 @@ function renderP2(data){
       element("dt","Fallidas, abortadas o vencidas"),element("dd",(x.counts?.FAILED||0)+(x.counts?.ABORTED||0)+(x.counts?.TIMED_OUT||0)),
       element("dt","Último inicio"),element("dd",x.latest_start?localDate(x.latest_start):"Sin ejecuciones observadas"));
   }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
-  container.append(dl,element("p","Un flujo exitoso no certifica resultados comerciales ni la ejecución de todos los agentes.","note"));
-  container.append(element("h3","Embudo BIF → BBA"));
+  container.append(dl,element("p","Sintética: la observación de BBA en QA corresponde a validaciones de prueba, no a resultados comerciales de producción. Un flujo exitoso no certifica la ejecución de todos los agentes.","note"));
+  container.append(element("h3","Inventario local e Intelligence"));
   const catalog=currentCatalog(data),valid=Boolean(catalog);
   const stats=element("div",null,"metrics");stats.id="catalog-metrics";
   stats.append(metric("Identidades observadas",valid?String(catalog.products):"Sin evidencia","Catálogo local de producción; no cobertura global"),
