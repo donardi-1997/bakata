@@ -141,6 +141,22 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(portal.p0_evidence(evidence,now)["state"],"unknown")
         self.assertEqual(portal.p0_evidence(None,now)["state"],"unknown")
 
+    def test_resource_evidence_optional_bounded_and_source_aged(self):
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        sample={"captured":now.isoformat(),"cpu_pct":0,"memory_pct":52,
+                "root_disk_pct":100,"uptime_seconds":86401,"private":"omit"}
+        result=portal.resource_evidence(sample,now,now)
+        self.assertEqual(result,{"captured":now.isoformat(),"cpu_pct":0,"memory_pct":52,
+                                 "root_disk_pct":100,"uptime_seconds":86401})
+        self.assertIsNone(portal.resource_evidence(sample,now+dt.timedelta(seconds=181),now))
+        self.assertIsNone(portal.resource_evidence(sample,now,now+dt.timedelta(seconds=301)))
+        self.assertIsNone(portal.resource_evidence(None,now,now))
+        sample.update(cpu_pct=True,memory_pct=-1,root_disk_pct=101,uptime_seconds=1.5)
+        self.assertIsNone(portal.resource_evidence(sample,now,now))
+        sample.update(cpu_pct=45)
+        self.assertEqual(portal.resource_evidence(sample,now,now),
+                         {"captured":now.isoformat(),"cpu_pct":45})
+
     def test_p0_host_parser_and_iam(self):
         text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
@@ -283,6 +299,9 @@ class PortalTests(unittest.TestCase):
         host={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}}
         with patch.object(module,"read",return_value=host):
             self.assertEqual(module.fresh_host(now)["commit"],"a"*40)
+            self.assertNotIn("resources",module.fresh_host(now))
+            host["production"]["resources"]={"captured":now.isoformat(),"cpu_pct":25}
+            self.assertEqual(module.fresh_host(now)["resources"],host["production"]["resources"])
             with self.assertRaises(ValueError):
                 module.fresh_host(now+dt.timedelta(seconds=181))
             host["production"]["tracked"]="dirty"
