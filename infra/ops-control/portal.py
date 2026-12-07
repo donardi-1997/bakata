@@ -37,7 +37,10 @@ def shell(event, context):
         selected = next((value for value in allowed if value and value == "https://" + domain), None) if isinstance(domain, str) else None
         if selected is None:
             return response(403,{"error":"forbidden"})
-        return response(200,{"origin":selected,"authOrigin":origin,"clientId":os.environ["CLIENT_ID"]})
+        config={"origin":selected,"authOrigin":origin,"clientId":os.environ["CLIENT_ID"]}
+        if os.environ.get("MANAGED_LOGIN_LANGUAGE")=="es":
+            config["loginLanguage"]="es"
+        return response(200,config)
     return response(404,{"error":"not_found"})
 
 def authorized(event):

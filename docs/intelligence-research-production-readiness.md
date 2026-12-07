@@ -212,3 +212,42 @@ The older installed image set is synthetic evidence; the updated live proxy
 must be built, tested and handed off as an exact immutable candidate. No real
 provider request, credential read, firewall mutation or live enablement has
 been performed in this change.
+
+
+## Deny-only host adapter rehearsal (2026-12-07)
+
+The internal DenyAdapter accepts only a validated per-run EgressBinding and
+root controller. It requires nf_tables and DOCKER-USER as first FORWARD rule
+for IPv4 and IPv6, bridge absence and no existing scoped rules. It installs
+only exact top-of-chain DROP rules, verifies their order and uniqueness, and
+leaves partial rules in place after uncertain mutations. Removal rejects an
+existing interface, unexpected owned rule or duplicate and removes only exact
+owned drops. The caller must maintain durable intent, lifecycle lock and
+independently prove creator quiescence; this adapter alone cannot exclude late
+Docker creates. No live allow operation or CLI is included.
+
+Production SSM 2ca7b196-e54f-4785-9969-306c401b34ff verified exact source
+12d6f4d82a6ac9730a3b45834176a2bcdca8a76a (not installed in active runtime).
+Ten offline tests passed. A disposable Linux network namespace, checked to
+differ from PID 1's namespace, used actual iptables/ip6tables nf_tables with
+a synthetic DOCKER-USER chain. Install, prefix verification, refusal to remove
+with a dummy interface present, then exact cleanup and baseline restoration
+passed. Both commercial container IDs, start times and healthy status were
+unchanged. No provider requests, credentials, active host firewall changes,
+or QA mutations. The namespace exercise does not verify production's actual
+Docker forwarding/NAT/DNS path or permit real egress.
+
+Next: integrate durable intent and ownership proof before bridge creation;
+run a deny-only actual Docker bridge rehearsal under the production rules
+with independently verified teardown. Keep all allow transitions and real
+provider calls blocked until route/DNS isolation, independent watchdog,
+updated immutable proxy handoff and reader identity are approved.
+
+
+### Actual production Docker deny-bridge rehearsal — 2026-12-07
+
+PR #241 and stacked #243 synchronized with main b900732cc631e569c915cff3b6804ea8bf5b76d1 without overlapping files. SSM f16c58eb-1b53-4059-9151-a0ee5da2e755 succeeded against the exact adapter source in 05e61817d3b0704da50e04a75e06a89b5d10a3bf.
+
+The first preflight stopped before mutation because the candidate directory was root:root 0755; verified no intent, bridge, container or scoped rules had been created, then corrected it to 0700 inside the already private root-owned parent. The successful rehearsal verified the pinned source, available memory, non-overlapping host routes/Docker subnets and healthy commercial containers. A root-only durable intent was recorded before inserting the deny-only IPv4/IPv6 rules. Created one dedicated external bridge and one bounded nonroot PHP container from the previously approved immutable worker image. With an IPv4 default route present, TCP probes to IMDS, the host, bridge gateway and TEST-NET external address 192.0.2.1:443 were denied. No external IPv6 default route; both IPv4 INPUT and DOCKER-USER drop counters increased. Container exited zero. Exact owned container and network were removed, their absence verified, then only the owned deny rules were removed. Commercial IDs, start times and health were unchanged. The root-only audit evidence is retained.
+
+No supplier call, token read, real allow rule or QA change. This proves deny-only behavior of the actual production Docker path for those probes, not DNS containment, IPv6 packet filtering under a usable route, positive provider egress, or crash/late-create recovery. Those gates remain open. Existing live-reader activation remains NO-GO.

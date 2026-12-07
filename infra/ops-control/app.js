@@ -7,7 +7,7 @@ function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
 function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
-function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
+function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
   $("login").disabled=true;
@@ -17,6 +17,7 @@ async function login(){
     sessionStorage.setItem(STORE,JSON.stringify({verifier,state,at:Date.now()}));
     const url=new URL("/oauth2/authorize",config.authOrigin);
     url.search=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid bakata-control/read",redirect_uri:config.origin+"/",state,code_challenge:challenge,code_challenge_method:"S256"});
+    if(config.loginLanguage==="es")url.searchParams.set("lang","es");
     location.assign(url.href);
   }catch{status("No fue posible iniciar el acceso.");$("login").disabled=false;}
 }

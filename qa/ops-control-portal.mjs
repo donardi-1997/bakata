@@ -33,12 +33,13 @@ try{
     const req=route.request(),u=new URL(req.url());
     if(u.origin===origin&&u.pathname==="/"&&req.method()==="GET")return route.fulfill({status:200,contentType:"text/html; charset=utf-8",headers:{"content-security-policy":csp,"cache-control":"no-store","referrer-policy":"no-referrer"},body:html});
     if(u.href===origin+"/app.js"&&req.method()==="GET")return route.fulfill({status:200,contentType:"application/javascript",body:js});
-    if(u.href===origin+"/config.json"&&req.method()==="GET")return json(route,{origin,authOrigin:auth,clientId});
+    if(u.href===origin+"/config.json"&&req.method()==="GET")return json(route,{origin,authOrigin:auth,clientId,loginLanguage:"es"});
     if(u.origin===auth&&u.pathname==="/oauth2/authorize"&&req.method()==="GET"){
       assert.equal(u.searchParams.get("client_id"),clientId);
       assert.equal(u.searchParams.get("response_type"),"code");
       assert.equal(u.searchParams.get("redirect_uri"),origin+"/");
       assert.equal(u.searchParams.get("code_challenge_method"),"S256");
+      assert.equal(u.searchParams.get("lang"),"es");
       assert.equal(u.searchParams.get("scope"),"openid bakata-control/read");
       challenge=u.searchParams.get("code_challenge");
       assert.match(challenge,/^[A-Za-z0-9_-]{43}$/);
