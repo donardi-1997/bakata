@@ -21,7 +21,9 @@
               "Condition": {
                 "StringEquals": {
                   "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                  "token.actions.githubusercontent.com:sub": "repo:donardi-1997/bakata:environment:ecr-release"
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "${SubjectRepository}:environment:ecr-release"
+                  }
                 }
               }
             }
@@ -117,7 +119,9 @@
               "Condition": {
                 "StringEquals": {
                   "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                  "token.actions.githubusercontent.com:sub": "repo:donardi-1997/bakata:environment:ecr-verify"
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "${SubjectRepository}:environment:ecr-verify"
+                  }
                 }
               }
             }
@@ -349,6 +353,16 @@
       "Value": {
         "Ref": "ProdRuntimePullPolicy"
       }
+    }
+  },
+  "Parameters": {
+    "SubjectRepository": {
+      "Type": "String",
+      "AllowedValues": [
+        "repo:donardi-1997@306037785/bakata@1472601840",
+        "repo:donardi-1997/bakata"
+      ],
+      "Description": "Exact observed GitHub OIDC repository segment. No default; verify live subject before deployment."
     }
   }
 }
