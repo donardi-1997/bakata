@@ -51,7 +51,7 @@ check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::mo
 // Navigation uses fixed slugs, one current page and escaped URL attributes.
 $nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
 check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');
-check(substr_count($nav,'<a ')===11,'all registered workspace pages');
+check(substr_count($nav,'<a ')===12,'all registered workspace pages');
 check(str_contains($nav,'page=bakata-funnel&amp;x=&quot;test&quot;'),'navigation URL escaping');
 check(C::navigation('unknown',static fn(string $slug):string=>$slug)==='','unknown page has no navigation');
 xml($nav);

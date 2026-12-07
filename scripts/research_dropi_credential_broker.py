@@ -1,0 +1,176 @@
+"""Write-only Unix-socket broker for the Intelligence Dropi credential.
+
+No provider calls, credential reads, logging of frames, or pilot activation.
+The systemd socket is a privileged deployment boundary; only UID 33 is admitted.
+"""
+import json
+import os
+import re
+import socket
+import struct
+import time
+
+NAME="bakata/research/dropify/intelligence"
+REQUEST="bakata-dropi-credential-request-v2"
+STORE_ID="1"
+STORE_NAME=r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9])?"
+RESPONSE="bakata-dropi-credential-response-v1"
+MAX_FRAME=4096
+
+
+def unique(pairs):
+    data={}
+    for k,v in pairs:
+        if k in data:
+            raise ValueError("Duplicate key")
+        data[k]=v
+    return data
+
+
+def decode(frame):
+    if type(frame) is not bytes or not 1<len(frame)<=MAX_FRAME or not frame.endswith(b"\n"):
+        raise ValueError("Invalid frame")
+    d=json.loads(frame,object_pairs_hook=unique)
+    if not isinstance(d,dict) or d.get("schema")!=REQUEST:
+        raise ValueError("Invalid request")
+    store=d.get("store_name")
+    if not isinstance(store,str) or not re.fullmatch(STORE_NAME,store):
+        raise ValueError("Invalid store")
+    keys={"schema","op","store_name"}
+    if d.get("op")=="status" and set(d)==keys:
+        return d
+    if (d.get("op")!="save" or set(d)!=keys|{"token","replace","request_id"}
+            or not isinstance(d["token"],str) or not re.fullmatch(r"[!-~]{1,1000}",d["token"])
+            or type(d["replace"]) is not bool or not isinstance(d["request_id"],str)
+            or not re.fullmatch(r"[0-9a-f]{32}",d["request_id"])):
+        raise ValueError("Invalid save")
+    return d
+
+
+def error_code(exc):
+    response=getattr(exc,"response",None)
+    return response.get("Error",{}).get("Code") if isinstance(response,dict) else None
+
+
+class Broker:
+    def __init__(self,client,account):
+        if not re.fullmatch(r"[0-9]{12}",account):
+            raise ValueError("Explicit AWS account required")
+        self.client=client
+        self.arn=re.compile(r"arn:aws:secretsmanager:us-east-1:"+account+r":secret:"+NAME+r"-[A-Za-z0-9]{6}")
+
+    def metadata(self):
+        try:
+            m=self.client.describe_secret(SecretId=NAME)
+        except Exception as exc:
+            if error_code(exc)=="ResourceNotFoundException":
+                return None
+            raise
+        if (not self.arn.fullmatch(m.get("ARN","")) or m.get("Name")!=NAME
+                or m.get("DeletedDate") is not None or m.get("RotationEnabled",False) is not False):
+            raise ValueError("Secret identity mismatch")
+        description=m.get("Description","")
+        match=re.fullmatch(r"Bakata Intelligence store 1 name ("+STORE_NAME+r")",description)
+        stages=m.get("VersionIdsToStages")
+        if match is None or not isinstance(stages,dict):
+            raise ValueError("Secret metadata mismatch")
+        current=[v for v,s in stages.items() if isinstance(s,list) and "AWSCURRENT" in s]
+        if len(current)!=1 or not re.fullmatch(r"[A-Za-z0-9-]{32,64}",current[0]):
+            raise ValueError("Current secret version uncertain")
+        return m["ARN"],match.group(1),current[0]
+
+    def execute(self,d):
+        # Decode again at the public boundary is unnecessary: server always calls decode.
+        try:
+            meta=self.metadata()
+            store=d["store_name"]
+            if meta is not None and meta[1]!=store:
+                return "store-mismatch"
+            if d["op"]=="status":
+                return "configured" if meta else "missing"
+            if meta and not d["replace"]:
+                return "exists"
+            if not meta and d["replace"]:
+                return "missing"
+            envelope=json.dumps({"schema":"bakata-dropify-research-secret-v1","store_id":STORE_ID,"token":d["token"]},
+                                separators=(",",":"),ensure_ascii=True)
+            if meta is None:
+                result=self.client.create_secret(Name=NAME,Description="Bakata Intelligence store "+STORE_ID+" name "+store,
+                    ClientRequestToken=d["request_id"],SecretString=envelope)
+            else:
+                result=self.client.put_secret_value(SecretId=meta[0],ClientRequestToken=d["request_id"],
+                    SecretString=envelope,VersionStages=["AWSCURRENT"])
+            if (not self.arn.fullmatch(result.get("ARN","")) or result.get("Name")!=NAME
+                    or result.get("VersionId")!=d["request_id"]
+                    or (meta is not None and result["ARN"]!=meta[0])):
+                return "uncertain"
+            return "saved"
+        except Exception:
+            # Never expose SDK exceptions, service payloads, or request data.
+            return "uncertain"
+
+
+def reply(conn,status):
+    conn.sendall(json.dumps({"schema":RESPONSE,"status":status},separators=(",",":")).encode()+b"\n")
+
+
+def handle(conn,broker,allowed_uid=33):
+    conn.settimeout(2)
+    peer=conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
+    _,uid,_=struct.unpack("3i",peer)
+    if uid!=allowed_uid:
+        return
+    try:
+        frame=bytearray()
+        end=time.monotonic()+2
+        while len(frame)<=MAX_FRAME:
+            conn.settimeout(max(.001,end-time.monotonic()))
+            if time.monotonic()>=end:
+                raise TimeoutError("Frame deadline")
+            part=conn.recv(min(1024,MAX_FRAME+1-len(frame)))
+            if not part:
+                break
+            frame.extend(part)
+        request=decode(bytes(frame))
+    except Exception:
+        reply(conn,"blocked")
+        return
+    finally:
+        if 'frame' in locals():
+            frame[:]=b"\0"*len(frame)
+    try:
+        status=broker.execute(request)
+        reply(conn,status)
+    finally:
+        request.pop("token",None)
+
+
+def main():
+    import boto3
+    from botocore.config import Config
+    # Only the explicitly configured SDK credential chain in this separate service;
+    # no keys or AWS credential files are mounted into WordPress.
+    account=os.environ["BAKATA_AWS_ACCOUNT_ID"]
+    if os.environ.get("LISTEN_PID")!=str(os.getpid()) or os.environ.get("LISTEN_FDS")!="1":
+        raise ValueError("Systemd socket activation required")
+    client=boto3.client("secretsmanager",region_name="us-east-1",
+        endpoint_url="https://secretsmanager.us-east-1.amazonaws.com",
+        config=Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1}))
+    broker=Broker(client,account)
+    with socket.socket(fileno=3) as listener:
+        if listener.family!=socket.AF_UNIX or listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN)!=1:
+            raise ValueError("Expected local listening socket")
+        while True:
+            conn,_=listener.accept()
+            with conn:
+                try:
+                    handle(conn,broker)
+                except Exception:
+                    pass
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except Exception:
+        raise SystemExit("Credential broker unavailable") from None

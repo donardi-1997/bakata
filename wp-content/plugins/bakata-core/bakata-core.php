@@ -109,6 +109,8 @@ add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retenti
 Intelligence\CatalogReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
 Intelligence\VisibleCatalogPanel::register();
+require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
+Intelligence\DropiCredentialPanel::register();
 Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
