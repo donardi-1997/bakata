@@ -591,8 +591,6 @@ jobs:
             base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
           - target: wordpress-research
             base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
-          - target: mariadb-qa
-            base: ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -612,17 +610,6 @@ jobs:
           [[ "$original_user" =~ ^([A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)?$ ]]
           printf '%s\n' "$original_user" > "$RUNNER_TEMP/security-evidence/original-user.txt"
           printf 'FROM %s\nUSER root\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
-          if [[ "$TARGET" == mariadb-qa ]]; then
-            cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
-          RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
-              apt-get install -y --no-install-recommends mawk; \
-              apt-get -s purge gawk > /tmp/removal-plan; cat /tmp/removal-plan; \
-              awk '$1 == "Remv" || $1 == "Purg" { if ($2 != "gawk") exit 1 }' /tmp/removal-plan; \
-              apt-get purge -y gawk; \
-              awk 'BEGIN { if (1+1 != 2) exit 1 }'; \
-              rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
-          EOF
-          else
             cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
           RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
               apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
@@ -630,7 +617,6 @@ jobs:
               apt-get purge -y linux-libc-dev; \
               rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
           EOF
-          fi
           if [[ -n "$original_user" ]]; then
             printf 'USER %s\n' "$original_user" >> "$RUNNER_TEMP/residual-context/Dockerfile"
           fi
@@ -646,34 +632,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$TARGET" == mariadb-qa ]]; then
-            if grep -Eq '^gawk(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
-              echo "gawk remains installed"
-              exit 1
-            fi
-            docker run --rm --network none --entrypoint awk bakata-residual:local 'BEGIN { print "ok" }' | grep -qx ok
-            name="bakata-residual-db-$GITHUB_RUN_ID"
-            trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
-            docker run -d --name "$name" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 bakata-residual:local
-            for i in $(seq 1 60); do
-              if docker exec "$name" mariadb-admin --protocol=socket ping --silent && docker exec "$name" mariadb -N -e 'SELECT 1' | grep -qx 1; then
-                docker exec "$name" mariadb -e 'CREATE DATABASE synthetic; CREATE TABLE synthetic.t (id INT); INSERT INTO synthetic.t VALUES (1);'
-                docker exec "$name" mariadb-dump synthetic > "$RUNNER_TEMP/synthetic.sql"
-                docker exec "$name" mariadb -e 'CREATE DATABASE restored'
-                docker exec -i "$name" mariadb restored < "$RUNNER_TEMP/synthetic.sql"
-                docker exec "$name" mariadb -N restored -e 'SELECT id FROM t' | grep -qx 1
-                exit 0
-              fi
-              sleep 2
-            done
-            docker logs --tail 50 "$name"
-            exit 1
-          else
             if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
               echo "linux-libc-dev remains installed"
               exit 1
-            fi
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+              docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
           fi
       - name: Generate candidate SBOM
@@ -690,3 +652,135 @@ jobs:
           path: ${{ runner.temp }}/security-evidence/
           if-no-files-found: warn
           retention-days: 7
+
+  mariadb-qa-official-alternative:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build same-version official MariaDB candidate with rebuilt gosu
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/next-context" "$RUNNER_TEMP/security-evidence"
+          docker pull --platform linux/amd64 mariadb:11.8.10-noble
+          base="$(docker image inspect mariadb:11.8.10-noble --format '{{index .RepoDigests 0}}')"
+          [[ "$base" =~ ^mariadb@sha256:[a-f0-9]{64}$ ]]
+          compiler="golang@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52"
+          printf '%s\n' "$base" "$compiler" > "$RUNNER_TEMP/security-evidence/inputs.txt"
+          git init "$RUNNER_TEMP/next-context/source"
+          git -C "$RUNNER_TEMP/next-context/source" fetch --depth 1 https://github.com/tianon/gosu.git 29b939aa5bd4dc588af765b8248f6e39150d2565
+          git -C "$RUNNER_TEMP/next-context/source" checkout --detach FETCH_HEAD
+          [[ "$(git -C "$RUNNER_TEMP/next-context/source" rev-parse HEAD)" == 29b939aa5bd4dc588af765b8248f6e39150d2565 ]]
+          rm -rf "$RUNNER_TEMP/next-context/source/.git"
+          cat > "$RUNNER_TEMP/next-context/Dockerfile" <<'EOF'
+          ARG GO_IMAGE
+          ARG DB_IMAGE
+          FROM ${GO_IMAGE} AS builder
+          WORKDIR /src
+          COPY source/ .
+          ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+          RUN go mod download && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -o /out/gosu .
+          RUN go version -m /out/gosu | tee /out/gosu-build.txt && grep -q go1.26.11 /out/gosu-build.txt
+          FROM ${DB_IMAGE}
+          COPY --from=builder /out/gosu /usr/local/bin/gosu
+          COPY --from=builder /out/gosu-build.txt /usr/local/share/gosu-build.txt
+          EOF
+          cp "$RUNNER_TEMP/next-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
+          docker build --platform linux/amd64 --build-arg GO_IMAGE="$compiler" --build-arg DB_IMAGE="$base" -t bakata-next:local "$RUNNER_TEMP/next-context"
+          docker image inspect bakata-next:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+      - name: Verify isolated QA database startup, health and restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint gosu bakata-next:local nobody id -u | grep -qx 65534
+          docker run --rm --network none --entrypoint mariadb bakata-next:local --version | grep -F 11.8.10
+          name="bakata-qa-candidate-$GITHUB_RUN_ID"
+          trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run -d --name "$name" --network none --security-opt no-new-privileges -e "MARIADB_ROOT_PASSWORD=$password" bakata-next:local
+          sql() { docker exec -i -e "MYSQL_PWD=$password" "$name" mariadb -uroot "$@"; }
+          for i in $(seq 1 60); do
+            if docker exec "$name" healthcheck.sh --connect --innodb_initialized && sql -N -e 'SELECT 1' | grep -qx 1; then
+              sql -e 'CREATE DATABASE synthetic; CREATE TABLE synthetic.t (id INT); INSERT INTO synthetic.t VALUES (1); CREATE DATABASE restored;'
+              docker exec -e "MYSQL_PWD=$password" "$name" mariadb-dump -uroot synthetic > "$RUNNER_TEMP/qa-candidate.sql"
+              sql restored < "$RUNNER_TEMP/qa-candidate.sql"
+              sql -N restored -e 'SELECT id FROM t' | grep -qx 1
+              docker exec -e "MYSQL_PWD=$password" "$name" mariadb-check -uroot --all-databases
+              rm -f "$RUNNER_TEMP/qa-candidate.sql"
+              echo 'Same-version startup, healthcheck and SQL restore passed' > "$RUNNER_TEMP/security-evidence/compatibility.txt"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 50 "$name"
+          exit 1
+      - name: Generate candidate SBOM
+        if: always() && steps.build.outcome == 'success'
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-next:local
+      - name: Scan candidate without suppression
+        if: always() && steps.build.outcome == 'success'
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-next:local
+      - name: Summarize findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-qa-official-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  wordpress-fpm-alpine-alternative:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build exact-version patched WordPress FPM Alpine candidate
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/next-context" "$RUNNER_TEMP/security-evidence"
+          docker pull --platform linux/amd64 wordpress:7.1.5-php8.3-fpm-alpine
+          base="$(docker image inspect wordpress:7.1.5-php8.3-fpm-alpine --format '{{index .RepoDigests 0}}')"
+          [[ "$base" =~ ^wordpress@sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$base" > "$RUNNER_TEMP/security-evidence/inputs.txt"
+          printf 'FROM %s\nRUN apk upgrade --no-cache\n' "$base" > "$RUNNER_TEMP/next-context/Dockerfile"
+          cp "$RUNNER_TEMP/next-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
+          docker build --platform linux/amd64 -t bakata-next:local "$RUNNER_TEMP/next-context"
+          docker image inspect bakata-next:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+      - name: Verify PHP extensions, WordPress version and FPM configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-next:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } } require "/usr/src/wordpress/wp-includes/version.php"; if ($wp_version !== "7.1.5") { exit(1); }'
+          docker run --rm --network none --entrypoint php-fpm bakata-next:local -t
+      - name: Generate candidate SBOM
+        if: always() && steps.build.outcome == 'success'
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-next:local
+      - name: Scan candidate without suppression
+        if: always() && steps.build.outcome == 'success'
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-next:local
+      - name: Summarize findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-wordpress-fpm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
