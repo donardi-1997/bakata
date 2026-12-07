@@ -85,6 +85,7 @@ def fresh_host(now):
     if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
         out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
     if type(h.get("resources")) is dict: out["resources"]=h["resources"]
+    if out.get("commit") and type(h.get("catalog")) is dict: out["catalog"]=h["catalog"]
     return out
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -182,6 +182,50 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(portal.resource_evidence(sample,now,now),
                          {"captured":now.isoformat(),"cpu_pct":45})
 
+    def test_catalog_evidence_and_host_read_only_query(self):
+        import importlib.util
+        import types
+        boto=types.ModuleType("boto3")
+        config=types.ModuleType("botocore.config")
+        config.Config=Mock()
+        with patch.dict(sys.modules,{"boto3":boto,"botocore.config":config}):
+            spec=importlib.util.spec_from_file_location("host_fixture",ROOT/"infra/ops-control/host_observer.py")
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        sample=module.parse_catalog("12\t24\t2026-12-07T15:00:00.000Z\n",now)
+        self.assertEqual(sample["products"],12)
+        self.assertEqual(sample["observations"],24)
+        self.assertEqual(module.parse_catalog("0\t0\tNULL\n",now)["products"],0)
+        self.assertIn("START TRANSACTION READ ONLY",module.CATALOG_COMMAND)
+        self.assertIn("max_statement_time=1",module.CATALOG_COMMAND)
+        self.assertIn("wp_bakata_visible_catalog",module.CATALOG_COMMAND)
+        for raw in ("2\t1\t2026-12-07T15:00:00Z","0\t1\t2026-12-07T15:00:00Z",
+                    "1\t1\tNULL","0\t0\t2026-12-07T15:00:00Z","1\t1\t2026-12-07T17:00:00Z"):
+            with self.assertRaises(ValueError):
+                module.parse_catalog(raw,now)
+        host={"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}
+        with patch.object(module.subprocess,"run") as run:
+            self.assertIsNone(module.catalog_metrics(dict(host,tracked="dirty")))
+            run.assert_not_called()
+            run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
+            self.assertIsNone(module.catalog_metrics(host))
+            self.assertEqual(run.call_args.kwargs["timeout"],5)
+        sample["secret"]="never-show"
+        result=portal.catalog_evidence(sample,now,now)
+        self.assertEqual(result["products"],12)
+        self.assertNotIn("secret",result)
+        self.assertIsNone(portal.catalog_evidence(dict(sample,products=True),now,now))
+        self.assertIsNone(portal.catalog_evidence(dict(sample,mode="synthetic"),now,now))
+        self.assertIsNone(portal.catalog_evidence(sample,now+dt.timedelta(seconds=181),now))
+        self.assertIsNone(portal.catalog_evidence(sample,now,now+dt.timedelta(seconds=301)))
+        self.assertIsNone(portal.catalog_evidence(dict(sample,latest_observation=None),now,now))
+        raw={"schema":"bakata-control-p0-v1","captured":now.isoformat(),"production":dict(host,commit="a"*40,catalog=sample),"workflows":[]}
+        self.assertEqual(portal.p0_evidence(raw,now)["production"]["catalog"],result)
+        raw["production"]["tracked"]="dirty"
+        self.assertIsNone(portal.p0_evidence(raw,now)["production"]["catalog"])
+        self.assertEqual(portal.p0_evidence(raw,now)["state"],"fresh")
+
     def test_p0_host_parser_and_iam(self):
         text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
@@ -383,12 +427,16 @@ class PortalTests(unittest.TestCase):
         with patch.object(module,"read",return_value=host):
             self.assertEqual(module.fresh_host(now)["commit"],"a"*40)
             self.assertNotIn("resources",module.fresh_host(now))
+            self.assertNotIn("catalog",module.fresh_host(now))
+            host["production"]["catalog"]={"source":"wp-visible-catalog","products":2}
+            self.assertEqual(module.fresh_host(now)["catalog"],host["production"]["catalog"])
             host["production"]["resources"]={"captured":now.isoformat(),"cpu_pct":25}
             self.assertEqual(module.fresh_host(now)["resources"],host["production"]["resources"])
             with self.assertRaises(ValueError):
                 module.fresh_host(now+dt.timedelta(seconds=181))
             host["production"]["tracked"]="dirty"
             self.assertNotIn("commit",module.fresh_host(now))
+            self.assertNotIn("catalog",module.fresh_host(now))
         ce=Mock()
         ce.get_cost_and_usage.return_value={"ResultsByTime":[
             {"TimePeriod":{"Start":"2026-12-01","End":"2026-12-02"},"Estimated":False,"Groups":[{"Keys":["Amazon Lightsail"],"Metrics":{"UnblendedCost":{"Amount":"1.25","Unit":"USD"}}}]},

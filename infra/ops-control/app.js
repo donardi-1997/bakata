@@ -34,7 +34,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -220,6 +220,18 @@ function billingFresh(cost){
   const age=Date.now()-Date.parse(cost?.billing_captured||"");
   return Number.isFinite(age)&&age>=0&&age<=108000000;
 }
+function monthlyForecast(cost){
+  const daily=billingFresh(cost)&&Array.isArray(cost.daily)?cost.daily:[];
+  const start=new Date(cost.start+"T00:00:00Z");
+  const monthDays=new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).getUTCDate();
+  return daily.length>=3&&daily.length<=monthDays&&Number.isSafeInteger(cost.usd_micros)&&cost.usd_micros>=0&&daily.every(r=>Number.isSafeInteger(r.usd_micros)&&r.usd_micros>=0)?Math.round(cost.usd_micros/daily.length*monthDays):null;
+}
+function costIncrease(cost){
+  const daily=billingFresh(cost)&&Array.isArray(cost.daily)?cost.daily:[];
+  const prior=daily.slice(-4,-1),last=daily.at(-1);
+  const average=prior.length===3?prior.reduce((sum,r)=>sum+r.usd_micros,0)/3:0;
+  return prior.length===3&&prior.every(r=>Number.isSafeInteger(r.usd_micros)&&r.usd_micros>=0)&&average>0&&Number.isSafeInteger(last?.usd_micros)&&last.usd_micros>=average*2&&last.usd_micros-average>=1000000;
+}
 function renderFinops(container,cost){
   if(!cost||!Number.isSafeInteger(cost.usd_micros)||!Array.isArray(cost.services)){
     container.append(element("p","Sin datos de facturación recientes.","note"));return;
@@ -228,9 +240,7 @@ function renderFinops(container,cost){
   if(cost.billing_captured&&!recent){container.append(element("p","Facturación vencida; sin datos recientes.","note"));return;}
   const daily=recent&&Array.isArray(cost.daily)?cost.daily:[];
   const days=daily.length;
-  const start=new Date(cost.start+"T00:00:00Z");
-  const monthDays=new Date(Date.UTC(start.getUTCFullYear(),start.getUTCMonth()+1,0)).getUTCDate();
-  const forecast=days>=3&&days<=monthDays&&cost.usd_micros>=0&&daily.every(r=>Number.isSafeInteger(r.usd_micros)&&r.usd_micros>=0)?Math.round(cost.usd_micros/days*monthDays):null;
+  const forecast=monthlyForecast(cost);
   const cards=element("div",null,"metrics");
   cards.append(metric("Acumulado del mes",cash(cost.usd_micros),cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · Estimado":"")),
     metric("Promedio diario",days?cash(cost.usd_micros/days):"Sin verificar",days+" días con facturación"),
@@ -248,7 +258,7 @@ function renderFinops(container,cost){
     for(const row of daily)container.append(costBar(row.date+(row.estimated?" · estimado":""),row.usd_micros,maxDay));
     const prior=daily.slice(-4,-1),last=daily.at(-1);
     const average=prior.length===3?prior.reduce((sum,r)=>sum+r.usd_micros,0)/3:0;
-    if(prior.length===3&&prior.every(r=>r.usd_micros>=0)&&average>0&&last.usd_micros>=average*2&&last.usd_micros-average>=1000000)
+    if(costIncrease(cost))
       container.append(element("p","Aviso orientativo: el último día supera el doble del promedio de los tres anteriores y aumenta al menos USD 1."));
     else container.append(element("p",prior.length!==3||!prior.every(r=>r.usd_micros>=0)||average<=0?"Datos insuficientes para evaluar incrementos con la regla orientativa.":"Sin señal de incremento según la regla orientativa (no sustituye AWS Cost Anomaly Detection).","note"));
   }else container.append(element("p","Sin histórico diario reconciliado.","note"));
@@ -264,10 +274,122 @@ function renderFinops(container,cost){
     const limit=Math.round(value*1000000),remaining=limit-cost.usd_micros;
     result.textContent="Consumido: "+(cost.usd_micros/limit*100).toFixed(1)+" % · "+(remaining>=0?"Disponible: "+cash(remaining):"Excedido: "+cash(-remaining))+(forecast===null?"":forecast>limit?" · Proyección supera la referencia":" · Proyección dentro de la referencia");
   };
-  input.addEventListener("input",update);update();
+  input.addEventListener("input",()=>{update();if(evidence)renderAlerts(evidence);});update();
   budget.append(label,input,result,element("p","Referencia local, no persistente y no vinculada a AWS Budgets.","note"));container.append(budget);
 }
 
+function currentCatalog(data){
+  const c=freshEvidence(data.p0,300000)?data.p0.production?.catalog:null;
+  const age=Date.now()-Date.parse(c?.captured||"");
+  if(c?.source!=="wp-visible-catalog"||c.scope!=="production"||c.mode!=="observed-visible"
+    ||!Number.isFinite(age)||age < -30000||age>300000||!Number.isSafeInteger(c.products)
+    ||!Number.isSafeInteger(c.observations)||c.products<0||c.observations<c.products
+    ||c.observations>1000000000||Boolean(c.products)!==Boolean(c.observations))return null;
+  const latest=Date.parse(c.latest_observation||"");
+  if(c.observations?(!Number.isFinite(latest)||latest>Date.parse(c.captured)+30000):c.latest_observation!==null)return null;
+  return c;
+}
+
+function alertRows(data){
+  const rows=[];
+  const add=(level,scope,text,target)=>rows.push({level,scope,text,target});
+  const p0=freshEvidence(data.p0,300000),p1=freshEvidence(data.p1,3600000),p2=freshEvidence(data.p2,300000);
+  if(!p0)add("unknown","Producción","P0: sin evidencia reciente.","#p0");
+  else {
+    const host=data.p0.production;
+    for(const [key,label] of Object.entries({wordpress:"WordPress",database:"MariaDB",storefront:"Tienda HTTPS",woo_store_api:"WooCommerce API"})){
+      if(host?.[key]==="unhealthy")add("critical","Producción",label+": incidencia observada.","#p0");
+      else if(host?.[key]!=="healthy")add("unknown","Producción",label+": sin verificar.","#p0");
+    }
+    const workflows=Array.isArray(data.p0.workflows)?data.p0.workflows:[];
+    if(workflows.length<3)add("unknown","DevOps","Cobertura parcial de workflows objetivo.","#p0");
+    for(const w of workflows){
+      const labels={foundation:"Foundation",portal:"Portal",preflight:"Preflight"};
+      if(!Object.hasOwn(labels,w.workflow))continue;
+      if(w.status==="completed"&&["failure","timed_out","startup_failure","action_required"].includes(w.conclusion))
+        add("warning","DevOps",labels[w.workflow]+": ejecución completada sin éxito.","#p0");
+      else if(w.status==="completed"&&w.conclusion!=="success")
+        add("info","DevOps",labels[w.workflow]+": "+String(w.conclusion||"sin conclusión")+".","#p0");
+    }
+    const r=host?.resources,age=Date.now()-Date.parse(r?.captured||"");
+    if(Number.isFinite(age)&&age>=-30000&&age<=300000){
+      for(const [key,label] of [["cpu_pct","CPU"],["memory_pct","RAM"],["root_disk_pct","Disco raíz"]]){
+        const value=r[key];
+        if(Number.isInteger(value)&&value>=90&&value<=100)add("warning","Producción",label+": "+value+" % en una muestra (umbral orientativo 90 %).","#p0");
+      }
+    }
+  }
+  if(!p1)add("unknown","Operaciones","P1: sin evidencia reciente.","#p1");
+  else {
+    const backup=data.p1.backup,age=Date.now()-Date.parse(backup?.latest||"");
+    if(backup?.state!=="inventory-complete")add("warning","Operaciones","Respaldos: inventario incompleto o no verificado.","#p1");
+    else if(!Number.isFinite(age)||age < -30000)add("unknown","Operaciones","Respaldos: antigüedad sin verificar.","#p1");
+    else if(age>86400000)add("warning","Operaciones","Respaldos: última captura mayor de 24 horas.","#p1");
+    const cost=data.p1.costs;
+    if(!billingFresh(cost)||!Number.isSafeInteger(cost?.usd_micros))add("unknown","FinOps","Facturación: captura independiente no disponible o vencida.","#finops");
+    else {
+      const limit=planningBudget===""?0:Math.round(Number(planningBudget)*1000000);
+      if(Number.isSafeInteger(limit)&&limit>0){
+        if(cost.usd_micros>=limit)add("warning","FinOps","Presupuesto local: referencia alcanzada o superada.","#finops");
+        else if(cost.usd_micros>=limit*.8)add("warning","FinOps","Presupuesto local: consumo de al menos 80 %.","#finops");
+        const forecast=monthlyForecast(cost);
+        if(forecast!==null&&forecast>limit)add("warning","FinOps","Proyección supera la referencia local de presupuesto.","#finops");
+      }else add("info","FinOps","Sin referencia local de presupuesto configurada.","#finops");
+      if(costIncrease(cost))add("warning","FinOps","Incremento diario de costos según regla orientativa.","#finops");
+    }
+  }
+  if(!p2)add("unknown","BBA QA","P2: sin evidencia reciente.","#p2");
+  else {
+    const a=data.p2.agents;
+    const alarms={"blocked-agents":"Agentes bloqueados","runtime-errors":"Errores de runtime","dropped-invocations":"Invocaciones descartadas","schedule-target-errors":"Errores del programador"};
+    for(const [k,label] of Object.entries(alarms)){
+      const state=a?.alarms?.[k];
+      if(state==="ALARM")add("warning","BBA QA",label+": Alarma activa","#p2");
+      else if(state!=="OK")add("unknown","BBA QA",label+": "+(state==="INSUFFICIENT_DATA"?"Datos insuficientes":"Sin verificar"),"#p2");
+    }
+    if(a?.schedule==="DISABLED")add("info","BBA QA","Programación deshabilitada (informativo).","#p2");
+    else if(a?.schedule!=="ENABLED")add("unknown","BBA QA","Programación sin verificar.","#p2");
+    if(!a?.executions)add("unknown","BBA QA","Muestra de ejecuciones sin verificar.","#p2");
+    else if(["FAILED","ABORTED","TIMED_OUT"].some(k=>a.executions.counts?.[k]>0))
+      add("warning","BBA QA","La muestra contiene ejecuciones fallidas, abortadas o vencidas.","#p2");
+  }
+  const catalog=currentCatalog(data);
+  if(!catalog)add("unknown","Comercial","Catálogo local: sin evidencia reciente.","#p2");
+  else if(catalog.products===0)add("info","Comercial","Catálogo local consultado sin identidades observadas.","#p2");
+  else if(Date.now()-Date.parse(catalog.latest_observation)>86400000)
+    add("warning","Comercial","Última observación de catálogo mayor de 24 horas (umbral orientativo).","#p2");
+  return rows;
+}
+let alertFilter="all";
+function renderAlerts(data){
+  const panel=$("alert-center");if(!panel)return;
+  panel.replaceChildren();
+  const labels={critical:"Crítica",warning:"Advertencia",unknown:"Sin verificar",info:"Informativa"};
+  const rows=alertRows(data),levels=Object.keys(labels);
+  const grid=element("div",null,"metrics");grid.id="alert-metrics";
+  for(const level of levels)grid.append(metric(labels[level],rows.filter(r=>r.level===level).length,"Señales actuales"));
+  panel.append(grid);
+  const label=element("label","Filtrar por severidad");label.htmlFor="alert-filter";
+  const filter=element("select");filter.id="alert-filter";
+  for(const [value,name] of [["all","Todas"],...levels.map(k=>[k,labels[k]])]){
+    const option=element("option",name);option.value=value;filter.append(option);
+  }
+  filter.value=alertFilter;
+  const list=element("div",null,"alert-list");list.id="alert-list";
+  const draw=()=>{
+    list.replaceChildren();
+    const shown=rows.filter(r=>alertFilter==="all"||r.level===alertFilter).sort((a,b)=>levels.indexOf(a.level)-levels.indexOf(b.level));
+    if(!shown.length)list.append(element("p","Sin señales en esta selección; no certifica ausencia de incidentes.","note"));
+    for(const row of shown){
+      const item=element("article",null,"alert-item");item.dataset.level=row.level;
+      item.append(element("span",labels[row.level]+" · "+row.scope,"alert-level"),element("p",row.text),link("Ver fuente",row.target));
+      list.append(item);
+    }
+  };
+  filter.addEventListener("change",()=>{alertFilter=filter.value;draw();});
+  panel.append(label,filter,list);draw();
+  panel.append(element("p","Señales de la captura actual, no historial de incidentes. Los umbrales son orientativos; las alertas QA no representan producción. No se envían notificaciones ni se ejecutan acciones automáticamente.","note"));
+}
 function renderP2(data){
   const container=$("p2");container.replaceChildren();
   const fresh=(e,limit)=>e?.state==="fresh"&&Number.isFinite(Date.parse(e.captured))&&Date.now()-Date.parse(e.captured)>=-30000&&Date.now()-Date.parse(e.captured)<=limit;
@@ -287,31 +409,22 @@ function renderP2(data){
   }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
   container.append(dl,element("p","Un flujo exitoso no certifica resultados comerciales ni la ejecución de todos los agentes.","note"));
   container.append(element("h3","Embudo BIF → BBA"));
+  const catalog=currentCatalog(data),valid=Boolean(catalog);
+  const stats=element("div",null,"metrics");stats.id="catalog-metrics";
+  stats.append(metric("Identidades observadas",valid?String(catalog.products):"Sin evidencia","Catálogo local de producción; no cobertura global"),
+    metric("Observaciones acumuladas",valid?String(catalog.observations):"Sin evidencia","Incluye observaciones repetidas"),
+    metric("Última observación",valid?(catalog.latest_observation?localDate(catalog.latest_observation):"Catálogo vacío"):"Sin evidencia","Fecha de origen; distinta de la captura del inventario"));
+  container.append(stats,element("p",valid?"Inventario consultado: "+localDate(catalog.captured):"Sin lectura reciente y verificable del catálogo local.","note"));
   const funnel=element("dl");
-  for(const [k,v] of [["Integración técnica","Sintética / sin fuente comercial conectada"],["Productos capturados","Sin evidencia"],["Productos filtrados","Sin evidencia"],["Productos elegibles para pruebas","Sin evidencia"],["Resultados de campañas","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
-  container.append(funnel,element("p","Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
+  for(const [k,v] of [["Integración BIF → BBA","Sintética / sin evidencia comercial de extremo a extremo"],["Productos capturados (identidades locales)",valid?String(catalog.products):"Sin evidencia"],["Productos filtrados","Sin evidencia"],["Investigación de mercado","Sin evidencia"],["Rentabilidad evaluada","Sin evidencia"],["Productos aprobados o elegibles para pruebas","Sin evidencia"],["Pruebas y resultados de campañas","Sin evidencia"],["Productos escalados","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
+  container.append(funnel,element("p","La presencia en el catálogo no acredita demanda, rentabilidad ni autorización comercial. No se calculan conversiones entre etapas sin cohortes compatibles.","note"));
+  const links=element("div",null,"actions");
+  links.append(link("Catálogo Dropi","https://bakata.store/wp-admin/admin.php?page=bakata-visible-catalog"),
+    link("Embudo de inteligencia","https://bakata.store/wp-admin/admin.php?page=bakata-funnel"),
+    link("Centro comercial","https://bakata.store/wp-admin/admin.php?page=bakata-commercial-center"));
+  container.append(links,element("p","Los enlaces requieren acceso WordPress independiente. Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
   container.append(heading("Alertas operativas","alerts"));
-  const alarms={"blocked-agents":"Agentes bloqueados","runtime-errors":"Errores de runtime","dropped-invocations":"Invocaciones descartadas","schedule-target-errors":"Errores del programador"};
-  const list=element("ul");
-  for(const [k,v] of Object.entries(alarms)){
-    const state=a?.alarms?.[k];
-    list.append(element("li",v+": "+({OK:"OK",ALARM:"Alarma activa",INSUFFICIENT_DATA:"Datos insuficientes"}[state]||"Sin verificar")));
-  }
-  if(!fresh(data.p0,300000))list.append(element("li","P0: sin evidencia reciente."));
-  else {
-    for(const [k,v] of Object.entries({wordpress:"WordPress",database:"MariaDB",storefront:"Tienda HTTPS",woo_store_api:"WooCommerce API"})){
-      if(data.p0.production?.[k]!=="healthy")list.append(element("li",v+": "+(data.p0.production?.[k]==="unhealthy"?"Incidencia observada":"Sin verificar")));
-    }
-    if(data.p0.workflows?.some(w=>w.status==="completed"&&w.conclusion!=="success"))list.append(element("li","CI: ejecución completada sin éxito."));
-  }
-  if(!fresh(data.p1,3600000))list.append(element("li","P1: sin evidencia reciente."));
-  else if(data.p1.backup?.state!=="inventory-complete")list.append(element("li","Respaldos: inventario incompleto o no verificado."));
-  else {
-    const backupAge=Date.now()-Date.parse(data.p1.backup.latest);
-    if(!Number.isFinite(backupAge)||backupAge<0||backupAge>86400000)list.append(element("li","Respaldos: última captura sin verificar o mayor de 24 horas."));
-  }
-  if(a?.schedule==="DISABLED")list.append(element("li","BBA QA: programación deshabilitada (informativo)."));
-  container.append(list,element("p","Alertas en pantalla; no se envían notificaciones ni se ejecutan acciones automáticamente.","note"));
+  const center=element("section");center.id="alert-center";container.append(center);renderAlerts(data);
 }
 
 function render(data){

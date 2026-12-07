@@ -63,7 +63,7 @@ try{
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure"}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
+      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure"}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -151,7 +151,39 @@ try{
   assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
   assert.match(await page.locator("#p2").innerText(),/Deshabilitada/);
   assert.match(await page.locator("#p2").innerText(),/Sintética/);
+  const catalogMetrics=page.locator("#catalog-metrics");
+  assert.match(await catalogMetrics.innerText(),/Identidades observadas/i);
+  const catalogValues=catalogMetrics.locator(".metric strong");
+  assert.equal(await catalogValues.count(),3);
+  assert.equal(await catalogValues.nth(0).innerText(),"12");
+  assert.equal(await catalogValues.nth(1).innerText(),"24");
+  assert.doesNotMatch(await catalogValues.nth(2).innerText(),/Sin evidencia|Catálogo vacío/);
+  assert.match(await page.locator("#p2").innerText(),/Productos filtrados\s+Sin evidencia/);
   assert.match(await page.locator("#p2").innerText(),/Errores de runtime: Alarma activa/);
+  const alerts=page.locator("#alert-center");
+  assert.equal(await alerts.locator('[data-level="critical"]').count(),0);
+  assert.match(await alerts.locator('[data-level="warning"]').filter({hasText:"Errores de runtime"}).innerText(),/BBA QA/);
+  await page.locator("#alert-filter").selectOption("critical");
+  assert.equal(await alerts.locator(".alert-item").count(),0);
+  await page.locator("#alert-filter").selectOption("all");
+  await page.locator("#planning-budget").fill("2");
+  assert.match(await alerts.innerText(),/Presupuesto local: referencia alcanzada o superada/);
+  assert.match(await alerts.innerText(),/Proyección supera la referencia local/);
+  await page.locator("#planning-budget").fill("");
+  assert.doesNotMatch(await alerts.innerText(),/Presupuesto local: referencia alcanzada/);
+  mode="critical-alert";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await alerts.locator('[data-level="critical"]').innerText(),/Tienda HTTPS: incidencia observada/);
+  await page.locator("#alert-filter").selectOption("warning");
+  assert.equal(await alerts.locator('[data-level="critical"]').count(),0);
+  mode="old-catalog";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.equal(await page.locator("#alert-filter").inputValue(),"warning");
+  assert.match(await alerts.innerText(),/Última observación de catálogo mayor de 24 horas/);
+  await page.locator("#alert-filter").selectOption("all");
+  mode="ok";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+
   assert.equal(await page.locator("#environments script").count(),0);
   assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
@@ -168,6 +200,12 @@ try{
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await page.locator("#p1").innerText(),/Facturación vencida/);
   assert.equal(await page.locator("#p1 progress").count(),0);
+  for(const state of ["stale-catalog","missing-catalog","empty-catalog"]){
+    mode=state;
+    await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+    assert.deepEqual(await catalogValues.allTextContents(),state==="empty-catalog"?["0","0","Catálogo vacío"]:["Sin evidencia","Sin evidencia","Sin evidencia"]);
+    assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
+  }
   mode="stale-resources";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await resourceCards.nth(0).innerText(),/Sin verificar/);
@@ -178,6 +216,8 @@ try{
   assert.match(await page.locator("#p0").innerText(),/Sin evidencia reciente/);
   assert.match(await page.locator("#p1").innerText(),/Despliegues bloqueados/);
   assert.match(await page.locator("#p2").innerText(),/Sin evidencia reciente de agentes/);
+  assert.equal(await alerts.locator('[data-level="critical"]').count(),0);
+  assert.equal(await alerts.locator('[data-level="unknown"]').count(),4);
   assert.doesNotMatch(await page.locator("#p0").innerText(),/Checkout montado de producción/);
   assert.match(await metrics.nth(0).innerText(),/Sin verificar/);
   assert.match(await metrics.nth(1).innerText(),/0 \/ 3/);
