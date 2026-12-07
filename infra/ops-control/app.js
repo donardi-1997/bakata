@@ -1,12 +1,12 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let config=null, access=null, expires=0, generation=0, expiryTimer=null;
+let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
 function status(value){$("status").textContent=value;}
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
 async function login(){
   if(!config)return;
@@ -37,6 +37,7 @@ async function callback(){
   clearTimeout(expiryTimer);expiryTimer=setTimeout(expireIfNeeded,token.expires_in*1000+50);
   $("access").hidden=true;$("logout").hidden=false;
   await refresh();
+  schedulePoll();
   return true;
 }
 function link(text,url){const a=element("a",text,"link secondary");a.href=url;return a;}
@@ -45,6 +46,112 @@ function validInventory(data){
   const ids=new Set(data.environments.map(item=>item&&item.environment));
   return ids.size===2&&ids.has("production")&&ids.has("qa");
 }
+
+function renderP0(data){
+  const container=$("p0");container.replaceChildren();
+  const evidence=data.p0, fresh=evidence?.state==="fresh"&&Number.isFinite(Date.parse(evidence.captured))
+    && Date.now()-Date.parse(evidence.captured)<=300000&&Date.now()-Date.parse(evidence.captured)>=-30000;
+  container.append(element("h2","Observabilidad operativa"));
+  container.append(element("p",fresh?"Captura verificada: "+evidence.captured:"Sin evidencia reciente; actualiza el colector.","note"));
+  if(!fresh)return;
+  const states={healthy:"Saludable",unhealthy:"Con incidencia",unknown:"Sin verificar"};
+  const host=evidence.production||{};
+  const dl=element("dl");
+  for(const [name,value] of [["WordPress",states[host.wordpress]],["MariaDB",states[host.database]],["Tienda HTTPS",states[host.storefront]],["WooCommerce Store API",states[host.woo_store_api]],["Checkout montado de producción",host.commit_basis==="mounted-checkout"&&/^[a-f0-9]{40}$/.test(host.commit||"")?host.commit:"Sin verificar"]]){
+    dl.append(element("dt",name),element("dd",value||"Sin verificar"));
+  }
+  container.append(dl,element("p","El checkout observado no certifica cada componente instalado; QA no se observa en esta fase.","note"));
+  container.append(element("h3","GitHub Actions · última captura"));
+  const names={foundation:"Foundation checks",portal:"Portal validation",preflight:"Portal preflight"};
+  const rows=Array.isArray(evidence.workflows)?evidence.workflows:[];
+  for(const row of rows){
+    if(!Object.hasOwn(names,row.workflow)||!Number.isSafeInteger(row.run_id)||row.run_id<=0)continue;
+    const item=element("div",null,"actions");
+    item.append(element("span",names[row.workflow]+" · "+(row.conclusion||row.status)+" · "+String(row.head_sha||"").slice(0,7)));
+    item.append(link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+row.run_id));container.append(item);
+  }
+  if(!rows.length)container.append(element("p","Sin evidencia de CI.","note"));
+}
+
+
+function renderP1(data){
+  const container=$("p1");container.replaceChildren();
+  const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
+  container.append(element("h2","Releases, respaldos y costos"));
+  if(e?.state!=="fresh"||!Number.isFinite(age)||age< -30000||age>3600000){
+    container.append(element("p","Sin evidencia P1 reciente. Despliegues bloqueados.","note"));return;
+  }
+  container.append(element("p","Captura: "+e.captured,"note"));
+  container.append(element("h3","Control de despliegues"));
+  const release=e.release||{};
+  container.append(element("p",release.decision==="review-required"?"Manifiesto estructuralmente válido; requiere verificación y aprobación humana.":"Despliegue bloqueado: sin manifiesto elegible."));
+  if(release.decision==="review-required"&&/^[a-f0-9]{40}$/.test(release.commit||""))container.append(element("p","Candidato: "+release.commit,"note"));
+  container.append(link("Revisar GitHub Actions","https://github.com/donardi-1997/bakata/actions"));
+  container.append(element("h3","Respaldos de producción"));
+  const b=e.backup;
+  if(b){
+    const dl=element("dl");
+    for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",b.latest],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
+    container.append(dl);
+  }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
+  container.append(element("h3","Costos AWS · cuenta completa"));
+  const cost=e.costs, money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4});
+  if(cost&&Number.isSafeInteger(cost.usd_micros)&&Array.isArray(cost.services)){
+    container.append(element("p",money.format(cost.usd_micros/1000000)+" · "+cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · Estimado":"")));
+    const names={lightsail:"Lightsail",route53:"Route 53",ssm:"Systems Manager",bedrock:"Bedrock",secrets:"Secrets Manager",cost_explorer:"Cost Explorer",s3:"S3",lambda:"Lambda",other:"Otros"};
+    const dl=element("dl");
+    for(const row of cost.services)if(Object.hasOwn(names,row.service)&&Number.isSafeInteger(row.usd_micros))dl.append(element("dt",names[row.service]),element("dd",money.format(row.usd_micros/1000000)));
+    container.append(dl,element("p","UnblendedCost; puede incluir otros proyectos de la cuenta y retrasos de facturación.","note"));
+  }else container.append(element("p","Sin datos de facturación recientes.","note"));
+}
+
+
+function renderP2(data){
+  const container=$("p2");container.replaceChildren();
+  const fresh=(e,limit)=>e?.state==="fresh"&&Number.isFinite(Date.parse(e.captured))&&Date.now()-Date.parse(e.captured)>=-30000&&Date.now()-Date.parse(e.captured)<=limit;
+  container.append(element("h2","Inteligencia comercial y alertas"));
+  const e=data.p2, ok=fresh(e,300000), a=ok?e.agents:null;
+  container.append(element("h3","Agentes BBA · QA"));
+  container.append(element("p",ok?"Captura: "+e.captured:"Sin evidencia reciente de agentes.","note"));
+  const dl=element("dl");
+  const schedule={ENABLED:"Habilitada",DISABLED:"Deshabilitada",unknown:"Sin verificar"};
+  dl.append(element("dt","Programación diaria"),element("dd",schedule[a?.schedule]||"Sin verificar"));
+  if(a?.executions){
+    const x=a.executions;
+    dl.append(element("dt","Ejecuciones observadas (máximo 10)"),element("dd",x.sample_count),
+      element("dt","Finalizadas con éxito"),element("dd",x.counts?.SUCCEEDED??"Sin verificar"),
+      element("dt","Fallidas, abortadas o vencidas"),element("dd",(x.counts?.FAILED||0)+(x.counts?.ABORTED||0)+(x.counts?.TIMED_OUT||0)),
+      element("dt","Último inicio"),element("dd",x.latest_start||"Sin ejecuciones observadas"));
+  }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
+  container.append(dl,element("p","Un flujo exitoso no certifica resultados comerciales ni la ejecución de todos los agentes.","note"));
+  container.append(element("h3","Embudo BIF → BBA"));
+  const funnel=element("dl");
+  for(const [k,v] of [["Integración técnica","Sintética / sin fuente comercial conectada"],["Productos capturados","Sin evidencia"],["Productos filtrados","Sin evidencia"],["Productos elegibles para pruebas","Sin evidencia"],["Resultados de campañas","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
+  container.append(funnel,element("p","Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
+  container.append(element("h3","Alertas operativas"));
+  const alarms={"blocked-agents":"Agentes bloqueados","runtime-errors":"Errores de runtime","dropped-invocations":"Invocaciones descartadas","schedule-target-errors":"Errores del programador"};
+  const list=element("ul");
+  for(const [k,v] of Object.entries(alarms)){
+    const state=a?.alarms?.[k];
+    list.append(element("li",v+": "+({OK:"OK",ALARM:"Alarma activa",INSUFFICIENT_DATA:"Datos insuficientes"}[state]||"Sin verificar")));
+  }
+  if(!fresh(data.p0,300000))list.append(element("li","P0: sin evidencia reciente."));
+  else {
+    for(const [k,v] of Object.entries({wordpress:"WordPress",database:"MariaDB",storefront:"Tienda HTTPS",woo_store_api:"WooCommerce API"})){
+      if(data.p0.production?.[k]!=="healthy")list.append(element("li",v+": "+(data.p0.production?.[k]==="unhealthy"?"Incidencia observada":"Sin verificar")));
+    }
+    if(data.p0.workflows?.some(w=>w.status==="completed"&&w.conclusion!=="success"))list.append(element("li","CI: ejecución completada sin éxito."));
+  }
+  if(!fresh(data.p1,3600000))list.append(element("li","P1: sin evidencia reciente."));
+  else if(data.p1.backup?.state!=="inventory-complete")list.append(element("li","Respaldos: inventario incompleto o no verificado."));
+  else {
+    const backupAge=Date.now()-Date.parse(data.p1.backup.latest);
+    if(!Number.isFinite(backupAge)||backupAge<0||backupAge>86400000)list.append(element("li","Respaldos: última captura sin verificar o mayor de 24 horas."));
+  }
+  if(a?.schedule==="DISABLED")list.append(element("li","BBA QA: programación deshabilitada (informativo)."));
+  container.append(list,element("p","Alertas en pantalla; no se envían notificaciones ni se ejecutan acciones automáticamente.","note"));
+}
+
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura UTC: "+data.captured+" · Instancias en la región: "+data.instance_count;
@@ -55,11 +162,11 @@ function render(data){
     const url=urls[item.environment];
     const card=element("article",null,"card");card.append(element("div",item.label,"label"),element("h2",item.desired),element("p",states[item.state]||"Sin verificar"));
     const dl=element("dl");
-    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit activo","Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
+    for(const [label,value] of [["Nombre físico",item.actual],["Etiqueta",item.tag],["IP estática",item.network==="verified"?"Asociación verificada":"Sin verificar"],["Snapshots disponibles",item.snapshots],["Commit observado",item.environment==="production"?"Ver observabilidad":"Sin observación de host"]]){dl.append(element("dt",label),element("dd",value??"Sin verificar"));}
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  $("overview").hidden=false;status("Inventario actualizado.");
+  renderP0(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -75,12 +182,31 @@ async function refresh(){
     if(g!==generation)return;
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
-    render(data);
-  }catch{if(g===generation){$("environments").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+    evidence=data;render(data);
+  }catch{if(g===generation){evidence=null;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
+function schedulePoll(){
+  clearTimeout(pollTimer);pollTimer=null;
+  if(!access)return;
+  pollTimer=setTimeout(async()=>{
+    expireIfNeeded();if(!access)return;
+    if(!document.hidden){
+      if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+      if(!$("refresh").disabled)await refresh();
+    }
+    schedulePoll();
+  },60000);
+}
+function onVisible(){
+  expireIfNeeded();
+  if(access&&!document.hidden){
+    if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+    if(!$("refresh").disabled)void refresh();
+  }
+}
 function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");}}
-document.addEventListener("visibilitychange",expireIfNeeded);
+document.addEventListener("visibilitychange",onVisible);
 window.addEventListener("pageshow",expireIfNeeded);
 function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
 $("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
