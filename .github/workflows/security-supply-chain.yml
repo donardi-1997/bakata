@@ -151,6 +151,12 @@ jobs:
           - target: python-slim
             base: python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
             os: debian
+          - target: wordpress-apache
+            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+            os: debian-apache
+          - target: wordpress-research
+            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
+            os: debian-apache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,7 +175,7 @@ jobs:
             alpine)
               printf 'FROM %s\nUSER root\nRUN apk upgrade --no-cache\nUSER www-data\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
               ;;
-            debian)
+            debian|debian-apache)
               printf 'FROM %s\nRUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
               ;;
             *) exit 2 ;;
@@ -186,6 +192,10 @@ jobs:
           if [[ "$OS_FAMILY" == alpine ]]; then
             [[ "$(docker image inspect bakata-security-pilot:local --format '{{.Config.User}}')" == www-data ]]
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
+          elif [[ "$OS_FAMILY" == debian-apache ]]; then
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-security-pilot:local -v
           else
             docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-pilot:local --version
           fi
@@ -207,3 +217,133 @@ jobs:
           path: ${{ runner.temp }}/security-evidence/
           if-no-files-found: warn
           retention-days: 7
+
+  upstream-alternative:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: wordpress-cli
+            tag: wordpress:cli-3.0.1-php8.3
+          - target: python-bookworm
+            tag: python:3.12.16-slim-bookworm
+          - target: python-alpine
+            tag: python:3.12.16-alpine3.24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Resolve and test upstream candidate
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_TAG: ${{ matrix.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          docker pull --platform linux/amd64 "$SOURCE_TAG"
+          resolved="$(docker image inspect "$SOURCE_TAG" --format '{{index .RepoDigests 0}}')"
+          [[ "$resolved" =~ ^(wordpress|python)@sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$resolved" > "$RUNNER_TEMP/security-evidence/resolved-image.txt"
+          echo "Candidate: $resolved"
+          docker tag "$resolved" bakata-security-alternative:local
+          if [[ "$TARGET" == wordpress-cli ]]; then
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-alternative:local --version
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint wp bakata-security-alternative:local --info
+          else
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-alternative:local -c 'import sys, ssl, sqlite3; assert sys.version_info[:2] == (3, 12)'
+          fi
+      - name: Generate candidate SBOM
+        shell: bash
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-alternative:local
+      - name: Scan candidate with original severity threshold
+        shell: bash
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-alternative:local
+      - name: Summarize vulnerability findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-alternative-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  mariadb-gosu-pilot:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Rebuild original gosu source with updated Go
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence" "$RUNNER_TEMP/gosu-context"
+          docker pull --platform linux/amd64 golang:1.26.11-bookworm
+          compiler="$(docker image inspect golang:1.26.11-bookworm --format '{{index .RepoDigests 0}}')"
+          [[ "$compiler" =~ ^golang@sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$compiler" > "$RUNNER_TEMP/security-evidence/compiler-image.txt"
+          git init "$RUNNER_TEMP/gosu-context/source"
+          git -C "$RUNNER_TEMP/gosu-context/source" fetch --depth 1 https://github.com/tianon/gosu.git 29b939aa5bd4dc588af765b8248f6e39150d2565
+          git -C "$RUNNER_TEMP/gosu-context/source" checkout --detach FETCH_HEAD
+          [[ "$(git -C "$RUNNER_TEMP/gosu-context/source" rev-parse HEAD)" == 29b939aa5bd4dc588af765b8248f6e39150d2565 ]]
+          rm -rf "$RUNNER_TEMP/gosu-context/source/.git"
+          cat > "$RUNNER_TEMP/gosu-context/Dockerfile" <<'EOF'
+          ARG GO_IMAGE
+          FROM ${GO_IMAGE} AS builder
+          WORKDIR /src
+          COPY source/ .
+          ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+          RUN go mod download && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -o /out/gosu .
+          RUN go version -m /out/gosu | tee /out/gosu-build.txt && grep -q go1.26.11 /out/gosu-build.txt
+          FROM mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5
+          COPY --from=builder /out/gosu /usr/local/bin/gosu
+          COPY --from=builder /out/gosu-build.txt /usr/local/share/gosu-build.txt
+          EOF
+          docker build --platform linux/amd64 --build-arg GO_IMAGE="$compiler" -t bakata-security-alternative:local "$RUNNER_TEMP/gosu-context"
+          docker image inspect bakata-security-alternative:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          cp "$RUNNER_TEMP/gosu-context/Dockerfile" "$RUNNER_TEMP/security-evidence/pilot.Dockerfile"
+      - name: Test gosu privilege drop and MariaDB startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint gosu bakata-security-alternative:local nobody id -u | grep -qx 65534
+          docker run --rm --network none --entrypoint cat bakata-security-alternative:local /usr/local/share/gosu-build.txt
+          name="bakata-gosu-test-$GITHUB_RUN_ID"
+          trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --network none -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 bakata-security-alternative:local
+          for i in $(seq 1 60); do
+            if docker exec "$name" mariadb-admin --protocol=socket ping --silent && docker exec "$name" mariadb -N -e 'SELECT 1' | grep -qx 1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 50 "$name"
+          exit 1
+      - name: Generate candidate SBOM
+        shell: bash
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-alternative:local
+      - name: Scan candidate with original severity threshold
+        shell: bash
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-alternative:local
+      - name: Summarize vulnerability findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-mariadb-gosu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
