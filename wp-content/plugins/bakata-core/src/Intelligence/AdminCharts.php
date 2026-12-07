@@ -179,7 +179,7 @@ final class AdminCharts
     public static function navigation(string $current, callable $url): string
     {
         $groups=[
-            'Descubrir'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-market'=>'Mercado','bakata-funnel'=>'Embudo'],
+            'Descubrir'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-dropi-connection'=>'Conexión Dropi','bakata-market'=>'Mercado','bakata-funnel'=>'Embudo'],
             'Decidir y operar'=>['bakata-catalog-review'=>'Revisión de catálogo','bakata-alert-dashboard'=>'Alertas','bakata-commercial-center'=>'Centro comercial','bakata-operational-center'=>'Operaciones'],
             'Crecer y medir'=>['bakata-marketing-center'=>'Marketing','bakata-marketing-portfolio'=>'Portafolio','bakata-analytics'=>'Analítica'],
         ];

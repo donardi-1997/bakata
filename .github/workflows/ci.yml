@@ -196,6 +196,8 @@ jobs:
           python3 scripts/fixture-market-report.py > /tmp/bakata-market.json
           php scripts/test-market-panel.php < /tmp/bakata-market.json
           php scripts/test-admin-charts.php
+          php scripts/test-dropi-credential-panel.php
+          python3 scripts/test-research-dropi-credential-broker.py -v
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
       - name: Conversational commerce (BCC) — offline unit and contract tests
         run: |
@@ -960,6 +962,8 @@ jobs:
           python3 scripts/fixture-market-report.py > /tmp/bakata-market.json
           php scripts/test-market-panel.php < /tmp/bakata-market.json
           php scripts/test-admin-charts.php
+          php scripts/test-dropi-credential-panel.php
+          python3 scripts/test-research-dropi-credential-broker.py -v
           docker compose -f compose.yaml -f compose.market.yaml config --quiet
       - name: Conversational commerce (BCC) — offline unit and contract tests
         run: |
