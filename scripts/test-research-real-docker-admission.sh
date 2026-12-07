@@ -15,6 +15,7 @@ for name in "${names[@]}"; do
   [[ $(systemctl show "$name" -p LoadState --value) == not-found ]]
 done
 [[ ! -e "$units/docker.service.d/99-bakata-ci-admission.conf" ]]
+[[ ! -e "$units/docker.socket.d/99-bakata-ci-admission.conf" ]]
 [[ -z $(docker ps -aq) ]]
 echo REAL_DOCKER_DISPOSABLE_RUNNER_CONFIRMED
 
@@ -24,9 +25,10 @@ cleanup() {
   if ((rc)); then
     journalctl --no-pager -n 100 -u docker.service -u "${guards[0]}" -u "${guards[1]}" || true
   fi
-  systemctl stop docker.socket docker.service || true
+  systemctl stop docker.socket || true
+  systemctl stop docker.service || true
   systemctl disable "${guards[@]}" || true
-  rm -f "$units/docker.service.d/99-bakata-ci-admission.conf"
+  rm -f "$units/docker.service.d/99-bakata-ci-admission.conf" "$units/docker.socket.d/99-bakata-ci-admission.conf"
   for name in "${names[@]}"; do rm -f "$units/$name"; done
   systemctl daemon-reload || true
   systemctl reset-failed docker.service docker.socket "${guards[@]}" || true
@@ -67,6 +69,14 @@ cat > "$units/docker.service.d/99-bakata-ci-admission.conf" <<'UNIT'
 [Service]
 ExecStartPre=/usr/bin/env PYTHONPATH=/opt/bakata/research/services/intelligence PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 /opt/bakata/research/scripts/verify-ci-guards.py
 UNIT
+# Bound repeated activation of the same pending socket connection in the
+# fault fixture. This is CI-only, not a production tuning change.
+install -d -m 0755 "$units/docker.socket.d"
+cat > "$units/docker.socket.d/99-bakata-ci-admission.conf" <<'UNIT'
+[Socket]
+TriggerLimitIntervalSec=2s
+TriggerLimitBurst=1
+UNIT
 systemctl daemon-reload
 systemctl enable "${guards[@]}"
 systemd-analyze verify "${names[@]/#/$units/}" docker.service docker.socket
@@ -77,8 +87,11 @@ done
 echo REAL_UNIT_GRAPH_PASS
 
 start_cold() {
-  systemctl stop docker.socket docker.service
-  systemctl reset-failed docker.service docker.socket "${guards[@]}" || true
+  systemctl stop docker.socket
+  systemctl stop docker.service
+  systemctl stop "${guards[@]}"
+  systemctl reset-failed docker.service docker.socket "${guards[@]}"
+  sleep 2
   # Only delete the exact synthetic fixture tables while daemon is stopped.
   for table in bk_stop_1122334455667788 bk_stop_8877665544332211; do
     if /usr/sbin/nft list table inet "$table" >/dev/null 2>&1; then
@@ -86,22 +99,46 @@ start_cold() {
     fi
   done
 }
+# Validate the real unit sandbox and valid fixtures independently first.
+systemctl start "${guards[@]}"
+/usr/bin/python3 "$root/scripts/verify-ci-guards.py"
+echo REAL_GUARD_UNIT_SANDBOX_PASS
 for scope in guarded-rehearsal/stop live-egress; do
   start_cold
   intent="$state/$scope/current.json"
   mv "$intent" "$intent.good"
   printf 'invalid fixture\n' > "$intent"
   chmod 0600 "$intent"
+  if [[ $scope == live-egress ]]; then
+    guard=${guards[1]}
+    expected="Emergency egress closure unconfirmed"
+  else
+    guard=${guards[0]}
+    expected="Guarded boot stop unconfirmed"
+  fi
+  cursor=$(journalctl -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+  [[ -n "$cursor" ]]
   systemctl start docker.socket
-  # Actual Docker client connects to actual systemd socket; no external network.
+  # One real client; close the socket after the bounded attempt so a queued
+  # connection cannot keep retriggering dependency failures during reset.
   if timeout 12 docker info >/dev/null 2>&1; then
     echo "Unexpected Docker admission" >&2
     exit 1
   fi
-  # The client can fail for unrelated reasons; require explicit guard failure.
-  if [[ $scope == live-egress ]]; then guard=${guards[1]}; else guard=${guards[0]}; fi
-  systemctl is-failed "$guard"
+  systemctl stop docker.socket
+  systemctl stop docker.service
+  journalctl --after-cursor="$cursor" -u "$guard" --no-pager | grep -F "$expected"
+  journalctl --after-cursor="$cursor" -u docker.service --no-pager | grep -F "Job docker.service/start failed with result 'dependency'"
   if systemctl is-active --quiet docker.service; then exit 1; fi
+  # Prove the other valid guard actually ran; a generic client error or
+  # both guards failing is not sufficient evidence.
+  if [[ $scope == live-egress ]]; then other=guarded-rehearsal/stop; else other=live-egress; fi
+  /usr/bin/python3 - "$other" <<'PY'
+import sys
+from pathlib import Path
+from intelligence.research_live_stop import EmergencyStop,load_intent
+assert EmergencyStop(load_intent(Path("/var/lib/bakata-research")/sys.argv[1])).verify()
+PY
   echo "REAL_DOCKER_SOCKET_BLOCKED_$scope"
   mv -f "$intent.good" "$intent"
 done

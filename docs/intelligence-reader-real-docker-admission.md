@@ -24,3 +24,15 @@ This is a real daemon cold-start test, not a complete operating system
 reboot, production UFW reload test or proof of post-Docker recovery.
 No production install or identity activation is authorized by this
 result alone. CI execution pending at initial publication.
+
+## Initial CI failure and correction
+
+Run 47926197370 verified the real unit graph and first corrupt guarded
+intent blocked Docker. A queued socket connection repeatedly retriggered
+failed admission, hitting start limits; the whole rehearsal did not pass.
+Run 47926197607 also rejected the new workflow concurrency contract.
+The correction adds standard PR-only cancellation, bounds socket trigger
+repetition in the disposable fixture only, stops the socket before daemon
+reset, verifies both valid unit sandboxes first, and requires per-case
+journal evidence plus verification of the other valid guard. Production
+units are unchanged. Full exact-head validation remains required.
