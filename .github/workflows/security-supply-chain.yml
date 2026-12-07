@@ -1,95 +1,11 @@
 name: Security supply chain and SBOM
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '**/Dockerfile*'
-      - '**/*.Dockerfile'
-      - '**/compose.y*ml'
-      - '**/docker-compose.y*ml'
-      - '**/requirements*.txt'
-      - '**/*requirements.lock'
-      - 'scripts/security_supply_chain.py'
-      - 'scripts/test_bci_supply_chain.py'
-      - 'scripts/security_scan_summary.py'
-      - 'scripts/test_security_scan_summary.py'
-      - 'scripts/security_candidate_bundle.py'
-      - 'scripts/security_promotion_plan.py'
-      - 'scripts/test-fpm-candidate-restore.sh'
-      - 'scripts/consistent-compose-snapshot.sh'
-      - 'scripts/test_bci_promotion_plan.py'
-      - 'scripts/test_bci_candidate_bundle.py'
-      - 'scripts/test_security_candidate_compose.py'
-      - 'infra/security-candidates/**'
-      - 'services/intelligence/**'
-      - 'wp-content/**'
-      - 'qa/**'
-      - 'scripts/bootstrap.sh'
-      - 'scripts/install-fonts.sh'
-      - 'scripts/cart-fixtures-ci.php'
-      - 'scripts/checkout-fixtures-ci.php'
-      - '.github/actions/bci-store-*/**'
-      - '.github/actions/bci-qa-dependencies/**'
-      - 'scripts/bci_dependencies.py'
-      - '.github/actions/security-trivy/**'
-      - '.github/workflows/security-supply-chain.yml'
-      - '.github/workflows/security-remediation-experiments.yml'
-      - 'infra/research-worker/**'
-      - 'tools/dropify-quarantine/**'
-      - 'scripts/prepare-dropify-research-context.py'
-      - 'scripts/harden-dropify.py'
-      - 'scripts/dropify-capture-page.php'
-      - 'scripts/test-dropify-research-worker.sh'
-      - 'scripts/test-dropify-live-worker.sh'
-  push:
-    branches: [main]
-    paths:
-      - '**/Dockerfile*'
-      - '**/*.Dockerfile'
-      - '**/compose.y*ml'
-      - '**/docker-compose.y*ml'
-      - '**/requirements*.txt'
-      - '**/*requirements.lock'
-      - 'scripts/security_supply_chain.py'
-      - 'scripts/test_bci_supply_chain.py'
-      - 'scripts/security_scan_summary.py'
-      - 'scripts/test_security_scan_summary.py'
-      - 'scripts/security_candidate_bundle.py'
-      - 'scripts/security_promotion_plan.py'
-      - 'scripts/test-fpm-candidate-restore.sh'
-      - 'scripts/consistent-compose-snapshot.sh'
-      - 'scripts/test_bci_promotion_plan.py'
-      - 'scripts/test_bci_candidate_bundle.py'
-      - 'scripts/test_security_candidate_compose.py'
-      - 'infra/security-candidates/**'
-      - 'services/intelligence/**'
-      - 'wp-content/**'
-      - 'qa/**'
-      - 'scripts/bootstrap.sh'
-      - 'scripts/install-fonts.sh'
-      - 'scripts/cart-fixtures-ci.php'
-      - 'scripts/checkout-fixtures-ci.php'
-      - '.github/actions/bci-store-*/**'
-      - '.github/actions/bci-qa-dependencies/**'
-      - 'scripts/bci_dependencies.py'
-      - '.github/actions/security-trivy/**'
-      - '.github/workflows/security-supply-chain.yml'
-      - '.github/workflows/security-remediation-experiments.yml'
-      - 'infra/research-worker/**'
-      - 'tools/dropify-quarantine/**'
-      - 'scripts/prepare-dropify-research-context.py'
-      - 'scripts/harden-dropify.py'
-      - 'scripts/dropify-capture-page.php'
-      - 'scripts/test-dropify-research-worker.sh'
-      - 'scripts/test-dropify-live-worker.sh'
+  workflow_call:
   schedule:
     - cron: '43 9 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: supply-chain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   inventory:
     runs-on: ubuntu-24.04
@@ -104,6 +20,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p test_security_scan_summary.py -v
       - run: python3 -m unittest discover -s scripts -p test_bci_candidate_bundle.py -v
       - run: python3 -m unittest discover -s scripts -p test_bci_promotion_plan.py -v
+      - run: python3 -m unittest discover -s scripts -p test_bci_security_gate.py -v
       - run: python3 scripts/test_security_candidate_compose.py
       - id: images
         run: python3 scripts/security_supply_chain.py inventory
@@ -192,7 +109,7 @@ jobs:
           retention-days: 7
 
   mariadb-gosu-pilot:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -339,7 +256,7 @@ jobs:
 
 
   python-alpine-compatibility:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -491,7 +408,7 @@ jobs:
           retention-days: 14
 
   mariadb-qa-official-alternative:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -590,7 +507,7 @@ jobs:
           retention-days: 7
 
   wordpress-fpm-alpine-alternative:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1226,3 +1143,45 @@ jobs:
           path: ${{ runner.temp }}/fpm-restore-evidence/
           if-no-files-found: error
           retention-days: 14
+
+  security-gate:
+    # The reusable PR/CI path must fail closed even when an upstream job is skipped or fails.
+    if: ${{ always() && github.event_name != 'schedule' }}
+    needs: [inventory, python, images, mariadb-gosu-pilot, python-alpine-compatibility, consolidated-candidates, mariadb-qa-official-alternative, wordpress-fpm-alpine-alternative, fpm-store-integration, derived-wordpress-images, consolidated-derived-candidates, consolidated-next-candidates, consolidated-release-evidence, fpm-root-store-restore]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: supply-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-gate/supply
+          merge-multiple: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: consolidated-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-gate/consolidated
+          merge-multiple: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: fpm-store-browser-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-gate/browser
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: fpm-root-restore-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-gate/restore
+      - name: Require successful jobs and complete, clean security evidence
+        env:
+          SECURITY_NEEDS_JSON: ${{ toJSON(needs) }}
+          SECURITY_INVENTORY_JSON: ${{ needs.inventory.outputs.matrix }}
+        run: |
+          python3 scripts/security_gate.py \
+            --needs-json "$SECURITY_NEEDS_JSON" \
+            --inventory-json "$SECURITY_INVENTORY_JSON" \
+            --evidence-root "$RUNNER_TEMP/security-gate" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --source-commit "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY"

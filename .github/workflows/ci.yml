@@ -772,9 +772,14 @@ jobs:
       - name: Clean up
         if: always()
         run: docker compose down -v
+  security_validation:
+    name: Security supply-chain validations
+    uses: ./.github/workflows/security-supply-chain.yml
+    permissions:
+      contents: read
   checks:
-    # Stable required-check name; fail closed on failed, skipped or cancelled jobs.
-    needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]
+    # Stable required-check name; includes every functional lane and the security workflow.
+    needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce, security_validation]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -782,7 +787,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require every validation job to succeed
+      - name: Require every validation and security job to succeed
         env:
           BCI_NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 scripts/bci_gate.py

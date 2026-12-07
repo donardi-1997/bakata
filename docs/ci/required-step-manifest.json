@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "07eca88ba80d744f248d5a4f38c0cd451a635987ab6e18c6dc60687b5235ef71",
+  "ci_workflow_sha256": "412e1bd824c1bf184affaaf7d09ecfc50b4e6630418ba852d55fcf6bd505e1e7",
   "required_steps": [
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",

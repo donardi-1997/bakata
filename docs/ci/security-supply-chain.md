@@ -192,3 +192,39 @@ All 13 candidate artifacts passed the workflow's independent consolidation check
 The security workflow's overall conclusion remains **failure by design**: exactly the six still-referenced operational image scans fail their unchanged HIGH/CRITICAL threshold. Independently downloaded Trivy reports from this run total 662 HIGH and 11 CRITICAL findings (per-image counts match the table above). Candidate validation does not make those pins safe, and no report or threshold was suppressed. Their replacement still cannot be completed safely until the exact candidates have reviewed immutable registry manifest digests; CI archive hashes and Docker config IDs are not pullable registry digests. The downloaded promotion plan records all 26 recipe registry-manifest-digest slots as null and publication/deployment authorization as false. No image was published, no operational pin or AWS resource/permission was changed, and no deployment or merge occurred.
 
 This run closes the remaining hosted implementation gaps in the derived-image and root-store rollback drills. It does not close the external release gates: protected/reviewed release commit, authorized private-registry destination and trusted signing/provenance, exact digest publication and rescan, approved operational manifest migration, and a separately authorized real backup/cutover/rollback.
+
+## Auditor P1: make security part of the protected `checks` gate
+
+### Reproduction and current protection
+
+On 2026-12-07, the `main` branch-protection API reported the sole required status context as `checks` from the GitHub Actions app (`app_id: 15368`). It had zero required approvals, code-owner review disabled, and no restrictions; the repository rulesets API returned no rulesets. The required `checks` job in `ci.yml` depended only on the six Foundation lanes.
+
+That gap was reproduced on PR head `26a2ecd3cc989d89e47b2901beaee13158d3831d`: security run [47908904230](https://github.com/donardi-1997/bakata/actions/runs/47908904230) failed its six strict operational-image scans, while Foundation Full CI [47908922705](https://github.com/donardi-1997/bakata/actions/runs/47908922705) and its protected `checks` job passed. The security workflow's `pull_request` and `push` triggers were path-filtered, so some changes had no security run at all.
+
+### Implemented fail-closed wiring
+
+- `ci.yml` now invokes `security-supply-chain.yml` as a reusable workflow for every Foundation run; the security workflow no longer has path-filtered PR/push triggers. This makes a missing or omitted security workflow a failed/missing dependency, not an implicit pass.
+- The stable required job name remains `checks`. Its exact `needs` set now includes the six Foundation lanes and `security_validation`; `bci_gate.py` rejects missing, extra, failed, skipped, cancelled, malformed, or duplicate-key results.
+- The security workflow's final `security-gate` uses `always()` and requires the exact result set of all 14 security jobs. It downloads the expected scan/SBOM reports, three candidate indexes, consolidated release evidence, browser evidence, and restore/rollback evidence. It validates run identity, inventory-to-report binding, report/SBOM schemas and counts, all SHA-256 manifests, and the source/run binding. Any HIGH/CRITICAL finding, missing or unexpected artifact, checksum mismatch, skipped job, or malformed evidence fails the gate.
+- Scan jobs and their thresholds are unchanged. The current six vulnerable operational pins therefore continue to fail; no result is translated into success and no finding is suppressed.
+
+### GitHub configuration and authorization
+
+No branch-protection or ruleset edit is needed for the implementation: preserve the existing required context `checks` from GitHub Actions (`app_id: 15368`). The required job now depends on security, so its success is the aggregate security approval. This PR does not change any GitHub protection setting.
+
+There is a separate trust-boundary gap: a PR can currently edit the workflow/gate code it is meant to validate, because code-owner review is disabled and zero approvals are required. To prevent a contributor from weakening the gate in the same change, the repository owner should authorize and configure:
+
+1. A `CODEOWNERS` entry covering `.github/workflows/ci.yml`, `.github/workflows/security-supply-chain.yml`, `scripts/bci_gate.py`, `scripts/security_gate.py`, `scripts/bci_parallel.py`, and `docs/ci/required-step-manifest.json`, assigned to an independent security/CI owner or team.
+2. On the `main` branch protection or an equivalent ruleset, `require_code_owner_reviews: true` and at least one required approving review (with stale-approval dismissal considered for changes after approval).
+
+The required reviewers/team and any protection-rule change need repository-owner authorization. Do not add a second similarly named status context: `checks` is the single stable required context. `strict` freshness policy is independent of this P1 and remains unchanged.
+
+### Local closeout and exact remaining blocker — 2026-12-07
+
+No hosted CI was dispatched for this closeout. Existing evidence from run `47908904230` was downloaded and evaluated locally with the new gate: it rejected the unsuccessful `images` job and all six operational reports, reproducing **21 reports, 662 HIGH and 11 CRITICAL**. The other 13 security jobs and all candidate/index evidence were successful and correctly bound to that run. No candidate image was rebuilt or rescanned.
+
+The protected-branch API still reports exactly one required context, `checks` from Actions (`app_id: 15368`), and no repository rulesets. A repository-wide workflow inventory found only `.github/workflows/ci.yml` job `checks`; `bci_parallel.py --check` now enforces that uniqueness so a second Actions job cannot accidentally or deliberately satisfy the protected context. The workflow remains path-unfiltered; CI calls the reusable security workflow unconditionally; `checks` and `security-gate` use `always()` and exact dependency/result sets. `workflow_dispatch` executes the security gate; only the independent scheduled invocation skips that PR/CI aggregate. Tests reject skipped/failed jobs, forged outputs, missing/extra artifacts, duplicate JSON keys, cross-SHA indexes even with refreshed checksums, mismatched consolidated entries, and a promotion plan that claims publication/deployment authorization.
+
+The earlier full local `bci fast` passed 108 tests. After the final provenance/uniqueness hardening, the three affected suites passed locally (40 tests), as did `bci_parallel.py --check`, Python compilation, YAML parsing and `git diff --check`. These are local checks, not a new Full CI result.
+
+ECR promotion remains prepared as a documented, non-executed release sequence in “Registry, signing and promotion proposal” above: private immutable ECR repositories, exact sealed archive bytes, recorded registry manifest digests, digest-based pull/rescan, and trusted provenance/signature verification before any operational pin migration. No publisher workflow/role or AWS permission was created or invoked. The exact remaining blocker is owner authorization for the ECR destination and narrowly scoped release-only OIDC/signing trust, followed by publication to obtain registry digests; CI archive/config hashes cannot substitute for those digests. Until that authorization exists, the six operational pins cannot be safely replaced, so the security aggregate and protected `checks` must remain red rather than be bypassed.
