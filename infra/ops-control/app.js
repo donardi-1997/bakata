@@ -16,7 +16,8 @@ function renderSummary(data){
   const healthy=p0?checks.filter(k=>data.p0.production?.[k]==="healthy").length:0;
   const failed=p0?checks.filter(k=>data.p0.production?.[k]==="unhealthy").length:0;
   const known=p0?healthy+failed:0;
-  const b=p1?data.p1.backup:null,cost=p1?data.p1.costs:null,a=p2?data.p2.agents:null;
+  const b=p1?data.p1.backup:null,candidate=p1?data.p1.costs:null,a=p2?data.p2.agents:null;
+  const cost=candidate&&(!candidate.billing_captured||billingFresh(candidate))?candidate:null;
   const money=new Intl.NumberFormat("es-CO",{style:"currency",currency:"USD",currencyDisplay:"code",maximumFractionDigits:4});
   panel.append(metric("Salud de producción",p0?healthy+" / 4":"Sin verificar",p0?failed+" con incidencia · "+(4-known)+" sin verificar":"P0 sin evidencia reciente"),
     metric("Evidencias P0–P2",[p0,p1,p2].filter(Boolean).length+" / 3","Capturas recientes, no certificación integral"),
@@ -158,12 +159,15 @@ function costBar(label,value,max){
   bar.setAttribute("aria-label",label+" · magnitud del costo "+cash(value));
   item.append(line,bar);return item;
 }
+function billingFresh(cost){
+  const age=Date.now()-Date.parse(cost?.billing_captured||"");
+  return Number.isFinite(age)&&age>=0&&age<=108000000;
+}
 function renderFinops(container,cost){
   if(!cost||!Number.isSafeInteger(cost.usd_micros)||!Array.isArray(cost.services)){
     container.append(element("p","Sin datos de facturación recientes.","note"));return;
   }
-  const billingAge=Date.now()-Date.parse(cost.billing_captured||"");
-  const recent=Number.isFinite(billingAge)&&billingAge>=0&&billingAge<=108000000;
+  const recent=billingFresh(cost);
   if(cost.billing_captured&&!recent){container.append(element("p","Facturación vencida; sin datos recientes.","note"));return;}
   const daily=recent&&Array.isArray(cost.daily)?cost.daily:[];
   const days=daily.length;
@@ -189,7 +193,7 @@ function renderFinops(container,cost){
     const average=prior.length===3?prior.reduce((sum,r)=>sum+r.usd_micros,0)/3:0;
     if(prior.length===3&&prior.every(r=>r.usd_micros>=0)&&average>0&&last.usd_micros>=average*2&&last.usd_micros-average>=1000000)
       container.append(element("p","Aviso orientativo: el último día supera el doble del promedio de los tres anteriores y aumenta al menos USD 1."));
-    else container.append(element("p","Sin señal de incremento según la regla orientativa (no sustituye AWS Cost Anomaly Detection).","note"));
+    else container.append(element("p",prior.length!==3||!prior.every(r=>r.usd_micros>=0)||average<=0?"Datos insuficientes para evaluar incrementos con la regla orientativa.":"Sin señal de incremento según la regla orientativa (no sustituye AWS Cost Anomaly Detection).","note"));
   }else container.append(element("p","Sin histórico diario reconciliado.","note"));
   const budget=element("section",null,"card");
   budget.append(element("h3","Referencia de presupuesto mensual"));
