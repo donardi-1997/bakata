@@ -41,6 +41,23 @@ class RunTests(unittest.TestCase):
             job["conclusion"] = "success"
         self.assertEqual(p.check_run(run, jobs, COMMIT, RUN, ATTEMPT), 0)
 
+    def test_exact_bootstrap_push(self):
+        run, jobs = fixture()
+        run.update(event="push", path=p.BOOTSTRAP_WORKFLOW)
+        for job in jobs:
+            job["name"] = p.BOOTSTRAP_PREFIX + job["name"]
+        self.assertEqual(p.check_run(run, jobs, COMMIT, RUN, ATTEMPT), 6)
+        jobs[0]["name"] = jobs[0]["name"].removeprefix(p.BOOTSTRAP_PREFIX)
+        with self.assertRaises(ValueError):
+            p.check_run(run, jobs, COMMIT, RUN, ATTEMPT)
+
+    def test_reject_push_to_other_workflow_or_ref(self):
+        for path, branch in ((p.WORKFLOW, p.REF), (p.BOOTSTRAP_WORKFLOW, "main")):
+            run, jobs = fixture()
+            run.update(event="push", path=path, head_branch=branch)
+            with self.assertRaises(ValueError):
+                p.check_run(run, jobs, COMMIT, RUN, ATTEMPT)
+
     def test_wrong_source(self):
         for key, value in [("head_sha", "b"*40), ("head_branch", "main"), ("event", "pull_request"),
                            ("path", ".github/workflows/other.yml"), ("run_attempt", 2)]:

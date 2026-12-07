@@ -4,6 +4,7 @@ on:
     paths:
       - 'infra/ecr/**'
       - 'scripts/ecr_release_preflight.py'
+      - '.github/workflows/ecr-bootstrap-build.yml'
       - 'scripts/ecr_access_audit.py'
       - 'scripts/test_ecr_access_audit.py'
       - 'scripts/test_ecr_release_preflight.py'
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run:
-        description: Exact candidate workflow run ID on this protected release commit
+        description: Exact security workflow or bootstrap build run ID on this protected release commit
         required: true
         type: string
       source_attempt:

@@ -9,6 +9,8 @@ import re
 REPOSITORY = "donardi-1997/bakata"
 REF = "release/ecr-bootstrap"
 WORKFLOW = ".github/workflows/security-supply-chain.yml"
+BOOTSTRAP_WORKFLOW = ".github/workflows/ecr-bootstrap-build.yml"
+BOOTSTRAP_PREFIX = "Bootstrap security validation / "
 GROUPS = {
     "candidate-bundle": {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"},
     "next-candidate-bundle": {"mariadb-qa", "wordpress-fpm", "nginx"},
@@ -56,15 +58,20 @@ def sha256(path):
 
 def check_run(run, jobs, commit, run_id, attempt):
     require(SHA.fullmatch(commit), "invalid commit")
+    source = (run.get("event"), run.get("path"))
+    require(source in {("workflow_dispatch", WORKFLOW), ("push", BOOTSTRAP_WORKFLOW)},
+            "unexpected candidate workflow event or path")
+    prefix = BOOTSTRAP_PREFIX if source == ("push", BOOTSTRAP_WORKFLOW) else ""
     require(str(run.get("id")) == run_id and str(run.get("run_attempt")) == attempt
             and run.get("head_sha") == commit and run.get("head_branch") == REF
-            and run.get("event") == "workflow_dispatch" and run.get("path") == WORKFLOW
             and run.get("head_repository", {}).get("full_name") == REPOSITORY
             and run.get("repository", {}).get("full_name") == REPOSITORY
-            and run.get("status") == "completed", "source run is not exact reviewed-ref dispatch")
+            and run.get("status") == "completed", "source run is not exact reviewed-ref validation")
     names = {}
     for job in jobs:
-        name = job["name"]
+        raw_name = job["name"]
+        require(raw_name.startswith(prefix), "unexpected reusable workflow job prefix")
+        name = raw_name[len(prefix):]
         require(name not in names and job.get("status") == "completed"
                 and job.get("head_sha") == commit and str(job.get("run_id")) == run_id
                 and str(job.get("run_attempt")) == attempt, "invalid or duplicate job: " + name)
