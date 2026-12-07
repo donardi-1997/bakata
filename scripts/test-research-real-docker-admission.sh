@@ -23,7 +23,7 @@ cleanup() {
   local rc=$?
   trap - EXIT
   if ((rc)); then
-    journalctl --no-pager -n 100 -u docker.service -u "${guards[0]}" -u "${guards[1]}" || true
+    journalctl --no-pager -n 100 -u docker.service -u "${guards[0]}" -u "${guards[1]}" -u bakata-guarded-boot-recovery.service || true
   fi
   systemctl stop docker.socket || true
   systemctl stop docker.service || true
@@ -39,7 +39,7 @@ trap cleanup EXIT
 systemctl stop docker.socket docker.service
 install -d -m 0700 "$root/services/intelligence" "$root/scripts" "$state"
 cp -a services/intelligence/intelligence "$root/services/intelligence/"
-install -m 0700 scripts/research_live_guarded_service.py "$root/scripts/"
+install -m 0700 scripts/research_live_guarded_service.py scripts/research_live_staged_service.py scripts/research_live_pki.py scripts/test-research-postboot-recovery.py "$root/scripts/"
 install -d -m 0700 "$state/guarded-rehearsal" "$state/guarded-rehearsal/stop" "$state/live-egress"
 for name in "${names[@]}"; do install -m 0644 "$source/$name" "$units/$name"; done
 export PYTHONPATH="$root/services/intelligence" PYTHONDONTWRITEBYTECODE=1
@@ -177,3 +177,28 @@ timeout 20 docker info >/dev/null
 /usr/bin/python3 "$root/scripts/verify-ci-guards.py"
 echo REAL_DOCKER_DIRECT_BOTH_GUARDS_PASS
 echo REAL_DOCKER_ADMISSION_REHEARSAL_PASS
+
+# Exact published resources, all inert and stopped; restart daemon with durable
+# state retained, then exercise the actual post-Docker recovery unit.
+fixture="$root/scripts/test-research-postboot-recovery.py"
+recovery=bakata-guarded-boot-recovery.service
+/usr/bin/python3 "$fixture" seed
+start_cold
+systemctl start docker.service
+timeout 20 docker info >/dev/null
+/usr/bin/python3 "$fixture" bad
+systemctl reset-failed "$recovery" "${guards[@]}"
+if systemctl start "$recovery"; then
+  echo "Unexpected recovery of mismatched network ID" >&2
+  exit 1
+fi
+/usr/bin/python3 "$fixture" present
+/usr/bin/python3 "$fixture" good
+systemctl reset-failed "$recovery" "${guards[@]}"
+systemctl start "$recovery"
+/usr/bin/python3 "$fixture" verify
+systemctl reset-failed "$recovery" "${guards[@]}"
+systemctl start "$recovery"
+/usr/bin/python3 "$fixture" verify
+echo POSTBOOT_RECOVERY_IDEMPOTENT_PASS
+echo REAL_DOCKER_POSTBOOT_RECOVERY_PASS
