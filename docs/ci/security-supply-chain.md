@@ -4,7 +4,7 @@ This independent PR adds a read-only security workflow. It never assumes AWS cre
 
 Scope:
 - Exact declared versions in the coordinator hashed lock and AgentCore pilot requirements; normalize to requirements.txt without dependency resolution or installation. SBOM coverage is checked against every declared component.
-- Unique digest-pinned external images referenced by tracked Dockerfiles and Compose manifests; scan linux/amd64 remotely. Local build output tags are excluded explicitly. The inventory fails closed for an unknown mutable external reference. Inline workflow-only image references and built application images are not scanned by this workflow.
+- Unique digest-pinned external images referenced by tracked Dockerfiles and Compose manifests, the BQI Lightsail runtime manifest, and literal deployment/approval-script image pins; scan linux/amd64 remotely. The inventory also validates the allowlisted dynamic image slots in candidate/local Compose files and requires ECS task definitions to compose ECR repository URIs with constrained, non-empty SHA-256 digest parameters. Dynamic values are not sent to the registry scan matrix; CI-built candidate images are scanned by their separate jobs. Local build output tags are excluded explicitly. The inventory fails closed for unknown or mutable external references. Inline workflow-only image references and built application images are not covered by this inventory.
 - CycloneDX SBOM and HIGH/CRITICAL vulnerability JSON, retained for seven days. A vulnerability finding or scanner/network failure fails the job; reports may be missing on scanner failure.
 - Weekly schedule, manual dispatch, and relevant PR/push paths. Matrix capped at two simultaneous image jobs.
 
