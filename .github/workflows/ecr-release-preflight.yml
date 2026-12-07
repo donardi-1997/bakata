@@ -4,6 +4,8 @@ on:
     paths:
       - 'infra/ecr/**'
       - 'scripts/ecr_release_preflight.py'
+      - 'scripts/ecr_access_audit.py'
+      - 'scripts/test_ecr_access_audit.py'
       - 'scripts/test_ecr_release_preflight.py'
       - '.github/workflows/ecr-release-preflight.yml'
   workflow_dispatch:
@@ -31,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p test_ecr_release_preflight.py -v
+      - run: python3 -m unittest discover -s scripts -p test_ecr_access_audit.py -v
   preflight:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     needs: unit

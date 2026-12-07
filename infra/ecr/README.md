@@ -20,3 +20,11 @@ Account 765761474007, us-east-1; stack `bakata-runtime-registry`. The 13 reposit
 ## Scope
 
 Registry only is provisioned. No image publication, access stack deployment, signing, pin replacement, merge, deployment, or live data migration. Pipeline and promotion changes are subsequent work coordinated with #246.
+
+## Read-only access audit
+
+Before applying the separate IAM template, run from a reviewed checkout with an authenticated GitHub CLI:
+
+    python scripts/ecr_access_audit.py --reviewed-sha <exact-reviewed-release-sha> --subject-repository <observed-repo-segment>
+
+The audit checks exact repository IDs, release branch HEAD and classic protection, both environments, independent review requirements, administrator bypass, exact branch-only rules and default OIDC configuration. It fails closed on missing/unsupported fields or API access. It does not configure GitHub, prove reviewer independence or obtain a JWT. Verify the actual OIDC subject via a reviewed no-AWS-credentials probe (emit only expected subject, never token). The IAM template has no default SubjectRepository value and accepts only the exact immutable or legacy repository segment for this repository; no wildcard or global OIDC customization. Do not deploy it until settings and the live subject have been verified. See https://docs.github.com/en/actions/reference/security/oidc and https://docs.github.com/en/rest/deployments/environments.
