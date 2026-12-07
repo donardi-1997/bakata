@@ -230,6 +230,65 @@ class PortalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             collect_all.collect("fast","fixture",costs=True,runner=runner)
 
+    def test_cloud_collectors_privilege_and_schedule_contract(self):
+        root=ROOT/"infra/ops-control"
+        template=json.loads((root/"collectors-template.json").read_text())
+        self.assertEqual(template["Parameters"]["EnableCollection"]["Default"],"false")
+        self.assertLess(len((root/"collectors-template.json").read_bytes()),51200)
+        r=template["Resources"]
+        code=(root/"cloud_collector.py").read_text()
+        expected={"Fast":{"p0","p2"},"Slow":{"p1"},"Billing":{"billing"}}
+        for mode,keys in expected.items():
+            props=r[mode+"Function"]["Properties"]
+            self.assertEqual(props["Code"]["ZipFile"],code)
+            self.assertEqual(props["ReservedConcurrentExecutions"],1)
+            self.assertEqual(r[mode+"Schedule"]["Properties"]["State"],{"Fn::If":["CollectEnabled","ENABLED","DISABLED"]})
+            statements=r[mode+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+            actions={a for st in statements for a in ([st["Action"]] if isinstance(st["Action"],str) else st["Action"])}
+            self.assertFalse(any(a.startswith(("ssm:","iam:","sts:","secretsmanager:")) for a in actions))
+            writes=[st for st in statements if st["Action"]=="s3:PutObject"]
+            self.assertEqual(len(writes),1)
+            self.assertEqual({a.split("/")[-2] for a in writes[0]["Resource"]},keys)
+            self.assertNotIn("s3:DeleteObject",actions)
+            self.assertEqual(r[mode+"Async"]["Properties"]["MaximumRetryAttempts"],0)
+        self.assertEqual(r["FastSchedule"]["Properties"]["ScheduleExpression"],"rate(2 minutes)")
+        self.assertEqual(r["SlowSchedule"]["Properties"]["ScheduleExpression"],"rate(30 minutes)")
+        self.assertEqual(r["BillingSchedule"]["Properties"]["ScheduleExpression"],"cron(5 3 * * ? *)")
+        host=r["HostWriter"]["Properties"]
+        self.assertEqual(host["Policies"][0]["PolicyDocument"]["Statement"][0]["Action"],"s3:PutObject")
+        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLSMEFSS4UX:mi-03c850e1e5e8f0cc5")
+        self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
+        self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
+
+    def test_cloud_evidence_source_age_and_billing_cadence(self):
+        import importlib.util
+        import types
+        boto=types.ModuleType("boto3")
+        config=types.ModuleType("botocore.config")
+        config.Config=Mock()
+        errors=types.ModuleType("botocore.exceptions")
+        errors.ClientError=Exception
+        with patch.dict(sys.modules,{"boto3":boto,"botocore.config":config,"botocore.exceptions":errors}):
+            spec=importlib.util.spec_from_file_location("cloud_fixture",ROOT/"infra/ops-control/cloud_collector.py")
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        now=dt.datetime(2026,12,7,16,0,tzinfo=dt.timezone.utc)
+        host={"schema":"bakata-control-host-v1","captured":now.isoformat(),"production":{"commit":"a"*40,"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}}
+        with patch.object(module,"read",return_value=host):
+            self.assertEqual(module.fresh_host(now)["commit"],"a"*40)
+            with self.assertRaises(ValueError):
+                module.fresh_host(now+dt.timedelta(seconds=181))
+            host["production"]["tracked"]="dirty"
+            self.assertNotIn("commit",module.fresh_host(now))
+        bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
+        with patch.object(module,"read",return_value=bill):
+            self.assertEqual(module.cached_cost(now)["usd_micros"],1)
+            self.assertIsNone(module.cached_cost(now+dt.timedelta(hours=31)))
+        with patch.dict(os.environ,{"MODE":"slow"}),patch.object(module,"backup",return_value={"state":"inventory-complete"}),patch.object(module,"cached_cost",return_value=None),patch.object(module,"write") as write,patch.object(module,"costs",side_effect=AssertionError("billing called")):
+            self.assertEqual(module.handler({},None)["state"],"published")
+            self.assertEqual(write.call_args.args[0],"p1")
+            self.assertEqual(write.call_args.args[1]["release"]["decision"],"blocked")
+
     def test_template_security_and_package(self):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationType"],"JWT")

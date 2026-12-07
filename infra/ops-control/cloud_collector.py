@@ -1,0 +1,171 @@
+"""Scheduled evidence producer; no SSM execution or GitHub credentials."""
+import base64
+import datetime as dt
+import decimal
+import hashlib
+import json
+import os
+import re
+import urllib.request
+import urllib.error
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+ACCOUNT="765761474007"
+REGION="us-east-1"
+BUCKET="bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+BACKUP="bakata-dev-backups-765761474007-us-east-1"
+REPO="donardi-1997/bakata"
+MACHINE="arn:aws:states:us-east-1:765761474007:stateMachine:bakata-bba-qa"
+WORKFLOWS={431132324:"foundation",443480569:"portal",443563102:"preflight"}
+ALARMS={"bakata-bba-qa-"+x:y for x,y in (("blocked-agents","blocked-agents"),("runtime-errors","runtime-errors"),("schedule-dropped-invocations","dropped-invocations"),("schedule-target-errors","schedule-target-errors"))}
+STATES=("RUNNING","SUCCEEDED","FAILED","TIMED_OUT","ABORTED","PENDING_REDRIVE")
+FILES={"SHA256SUMS","database.sql.gz","wordpress.tar.gz","host-config.tar.gz","git-commit","image-ids"}
+SERVICES={"Amazon Lightsail":"lightsail","Amazon Route 53":"route53","AWS Systems Manager":"ssm","Amazon Bedrock":"bedrock","AWS Secrets Manager":"secrets","AWS Cost Explorer":"cost_explorer","Amazon Simple Storage Service":"s3","AWS Lambda":"lambda"}
+CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
+
+def client(name):
+    return boto3.client(name,region_name=REGION,config=CONFIG)
+
+def key(name):
+    return "observability/"+name+"/current.json"
+
+def read(name):
+    r=client("s3").get_object(Bucket=BUCKET,Key=key(name),ExpectedBucketOwner=ACCOUNT,ChecksumMode="ENABLED")
+    stream=r["Body"]
+    try:
+        if not 0<r["ContentLength"]<=16384: raise ValueError("size")
+        raw=stream.read(16385)
+        if len(raw)!=r["ContentLength"] or base64.b64encode(hashlib.sha256(raw).digest()).decode()!=r.get("ChecksumSHA256"): raise ValueError("checksum")
+        return json.loads(raw)
+    finally: stream.close()
+
+def write(name,data):
+    raw=json.dumps(data,sort_keys=True,separators=(",",":")).encode()
+    if len(raw)>16384: raise ValueError("size")
+    checksum=base64.b64encode(hashlib.sha256(raw).digest()).decode()
+    r=client("s3").put_object(Bucket=BUCKET,Key=key(name),Body=raw,ExpectedBucketOwner=ACCOUNT,ContentType="application/json",ServerSideEncryption="AES256",ChecksumAlgorithm="SHA256",ChecksumSHA256=checksum)
+    if not r.get("VersionId") or r["VersionId"]=="null" or r.get("ChecksumSHA256")!=checksum: raise ValueError("write")
+    return r["VersionId"]
+
+def optional(fn,default=None):
+    try: return fn()
+    except Exception: return default
+
+def fresh_host(now):
+    x=read("host")
+    age=(now-dt.datetime.fromisoformat(x["captured"])).total_seconds()
+    if x["schema"]!="bakata-control-host-v1" or not -15<=age<=180: raise ValueError("stale")
+    h=x["production"]
+    out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
+    if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
+        out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
+    return out
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def get(url,limit,accept):
+    req=urllib.request.Request(url,headers={"User-Agent":"Bakata-Control/2","Accept":accept})
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as r:
+        if r.status!=200: raise ValueError("http")
+        raw=r.read(limit+1)
+        if len(raw)>limit: raise ValueError("size")
+        return raw
+
+def probe(woo=False):
+    try:
+        url="https://bakata.store/"+("wp-json/wc/store/v1/products?per_page=1" if woo else "")
+        if woo:
+            if not isinstance(json.loads(get(url,524288,"application/json")),list): return "unknown"
+        else:
+            req=urllib.request.Request(url,headers={"User-Agent":"Bakata-Control/2"})
+            with urllib.request.build_opener(NoRedirect()).open(req,timeout=5) as r:
+                if r.status!=200: return "unhealthy"
+        return "healthy"
+    except urllib.error.HTTPError: return "unhealthy"
+    except Exception: return "unknown"
+
+def ci():
+    # One public API request per invocation; no token, no redirects, no retries.
+    rows=json.loads(get("https://api.github.com/repos/"+REPO+"/actions/runs?branch=main&per_page=50",1048576,"application/vnd.github+json"))["workflow_runs"]
+    found={}
+    for r in rows:
+        wid=r.get("workflow_id")
+        if wid not in WORKFLOWS or wid in found or r.get("head_branch")!="main" or r.get("head_repository",{}).get("full_name")!=REPO or r.get("repository",{}).get("full_name")!=REPO: continue
+        found[wid]={"workflow":WORKFLOWS[wid],"run_id":r["id"],"head_sha":r["head_sha"],"status":r["status"],"conclusion":r["conclusion"]}
+    return list(found.values())
+
+def agents():
+    a={"scope":"qa","schedule":"unknown","executions":None,"alarms":{}}
+    r=optional(lambda:client("scheduler").get_schedule(Name="bakata-bba-qa-daily",GroupName="default"))
+    if r and r.get("Target",{}).get("Arn")==MACHINE and r.get("State") in ("ENABLED","DISABLED"): a["schedule"]=r["State"]
+    r=optional(lambda:client("stepfunctions").list_executions(stateMachineArn=MACHINE,maxResults=10))
+    if r:
+        rows=r["executions"]
+        if len(rows)<=10 and all(x["stateMachineArn"]==MACHINE and x["status"] in STATES for x in rows):
+            a["executions"]={"sample_count":len(rows),"counts":{s:sum(x["status"]==s for x in rows) for s in STATES},"latest_start":rows[0]["startDate"].isoformat() if rows else None}
+    r=optional(lambda:client("cloudwatch").describe_alarms(AlarmNames=list(ALARMS)))
+    if r: a["alarms"]={ALARMS[x["AlarmName"]]:x["StateValue"] for x in r["MetricAlarms"] if x["AlarmName"] in ALARMS and x["StateValue"] in ("OK","ALARM","INSUFFICIENT_DATA")}
+    return a
+
+def backup():
+    s=client("s3")
+    args={"Bucket":BACKUP,"ExpectedBucketOwner":ACCOUNT}
+    r=s.list_objects_v2(**args,Prefix="dev/",Delimiter="/",MaxKeys=500)
+    if r.get("IsTruncated"): raise ValueError("pagination")
+    groups=[x["Prefix"] for x in r.get("CommonPrefixes",[]) if re.fullmatch(r"dev/backup-[0-9]{8}T[0-9]{6}Z/",x["Prefix"])]
+    if not groups: return {"state":"unknown","count":0}
+    latest=max(groups)
+    r=s.list_objects_v2(**args,Prefix=latest,MaxKeys=100)
+    if r.get("IsTruncated"): raise ValueError("pagination")
+    sizes={x["Key"][len(latest):]:x["Size"] for x in r.get("Contents",[])}
+    complete=set(sizes)==FILES and all(v>0 for v in sizes.values())
+    return {"state":"inventory-complete" if complete else "incomplete","count":len(groups),"latest":dt.datetime.strptime(latest,"dev/backup-%Y%m%dT%H%M%SZ/").replace(tzinfo=dt.timezone.utc).isoformat(),"files":len(FILES.intersection(sizes)),"bytes":sum(sizes.values()),"integrity":"not-verified","restore":"not-verified"}
+
+def costs(today):
+    start=today.replace(day=1)
+    if start==today: return None
+    row=client("ce").get_cost_and_usage(TimePeriod={"Start":str(start),"End":str(today)},Granularity="MONTHLY",Metrics=["UnblendedCost"],GroupBy=[{"Type":"DIMENSION","Key":"SERVICE"}])
+    rows=row["ResultsByTime"]
+    if row.get("NextPageToken") or len(rows)!=1 or rows[0]["TimePeriod"]!={"Start":str(start),"End":str(today)}: raise ValueError("period")
+    by={}
+    for g in rows[0]["Groups"]:
+        m=g["Metrics"]["UnblendedCost"]; v=decimal.Decimal(m["Amount"])
+        if not v.is_finite() or m["Unit"]!="USD": raise ValueError("cost")
+        label=SERVICES.get(g["Keys"][0],"other")
+        by[label]=by.get(label,decimal.Decimal(0))+v
+    values=[{"service":k,"usd_micros":int((v*1000000).quantize(decimal.Decimal(1)))} for k,v in sorted(by.items())]
+    return {"start":str(start),"end_exclusive":str(today),"estimated":bool(rows[0]["Estimated"]),"scope":"account","metric":"UnblendedCost","usd_micros":sum(x["usd_micros"] for x in values),"services":values}
+
+def cached_cost(now):
+    x=read("billing")
+    if x.get("schema")!="bakata-control-billing-v1" or not 0<=(now-dt.datetime.fromisoformat(x["captured"])).total_seconds()<=108000: return None
+    c=x.get("costs")
+    if not c or c.get("start")!=str(now.date().replace(day=1)) or c.get("end_exclusive") not in (str(now.date()),str(now.date()-dt.timedelta(days=1))): return None
+    return c
+
+def handler(event,context):
+    now=dt.datetime.now(dt.timezone.utc)
+    mode=os.environ["MODE"]
+    captured=now.isoformat(timespec="seconds")
+    if mode=="fast":
+        host=optional(lambda:fresh_host(now),{})
+        host["storefront"]=probe()
+        host["woo_store_api"]=probe(True)
+        workflows=optional(ci,[])
+        a=agents()
+        write("p0",{"schema":"bakata-control-p0-v1","captured":captured,"production":host,"workflows":workflows})
+        write("p2",{"schema":"bakata-control-p2-v1","captured":captured,"agents":a})
+        if not host.get("commit") or len(workflows)!=3 or a["executions"] is None or a["schedule"]=="unknown" or len(a["alarms"])!=4: raise RuntimeError("partial-fast-evidence")
+    elif mode=="slow":
+        b=optional(backup)
+        c=optional(lambda:cached_cost(now))
+        write("p1",{"schema":"bakata-control-p1-v1","captured":captured,"backup":b,"costs":c,"release":{"decision":"blocked","reason":"no-promotion-manifest"}})
+        if not b: raise RuntimeError("partial-backup-evidence")
+    elif mode=="billing":
+        c=costs(now.date())
+        write("billing",{"schema":"bakata-control-billing-v1","captured":captured,"costs":c})
+    else: raise ValueError("mode")
+    return {"state":"published","mode":mode}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect Bakata production host evidence every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:00
+AccuracySec=5s
+Persistent=false
+Unit=bakata-control-host.service
+
+[Install]
+WantedBy=timers.target
