@@ -287,9 +287,25 @@ function renderP2(data){
   }else dl.append(element("dt","Ejecuciones"),element("dd","Sin verificar"));
   container.append(dl,element("p","Un flujo exitoso no certifica resultados comerciales ni la ejecución de todos los agentes.","note"));
   container.append(element("h3","Embudo BIF → BBA"));
+  const catalog=fresh(data.p0,300000)?data.p0.production?.catalog:null;
+  const age=Date.now()-Date.parse(catalog?.captured||"");
+  const valid=catalog?.source==="wp-visible-catalog"&&catalog.scope==="production"&&catalog.mode==="observed-visible"
+    &&Number.isFinite(age)&&age>=-30000&&age<=300000&&Number.isSafeInteger(catalog.products)
+    &&Number.isSafeInteger(catalog.observations)&&catalog.products>=0&&catalog.observations>=catalog.products
+    &&catalog.observations<=1000000000&&Boolean(catalog.products)===Boolean(catalog.observations);
+  const stats=element("div",null,"metrics");stats.id="catalog-metrics";
+  stats.append(metric("Identidades observadas",valid?String(catalog.products):"Sin evidencia","Catálogo local de producción; no cobertura global"),
+    metric("Observaciones acumuladas",valid?String(catalog.observations):"Sin evidencia","Incluye observaciones repetidas"),
+    metric("Última observación",valid?(catalog.latest_observation?localDate(catalog.latest_observation):"Catálogo vacío"):"Sin evidencia","Fecha de origen; distinta de la captura del inventario"));
+  container.append(stats,element("p",valid?"Inventario consultado: "+localDate(catalog.captured):"Sin lectura reciente y verificable del catálogo local.","note"));
   const funnel=element("dl");
-  for(const [k,v] of [["Integración técnica","Sintética / sin fuente comercial conectada"],["Productos capturados","Sin evidencia"],["Productos filtrados","Sin evidencia"],["Productos elegibles para pruebas","Sin evidencia"],["Resultados de campañas","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
-  container.append(funnel,element("p","Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
+  for(const [k,v] of [["Integración BIF → BBA","Sintética / sin evidencia comercial de extremo a extremo"],["Productos capturados (identidades locales)",valid?String(catalog.products):"Sin evidencia"],["Productos filtrados","Sin evidencia"],["Investigación de mercado","Sin evidencia"],["Rentabilidad evaluada","Sin evidencia"],["Productos aprobados o elegibles para pruebas","Sin evidencia"],["Pruebas y resultados de campañas","Sin evidencia"],["Productos escalados","Sin evidencia"]])funnel.append(element("dt",k),element("dd",v));
+  container.append(funnel,element("p","La presencia en el catálogo no acredita demanda, rentabilidad ni autorización comercial. No se calculan conversiones entre etapas sin cohortes compatibles.","note"));
+  const links=element("div",null,"actions");
+  links.append(link("Catálogo Dropi","https://bakata.store/wp-admin/admin.php?page=bakata-visible-catalog"),
+    link("Embudo de inteligencia","https://bakata.store/wp-admin/admin.php?page=bakata-funnel"),
+    link("Centro comercial","https://bakata.store/wp-admin/admin.php?page=bakata-commercial-center"));
+  container.append(links,element("p","Los enlaces requieren acceso WordPress independiente. Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
   container.append(heading("Alertas operativas","alerts"));
   const alarms={"blocked-agents":"Agentes bloqueados","runtime-errors":"Errores de runtime","dropped-invocations":"Invocaciones descartadas","schedule-target-errors":"Errores del programador"};
   const list=element("ul");
