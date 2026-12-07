@@ -89,6 +89,33 @@ final class FunnelPanel
         submit_button('Aplicar filtros','primary','bk_filter',false);
         echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></div></div></form>';
     }
+    private static function renderObservedOverview(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-observed-overview"><h3>Resumen del embudo observado</h3><p>Última observación por identidad · catálogo completo, sin los filtros de esta página.</p>';
+        try {
+            $summary=VisibleCatalogPanel::observedOverview($now);
+            if ($summary===null) { echo '<p role="status">Resumen comercial sin evidencia.</p>'; return; }
+            echo AdminCharts::kpis([
+                ['label'=>'Identidades evaluadas','value'=>(string)$summary['products'],'hint'=>'Catálogo local'],
+                ['label'=>'Por investigar','value'=>(string)$summary['review'],'hint'=>'Filtro inicial','tone'=>'primary'],
+                ['label'=>'Retenidos','value'=>(string)$summary['retained'],'hint'=>'No son descartes definitivos','tone'=>'warning'],
+            ]);
+            echo '<h4>Motivos de retención</h4><p class="bk-muted">Los motivos se solapan; no se suman como productos distintos.</p><ul>';
+            foreach (['stale'=>'Observación mayor a 24 horas','stock_zero'=>'Stock reportado en cero','stock_unknown'=>'Stock desconocido o inválido','price_missing'=>'Precio visible ausente','future'=>'Observación con fecha futura'] as $key=>$label)
+                echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$summary['reasons'][$key]).'</strong></li>';
+            echo '</ul><h4>Investigación de mercado</h4>';
+            if ($summary['research']===null) echo '<p role="status">Registro de investigación sin evidencia completa.</p>';
+            else {
+                echo '<ul>';
+                foreach (['requested'=>'Identidades con solicitud registrada','completed'=>'Búsquedas finalizadas · por revisar','reserved'=>'Intentos reservados','uncertain'=>'Resultados inciertos','manual'=>'Identidades con evidencia manual vigente'] as $key=>$label)
+                    echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$summary['research'][$key]).'</strong></li>';
+                echo '</ul>';
+            }
+            echo '<p class="bk-muted">Consulta UTC: '.esc_html($summary['captured_at']).'. Los estados de investigación pueden solaparse. No acreditan equivalencia, costos, rentabilidad ni autorización comercial.</p>';
+        } catch (\Throwable) { echo '<p role="status">Resumen comercial no disponible.</p>'; }
+        finally { echo '</section>'; }
+    }
+
     private static function renderObserved(): void
     {
         global $wpdb;
@@ -98,6 +125,7 @@ final class FunnelPanel
         try {
             $filters=self::observedFilters();
             $now=time();
+            self::renderObservedOverview($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
             $rows=array_map(static fn($r)=>self::observedCandidate($r,$now),$result['rows']);

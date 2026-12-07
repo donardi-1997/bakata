@@ -4,10 +4,12 @@ import sqlite3
 import tempfile
 import unittest
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger
-from intelligence.research_live_proxy import ReservationAdmission, pinned_resolver
+from intelligence.research_live_proxy import ReservationAdmission, pinned_resolver, start_gate_ready
 
 
 class ProxyAdmissionTests(unittest.TestCase):
@@ -50,6 +52,29 @@ class PinnedResolverTests(unittest.TestCase):
                       "10.0.0.5","::1","8.8.8.8,1.1.1.1","8.8.8.8/32"):
             with self.subTest(value=value),self.assertRaises(ValueError):
                 pinned_resolver(value)
+
+
+class StartGateTests(unittest.TestCase):
+    def test_missing_and_exact_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"ready"
+            self.assertFalse(start_gate_ready(p,"pilot-ci",100))
+            p.write_bytes(b"pilot-ci 100\n")
+            p.chmod(0o444)
+            s=p.stat()
+            meta=SimpleNamespace(st_mode=s.st_mode,st_uid=0,st_gid=0,
+                                 st_nlink=1,st_size=s.st_size)
+            with patch("intelligence.research_live_proxy.os.fstat",return_value=meta):
+                self.assertTrue(start_gate_ready(p,"pilot-ci",100))
+                for run,until in (("pilot-other",100),("pilot-ci",101)):
+                    with self.assertRaises(ValueError):start_gate_ready(p,run,until)
+                for field,value in (("st_uid",33),("st_gid",33),("st_nlink",2),
+                                    ("st_mode",s.st_mode|0o200),("st_size",129)):
+                    with self.subTest(field=field),patch.object(meta,field,value):
+                        with self.assertRaises(ValueError):start_gate_ready(p,"pilot-ci",100)
+            other=Path(tmp)/"link"
+            other.symlink_to(p)
+            with self.assertRaises(OSError):start_gate_ready(other,"pilot-ci",100)
 
 
 if __name__=="__main__": unittest.main()

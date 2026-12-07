@@ -2,8 +2,8 @@
 # Boot recovery, not a pilot launcher. No restart of a capture.
 [Unit]
 Description=Bakata live research pilot interrupted-run recovery
-Requires=docker.service
-After=docker.service local-fs.target
+Requires=docker.service bakata-live-egress-stop.service
+After=docker.service local-fs.target bakata-live-egress-stop.service
 ConditionPathExists=|/var/lib/bakata-research/live-pilot/current.json
 ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-intent.json
 ConditionPathExists=|/var/lib/bakata-research/live-pilot/staged-claim

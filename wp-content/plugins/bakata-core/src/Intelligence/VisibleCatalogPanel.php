@@ -135,6 +135,81 @@ final class VisibleCatalogPanel
     {
         return self::query($filters,max(1,min(2000,$page)),50,null,false);
     }
+    private const OBSERVED_ELIGIBLE='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
+    private static function observationBounds(int $now): array
+    {
+        return [gmdate('Y-m-d\TH:i:s',$now-86400).'.000Z',gmdate('Y-m-d\TH:i:s',$now).'.999Z'];
+    }
+
+    /** Owner-side summary of latest observations, independent of pagination and filters.
+     * Internal application method; no public endpoint, external request or commercial write.
+     * A missing ledger is unknown, not a verified zero. */
+    public static function observedOverview(int $now): ?array
+    {
+        global $wpdb;
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $table=self::table();
+            if (!self::exists($table)) {
+                if ($wpdb->last_error!=='') throw new \RuntimeException('Read');
+                return null;
+            }
+            $ledgers=[];
+            foreach (['requests'=>'bakata_observed_research','attempts'=>'bakata_research_attempt','manual'=>'bakata_observed_market'] as $key=>$suffix) {
+                $name=$wpdb->prefix.$suffix;
+                if (!preg_match('/\A[A-Za-z0-9_]{1,64}\z/D',$name)) throw new \RuntimeException('Table');
+                $ledgers[$key]=self::exists($name)?$name:null;
+                if ($wpdb->last_error!=='') $ledgers[$key]=null;
+            }
+            $research=$ledgers['requests']!==null && $ledgers['attempts']!==null && $ledgers['manual']!==null;
+            $extra='';
+            if ($research) {
+                $r=$ledgers['requests'];$a=$ledgers['attempts'];$m=$ledgers['manual'];
+                $binding="r.identity=v.identity AND r.observed_at=v.observed_at AND r.observation_digest=v.digest AND r.state='pending_integration'";
+                $extra=",COALESCE(SUM(EXISTS(SELECT 1 FROM `$r` r WHERE $binding)),0) requested";
+                foreach (['completed','reserved','uncertain'] as $state)
+                    $extra.=",COALESCE(SUM(EXISTS(SELECT 1 FROM `$r` r JOIN `$a` a ON a.request_id=r.request_id WHERE $binding AND a.state='$state')),0) $state";
+                $extra.=",COALESCE(SUM(EXISTS(SELECT 1 FROM `$m` m WHERE m.identity=v.identity AND m.observed_at=v.observed_at AND m.observation_digest=v.digest)),0) manual";
+            }
+            $eligible=self::OBSERVED_ELIGIBLE;
+            $sql="SET STATEMENT max_statement_time=1 FOR WITH latest AS (
+                SELECT t.identity,t.observed_at,t.digest,t.payload FROM `$table` t
+                JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$table` GROUP BY identity) l
+                ON l.identity=t.identity AND l.latest_at=t.observed_at
+            ), vals AS (
+                SELECT identity,observed_at,digest,
+                    CAST(JSON_VALUE(payload,'$.display_stock') AS SIGNED) stock,
+                    CAST(JSON_VALUE(payload,'$.display_price') AS SIGNED) price FROM latest
+            ) SELECT COUNT(*) products,COALESCE(SUM(CASE WHEN $eligible THEN 1 ELSE 0 END),0) review,
+                COALESCE(SUM(observed_at < %s),0) stale,COALESCE(SUM(observed_at > %s),0) future,
+                COALESCE(SUM(stock=0),0) stock_zero,COALESCE(SUM(stock IS NULL OR stock<0),0) stock_unknown,
+                COALESCE(SUM(price IS NULL),0) price_missing $extra FROM vals v";
+            $bounds=self::observationBounds($now);
+            $row=$wpdb->get_row($wpdb->prepare($sql,...array_merge($bounds,$bounds)),ARRAY_A);
+            if (!is_array($row) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
+            $counts=[];
+            $fields=['products','review','stale','future','stock_zero','stock_unknown','price_missing'];
+            if ($research) $fields=array_merge($fields,['requested','completed','reserved','uncertain','manual']);
+            foreach ($fields as $key) {
+                $value=$row[$key]??null;
+                if (!is_scalar($value) || !preg_match('/\A[0-9]{1,10}\z/D',(string)$value)) throw new \RuntimeException('Count');
+                $counts[$key]=(int)$value;
+            }
+            $total=$counts['products'];
+            if ($total>self::MAX_ROWS || $counts['review']>$total) throw new \RuntimeException('Count');
+            $retained=$total-$counts['review'];
+            $reasons=array_intersect_key($counts,array_flip(['stale','future','stock_zero','stock_unknown','price_missing']));
+            if (max($reasons)>$retained || array_sum($reasons)<$retained
+                || $reasons['stale']+$reasons['future']>$retained || $reasons['stock_zero']+$reasons['stock_unknown']>$retained)
+                throw new \RuntimeException('Retention');
+            $states=$research?array_intersect_key($counts,array_flip(['requested','completed','reserved','uncertain','manual'])):null;
+            if ($states!==null && (max($states)>$total || $states['completed']+$states['reserved']+$states['uncertain']>$states['requested']))
+                $states=null;
+            return ['basis'=>'latest-observation','captured_at'=>gmdate('Y-m-d\TH:i:s\Z',$now),
+                'products'=>$total,'review'=>$counts['review'],'retained'=>$retained,'reasons'=>$reasons,'research'=>$states];
+        } finally { $wpdb->suppress_errors($prior); }
+    }
+
     private static function query(array $filters,int $page,int $size,?int $now,bool $count): array
     {
         global $wpdb;
@@ -161,10 +236,9 @@ final class VisibleCatalogPanel
         if ($now!==null) {
             $status=$filters['bk_status']??'';
             if (in_array($status,['review','blocked'],true)) {
-                $eligible='(observed_at >= %s AND observed_at <= %s AND stock IS NOT NULL AND stock > 0 AND price IS NOT NULL)';
+                $eligible=self::OBSERVED_ELIGIBLE;
                 $where[]=$status==='review'?$eligible:'NOT '.$eligible;
-                $args[]=gmdate('Y-m-d\TH:i:s',$now-86400).'.000Z';
-                $args[]=gmdate('Y-m-d\TH:i:s',$now).'.999Z';
+                array_push($args,...self::observationBounds($now));
             }
         }
         $sort=$filters['bk_sort']??'recent';

@@ -21,3 +21,69 @@ Planning envelope $2–6/month incremental, target <= $10/month, excluding tax a
 ## Failed initial provisioning
 
 The initial disabled stack at e2018eea rolled back completely: reserved concurrency was rejected because the account has ten shared executions. The storage retention update succeeded independently; all five evidence keys are covered. Before recreating the collectors stack, confirm ROLLBACK_COMPLETE and no residual collector resources or role policy, then delete only the failed stack record. Recreate using a reviewed change set from the approved shared-concurrency fix, still disabled. If shared contention causes throttling in the pilot, keep schedules disabled and review the regional concurrency quota rather than competing with production.
+
+
+## V3 resource observations (optional extension)
+
+The host producer samples aggregate CPU utilization over one second, RAM usage from MemTotal minus MemAvailable, occupancy of the root filesystem excluding reserved blocks from available capacity, and Linux uptime. It sends only bounded integers and the original capture timestamp. The existing fast collector forwards the optional resource dictionary over the existing private P0 path; the portal validates each field independently and never exposes unexpected fields. Missing, malformed or old resource metrics do not invalidate the existing health checks. Resource timestamps must be within 180 seconds of the P0 capture and 300 seconds of the current time; the browser independently expires the sample. Uptime is not an availability SLA and QA has no host observation.
+
+Rollout order: approve exact-head CI, deploy the backward-compatible portal and updated collector stack through the existing reviewed change-set path, then replace only the approved host observer script through the existing root-owned installation procedure. Check the script hash, one successful host service invocation, and two scheduled fast captures before accepting the feature. No IAM expansion, new schedules or new AWS API calls. If the host extension is absent or rolled back, the portal shows unknown resource values while retaining prior health observations. Do not enable any additional deployment or agent capabilities.
+
+The deterministic mode-scoped packager (`python3 infra/ops-control/package_collectors.py`) generates the inline collector template from the canonical source; the FinOps increment reduces the template to 39,622 bytes. The offline test checks generated content and the direct API size limit.
+
+
+## V3 FinOps
+
+The scheduled billing collector uses one DAILY grouped Cost Explorer request instead of the previous MONTHLY request. It validates contiguous dates, USD amounts and estimated flags, reconciles daily and service totals in integer USD micros, and rejects paginated or incomplete responses without following additional pages. The slow collector consumes the cached snapshot and forwards its original billing timestamp. The portal accepts legacy monthly totals without a verified daily trend, and expires explicitly dated billing data after 30 hours.
+
+The portal provides signed cost magnitudes, daily spend, a linear month-end projection after at least three observed nonnegative days, and an illustrative increase rule (latest day at least twice the preceding three-day mean and at least USD 1 higher). A session-local USD planning reference is not AWS Budgets, creates no notifications, and resets on logout. Bedrock costs are account-level, not execution-level attribution. The projection is not an AWS forecast or a spending commitment.
+
+Verify the reviewed collector change set changes code only, with existing IAM and cadence preserved. Confirm one scheduled billing run and a subsequent slow capture, compare the period and totals against the actual AWS statement, and reject incomplete or paginated data. No production rollout until approved exact-head CI and reviewed change set.
+
+
+## V3 DevOps
+
+The fast collector reuses its existing main-branch workflow request (at most 50 runs) to retain up to five unique runs for each of the three fixed workflows. The slow collector adds at most three unauthenticated, bounded, nonredirecting requests to the fixed public GitHub repository every 30 minutes: up to 20 recently updated open pull requests, the latest published non-prerelease release, and the SHA of main. These are samples, not complete inventories; rate limits, private repository responses and missing releases yield unknown independently. No token, credentials or new IAM privileges are required. No response body, arbitrary URL, PR title or actor is published.
+
+The UI distinguishes the observed main SHA, mounted production checkout and eligible promotion candidate. Different SHAs do not prove ancestry, deployment lag or a failed release. An approximate completed-run elapsed time uses run_started_at to updated_at, not billable job time. Existing backup inventory is metadata only, without restoration or integrity certification. Historical CI data expires with P0 and repository data expires independently within one hour. The collector template is 41,856 bytes, below the direct CloudFormation size limit.
+
+Review exact-head CI and the code-only change set. Confirm a fast and slow scheduled capture, check evidence against public GitHub pages, and verify that failures or unavailable data do not block the independent backup and billing observations. No deployment controls are added.
+
+
+## Consolidated V3.01–V3.05 release checklist
+
+PR #258 consolidates the workspace (#254), resource observations (#256), FinOps (#257), and DevOps (#258) into one review against main. The individual pull requests are retained until the consolidated change is accepted. Do not publish separate intermediate collector/portal releases. Review Foundation, portal offline/browser, and preflight results on the exact consolidated head against main; do not treat the earlier stacked-branch runs as the integration gate.
+
+After approval and merge, use the existing exact-SHA portal package publication path and review the collector stack change set separately. Install the compatible host observer only from the approved source. Check fresh P0, P1 and P2 observations, one daily billing capture, and a subsequent slow collection. Validate read-only access and stale-data behavior. Preserve the existing IAM, schedules, and deployment controls; no automatic production promotion is authorized by the dashboard. Close superseded PRs only after verifying their changes are represented in the accepted consolidated commit.
+
+
+## V3.06 — observed commercial inventory
+
+The production host observer optionally collects three aggregates from the existing WordPress visible catalog: distinct observed identities, total observation rows, and the latest observation timestamp. It checks the production host identity, release lock, clean mounted checkout, container health and the supported default WordPress table prefix. The fixed SELECT runs in a read-only MariaDB transaction using the existing in-container application credential, with a one-second statement limit and five-second outer command timeout. It does not bootstrap WordPress, fetch provider pages, read individual product data, export credentials, create a table or modify commercial records. No new schedule, AWS resource, permission or API route is introduced.
+
+The fast collector carries the optional aggregate over the existing private P0 path. The portal validates its source, scope, observation mode, integer counts, timestamp and independent freshness. Missing tables, unsupported prefix, query errors and expired samples remain unknown; only a successful zero-row aggregate is shown as an empty catalog. Capture time is distinct from the most recent observation, which may be historical. Distinct identities are not necessarily distinct physical SKUs or a complete provider catalog. The BBA QA fixture remains synthetic; downstream filtering, research, profitability, approval, campaigns and scaling are unknown until a compatible observed cohort is available. No conversion percentages are inferred.
+
+Before activation, review the host change, run the approved read-only query on the intended production host and reconcile all three values with the WordPress catalog summary. Confirm the query time and host service duration fit existing limits, that absence/failure leaves P0 health and P2 QA unchanged, and that no product rows or credentials are emitted. Publish only through the approved exact-SHA release procedure; no production execution is implied by repository CI.
+
+
+## V3.07 — current alert center
+
+The read-only browser classifies current signals as critical (explicit unhealthy production check), warning (failed CI, QA alarm or failed execution sample, incomplete or old backup, resource sample >=90%, old catalog observation or local budget signal), unknown (missing or stale evidence), or informational (disabled QA schedule, empty observed catalog, unset budget, non-success CI outcomes not classified as failures). Counts are signals, not deduplicated incidents or historical uptime. The severity filter is session-local and reset at logout. Budget warnings use the existing FinOps reference and forecast calculation: 80% consumption, reached/exceeded budget, or projected overspend; no AWS Budgets calls or persistence. The 24-hour catalog and backup thresholds and 90% resource sample threshold are illustrative, not SLA or confirmed outages.
+
+No new notification channel, IAM, scheduled execution, storage, API call, or remediation is added. Existing visibility/expiry refresh clears stale evidence; test classification, filter retention, budget updates and stale-data downgrade in the browser. Review against current main and confirm all exact-head CI before merge, followed by separate publication gates.
+
+
+## V3.09 — latest observed research cohort
+
+A second optional read-only aggregate reuses the guarded host command, the existing WordPress database credential, one-second statement limit and five-second command timeout. No WordPress bootstrap, new credential, table creation, provider request, runtime invocation, or commercial write. It evaluates the latest row per catalog identity using the existing visible catalog filter (stock positive, display price present, observation within the preceding 24 hours, second-resolution UTC boundary). Retained = screened minus review. This measures the local screening rule, not independent integrity verification of every product payload.
+
+Research requests (pending_integration), completed/reserved/uncertain attempts and manual market evidence are counted as distinct identities linked to the exact latest observation timestamp and digest. These are overlapping current-state counts: a completed search is pending review, not verified price, demand or equivalent product. Manual evidence is not verified. Historical requests for replaced observations are excluded. No commercial approvals, profitability, campaign or scale counts are inferred.
+
+Basic inventory and research use separate read-only statements; equal identity counts are required but do not prove the same identities were present across both snapshots. The research aggregate carries its own capture timestamp and basis, is validated independently, and is not used to compute conversion percentages. Missing any of the four tables, SQL failure, timeout, inconsistent counts or stale data leaves the research aggregate unknown without discarding the basic catalog. No additional AWS resource, role, schedule, API route, cost query, or release authorization.
+
+Production read-only acceptance on 2026-12-07: all four source tables present; fixed query returned 80 identities, 29 review, 1 requested, 1 completed, 0 reserved, 0 uncertain, 1 manual in 242 ms end-to-end. This is a point-in-time measurement, not a test fixture or a persistent promise. Before installation, require exact-head CI and check the bounded query against current production again. Publish through the exact-SHA release gate and retain a rollback copy of the host observer. Verify the optional aggregate is carried through the existing P0 path and independently expires. Do not activate BBA, provider collection or campaign execution.
+
+
+## Ownership correction — supersedes the V3.09 collector design
+
+Bakatá Intelligence owns commercial screening, retention, research, profitability and product decisions. Bakatá Control owns operational health, delivery/availability of evidence, FinOps and executive aggregate read-only indicators. The detailed V3.09 SQL from #265 and V3.10 proposal #268 are moved into the existing Intelligence observed funnel, not installed into the Control host observer. Earlier rehearsal notes remain historical evidence only. Control retains the deployed V3.06 catalog inventory observation, BBA QA health, alerts and authenticated links. No direct research-ledger queries or duplicated commercial screening in Control. Future executive metrics should consume an explicitly versioned Intelligence-produced aggregate, with source timestamp and independent freshness; no new export or public endpoint in this change. Test and deploy through the existing WordPress and portal release gates separately.
