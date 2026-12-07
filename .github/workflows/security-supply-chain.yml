@@ -1,0 +1,122 @@
+name: Security supply chain and SBOM
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/Dockerfile*'
+      - '**/*.Dockerfile'
+      - '**/compose.y*ml'
+      - '**/docker-compose.y*ml'
+      - '**/requirements*.txt'
+      - '**/*requirements.lock'
+      - 'scripts/security_supply_chain.py'
+      - 'scripts/test_bci_supply_chain.py'
+      - '.github/actions/security-trivy/**'
+      - '.github/workflows/security-supply-chain.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/Dockerfile*'
+      - '**/*.Dockerfile'
+      - '**/compose.y*ml'
+      - '**/docker-compose.y*ml'
+      - '**/requirements*.txt'
+      - '**/*requirements.lock'
+      - 'scripts/security_supply_chain.py'
+      - 'scripts/test_bci_supply_chain.py'
+      - '.github/actions/security-trivy/**'
+      - '.github/workflows/security-supply-chain.yml'
+  schedule:
+    - cron: '43 9 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: supply-chain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.images.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_bci_supply_chain.py -v
+      - id: images
+        run: python3 scripts/security_supply_chain.py inventory
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [coordinator, agentcore-pilot]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Generate dependency SBOM and verify package coverage
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/security_supply_chain.py stage --out "$RUNNER_TEMP/python-input"
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          input="$RUNNER_TEMP/python-input/$TARGET"
+          trivy fs --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" "$input"
+          python3 scripts/security_supply_chain.py verify-sbom --requirements "$input/requirements.txt" --sbom "$RUNNER_TEMP/security-evidence/sbom.cdx.json"
+      - name: Scan exact declared Python versions
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" "$RUNNER_TEMP/python-input/$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-python-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  images:
+    needs: inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.inventory.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Generate SBOM of pinned registry image (no container execution)
+        env:
+          IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          printf '%s\n' "$IMAGE" > "$RUNNER_TEMP/security-evidence/image.txt"
+          trivy image --image-src remote --platform linux/amd64 --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" "$IMAGE"
+      - name: Scan pinned image for high and critical vulnerabilities
+        env:
+          IMAGE: ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy image --image-src remote --platform linux/amd64 --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
