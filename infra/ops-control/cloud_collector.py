@@ -84,10 +84,7 @@ def fresh_host(now):
     out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
     if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
         out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
-    metrics=h.get("resources")
-    if isinstance(metrics,dict):
-        valid={k:metrics[k] for k,limit in (("cpu_pct",100),("memory_pct",100),("root_disk_pct",100),("uptime_seconds",3153600000)) if type(metrics.get(k)) is int and 0<=metrics[k]<=limit}
-        if valid: out["resources"]=dict(valid,captured=x["captured"])
+    if type(h.get("resources")) is dict: out["resources"]=h["resources"]
     return out
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
