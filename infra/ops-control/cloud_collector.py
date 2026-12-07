@@ -150,24 +150,37 @@ def backup():
 def costs(today):
     start=today.replace(day=1)
     if start==today: return None
-    row=client("ce").get_cost_and_usage(TimePeriod={"Start":str(start),"End":str(today)},Granularity="MONTHLY",Metrics=["UnblendedCost"],GroupBy=[{"Type":"DIMENSION","Key":"SERVICE"}])
+    row=client("ce").get_cost_and_usage(TimePeriod={"Start":str(start),"End":str(today)},Granularity="DAILY",Metrics=["UnblendedCost"],GroupBy=[{"Type":"DIMENSION","Key":"SERVICE"}])
     rows=row["ResultsByTime"]
-    if row.get("NextPageToken") or len(rows)!=1 or rows[0]["TimePeriod"]!={"Start":str(start),"End":str(today)}: raise ValueError("period")
+    if row.get("NextPageToken") or len(rows)!=(today-start).days: raise ValueError("period")
     by={}
-    for g in rows[0]["Groups"]:
-        m=g["Metrics"]["UnblendedCost"]; v=decimal.Decimal(m["Amount"])
-        if not v.is_finite() or m["Unit"]!="USD": raise ValueError("cost")
-        label=SERVICES.get(g["Keys"][0],"other")
-        by[label]=by.get(label,decimal.Decimal(0))+v
-    values=[{"service":k,"usd_micros":int((v*1000000).quantize(decimal.Decimal(1)))} for k,v in sorted(by.items())]
-    return {"start":str(start),"end_exclusive":str(today),"estimated":bool(rows[0]["Estimated"]),"scope":"account","metric":"UnblendedCost","usd_micros":sum(x["usd_micros"] for x in values),"services":values}
+    daily=[]
+    estimated=False
+    for i,day in enumerate(rows):
+        stamp=start+dt.timedelta(days=i)
+        if day["TimePeriod"]!={"Start":str(stamp),"End":str(stamp+dt.timedelta(days=1))} or type(day["Estimated"]) is not bool:
+            raise ValueError("period")
+        estimated=estimated or day["Estimated"]
+        grouped={}
+        for g in day["Groups"]:
+            m=g["Metrics"]["UnblendedCost"]; v=decimal.Decimal(m["Amount"])
+            if not v.is_finite() or m["Unit"]!="USD": raise ValueError("cost")
+            label=SERVICES.get(g["Keys"][0],"other")
+            grouped[label]=grouped.get(label,decimal.Decimal(0))+v
+        amounts={k:int((v*1000000).quantize(decimal.Decimal(1))) for k,v in grouped.items()}
+        if any(abs(v)>10**14 for v in amounts.values()): raise ValueError("amount")
+        for k,v in amounts.items(): by[k]=by.get(k,0)+v
+        daily.append({"date":str(stamp),"usd_micros":sum(amounts.values()),"estimated":day["Estimated"]})
+    if not by: by={"other":0}
+    values=[{"service":k,"usd_micros":v} for k,v in sorted(by.items())]
+    return {"start":str(start),"end_exclusive":str(today),"estimated":estimated,"scope":"account","metric":"UnblendedCost","usd_micros":sum(x["usd_micros"] for x in values),"services":values,"daily":daily}
 
 def cached_cost(now):
     x=read("billing")
     if x.get("schema")!="bakata-control-billing-v1" or not 0<=(now-dt.datetime.fromisoformat(x["captured"])).total_seconds()<=108000: return None
     c=x.get("costs")
     if not c or c.get("start")!=str(now.date().replace(day=1)) or c.get("end_exclusive") not in (str(now.date()),str(now.date()-dt.timedelta(days=1))): return None
-    return c
+    return dict(c,billing_captured=x["captured"])
 
 def handler(event,context):
     now=dt.datetime.now(dt.timezone.utc)
