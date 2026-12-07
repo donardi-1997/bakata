@@ -6,21 +6,21 @@ on:
       - 'qa/package.json'
       - 'qa/package-lock.json'
       - 'scripts/bci_dependencies.py'
-      - '.github/workflows/qa-dependency-audit.yml'
+      - '.github/workflows/security-dependency-audit.yml'
   push:
     branches: [main]
     paths:
       - 'qa/package.json'
       - 'qa/package-lock.json'
       - 'scripts/bci_dependencies.py'
-      - '.github/workflows/qa-dependency-audit.yml'
+      - '.github/workflows/security-dependency-audit.yml'
   schedule:
     - cron: '29 9 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: qa-dependency-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: security-dependency-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   npm-audit:
