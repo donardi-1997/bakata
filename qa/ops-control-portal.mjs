@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {readFile,mkdir} from "node:fs/promises";
+import {chromium} from "playwright";
+
+const origin="https://control-fixture.invalid";
+const auth="https://fixture.auth.us-east-1.amazoncognito.com";
+const clientId="fixtureclient123";
+const fakeToken="fixture-token-not-a-real-credential";
+const html=await readFile(new URL("../infra/ops-control/index.html",import.meta.url),"utf8");
+const js=await readFile(new URL("../infra/ops-control/app.js",import.meta.url),"utf8");
+const reports=new URL("./reports/ops-control/",import.meta.url);
+await mkdir(reports,{recursive:true});
+const browser=await chromium.launch({headless:true});
+const errors=[];
+try{
+  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
+  let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[];
+  const data={
+    captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
+    environments:[
+      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-dev-2gb",tag:"development",state:"running",network:"verified",snapshots:1},
+      {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
+    ]
+  };
+  const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
+  // A synthetic document performs navigation, so each subsequent request
+  // is independently intercepted; do not rely on mocked HTTP redirect chains.
+  const navigate=(route,target)=>route.fulfill({status:200,contentType:"text/html; charset=utf-8",
+    body:"<!doctype html><title>OAuth fixture</title><script>location.replace("+JSON.stringify(target)+")</script>"});
+  await context.route("**/*",async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin&&u.pathname==="/"&&req.method()==="GET")return route.fulfill({status:200,contentType:"text/html; charset=utf-8",headers:{"content-security-policy":csp,"cache-control":"no-store","referrer-policy":"no-referrer"},body:html});
+    if(u.href===origin+"/app.js"&&req.method()==="GET")return route.fulfill({status:200,contentType:"application/javascript",body:js});
+    if(u.href===origin+"/config.json"&&req.method()==="GET")return json(route,{origin,authOrigin:auth,clientId});
+    if(u.origin===auth&&u.pathname==="/oauth2/authorize"&&req.method()==="GET"){
+      assert.equal(u.searchParams.get("client_id"),clientId);
+      assert.equal(u.searchParams.get("response_type"),"code");
+      assert.equal(u.searchParams.get("redirect_uri"),origin+"/");
+      assert.equal(u.searchParams.get("code_challenge_method"),"S256");
+      assert.equal(u.searchParams.get("scope"),"openid bakata-control/read");
+      challenge=u.searchParams.get("code_challenge");
+      assert.match(challenge,/^[A-Za-z0-9_-]{43}$/);
+      const state=u.searchParams.get("state");assert.match(state,/^[A-Za-z0-9_-]{43}$/);
+      return navigate(route,origin+"/?code=fixture-code&state="+encodeURIComponent(state));
+    }
+    if(u.href===auth+"/oauth2/token"&&req.method()==="POST"){
+      exchangeCount++;
+      const form=new URLSearchParams(req.postData());
+      assert.equal(form.get("code"),"fixture-code");
+      assert.equal(form.get("grant_type"),"authorization_code");
+      assert.equal(form.get("client_id"),clientId);
+      assert.equal(form.get("redirect_uri"),origin+"/");
+      assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),challenge);
+      return json(route,{access_token:fakeToken,token_type:"Bearer",expires_in:ttl},200,{"access-control-allow-origin":origin});
+    }
+    if(u.href===origin+"/api/overview"&&req.method()==="GET"){
+      overviewCount++;
+      assert.equal(req.headers().authorization,"Bearer "+fakeToken);
+      if(mode==="forbidden")return json(route,{error:"forbidden"},403);
+      if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
+      if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
+      return json(route,data);
+    }
+    if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
+      logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
+      return navigate(route,origin+"/");
+    }
+    unexpected.push(req.method()+" "+u.origin+u.pathname);
+    return route.abort();
+  });
+  const page=await context.newPage();
+  page.on("pageerror",e=>errors.push(e.message));
+  const waitStatus=async text=>{
+    try{await page.getByRole("status").filter({hasText:text}).waitFor({timeout:12000});}
+    catch(error){
+      console.error("Fixture diagnostics",JSON.stringify({origin:new URL(page.url()).origin,
+        status:await page.locator("#status").textContent({timeout:1000}).catch(()=>null),
+        exchangeCount,overviewCount,logoutCount,unexpected,errors}));
+      await page.screenshot({path:new URL("failure.png",reports).pathname}).catch(()=>{});
+      throw error;
+    }
+  };
+  const signIn=async()=>{await page.getByRole("button",{name:"Iniciar sesión"}).click();await waitStatus("Inventario actualizado.");};
+  const cards=page.locator("#environments article");
+  const storage=async()=>page.evaluate(()=>({session:Object.keys(sessionStorage),local:Object.keys(localStorage),url:location.search}));
+  await page.goto(origin+"/");
+  await waitStatus("Acceso requerido.");
+  assert.equal(overviewCount,0);
+  assert.equal(await cards.count(),0);
+  await page.screenshot({path:new URL("login-desktop.png",reports).pathname});
+  await page.goto(origin+"/?code=fixture-code&state=wrong");
+  await waitStatus("No fue posible completar el acceso.");
+  assert.equal(exchangeCount,0);assert.equal(overviewCount,0);
+  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  await signIn();
+  assert.equal(exchangeCount,1);assert.equal(await cards.count(),2);
+  assert.equal(await page.locator("#environments script").count(),0);
+  assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
+  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  assert.equal(await cards.nth(0).getByRole("link",{name:"Administración"}).getAttribute("href"),"https://bakata.store/wp-admin/");
+  await page.screenshot({path:new URL("inventory-desktop.png",reports).pathname,fullPage:true});
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.screenshot({path:new URL("inventory-mobile.png",reports).pathname,fullPage:true});
+  mode="unavailable";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
+  assert.equal(await cards.count(),0);
+  assert.equal(await page.locator("#capture").innerText(),"");
+  mode="duplicate";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
+  assert.equal(await cards.count(),0);
+  mode="ok";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.equal(await cards.count(),2);
+  mode="forbidden";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Acceso no autorizado");
+  assert.equal(await cards.count(),0);assert.equal(await page.locator("#overview").isVisible(),false);
+  mode="ok";ttl=2;
+  await page.clock.install();
+  await signIn();
+  await page.clock.fastForward(3000);
+  await waitStatus("Sesión vencida.");
+  assert.equal(await cards.count(),0);assert.equal(await page.locator("#overview").isVisible(),false);
+  ttl=900;
+  await signIn();
+  await page.getByRole("button",{name:"Cerrar sesión"}).click();
+  await waitStatus("Acceso requerido.");
+  assert.equal(logoutCount,1);assert.equal(await cards.count(),0);
+  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  assert.deepEqual(unexpected,[]);
+  assert.deepEqual(errors,[]);
+  console.log("BCO portal browser acceptance: simulated PKCE/state, authorized overview, responsive, failure recovery, denial, expiry and logout PASS");
+  await context.close();
+}finally{await browser.close();}
