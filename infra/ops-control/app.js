@@ -104,19 +104,75 @@ function renderP0(data){
     dl.append(element("dt",name),element("dd",value||"Sin verificar"));
   }
   container.append(dl,element("p","El checkout observado no certifica cada componente instalado; QA no se observa en esta fase.","note"));
-  container.append(element("h3","GitHub Actions · última captura"));
-  const names={foundation:"Foundation checks",portal:"Portal validation",preflight:"Portal preflight"};
-  const rows=Array.isArray(evidence.workflows)?evidence.workflows:[];
-  for(const row of rows){
-    if(!Object.hasOwn(names,row.workflow)||!Number.isSafeInteger(row.run_id)||row.run_id<=0)continue;
-    const item=element("div",null,"actions");
-    item.append(element("span",names[row.workflow]+" · "+(row.conclusion||row.status)+" · "+String(row.head_sha||"").slice(0,7)));
-    item.append(link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+row.run_id));container.append(item);
-  }
-  if(!rows.length)container.append(element("p","Sin evidencia de CI.","note"));
+  renderWorkflowHistory(container,evidence.workflows);
+
 }
 
 
+function validSha(sha){return typeof sha==="string"&&/^[a-f0-9]{40}$/.test(sha);}
+function commitLink(sha){return link(sha.slice(0,12),"https://github.com/donardi-1997/bakata/commit/"+sha);}
+function durationLabel(row){
+  const start=Date.parse(row.run_started_at||""),end=Date.parse(row.updated_at||"");
+  if(row.status!=="completed"||!Number.isFinite(start)||!Number.isFinite(end)||end<start)return "Sin verificar";
+  const sec=Math.floor((end-start)/1000);
+  return Math.floor(sec/60)+" min "+sec%60+" s";
+}
+function renderWorkflowHistory(container,workflows){
+  container.append(element("h3","GitHub Actions · última captura"));
+  const names={foundation:"Foundation checks",portal:"Portal validation",preflight:"Portal preflight"};
+  const rows=Array.isArray(workflows)?workflows:[];
+  const success=rows.filter(r=>r.status==="completed"&&r.conclusion==="success").length;
+  const failure=rows.filter(r=>r.status==="completed"&&["failure","timed_out","startup_failure"].includes(r.conclusion)).length;
+  const grid=element("div",null,"metrics");
+  grid.append(metric("CI observado",rows.length+" / 3","Workflows objetivo"),metric("Últimas ejecuciones exitosas",success+" / "+rows.length,"No acredita despliegue"),metric("Fallos observados",String(failure),"Último resultado por workflow"));
+  container.append(grid);
+  for(const row of rows){
+    if(!Object.hasOwn(names,row.workflow)||!Number.isSafeInteger(row.run_id)||row.run_id<=0)continue;
+    const item=element("div",null,"card");
+    item.append(element("h4",names[row.workflow]+" · "+(row.conclusion||row.status)+" · "+String(row.head_sha||"").slice(0,7)));
+    const runs=Array.isArray(row.history)&&row.history.length?row.history:[row];
+    for(const run of runs){
+      if(!Number.isSafeInteger(run.run_id)||run.run_id<=0)continue;
+      const line=element("div",null,"actions");
+      line.append(element("span","#"+run.run_id+" · "+(run.conclusion||run.status)+" · "+String(run.head_sha||"").slice(0,7)+" · "+durationLabel(run)+(run.run_attempt?" · intento "+run.run_attempt:"")));
+      if(run.created_at)line.append(element("span",localDate(run.created_at),"note"));
+      line.append(link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+run.run_id));item.append(line);
+    }
+    container.append(item);
+  }
+  container.append(element("p",rows.length?"Hasta cinco ejecuciones por workflow, tomadas de las últimas 50 de main. Duración aproximada entre inicio y última actualización de una ejecución completada; no es tiempo facturado.":"Sin evidencia de CI.","note"));
+}
+function renderRepository(container,data){
+  container.append(element("h3","Repositorio y trazabilidad"));
+  const e=data.p1,repo=e.repository,age=Date.now()-Date.parse(repo?.captured||"");
+  const recent=Number.isFinite(age)&&age>=-30000&&age<=3600000;
+  const main=recent&&validSha(repo.main?.sha)?repo.main.sha:null;
+  const host=freshEvidence(data.p0,300000)&&data.p0.production?.commit_basis==="mounted-checkout"&&validSha(data.p0.production.commit)?data.p0.production.commit:null;
+  const candidate=e.release?.decision==="review-required"&&validSha(e.release.commit)?e.release.commit:null;
+  const dl=element("dl");
+  for(const [label,sha] of [["Último main observado",main],["Checkout montado en producción",host],["Candidato de promoción",candidate]]){
+    const dd=element("dd");dd.append(sha?commitLink(sha):element("span","Sin verificar"));
+    dl.append(element("dt",label),dd);
+  }
+  container.append(dl,element("p",main&&host?(main===host?"main coincide con el checkout observado.":"main difiere del checkout observado; no implica que producción esté atrasada."):"No es posible comparar main y producción con evidencia vigente.","note"));
+  container.append(element("p","La comparación de SHA no certifica una instalación ni autoriza un despliegue.","note"));
+  const pulls=recent&&Array.isArray(repo.pulls)?repo.pulls:null;
+  container.append(element("h3","Pull requests abiertos · muestra"));
+  if(pulls){
+    container.append(element("p",pulls.length+" observados (máximo 20; no es un total del repositorio)."));
+    for(const pr of pulls){
+      if(!Number.isSafeInteger(pr.number)||pr.number<=0)continue;
+      const line=element("div",null,"actions");
+      line.append(link("#"+pr.number,"https://github.com/donardi-1997/bakata/pull/"+pr.number),element("span",(pr.draft?"Borrador":"Abierto")+" · base "+pr.base),element("span",localDate(pr.updated_at),"note"));container.append(line);
+    }
+  }else container.append(element("p","Sin muestra reciente de pull requests.","note"));
+  container.append(link("Todos los pull requests","https://github.com/donardi-1997/bakata/pulls"));
+  container.append(element("h3","Último release publicado observado"));
+  const release=recent?repo.release:null;
+  container.append(element("p",release?release.tag+" · "+localDate(release.published_at):"Sin release verificado; no significa que no existan releases."));
+  container.append(link("Releases en GitHub","https://github.com/donardi-1997/bakata/releases"));
+  if(recent)container.append(element("p","Captura del repositorio: "+localDate(repo.captured),"note"));
+}
 function backupAgeLabel(value){
   const age=Date.now()-Date.parse(value||"");
   if(!Number.isFinite(age)||age<0)return "Sin verificar";
@@ -136,6 +192,7 @@ function renderP1(data){
   container.append(element("p",release.decision==="review-required"?"Manifiesto estructuralmente válido; requiere verificación y aprobación humana.":"Despliegue bloqueado: sin manifiesto elegible."));
   if(release.decision==="review-required"&&/^[a-f0-9]{40}$/.test(release.commit||""))container.append(element("p","Candidato: "+release.commit,"note"));
   container.append(link("Revisar GitHub Actions","https://github.com/donardi-1997/bakata/actions"));
+  renderRepository(container,data);
   container.append(element("h3","Respaldos de producción"));
   const b=e.backup;
   if(b){
