@@ -38,3 +38,25 @@ creation recovery, and activate the reader identity through the trusted
 local controller. Existing synthetic artifacts do not authorize live
 execution. Do not reuse the rehearsal state or silently promote the old
 proxy. No new infrastructure required for this stopped-stage test.
+
+
+## BIF-01B guarded isolated reader bootstrap
+
+SSM 5af6bdce-e27c-4aca-af67-b47390464fda passed at exact cd715600:
+four unit tests and actual Docker boot rehearsal passed. Fresh live-shaped
+scope, exact previously approved synthetic image IDs, root-only ledger,
+disposable DB password and mTLS package. The external deny-only firewall
+was verified throughout. MariaDB started on the internal private network;
+the namespace guard pinned its actual namespace file descriptor, verified
+the single connected IPv4 route/no IPv6 default route, installed pre-NAT
+raw OUTPUT DNS drops and repeatedly verified them. The nonroot bootstrap
+and doctor workers shared the database namespace, were inspected before
+start, ran sequentially under compact memory caps, and exited successfully.
+Doctor returned LIVE_CANDIDATE_BOOT_PASS. The proxy stayed stopped, no
+provider reservation or secret retrieval; the synthetic ledger stayed ready.
+Exact containers/networks/firewall rules removed and temporary PKI/password
+cleaned. Ledger preserved. Commercial container IDs, start times and health
+unchanged. This proves guarded database/worker boot on the actual host,
+not the updated proxy startup, live mTLS path or full capture. Independent
+systemd integration, late-create recovery and immutable updated proxy
+handoff remain required before activation. Do not reuse this audit scope.
