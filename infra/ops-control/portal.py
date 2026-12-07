@@ -127,6 +127,31 @@ def resource_evidence(value, captured, now):
     except (KeyError,ValueError,TypeError,OverflowError):
         return None
 
+def catalog_evidence(value,captured,now):
+    """Optional aggregate only; catalog presence does not verify provider coverage."""
+    try:
+        if type(value) is not dict or any(value.get(k)!=v for k,v in (
+            ("source","wp-visible-catalog"),("scope","production"),("mode","observed-visible"))):
+            return None
+        stamp=dt.datetime.fromisoformat(value["captured"])
+        if stamp.tzinfo is None or not -30<=(captured-stamp).total_seconds()<=180 or not -30<=(now-stamp).total_seconds()<=300:
+            return None
+        products,observations=value["products"],value["observations"]
+        if type(products) is not int or type(observations) is not int or not 0<=products<=observations<=10**9 or bool(products)!=bool(observations):
+            return None
+        latest=None
+        if observations:
+            latest=dt.datetime.fromisoformat(value["latest_observation"])
+            if latest.tzinfo is None or latest>stamp+dt.timedelta(seconds=30):
+                return None
+        elif value["latest_observation"] is not None:
+            return None
+        return {"source":"wp-visible-catalog","scope":"production","mode":"observed-visible",
+                "captured":stamp.isoformat(),"products":products,"observations":observations,
+                "latest_observation":latest.isoformat() if latest else None}
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
 def devops_stamp(value, captured):
     try:
         stamp=dt.datetime.fromisoformat(value)
@@ -194,6 +219,7 @@ def p0_evidence(value, now):
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
+        health["catalog"]=catalog_evidence(host.get("catalog"),captured,now) if verified else None
         workflows = []
         rows = value["workflows"]
         if type(rows) is not list or len(rows) > len(P0_WORKFLOWS):
