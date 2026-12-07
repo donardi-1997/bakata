@@ -1,12 +1,12 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let config=null, access=null, expires=0, generation=0, expiryTimer=null;
+let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
 function status(value){$("status").textContent=value;}
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId);}
 async function login(){
   if(!config)return;
@@ -37,6 +37,7 @@ async function callback(){
   clearTimeout(expiryTimer);expiryTimer=setTimeout(expireIfNeeded,token.expires_in*1000+50);
   $("access").hidden=true;$("logout").hidden=false;
   await refresh();
+  schedulePoll();
   return true;
 }
 function link(text,url){const a=element("a",text,"link secondary");a.href=url;return a;}
@@ -181,12 +182,31 @@ async function refresh(){
     if(g!==generation)return;
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
-    render(data);
-  }catch{if(g===generation){$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+    evidence=data;render(data);
+  }catch{if(g===generation){evidence=null;$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
+function schedulePoll(){
+  clearTimeout(pollTimer);pollTimer=null;
+  if(!access)return;
+  pollTimer=setTimeout(async()=>{
+    expireIfNeeded();if(!access)return;
+    if(!document.hidden){
+      if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+      if(!$("refresh").disabled)await refresh();
+    }
+    schedulePoll();
+  },60000);
+}
+function onVisible(){
+  expireIfNeeded();
+  if(access&&!document.hidden){
+    if(evidence){renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+    if(!$("refresh").disabled)void refresh();
+  }
+}
 function expireIfNeeded(){if(access&&Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");}}
-document.addEventListener("visibilitychange",expireIfNeeded);
+document.addEventListener("visibilitychange",onVisible);
 window.addEventListener("pageshow",expireIfNeeded);
 function logout(){clearSession();sessionStorage.removeItem(STORE);const url=new URL("/logout",config.authOrigin);url.search=new URLSearchParams({client_id:config.clientId,logout_uri:config.origin+"/"});location.assign(url.href);}
 $("login").addEventListener("click",login);$("refresh").addEventListener("click",refresh);$("logout").addEventListener("click",logout);
