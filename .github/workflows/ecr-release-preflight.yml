@@ -1,0 +1,84 @@
+name: ECR release preflight
+on:
+  pull_request:
+    paths:
+      - 'infra/ecr/**'
+      - 'scripts/ecr_release_preflight.py'
+      - 'scripts/test_ecr_release_preflight.py'
+      - '.github/workflows/ecr-release-preflight.yml'
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Exact candidate workflow run ID on this protected release commit
+        required: true
+        type: string
+      source_attempt:
+        description: Exact run attempt
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_ecr_release_preflight.py -v
+  preflight:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require reviewed protected bootstrap ref
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == donardi-1997/bakata ]]
+          [[ "$GITHUB_REF" == refs/heads/release/ecr-bootstrap && "$REF_PROTECTED" == true ]]
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]*$ && "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Retrieve exact source metadata and immutable candidate artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ecr-preflight/bundles" "$RUNNER_TEMP/ecr-preflight/evidence"
+          root="$RUNNER_TEMP/ecr-preflight"
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$SOURCE_ATTEMPT"
+          gh api "$api" > "$root/run.json"
+          gh api --paginate --slurp "$api/jobs?per_page=100" > "$root/jobs.json"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/bundles" \
+            --pattern "*candidate-bundle-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/evidence" \
+            --name "consolidated-release-evidence-$SOURCE_RUN-$SOURCE_ATTEMPT"
+      - name: Verify all 13 candidate archives and issue a non-authorizing receipt
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ecr-preflight"
+          python3 scripts/ecr_release_preflight.py --run "$root/run.json" --jobs "$root/jobs.json" \
+            --bundles "$root/bundles" --evidence "$root/evidence" --commit "$GITHUB_SHA" \
+            --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --out "$root/receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ecr-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ecr-preflight/receipt.json
+          if-no-files-found: error
+          retention-days: 14
