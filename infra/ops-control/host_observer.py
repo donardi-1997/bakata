@@ -107,7 +107,7 @@ def main():
         now=dt.datetime.now(dt.timezone.utc)
         row=subprocess.run(["/bin/bash","-c",HOST_COMMAND],check=True,capture_output=True,timeout=20,text=True)
         host=parse_host(row.stdout)
-        host["resources"]=resource_metrics()
+        host["resources"]=dict(resource_metrics(),captured=now.isoformat())
         session=boto3.Session()
         sts=session.client("sts",region_name=REGION,config=CONFIG)
         if sts.get_caller_identity()["Arn"]!=SOURCE:
