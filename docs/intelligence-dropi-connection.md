@@ -64,3 +64,45 @@ control de acceso, POST sin nonce denegado, campo password vacío, controles
 deshabilitados sin HTTPS/socket. Falta una prueba integrada del socket con
 broker y Secrets Manager (simulado y después real bajo IAM revisado).
 No se creó ningún secreto, rol, montaje ni solicitud a Dropi en este PR.
+
+
+## Activation gate and production-only mount
+
+The form defaults to bakata.store. On both rendering and save it requires
+HTTPS, PHP display_errors off and zend.exception_ignore_args on, a private
+socket, and a successful metadata-only check (configured or missing).
+A listening socket alone cannot enable token input. No provider call is
+made by the gate. Replacement confirmation appears only for an existing
+credential. The configured store name may be changed only before creating
+the first credential.
+
+Use the reviewed production-only overlay
+`infra/research-worker/compose.credential-broker.yaml` with the existing
+production Compose file, never on QA or CI. Install the reviewed PHP INI
+file at /etc/bakata/credential-broker/wordpress-credential-security.ini
+(root-owned, read-only) and the tmpfiles rule in /etc/tmpfiles.d/ before
+mounting the directory. Persist the overlay in the production deployment
+procedure (Compose must include both files each time WordPress is recreated).
+Recreate only WordPress after comparing the rendered configuration with
+the existing container, preserving DB, volume, image, ports and all other
+settings. Verify web health and effective WordPress PHP settings afterward.
+Do not expose a socket until the broker's dedicated identity is operational.
+
+The writer role exists in AWS and its exact secret scope was simulated.
+A connector security control blocked the prior effective temporary session
+probe. Do not bypass the restriction, copy the host SSM credential file
+into the container or grant a long-lived AWS key. The supported broker
+credential provider and effective session must be established by an
+authorized execution environment before enabling the socket. No secret
+creation until the operator submits their actual credential.
+
+The updated service requires a reviewed non-secret AWS configuration file
+at /etc/bakata/credential-broker/aws-config and the named profile
+bakata-dropi-writer. It disables IMDS, ambient key variables and the normal
+shared-credentials path. The profile must obtain short-lived credentials
+through an approved provider, not static keys or direct access to the SSM
+agent's source credentials. On startup the broker verifies GetCallerIdentity
+against the exact account and assumed role BakataIntelligenceDropiCredentialWriter
+before accepting socket requests. Keep the unit/socket disabled until the
+profile exists and is verified. The IAM policy simulation does not prove
+the actual runtime session.

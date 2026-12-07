@@ -10,6 +10,7 @@ final class DropiCredentialPanel
     private const ACTION = 'bakata_dropi_credential';
     private const SOCKET = '/run/bakata-credential-broker/credential.sock';
     private const OPTION = 'bakata_research_dropi_store_name';
+    private const DEFAULT_STORE = 'bakata.store';
     private const STATUSES = ['saved','configured','missing','exists','store-mismatch','blocked','uncertain'];
 
     public static function register(): void
@@ -41,11 +42,24 @@ final class DropiCredentialPanel
         return is_string($token) && preg_match('/\A[!-~]{1,1000}\z/D',$token)===1;
     }
 
+    public static function safePhpSettings(string $ignoreArgs,string $displayErrors): bool
+    {
+        return in_array(strtolower($ignoreArgs),['1','on','true'],true)
+            && in_array(strtolower($displayErrors),['','0','off','false'],true);
+    }
+
     private static function available(): bool
     {
         clearstatcache(true,self::SOCKET);
-        return is_ssl() && !is_link(self::SOCKET) && @filetype(self::SOCKET)==='socket'
+        return is_ssl() && self::safePhpSettings((string)ini_get('zend.exception_ignore_args'),(string)ini_get('display_errors'))
+            && !is_link(self::SOCKET) && @filetype(self::SOCKET)==='socket'
             && is_writable(self::SOCKET);
+    }
+
+    private static function storeName(): string
+    {
+        $store=get_option(self::OPTION,self::DEFAULT_STORE);
+        return self::validStore($store)?$store:self::DEFAULT_STORE;
     }
 
     /** Public for offline contract tests; the real socket address is never configurable by HTTP. */
@@ -130,6 +144,9 @@ final class DropiCredentialPanel
                 if (!is_string($raw) || strlen($raw)>2000) throw new \InvalidArgumentException('Invalid credential.');
                 $token=wp_unslash($raw);
             }
+            if ($op==='save' && !in_array(self::exchange(self::request('status',$store)),['configured','missing'],true)) {
+                throw new \RuntimeException('Credential channel not ready.');
+            }
             $request=self::request($op,$store,$token,$replace==='1');
             unset($raw);
             $status=self::exchange($request);
@@ -153,9 +170,11 @@ final class DropiCredentialPanel
     {
         self::guard();
         nocache_headers();
-        $store=get_option(self::OPTION,'');
-        if (!self::validStore($store)) $store='';
-        $ready=self::available();
+        $store=self::storeName();
+        // A socket alone is not proof of an operational Secrets Manager session.
+        // Metadata-only preflight: no token is sent and no provider call is made.
+        $connection=self::available()?self::exchange(self::request('status',$store)):'blocked';
+        $ready=in_array($connection,['configured','missing'],true);
         $result=get_transient(self::resultKey());
         delete_transient(self::resultKey());
         $notices=[
@@ -176,12 +195,12 @@ final class DropiCredentialPanel
         echo '<div class="bk-kpis">';
         echo AdminCharts::kpis([
             ['label'=>'Almacenamiento','value'=>'Secrets Manager','hint'=>'No se guarda el token en WordPress','tone'=>'primary'],
-            ['label'=>'Canal local','value'=>$ready?'Disponible':'Pendiente','hint'=>'HTTPS y broker Unix privado','tone'=>$ready?'success':'warning'],
+            ['label'=>'Canal local','value'=>$ready?'Disponible':'Pendiente','hint'=>'HTTPS, PHP protegido y metadatos de Secrets Manager','tone'=>$ready?'success':'warning'],
             ['label'=>'Prueba real','value'=>'Pendiente','hint'=>'Requiere autorización y egreso verificado','tone'=>'warning'],
         ]);
         echo '</div><section class="bk-card"><h2>Credencial de integración</h2>';
         echo '<p>Usa el token generado en Dropi y el nombre de tu tienda. El identificador interno del lector se asigna automáticamente. El token no volverá a mostrarse.</p>';
-        if (!$ready) echo '<p role="status">El formulario se habilitará únicamente con HTTPS y el servicio privado de credenciales instalado.</p>';
+        if (!$ready) echo '<p role="status">El formulario se habilitará cuando HTTPS, la protección de errores de PHP y el acceso de metadatos a Secrets Manager estén verificados.</p>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" autocomplete="off"><fieldset'.($ready?'':' disabled').'>';
         echo '<input type="hidden" name="action" value="'.self::ACTION.'"><input type="hidden" name="bk_op" value="save">';
         wp_nonce_field(self::ACTION,'bk_dropi_nonce',false);
@@ -190,7 +209,7 @@ final class DropiCredentialPanel
         echo '<p><label for="bk-dropi-token"><strong>Token de integración</strong></label></p>';
         echo '<input id="bk-dropi-token" name="bk_token" type="password" class="regular-text" maxlength="1000" required autocomplete="new-password" spellcheck="false" aria-describedby="bk-dropi-token-help">';
         echo '<p id="bk-dropi-token-help" class="description">Se transmite al servicio privado. Nunca se devuelve al navegador.</p>';
-        echo '<p><label><input type="checkbox" name="bk_replace" value="1"> Confirmo sustituir la credencial existente de esta misma tienda.</label></p>';
+        if ($connection==='configured') echo '<p><label><input type="checkbox" name="bk_replace" value="1"> Confirmo sustituir la credencial existente de esta misma tienda.</label></p>';
         echo '<p><button type="submit" class="button button-primary">Guardar token</button></p></fieldset></form></section>';
         echo '<section class="bk-card"><h2>Comprobar configuración</h2>';
         echo '<p>Verifica únicamente la existencia y versión vigente en Secrets Manager; no realiza solicitudes al proveedor.</p>';

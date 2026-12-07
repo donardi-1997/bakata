@@ -38,6 +38,14 @@ def req(op="save",store="bakata.store",**kw):
 class Tests(unittest.TestCase):
     def setUp(self):
         self.client=Fake();self.b=m.Broker(self.client,ACCOUNT)
+    def test_exact_writer_identity(self):
+        good={"Account":ACCOUNT,"Arn":"arn:aws:sts::"+ACCOUNT+":assumed-role/BakataIntelligenceDropiCredentialWriter/broker-session"}
+        m.validate_writer_identity(good,ACCOUNT)
+        for identity in ({**good,"Account":"000000000000"},
+                         {**good,"Arn":good["Arn"].replace("BakataIntelligenceDropiCredentialWriter","Admin")},
+                         {**good,"Arn":"arn:aws:iam::"+ACCOUNT+":user/writer"},{}):
+            with self.assertRaises(ValueError):m.validate_writer_identity(identity,ACCOUNT)
+
     def test_create_status_replace(self):
         self.assertEqual(self.b.execute(req("status")),"missing")
         self.assertEqual(self.b.execute(req()),"saved")
