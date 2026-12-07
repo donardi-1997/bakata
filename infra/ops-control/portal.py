@@ -30,7 +30,14 @@ def shell(event, context):
     if route == "GET /app.js":
         return response(200,(ROOT/"app.js").read_text(encoding="utf-8"),"application/javascript; charset=utf-8",origin)
     if route == "GET /config.json":
-        return response(200,{"origin":os.environ["PORTAL_ORIGIN"],"authOrigin":origin,"clientId":os.environ["CLIENT_ID"]})
+        # Only API Gateway's domain context may select a configured origin.
+        # Never reflect Host, forwarded headers, query strings or arbitrary URLs.
+        domain = event.get("requestContext", {}).get("domainName")
+        allowed = (os.environ["PORTAL_ORIGIN"], os.environ.get("CUSTOM_PORTAL_ORIGIN", ""))
+        selected = next((value for value in allowed if value and value == "https://" + domain), None) if isinstance(domain, str) else None
+        if selected is None:
+            return response(403,{"error":"forbidden"})
+        return response(200,{"origin":selected,"authOrigin":origin,"clientId":os.environ["CLIENT_ID"]})
     return response(404,{"error":"not_found"})
 
 def authorized(event):
