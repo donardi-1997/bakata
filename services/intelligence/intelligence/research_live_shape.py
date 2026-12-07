@@ -34,9 +34,10 @@ class ShapePlan:
     proxy_image:str
     root:Path
     client_pki:Path
+    guarded_proxy:bool=False
 
     def __post_init__(self):
-        if type(self.boundary) is not EgressBinding or type(self.until) is not int:
+        if type(self.boundary) is not EgressBinding or type(self.until) is not int or type(self.guarded_proxy) is not bool:
             raise ValueError("Exact bounded shape required")
         net=ipaddress.IPv4Network(self.private_subnet,strict=True)
         addresses=[ipaddress.IPv4Address(v) for v in (self.proxy_private,self.database_private)]
@@ -60,7 +61,7 @@ class ShapePlan:
 
     def labels(self,role):
         return {"bakata.pilot.run":self.run,"bakata.pilot.role":role,
-                "bakata.pilot.until":str(self.until),"bakata.pilot.mode":"live-shape-denied"}
+                "bakata.pilot.until":str(self.until),"bakata.pilot.mode":"live-shape-guarded-denied" if self.guarded_proxy else "live-shape-denied"}
 
     def label_args(self,role):
         return [v for k,value in self.labels(role).items() for v in ("--label",k+"="+value)]
@@ -77,12 +78,22 @@ def network_args(plan,role):
     raise ValueError("Unknown shape network")
 
 
+def proxy_env(plan):
+    return {"BAKATA_RESEARCH_LIVE_PROXY":"1","BAKATA_PILOT_RUN":plan.run,
+            "BAKATA_PILOT_UNTIL":str(plan.until),"BAKATA_LIVE_PROXY_BIND":plan.proxy_private,
+            "BAKATA_LIVE_PROVIDER_IPV4":plan.boundary.provider}
+
+
 def fixed_args(plan,role,private):
     args=container_args(plan,role,private)
     insert=args.index("--network")+2
     dns=DnsBoundary(plan.proxy_private,plan.boundary.provider)
     extra=["--ip",plan.database_private if role=="database" else plan.proxy_private]
     extra+=list(dns.host_args()) if role=="database" else ["--add-host","api.dropi.co:"+dns.provider]
+    if role=="proxy" and plan.guarded_proxy:
+        extra += ["--mount",f"type=bind,src={plan.root/'proxy-gate'},dst=/run/bakata-proxy-gate,readonly"]
+        for key,value in proxy_env(plan).items():
+            extra += ["-e",key+"="+value]
     return args[:insert]+extra+args[insert:]
 
 
@@ -112,7 +123,7 @@ class ShapeDocker:
         if len(data)!=1 or data[0]["Id"]!=ident:raise ValueError("Shape identity mismatch")
         return data[0]
 
-    def verify(self,kind,ident,role):
+    def verify(self,kind,ident,role,*,running=False):
         p=self.plan
         obj=self.inspect(kind,ident)
         labels=(obj["Labels"] if kind=="network" else obj["Config"]["Labels"]) or {}
@@ -136,11 +147,13 @@ class ShapeDocker:
             expected_mounts=({"/run/bakata-private/db-password":str(p.root/"db-password")} if role=="database" else
                 {"/run/bakata-pilot/ledger.sqlite":str(p.root/"ledger.sqlite"),
                  "/run/bakata-proxy-server":str(p.client_pki.parent/"server")})
+            if role=="proxy" and p.guarded_proxy:
+                expected_mounts["/run/bakata-proxy-gate"]=str(p.root/"proxy-gate")
             mounts=[m for m in obj["Mounts"] if m.get("Type")!="tmpfs"]
             dns=DnsBoundary(p.proxy_private,p.boundary.provider)
             hosts=list(dns.host_args()[1::2]) if role=="database" else ["api.dropi.co:"+dns.provider]
             if (obj["Name"]!="/"+p.run+"-"+role or obj["Image"]!=getattr(p,role+"_image")
-                    or obj["State"]["Status"]!="created" or obj["State"]["Running"] is not False
+                    or obj["State"]["Status"]!=("running" if running else "created") or obj["State"]["Running"] is not running
                     or host["PortBindings"] or host["PublishAllPorts"]
                     or host["RestartPolicy"]["Name"] not in ("","no")
                     or host["LogConfig"]["Type"]!="none" or host.get("ExtraHosts")!=hosts
@@ -152,7 +165,18 @@ class ShapeDocker:
             if role=="proxy" and (host["ReadonlyRootfs"] is not True or host["CapAdd"]
                     or "ALL" not in (host["CapDrop"] or []) or cfg["User"]!="65534:65534"
                     or host.get("GroupAdd")!=["33"]
-                    or any(e.startswith("BAKATA_RESEARCH_LIVE_PROXY=") for e in cfg["Env"] or [])):
+                    or cfg.get("Entrypoint")!=["python","-m","intelligence.research_live_proxy"]
+                    or cfg.get("Cmd") not in (None,[])
+                    or any(e.startswith(("BAKATA_RESEARCH_PROXY_FIXTURE=","BAKATA_RESEARCH_FIXTURE=")) for e in cfg["Env"] or [])):
+                raise ValueError("Unexpected proxy execution contract")
+            if role=="proxy":
+                expected=proxy_env(p) if p.guarded_proxy else {}
+                actual=[e for e in cfg["Env"] or [] if e.split("=",1)[0] in proxy_env(p)]
+                if sorted(actual)!=sorted(k+"="+v for k,v in expected.items()):
+                    raise ValueError("Unexpected proxy startup environment")
+            if running and role!="proxy":
+                raise ValueError("Running verification reserved for proxy")
+            if running and not p.guarded_proxy:
                 raise ValueError("Proxy activation prohibited in shape rehearsal")
         return obj
 
@@ -218,6 +242,10 @@ def stage_shape(state,plan,docker,deny,*,verify_host):
     _private_path(plan.root/"db-password",directory=False,uid=33,gid=33,mode=0o400)
     _private_path(plan.client_pki,directory=True,uid=0,gid=33,mode=0o750)
     _private_path(plan.client_pki.parent/"server",directory=True,uid=0,gid=65534,mode=0o750)
+    if plan.guarded_proxy:
+        gate=plan.root/"proxy-gate"
+        _private_path(gate,directory=True,uid=0,gid=0,mode=0o755)
+        if list(gate.iterdir()):raise ValueError("Gate must be empty before provisioning")
     require_capacity(COMPACT_LAB)
     if verify_host() is not True:raise ValueError("Host isolation preflight required")
     record=asdict(plan);record["root"]=str(plan.root);record["client_pki"]=str(plan.client_pki)
