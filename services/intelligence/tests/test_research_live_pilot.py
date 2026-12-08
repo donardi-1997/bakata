@@ -139,5 +139,45 @@ class LivePilotTests(unittest.TestCase):
                 PilotLedger.initialize(self.root/"next.sqlite",
                     policy("pilot-next","7",first,last,self.now+600,"ci","a"*64),now=self.now)
 
+    def test_manual_sealed_handoff_only_remaining_authorized_pages(self):
+        self.execute(lambda scope,timeout:self.raw(scope))
+        with closing(self.continuation()) as partial:
+            self.now+=10
+            scope=partial.start_page(now=self.now)
+            partial.save(scope,self.raw(scope),now=self.now)
+            partial.archive_saved(self.archive,now=self.now)
+            sealed=partial.seal_window()
+            self.assertEqual((sealed["next_page"],partial.status()["state"]),(5,"window-sealed"))
+            self.assertEqual(partial.seal_window(),sealed)
+            for first,last in ((4,12),(6,13),(5,14)):
+                with self.subTest(first=first,last=last),self.assertRaises(ValueError):
+                    PilotLedger.initialize(self.root/"remainder.sqlite",
+                        policy("pilot-remainder","7",first,last,self.now+600,"ci","a"*64),
+                        now=self.now,predecessor=partial)
+            with closing(PilotLedger.initialize(self.root/"remainder.sqlite",
+                    policy("pilot-remainder","7",5,13,self.now+600,"ci","a"*64),
+                    now=self.now,predecessor=partial)) as remainder:
+                calls=[]
+                result=run(remainder,self.archive,
+                    lambda scope,timeout:(calls.append(scope["page"]),self.raw(scope))[1],
+                    clock=lambda:self.now,sleep=self.sleep)
+                self.assertEqual(calls,list(range(5,14)))
+                self.assertEqual(result["observations"],90)
+            self.assertEqual(partial.status()["state"],"window-sealed")
+            with self.assertRaises(ValueError):
+                partial.start_page(now=self.now)
+
+    def test_cannot_seal_v1_or_an_uncertain_reservation(self):
+        with self.assertRaises(ValueError):
+            self.ledger.seal_window()
+        self.execute(lambda scope,timeout:self.raw(scope))
+        with closing(self.continuation()) as partial:
+            with self.assertRaises(ValueError):
+                partial.seal_window()
+            self.now+=10
+            partial.start_page(now=self.now)
+            with self.assertRaises(ValueError):
+                partial.seal_window()
+
 
 if __name__=="__main__": unittest.main()

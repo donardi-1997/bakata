@@ -2,7 +2,69 @@
 
 ## Status
 
-**IN PROGRESS. No additional real page requested.** The first three BIF-01
+**IN PROGRESS: 40 real unique products / four pages verified; next page 5.**
+Owner approved deployment and one pages 4–13 window, at most ten new catalog
+calls, conditional on CI/image validation. Recurrence remains unapproved.
+
+### Executed continuation and bounded recovery
+
+- Full CI `47949763461` passed on exact source
+  `25000301ea27bffb005f325ed488ef7d6e055ebf`, six lanes plus `checks`.
+- SSM `3732a00a-102e-46fe-9203-d73ae19dec8f`: COPY-only, offline builds on the
+  approved BIF-01 immutable worker/proxy bases; unchanged inherited runtime
+  configuration, base layer prefix and exact Git file hashes verified.
+  Worker `sha256:49e9ca9b37db4085dc4bd4ad787692f7464233355d6b9bae284d354434739ae8`;
+  proxy `sha256:988d5854dc2b3a056123143431107e3766e199491b859d1595789b4c9eac602f`.
+  No dependency download, supplier call, reader activation or commerce restart.
+- SSM `9c7ecb3c-71ae-4dc8-8104-ad30f2d0ec29`: core reader tests and PHP legacy/
+  ten-page gate/credential contracts passed against the retained exact source
+  and isolated image. Zero supplier calls.
+- SSM `69e6d388-a5c5-4dbe-855d-df5c8bc13d6c`: watchdog
+  `reader-7807c206a2b348cb` armed/read back before enablement; independently
+  supervised service stopped after 53.373 seconds. Page **4** was captured at
+  `2026-12-08T00:12:55Z`, ten rows, SHA-256
+  `c8c622a60369a1f4cf822d9f732f1cad7fefa1743925d81a8a964a029b0150fb`.
+  Then a **local operator-composition error**, not a supplier error: a status
+  check requested 200 archive candidates although that API caps a browse at
+  100. Archiving had already committed. No page 5 reservation was made.
+- SSM `64bda7b0-b421-47b9-a292-4bc43d3602f0`: independent read-only diagnosis
+  confirmed exactly one archived reservation (page 4), next page 5, forty
+  unique IDs, no uncertain request, disposable password/PKI absent, no pilot
+  resources, original commercial IDs/start times unchanged and healthy.
+- Reader profile/anchor disabled; own schedules removed. A local AWS wrapper
+  wrongly parsed the empty successful DeleteSchedule response as JSON, leaving
+  one redundant disable schedule; this was diagnosed and removed only after
+  independent readback that both reader targets were disabled.
+- SSM `d54a8871-b98b-4946-8d3d-9854c26055d0` explicitly revoked the consumed
+  timed set; permanent stop retained. This closes rather than renews a lease.
+- SSM `e7c7878b-af9d-4d0c-97d0-422ed5331580`: full contiguous census audit
+  through page 4, all ten additional MariaDB identities/time/digests and
+  rendered admin cards verified. The initial publication verification had
+  already committed and rendered successfully before checking the not-yet-
+  expired lease; **persist was not replayed**. Final check was read-only.
+  Intelligence totals: 90 identities / 130 observations. Ten new **census**
+  products, no repeat census IDs; not ten new panel identities.
+- BIF-01 ledger and original archive remain unchanged. New archive/receipts:
+  `/var/lib/bakata-research/census-pages-4-13`. Old three barriers, BIF-01's
+  stop and new `bk_stop_38f319213db57d5e` retained. A separate scoped
+  `20-census-pages-4-13.conf` adds recovery to the existing required Docker
+  stop service, with daemon-reload only; no original unit/drop-in overwritten.
+
+To finish the already-authorized range without replaying page 4, a partial
+v2 ledger can now be **explicitly sealed by the operator only after teardown**.
+This is not an automatic retry. It requires at least one archived page, no
+saved/reserved/uncertain page, and immutable raw hash reconciliation. v1
+BIF-01 cannot be sealed. The successor must start at the exact checkpoint and
+cannot expand the sealed authorization ceiling. `closed.json` lets the existing
+census auditor verify a truncated window and its remaining authorization;
+it cannot conceal a later attempted reservation. The remaining envelope is
+pages **5–13**, at most **nine** supplier calls: one consumed plus nine
+remaining, never a fresh ten-call allowance. Its deployment needs Full CI for
+the updated exact source before execution.
+
+### Original seed adoption
+
+The first three BIF-01
 pages have been adopted as a durable seed, without recapture or replay of their
 consumed reservations. The supplier total and complete coverage remain unknown.
 
@@ -82,10 +144,10 @@ approved policy cannot invoke the not-yet-admitted live adapter. `tick` reports
 `blocked-reader-window-extension` until deployment admission/controller wiring
 is completed. It must not be presented as working recurrence.
 
-## Next one-shot authorization to request
+## Approved one-shot envelope (not recurrence)
 
-After exact-SHA Full CI and immutable image validation, request explicit owner
-approval for **one** new isolated window, pages **4–13 inclusive**, store `1`,
+Owner explicitly approved, conditional on exact-SHA Full CI and immutable image
+validation, **one** new isolated logical window, pages **4–13 inclusive**, store `1`,
 at most ten supplier catalog calls, minimum ten-second pause, no retries and no
 supplier writes. Stop earlier for a valid terminal response, deadline, overlap,
 rate limit, ambiguous response, persistence failure or guard/health failure.

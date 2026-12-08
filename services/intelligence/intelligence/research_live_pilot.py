@@ -69,14 +69,17 @@ class PilotLedger:
             if type(predecessor) is not cls:
                 raise ValueError("Verified closed predecessor required; never skip pages")
             prior = predecessor.status()
-            if (prior["state"] != "pilot-limit" or prior["store"] != plan["store"]
-                    or prior["last"]+1 != plan["first"] or prior["next_page"] != plan["first"]
+            sealed = prior["state"] == "window-sealed"
+            if (prior["state"] not in ("pilot-limit","window-sealed") or prior["store"] != plan["store"]
+                    or (not sealed and prior["last"]+1 != plan["first"])
+                    or (sealed and not prior.get("first",1) < plan["first"] <= plan["last"] <= prior["last"])
+                    or prior["next_page"] != plan["first"]
                     or prior["run"] == plan["run"] or prior["source_ref"] != plan["source_ref"]):
                 raise ValueError("Predecessor continuity or immutable source mismatch")
             # Revalidate immutable saved evidence, not only the mutable summary.
             prior_first = prior.get("first", 1)
             rows = predecessor.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
-            if [p["page"] for p in rows] != list(range(prior_first, prior["last"]+1)):
+            if [p["page"] for p in rows] != list(range(prior_first, prior["next_page"])):
                 raise ValueError("Incomplete predecessor")
             boundary_id, boundary_at = None, None
             for p in rows:
@@ -158,9 +161,31 @@ class PilotLedger:
 
     def status(self):
         row = self.db.execute("SELECT * FROM pilot WHERE slot=1").fetchone()
-        if row is None or row["state"] not in ("ready","reserved","saved","terminal-page-observed","pilot-limit"):
+        if row is None or row["state"] not in ("ready","reserved","saved","terminal-page-observed","pilot-limit","window-sealed"):
             raise ValueError("Unknown pilot state")
         return dict(row)
+
+    def seal_window(self):
+        """Explicit operator handoff after teardown, not retry/resume authority.
+
+        Only v2, ready, nonempty, fully archived windows can close early. A
+        reserved/saved page is uncertainty, not a checkpoint that may be skipped.
+        The caller must independently confirm egress closure and scoped teardown.
+        """
+        with self._txn():
+            s = self.status()
+            if (self.db.execute("PRAGMA user_version").fetchone()[0] != 2
+                    or s["state"] not in ("ready","window-sealed")
+                    or not s["first"] < s["next_page"] <= s["last"]):
+                raise ValueError("Only an explicit archived partial v2 window can seal")
+            rows = self.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+            if ([r["page"] for r in rows] != list(range(s["first"],s["next_page"]))
+                    or any(r["state"] != "archived" or hashlib.sha256(r["raw"]).hexdigest() != r["sha"] for r in rows)):
+                raise ValueError("Unresolved or changed window; never skip a reservation")
+            self.db.execute("UPDATE pilot SET state='window-sealed' WHERE slot=1")
+            return {"schema":"bakata-live-window-close-v1","run":s["run"],
+                    "first":s["first"],"last":s["last"],"next_page":s["next_page"],
+                    "page_sha256":[r["sha"] for r in rows]}
 
     def start_page(self, *, now):
         timestamp(now)
