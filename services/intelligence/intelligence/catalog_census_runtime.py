@@ -471,6 +471,46 @@ def capture_worker():
                 raise ValueError("No complete reserved page; never retry")
 
 
+def valid_admin_request(request, approved, now):
+    """WP is a request signal, never the policy authority."""
+    if (not isinstance(request, dict) or set(request) !=
+            {"schema", "request_id", "operator_id", "requested_at", "expires_at"}
+            or request["schema"] != "bakata-catalog-census-request-v1"
+            or not isinstance(request["request_id"], str)
+            or not re.fullmatch(r"catalog-[a-f0-9]{32}", request["request_id"])
+            or any(type(request[k]) is not int for k in ("operator_id","requested_at","expires_at"))
+            or request["operator_id"] <= 0
+            or not request["requested_at"] <= now < request["expires_at"]
+            or request["expires_at"]-request["requested_at"] != 604800):
+        return False
+    return (approved.get("approval_ref") == request["request_id"]
+            and type(approved.get("valid_until")) is int
+            and now < approved["valid_until"] <= request["expires_at"])
+
+
+def require_admin_request(approved, now):
+    # Initial traversal only. Maintenance remains a separately approved policy.
+    if approved.get("mode") != "initial":
+        return True
+    # Fixed local application CLI, read only. No command, path, limit, actor or
+    # provider endpoint supplied by WP. No credentials cross this boundary.
+    php = r"""define('WP_USE_THEMES',false);define('DOING_CRON',true);
+$_SERVER['HTTP_HOST']='bakata.store';$_SERVER['HTTPS']='on';$_SERVER['REQUEST_METHOD']='GET';
+require '/var/www/html/wp-load.php';wp_set_current_user(1);
+echo json_encode(\Bakata\Core\Intelligence\VisibleCatalogPanel::censusRequest(time()),JSON_THROW_ON_ERROR);"""
+    try:
+        result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",
+            "exec","--user","33:33","-i","bakata-wordpress-1","php",
+            "-d","display_errors=0","-d","log_errors=0","-r",php],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10, check=True)
+        if len(result.stdout)>4096:
+            return False
+        return valid_admin_request(json.loads(result.stdout),approved,now)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
@@ -504,7 +544,8 @@ def main():
         if args.reconcile_active:
             result = reconcile_active(args.root, adapter=adapter, now=now)
         else:
-            result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time)
+            result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time,
+                          request_check=require_admin_request)
     print(encode(result))
 
 

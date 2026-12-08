@@ -221,3 +221,26 @@ class RuntimeIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class AdminRequestTests(unittest.TestCase):
+    def test_bound_request_and_expiry(self):
+        from intelligence.catalog_census_runtime import valid_admin_request
+        now=1795748600
+        request=dict(schema="bakata-catalog-census-request-v1",request_id="catalog-"+"a"*32,
+                     operator_id=1,requested_at=now,expires_at=now+604800)
+        policy=dict(approval_ref=request["request_id"],valid_until=now+3600)
+        self.assertTrue(valid_admin_request(request,policy,now))
+        self.assertFalse(valid_admin_request(None,policy,now))
+        self.assertFalse(valid_admin_request(request,dict(policy,approval_ref="other"),now))
+        self.assertFalse(valid_admin_request(request,dict(policy,valid_until=now+604801),now))
+        self.assertFalse(valid_admin_request(dict(request,operator_id=True),policy,now))
+        self.assertFalse(valid_admin_request(dict(request,command="anything"),policy,now))
+        self.assertFalse(valid_admin_request(request,policy,now+604800))
+
+    def test_unavailable_transport_fails_closed(self):
+        from intelligence.catalog_census_runtime import require_admin_request
+        with patch("intelligence.catalog_census_runtime.subprocess.run",side_effect=OSError):
+            self.assertFalse(require_admin_request({"mode":"initial"},1795748600))
+        with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
+            self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
+            process.assert_not_called()

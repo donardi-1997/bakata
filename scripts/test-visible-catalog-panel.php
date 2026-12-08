@@ -21,3 +21,14 @@ try {$decode($bad);throw new RuntimeException('accepted duplicate');} catch(Inva
 $bad=$data;$bad['captured_at']='2099-01-01T00:00:00.000Z';
 try {$decode($bad);throw new RuntimeException('accepted future');} catch(InvalidArgumentException) {}
 echo "Visible catalog decode PASS\n";
+
+$req=['schema'=>'bakata-catalog-census-request-v1','request_id'=>'catalog-'.str_repeat('a',32),
+ 'operator_id'=>1,'requested_at'=>$now,'expires_at'=>$now+604800];
+ck(Panel::censusRequestValid($req,$now));
+ck(!Panel::censusRequestValid($req,$now+604800));
+ck(!Panel::censusRequestValid($req,$now-1));
+foreach (['operator_id'=>'1','request_id'=>'anything','expires_at'=>$now+604801,'schema'=>'other'] as $k=>$v) {
+ $bad=$req;$bad[$k]=$v;ck(!Panel::censusRequestValid($bad,$now));
+}
+$bad=$req;$bad['command']='docker run';ck(!Panel::censusRequestValid($bad,$now));
+echo "Catalog census request validation PASS\n";
