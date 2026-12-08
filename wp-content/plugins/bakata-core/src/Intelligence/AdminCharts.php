@@ -179,9 +179,11 @@ final class AdminCharts
     public static function navigation(string $current, callable $url): string
     {
         $groups=[
-            'Descubrir'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-dropi-connection'=>'Conexión Dropi','bakata-market'=>'Mercado','bakata-funnel'=>'Embudo'],
-            'Decidir y operar'=>['bakata-catalog-review'=>'Revisión de catálogo','bakata-alert-dashboard'=>'Alertas','bakata-commercial-center'=>'Centro comercial','bakata-operational-center'=>'Operaciones'],
-            'Crecer y medir'=>['bakata-marketing-center'=>'Marketing','bakata-marketing-portfolio'=>'Portafolio','bakata-analytics'=>'Analítica'],
+            'Resumen y catálogo'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-funnel'=>'Embudo'],
+            'Mercado y rentabilidad'=>['bakata-market'=>'Mercado','bakata-alert-dashboard'=>'Alertas','bakata-catalog-review'=>'Rentabilidad'],
+            'Experimentos'=>['bakata-commercial-center'=>'Decisiones','bakata-operational-center'=>'Operaciones','bakata-marketing-center'=>'Marketing','bakata-marketing-portfolio'=>'Portafolio'],
+            'Rendimiento'=>['bakata-analytics'=>'Analítica'],
+            'Configuración'=>['bakata-dropi-connection'=>'Conexión Dropi'],
         ];
         if (!in_array($current,array_keys(array_merge(...array_values($groups))),true)) { return ''; }
         $html='<nav class="bk-workspace-nav" aria-label="Navegación de Intelligence">';
