@@ -10,6 +10,7 @@ import unittest
 import zipfile
 
 from research_census_release_package import pack, verify, sha, git, ROOT, SERVICE, TIMER, DROP, CONTROLLER, INITIAL, INFRA, PUBLISHER
+from research_census_install_rehearsal import rehearse
 
 
 class CensusReleaseTests(unittest.TestCase):
@@ -51,6 +52,11 @@ class CensusReleaseTests(unittest.TestCase):
             # Validate PHP without loading WordPress or executing publication.
             subprocess.run(["php","-l",str(release/INFRA/PUBLISHER)],
                            env=env, cwd=release, check=True, timeout=15)
+        recovery = rehearse(raw, commit, digest)
+        self.assertEqual(recovery["state"], "CENSUS_INSTALL_RECOVERY_REHEARSAL_PASS")
+        self.assertIs(recovery["activation"], False)
+        self.assertTrue(recovery["rollback_interrupt_recovered"])
+        print(json.dumps(recovery, sort_keys=True), flush=True)
         print(json.dumps({"state":"CENSUS_RELEASE_PACKAGE_VERIFIED",
                           "commit":commit,"sha256":digest,
                           "files":len(manifest["files"]),"bytes":len(raw),
