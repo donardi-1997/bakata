@@ -123,7 +123,16 @@ class AdapterTests(unittest.TestCase):
         transport = Mock()
         payload = [vtex_product("1", "Termo", 1000), vtex_product("1", "Termo", 2000)]
         transport.get.return_value = Response(200, "application/json", json.dumps(payload).encode())
-        self.assertEqual(search(VTEX, "termo", transport).status, "unparseable")
+        result = search(VTEX, "termo", transport)
+        self.assertEqual((result.status, result.listings), ("unparseable", ()))
+        transport.get.assert_called_once()
+        transport.reset_mock()
+        payload = [vtex_product("1", "Termo", 1000), vtex_product("1", "Termo", 1000)]
+        transport.get.return_value = Response(200, "application/json", json.dumps(payload).encode())
+        result = search(VTEX, "termo", transport)
+        self.assertEqual((result.status, len(result.listings)), ("ok", 1))
+        self.assertEqual(result.listings[0].price_minor, 100000)
+        transport.get.assert_called_once()
         for status in (401, 403, 429):
             transport.reset_mock()
             transport.get.return_value = Response(status, "text/html", b'blocked')
@@ -316,7 +325,7 @@ class RunTests(unittest.TestCase):
                   "&resources%5Btype%5D=product&resources%5Blimit%5D=10")
         web.routes[q_vtex] = [vtex_product("1", "Termo Acero Inoxidable 500 ml", 25600.0),
                               vtex_product("2", "Termo Acero Inoxidable 1 L", 30000.0, ean="4006381333931"),
-                              vtex_product("1", "dup", 1.0)]
+                              vtex_product("1", "Termo Acero Inoxidable 500 ml", 25600.0)]  # identical duplicate
         web.routes[q_shop] = shop_payload({"id": 9, "title": "Termo acero inoxidable 500ml", "url": "/products/t",
                                            "price_min": "47691.00", "price_max": "47691.00", "vendor": "TECNO",
                                            "available": True})
@@ -331,7 +340,9 @@ class RunTests(unittest.TestCase):
             self.assertEqual(c["economics"]["market"]["min"], 2560000)
             self.assertIsNone(c["economics"]["scenarios"])
             self.assertEqual(c["competition"], "media")
-            web.routes[q_vtex][0]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
+            # Both copies describe the same product and must agree on the new price.
+            for idx in (0, 2):
+                web.routes[q_vtex][idx]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
             second = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
             changed = [l for l in second["candidates"][0]["listings"] if l["price_change_pct"] is not None]
             self.assertEqual([(l["source"], l["price_change_pct"]) for l in changed], [("vt", -10.0)])

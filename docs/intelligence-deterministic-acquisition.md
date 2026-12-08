@@ -115,3 +115,15 @@ blocked and not retried by these adapters. Catalogue summary preserves the
 first non-ok page instead of hiding it behind a later successful page.
 This is deterministic response validation, not a proof of source coverage or
 comprehensive schema-drift detection. No live provider or competitor requests.
+
+### Phase 4 CI reconciliation
+Foundation run 48129039582, store_runtime job 147699872612, ran 1065 tests
+(one failure, 22 skips). The two-run market fixture previously supplied two
+contradictory records for the same VTEX ID and relied on first-record-wins.
+The new conflict rejection correctly returned no VTEX observations; the old
+fixture expected two matches across sources and observed one. Replace the
+contradictory duplicate in that integration scenario with an identical copy,
+and update both copies in its second run. Preserve all market/economics/history
+assertions. Explicitly test both identical deduplication and conflicting
+identity rejection with no rows returned. No production logic or security
+gate changes; exact-head CI is required again.
