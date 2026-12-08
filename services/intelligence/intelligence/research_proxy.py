@@ -67,8 +67,9 @@ async def close(writer):
 
 
 class PilotProxy:
-    def __init__(self,*,until,resolve=resolve_provider,dial=dial_numeric,clock=time.time):
-        if type(until) is not int or not clock()<until<=clock()+1800:
+    def __init__(self,*,until,resolve=resolve_provider,dial=dial_numeric,clock=time.time,max_attempts=MAX_ATTEMPTS):
+        if (type(until) is not int or not clock()<until<=clock()+1800
+                or type(max_attempts) is not int or not 1<=max_attempts<=10):
             raise ValueError("Explicit current pilot expiry required")
         self.until=until
         self.resolve=resolve
@@ -77,6 +78,7 @@ class PilotProxy:
         self.active=False
         self.rejecting=False
         self.attempts=0
+        self.max_attempts=max_attempts
 
     async def handle(self,reader,writer):
         upstream=None
@@ -85,7 +87,7 @@ class PilotProxy:
         try:
             # No waiting queue or concurrent tunnels. The counter is per process,
             # not a replacement for durable per-page reservations.
-            if self.active or self.attempts>=MAX_ATTEMPTS or self.clock()>=self.until:
+            if self.active or self.attempts>=self.max_attempts or self.clock()>=self.until:
                 # This connection is denied permanently, even if the active
                 # tunnel finishes while we read its header. Consume at most one
                 # bounded header before replying: closing a TCP socket with

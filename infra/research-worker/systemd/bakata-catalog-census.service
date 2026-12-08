@@ -1,0 +1,30 @@
+# Preparation only. Do not enable the timer before recurrent-policy and reader admission.
+[Unit]
+Description=Bakata real catalog census checkpoint coordinator
+After=docker.service
+ConditionPathExists=/etc/bakata/research/catalog-census-policy.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/bakata/research
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+ExecStart=/usr/bin/python3 -m intelligence.catalog_census_coordinator tick
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=control-group
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bakata-research/catalog-census
+RestrictAddressFamilies=AF_UNIX
+StandardOutput=journal
+StandardError=journal

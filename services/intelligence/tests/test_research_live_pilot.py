@@ -84,5 +84,60 @@ class LivePilotTests(unittest.TestCase):
         self.assertEqual(self.ledger.status()["state"],"reserved")
         self.assertEqual(len(self.archive.candidates(store="7")),10)
 
+    def continuation(self, first=4, last=13, **changes):
+        plan = policy("pilot-next","7",first,last,self.now+600,"ci","a"*64)
+        plan.update(changes)
+        return PilotLedger.initialize(self.root/"next.sqlite",plan,now=self.now,predecessor=self.ledger)
+
+    def test_ten_page_continuation_without_replaying_seed(self):
+        self.execute(lambda scope,timeout:self.raw(scope))
+        before = self.ledger.path.read_bytes()
+        with closing(self.continuation()) as next_window:
+            self.assertEqual(next_window.status()["first"],4)
+            from intelligence.research_live_proxy import ReservationAdmission
+            admission = ReservationAdmission(next_window.path,"pilot-next",self.now+600,clock=lambda:self.now)
+            calls = []
+            def launch(scope,timeout):
+                self.assertTrue(admission.admit())
+                self.assertFalse(admission.admit())
+                calls.append(scope["page"])
+                return self.raw(scope)
+            r = run(next_window,self.archive,launch,clock=lambda:self.now,sleep=self.sleep)
+            self.assertEqual(calls,list(range(4,14)))
+            self.assertEqual((r["state"],r["observations"]),("pilot-limit",100))
+            self.assertEqual(next_window.status()["next_page"],14)
+            self.assertFalse(admission.admit())
+            with self.assertRaises(ValueError):
+                run(next_window,self.archive,launch,clock=lambda:self.now,sleep=self.sleep)
+        self.assertEqual(self.ledger.path.read_bytes(),before)
+        self.assertEqual(self.db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0],130)
+
+    def test_continuation_rejects_gaps_overlap_and_wrong_source(self):
+        self.execute(lambda scope,timeout:self.raw(scope))
+        for first,last,changes in ((5,14,{}),(3,12,{}),(4,14,{}),(4,13,{"source_ref":"b"*64})):
+            with self.subTest(first=first,last=last,changes=changes),self.assertRaises(ValueError):
+                self.continuation(first,last,**changes)
+        self.assertFalse((self.root/"next.sqlite").exists())
+
+    def test_continuation_rejects_terminal_or_uncertain_predecessor(self):
+        self.execute(self.launch)
+        with self.assertRaises(ValueError):
+            self.continuation(first=3,last=12)
+
+    def test_cross_window_overlap_blocks_before_archive_and_no_retry(self):
+        self.execute(lambda scope,timeout:self.raw(scope))
+        with closing(self.continuation()) as ledger:
+            with self.assertRaisesRegex(ValueError,"overlapping"):
+                run(ledger,self.archive,lambda scope,timeout:self.raw(scope,first=30),
+                    clock=lambda:self.now,sleep=self.sleep)
+            self.assertEqual(ledger.status()["state"],"reserved")
+            self.assertEqual(len(self.archive.candidates(store="7")),30)
+
+    def test_extended_window_requires_predecessor_and_max_ten(self):
+        for first,last in ((4,13),(1,11)):
+            with self.assertRaises(ValueError):
+                PilotLedger.initialize(self.root/"next.sqlite",
+                    policy("pilot-next","7",first,last,self.now+600,"ci","a"*64),now=self.now)
+
 
 if __name__=="__main__": unittest.main()

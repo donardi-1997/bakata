@@ -24,7 +24,7 @@ foreach (['startData'=>0,'pageSize'=>20,'keywords'=>'search','active'=>false,'wa
     check(!bakata_research_catalog_request_allowed($url,array_replace($args,['body'=>json_encode(array_replace($body,[$key=>$value]))]),$scope,$token,$now));
 }
 check(!bakata_research_catalog_request_allowed($url,array_replace($args,['body'=>'{"startData":10,'.substr($args['body'],1)]),$scope,$token,$now));
-foreach (['run'=>'fixture-run','page'=>4,'store'=>'0','until'=>$now,'attempt'=>'invalid'] as $key=>$value) {
+foreach (['run'=>'fixture-run','page'=>2001,'store'=>'0','until'=>$now,'attempt'=>'invalid'] as $key=>$value) {
     check(!bakata_research_catalog_request_allowed($url,$args,array_replace($scope,[$key=>$value]),$token,$now));
 }
 check(!bakata_research_catalog_request_allowed($url,$args,$scope,"different",$now));
