@@ -21,7 +21,7 @@ class IdentityTests(unittest.TestCase):
             self.assertFalse(row["environment_protection_verified"])
 
     def test_reject_privilege_or_trust_drift(self):
-        for mutation in ("send", "wildcard", "qa-cross", "active", "region"):
+        for mutation in ("send", "wildcard", "qa-cross", "active", "region", "ref-missing", "ref-other", "environment-other"):
             proposal = copy.deepcopy(identity.expected_contract())
             prod = proposal["roles"]["production"]
             if mutation == "send":
@@ -32,6 +32,12 @@ class IdentityTests(unittest.TestCase):
                 prod["managed_instance"] = proposal["roles"]["qa"]["managed_instance"]
             elif mutation == "active":
                 proposal["activation"] = True
+            elif mutation == "ref-missing":
+                del prod["trust_policy"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:ref"]
+            elif mutation == "ref-other":
+                prod["trust_policy"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:ref"] = "refs/heads/feature"
+            elif mutation == "environment-other":
+                prod["trust_policy"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:environment"] = "qa"
             else:
                 prod["inline_policy"]["Statement"][0]["Condition"]["StringEquals"]["aws:RequestedRegion"] = "*"
             with tempfile.TemporaryDirectory() as tmp:

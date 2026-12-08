@@ -23,7 +23,9 @@
             "Condition": {
               "StringEquals": {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:production"
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:production",
+                "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                "token.actions.githubusercontent.com:environment": "production"
               }
             }
           }
@@ -65,7 +67,9 @@
             "Condition": {
               "StringEquals": {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:qa"
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:qa",
+                "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                "token.actions.githubusercontent.com:environment": "qa"
               }
             }
           }

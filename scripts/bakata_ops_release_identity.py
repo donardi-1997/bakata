@@ -26,6 +26,8 @@ def expected_role(target):
             "Condition": {"StringEquals": {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
                 "token.actions.githubusercontent.com:sub": PREFIX + target,
+                "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                "token.actions.githubusercontent.com:environment": target,
             }},
         }]},
         "inline_policy": {"Version": "2012-10-17", "Statement": [{
@@ -73,6 +75,8 @@ def candidate(target):
         "role_arn": role["role_arn"], "environment": target,
         "session_seconds": 900, "mode": "read-only-preflight-proposal",
         "environment_protection_verified": False,
+        "required_ref": "refs/heads/main",
+        "oidc_claims_verified": False,
         "role_provisioned_verified": False, "execution_authority": False,
         "activation": "not-configured" if target == "production" else "paused",
     }
