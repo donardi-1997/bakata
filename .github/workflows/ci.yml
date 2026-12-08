@@ -766,6 +766,7 @@ jobs:
           php -l scripts/cart-fixtures-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
           node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
           node qa/cart.mjs
       - name: Browser QA — Colombian checkout before submission
         env:
@@ -1579,6 +1580,7 @@ jobs:
           php -l scripts/cart-fixtures-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
           node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
           node qa/cart.mjs
       - name: Browser QA — Colombian checkout before submission
         env:
