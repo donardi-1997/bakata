@@ -84,6 +84,7 @@ def fresh_host(now):
     out={k:h[k] for k in ("wordpress","database") if h.get(k) in ("healthy","unhealthy","unknown")}
     if re.fullmatch("[a-f0-9]{40}",h.get("commit","")) and h.get("tracked")=="clean" and h.get("mounts")=="verified" and h.get("release_marker")=="clear":
         out.update(commit=h["commit"],tracked="clean",mounts="verified",release_marker="clear")
+    out["release_marker"]=h.get("release_marker") if h.get("release_marker") in ("clear","present") else "unknown"
     if type(h.get("resources")) is dict: out["resources"]=h["resources"]
     if out.get("commit") and type(h.get("catalog")) is dict: out["catalog"]=h["catalog"]
     return out
@@ -141,7 +142,41 @@ def repository_activity(now):
     def main_head():
         r=json.loads(get(root+"/commits/main",524288,accept))
         return {"sha":r["sha"]}
-    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head)}
+    def census_artifact():
+        # Inventory only. Never download or certify an artifact.
+        payload=json.loads(get(root+"/actions/workflows/ci.yml/runs?branch=main&per_page=1",262144,accept))
+        rows=payload["workflow_runs"]
+        if type(rows) is not list or len(rows)!=1: raise ValueError("census-ci")
+        r=rows[0]
+        rid,attempt,sha=r["id"],r["run_attempt"],r["head_sha"]
+        if (r.get("path","").split("@",1)[0]!=".github/workflows/ci.yml"
+            or r.get("repository",{}).get("full_name")!=REPO
+            or r.get("head_repository",{}).get("full_name")!=REPO
+            or r.get("head_branch")!="main" or r.get("event") not in ("push","workflow_dispatch")
+            or type(rid) is not int or rid<=0 or type(attempt) is not int or attempt<=0
+            or not isinstance(sha,str) or not re.fullmatch("[a-f0-9]{40}",sha)):
+            raise ValueError("census-run")
+        state=r.get("conclusion") if r.get("status")=="completed" else "pending"
+        if state not in ("success","failure","cancelled","timed_out","pending"): state="unknown"
+        result={"run_id":rid,"attempt":attempt,"sha":sha,"ci_state":state,"artifact_state":"unknown","artifact_id":None}
+        if state!="success": return result
+        listing=json.loads(get(root+f"/actions/runs/{rid}/artifacts?per_page=100",524288,accept))
+        items=listing["artifacts"]
+        if type(items) is not list or listing.get("total_count")!=len(items) or len(items)>100: return result
+        name=f"census-release-offline_contracts-{rid}-{attempt}"
+        matches=[a for a in items if type(a) is dict and a.get("name")==name]
+        if not matches: result["artifact_state"]="missing"
+        elif len(matches)==1:
+            a=matches[0]
+            binding=a.get("workflow_run",{})
+            if (type(a.get("id")) is int and a["id"]>0 and type(binding) is dict
+                and binding.get("id")==rid and binding.get("head_sha")==sha and binding.get("head_branch")=="main"
+                and binding.get("repository_id")==1472601840 and binding.get("head_repository_id")==1472601840):
+                if a.get("expired") is True: result["artifact_state"]="expired"
+                elif a.get("expired") is False and isinstance(a.get("digest"),str) and re.fullmatch("sha256:[a-f0-9]{64}",a["digest"]):
+                    result.update(artifact_state="listed",artifact_id=a["id"])
+        return result
+    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head),"census_artifact":optional(census_artifact)}
 
 def agents():
     a={"scope":"qa","schedule":"unknown","executions":None,"alarms":{}}

@@ -1,0 +1,90 @@
+"""Offline identity proposal validation. No AWS calls or role assumption."""
+import json
+from pathlib import Path
+
+ACCOUNT = "765761474007"
+REGION = "us-east-1"
+REPOSITORY = "donardi-1997/bakata"
+PREFIX = "repo:donardi-1997@306037785/bakata@1472601840:environment:"
+PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
+TARGETS = {
+    "production": ("BakataReleaseProductionPreflight", "mi-03c850e1e5e8f0cc5"),
+    "qa": ("BakataReleaseQaPreflight", "mi-0a10430256ad6f22d"),
+}
+PATH = "infra/iam/bakata-release-identity.proposed.json"
+PRODUCTION_APPROVAL = {
+    "mode": "single-owner", "reviewer": "donardi-1997", "reviewer_id": 306037785,
+    "manual_approval_required": True, "prevent_self_review": False,
+    "administrator_bypass": False, "allowed_ref": "refs/heads/main",
+    "live_protection_verified": False,
+}
+
+
+def expected_role(target):
+    name, instance = TARGETS[target]
+    return {
+        "role_arn": f"arn:aws:iam::{ACCOUNT}:role/{name}",
+        "environment": target,
+        "managed_instance": instance,
+        "trust_policy": {"Version": "2012-10-17", "Statement": [{
+            "Effect": "Allow", "Principal": {"Federated": PROVIDER},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": PREFIX + target,
+                "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                "token.actions.githubusercontent.com:environment": target,
+            }},
+        }]},
+        "inline_policy": {"Version": "2012-10-17", "Statement": [{
+            "Sid": "ReadManagedInstanceInventory", "Effect": "Allow",
+            "Action": ["ssm:DescribeInstanceInformation"], "Resource": "*",
+            "Condition": {"StringEquals": {"aws:RequestedRegion": REGION}},
+        }]},
+        "execution_authority": False,
+    }
+
+
+def expected_contract():
+    return {
+        "schema": "bakata-bco-release-identity-v1", "mode": "offline-candidate",
+        "account": ACCOUNT, "region": REGION, "repository": REPOSITORY,
+        "session_seconds": 900, "activation": False,
+        "roles": {target: expected_role(target) for target in TARGETS},
+        "production_approval": dict(PRODUCTION_APPROVAL),
+    }
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate-identity-policy-key")
+        result[key] = value
+    return result
+
+
+def validate(root):
+    path = Path(root) / PATH
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+        raise ValueError("identity-proposal-unavailable")
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if value != expected_contract() or value["activation"] is not False or any(
+        role["execution_authority"] is not False for role in value["roles"].values()
+    ):
+        raise ValueError("identity-proposal-scope-drift")
+    return value
+
+
+def candidate(target):
+    role = expected_role(target)
+    return {
+        "role_arn": role["role_arn"], "environment": target,
+        "session_seconds": 900, "mode": "read-only-preflight-proposal",
+        "environment_protection_verified": False,
+        "required_ref": "refs/heads/main",
+        "oidc_claims_verified": False,
+        "role_provisioned_verified": False, "execution_authority": False,
+        "activation": "not-configured" if target == "production" else "paused",
+        "approval_policy": dict(PRODUCTION_APPROVAL) if target == "production" else None,
+    }
