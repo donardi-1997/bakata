@@ -18,7 +18,7 @@ from .observed_market import unique
 from .observed_cost_return import sign as sign_unit
 from .observed_campaign_return import sign as sign_campaign
 
-ROOT = Path(__file__).resolve().parents[3]
+COMPOSE_PROJECT = re.compile(r"(?:bakata|bci-[1-9][0-9]{0,19}-catalog-panel)")
 KEY_ENV = "BAKATA_COST_RETURN_KEY_HEX"
 HEX = re.compile(r"[a-f0-9]{64}")
 MAX_ASSUMPTIONS = 8192
@@ -47,10 +47,20 @@ def read_json(raw, limit):
 class ComposeTransport:
     """Fixed CLI operations. No shell, caller-provided PHP or arbitrary paths."""
 
-    def __init__(self, root=ROOT):
+    def __init__(self, root=None, *, project="bakata"):
+        if type(project) is not str or not COMPOSE_PROJECT.fullmatch(project):
+            raise ValueError("Unsupported Compose project")
+        if root is None:
+            # Resolve the host checkout only when constructing the transport.
+            # Offline calculation imports must also work in the runtime image.
+            parents = Path(__file__).resolve().parents
+            if len(parents) < 4:
+                raise ValueError("Checkout missing")
+            root = parents[3]
         self.root = Path(root).resolve(strict=True)
         if not (self.root / "compose.yaml").is_file():
             raise ValueError("Checkout missing")
+        self.project = project
 
     def _wp(self, actor, code, *, data=b"", key=None, limit=MAX_PACKET):
         env = os.environ.copy()
@@ -60,7 +70,7 @@ class ComposeTransport:
                      "COMPOSE_PROFILES", "COMPOSE_PATH_SEPARATOR"):
             env.pop(name, None)
         command = ["docker", "compose", "--project-directory", str(self.root),
-                   "-f", str(self.root / "compose.yaml"), "run", "--rm",
+                   "-f", str(self.root / "compose.yaml"), "-p", self.project, "run", "--rm",
                    "--no-deps", "--pull", "never", "-T"]
         if key is not None:
             env[KEY_ENV] = key.hex()
@@ -147,6 +157,8 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--wp-user", required=True, type=int)
     parser.add_argument("--mode", required=True, choices=("unit", "campaign"))
+    parser.add_argument("--compose-project", default="bakata",
+                        help="Fixed bakata project or explicit disposable catalog CI project")
     parser.add_argument("--apply", action="store_true", required=True,
                         help="Explicitly allow one private derived-result import")
     args = parser.parse_args()
@@ -158,7 +170,7 @@ def main():
                        if args.mode == "campaign" else None)
         status = execute(args.identity, args.revision, args.wp_user, args.mode,
                          assumptions=assumptions, key=bytes.fromhex(secret),
-                         transport=ComposeTransport())
+                         transport=ComposeTransport(project=args.compose_project))
     except ExecutionRefused as exc:
         parser.exit(1, str(exc)+"\n")
     except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):

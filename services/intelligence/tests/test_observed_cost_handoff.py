@@ -190,3 +190,31 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ExecutionRefused,"Import unconfirmed"):
             run()
         transport.accept.assert_called_once()
+
+    def test_compose_transport_explicit_project_and_no_ambient_redirect(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from intelligence.observed_cost_executor import ComposeTransport, KEY_ENV
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "compose.yaml").write_text("name: bakata\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ComposeTransport(root, project="unrelated")
+            with self.assertRaises(ValueError):
+                ComposeTransport(root, project="bci-1-catalog-panel-extra")
+            transport = ComposeTransport(root, project="bci-123-catalog-panel")
+            def fake_run(command, **kwargs):
+                self.assertEqual(command[command.index("-p")+1], "bci-123-catalog-panel")
+                self.assertEqual(command[command.index("-f")+1], str(root.resolve() / "compose.yaml"))
+                self.assertIn("--no-deps", command)
+                self.assertEqual(command[command.index("--pull")+1], "never")
+                for name in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", KEY_ENV):
+                    self.assertNotIn(name, kwargs["env"])
+                kwargs["stdout"].write(b"{}")
+                return type("Receipt", (), {"returncode": 0})()
+            with patch.dict(os.environ, {"COMPOSE_FILE":"bad.yaml", "COMPOSE_PROJECT_NAME":"unrelated", KEY_ENV:"f"*64}):
+                with patch("intelligence.observed_cost_executor.subprocess.run", side_effect=fake_run):
+                    self.assertEqual(transport._wp(1, "fixture"), b"{}")
+            self.assertEqual(ComposeTransport(root).project, "bakata")

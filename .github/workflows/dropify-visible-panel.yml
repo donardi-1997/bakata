@@ -113,7 +113,8 @@ jobs:
           a=selection["assumptions"]
           a.update(review_sha256=u["review_sha256"],reviewed_at=now,valid_until=min(now+900,u["valid_until"]))
           common=[sys.executable,"-m","intelligence.observed_cost_executor","--identity",u["identity"],
-                  "--revision",packet["revision_id"],"--wp-user",str(selection["actor"]),"--apply"]
+                  "--revision",packet["revision_id"],"--wp-user",str(selection["actor"]),
+                  "--compose-project",os.environ["COMPOSE_PROJECT_NAME"],"--apply"]
           def run(mode,expected):
               raw=json.dumps(a).encode() if mode=="campaign" else b""
               p=subprocess.run(common+["--mode",mode],input=raw,capture_output=True,timeout=100)
