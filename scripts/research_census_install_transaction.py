@@ -52,7 +52,7 @@ def read_exact(path, mode, limit=MAX_RECORD):
         i = os.fstat(stream.fileno())
         require(stat.S_ISREG(i.st_mode) and i.st_uid == os.geteuid()
                 and i.st_gid == os.getegid() and i.st_nlink == 1
-                and stat.S_IMODE(i.st_mode) == mode and i.st_size <= limit,
+                and stat.S_IMODE(i.st_mode) in (mode if isinstance(mode, tuple) else (mode,)) and i.st_size <= limit,
                 "Untrusted file: " + str(path))
         raw = stream.read(limit + 1)
         require(len(raw) <= limit, "Oversized file")
@@ -175,7 +175,7 @@ class Transaction:
                 if exists(pending):
                     # An interrupted write in the protected directory may be
                     # a prefix. Anything else requires operator reconciliation.
-                    require(not exists(path) and raw.startswith(read_exact(pending, mode)),
+                    require(not exists(path) and raw.startswith(read_exact(pending, (0o600, mode))),
                             "Staging drift: " + name)
             else:
                 require(not exists(path) and not exists(pending), "Existing target: " + name)
@@ -218,7 +218,7 @@ class Transaction:
                 parents(self.root, path)
                 for p in (path, stage_for(path)):
                     if exists(p):
-                        data = read_exact(p, mode)
+                        data = read_exact(p, mode if p == path else (0o600, mode))
                         require(data == raw if p == path else raw.startswith(data), "Rollback drift")
                         p.unlink()
                         syncdir(p.parent)
@@ -233,22 +233,26 @@ class Transaction:
             return json.loads(self.rolled_back)
 
 
-def host_inactive():
+def host_inactive(*, fresh=False):
     for unit in UNITS:
         result = subprocess.run(["/usr/bin/systemctl", "show", unit,
                                  "--property=ActiveState,UnitFileState,LoadState"],
                                 capture_output=True, text=True, timeout=10, check=True)
         values = dict(line.split("=", 1) for line in result.stdout.splitlines())
         require(values.get("ActiveState") == "inactive"
-                and values.get("UnitFileState") in ("", "disabled")
-                and values.get("LoadState") in ("loaded", "not-found"),
+                and values.get("UnitFileState") in (("", "disabled", "static") if unit.endswith(".service") else ("", "disabled"))
+                and values.get("LoadState") in (("not-found",) if fresh else ("loaded", "not-found")),
                 "Unexpected unit state: " + unit)
         # Check every system and runtime enablement/override path, including
         # dangling links; not just the normal timers.target.wants location.
         for directory in (Path("/etc/systemd/system"), Path("/run/systemd/system"),
-                          Path("/usr/lib/systemd/system")):
+                          Path("/usr/local/lib/systemd/system"), Path("/usr/lib/systemd/system"),
+                          Path("/run/systemd/generator"), Path("/run/systemd/generator.early"),
+                          Path("/run/systemd/generator.late")):
             if directory.is_dir():
                 require(not exists(directory / (unit + ".d")), "Unit override exists")
+                if fresh or directory != Path("/etc/systemd/system"):
+                    require(not exists(directory / unit), "Unexpected unit file exists")
                 for entry in directory.iterdir():
                     if entry.name.endswith((".wants", ".requires", ".upholds")):
                         require(not exists(entry / unit), "Activation link exists")
@@ -260,7 +264,8 @@ def host_inactive():
 def verify_units():
     host_inactive()
     subprocess.run(["/usr/bin/systemd-analyze", "verify", "--man=no", "--generators=no",
-                    *("/etc/systemd/system/" + n for n in UNITS)],
+                    *("/etc/systemd/system/" + n for n in UNITS),
+                    "/etc/systemd/system/bakata-live-egress-stop.service"],
                    check=True, timeout=45)
 
 
@@ -295,9 +300,19 @@ def main():
         require(time.time() < admission["valid_until"] <= time.time() + 86400,
                 "Installation approval expired or exceeds one day")
     raw = read_exact(args.package, 0o600, MAX)
+    # The installer and Git objects must be supplied via the reviewed,
+    # root-controlled release channel; do not trust ambient Git overrides.
+    parents(Path("/"), Path.cwd() / "checkout-placeholder")
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            del os.environ[key]
+    os.environ.update(PATH="/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+    require(subprocess.check_output(["/usr/bin/git", "rev-parse", "--show-toplevel"],
+                                    text=True, timeout=5).strip() == str(Path.cwd()),
+            "Run at reviewed checkout root")
     plan = package_plan(raw, args.commit, args.sha256)
     transaction = Transaction(Path("/"), plan, args.commit, args.sha256, admission)
-    host_inactive()
+    host_inactive(fresh=args.action == "install")
     if args.action == "install":
         result = transaction.install(validate=verify_units)
     else:
