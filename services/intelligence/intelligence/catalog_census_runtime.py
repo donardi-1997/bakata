@@ -44,6 +44,7 @@ from .research_live_credential_delivery import delivery
 from . import research_reader_identity as reader
 from .research_reader_window import _reader_window, control_identity, verify_active_window
 from .storage import encode
+from .research_live_census_boot import stops as recurring_stops, verify_installation as verify_boot_stop
 
 CONFIG = Path("/etc/bakata/research/catalog-census-controller.json")
 PUBLISHER = Path("/opt/bakata/research/infra/research-worker/catalog-census-publication.php")
@@ -140,7 +141,7 @@ def service_client(credentials, service):
             retries={"total_max_attempts": 1}, proxies={}, ignore_configured_endpoint_urls=True))
 
 
-def production_admission(*, require_empty=True):
+def production_admission(*, require_empty=True, active_run=None):
     """Validate installed barriers and unchanged commerce; never restart either."""
     if INSTALL_ROOT not in [Path(p) for p in sys.path]:
         sys.path.insert(0, str(INSTALL_ROOT))
@@ -158,6 +159,8 @@ def production_admission(*, require_empty=True):
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-4-13")).verify()
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-5-13")).verify()
     historical_stops()
+    verify_boot_stop()
+    recurring_stops(active_run=active_run)
     return True
 
 
@@ -363,6 +366,7 @@ def prepare_window(window):
         handle.write(secrets.token_hex(32).encode()); handle.flush(); os.fsync(handle.fileno())
     os.chown(window.root/"db-password", 33, 33)
     (window.root/"proxy-gate").mkdir(mode=0o755)
+    (window.root/"proxy-gate").chmod(0o755)  # systemd UMask=0077
     third = window.config["network_third_octet"]
     shape = ShapePlan(window.boundary, window.private, f"10.253.{third}.3", f"10.253.{third}.2",
         window.until, window.config["images"]["worker"], window.config["images"]["database"],
@@ -375,7 +379,7 @@ def prepare_window(window):
     boot_shape(window.state, binding, docker, deny)
     boot_guarded_proxy(window.state, binding, docker, deny, ledger)
     def verify():
-        production_admission(require_empty=False)
+        production_admission(require_empty=False, active_run=window.run)
         preflight(binding, profile=COMPACT_LAB)
         pp, dp = (docker.inspect("container", binding.proxy)["State"]["Pid"],
                   docker.inspect("container", binding.database)["State"]["Pid"])

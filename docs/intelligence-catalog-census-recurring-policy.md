@@ -131,3 +131,20 @@ Antes de desplegar sigue siendo obligatorio comprobar el arranque de las
 barreras para nuevas ventanas recurrentes, las dependencias del host, la
 adopción de los trece recibos reales y la primera ejecución supervisada.
 No hay autorización nueva ni cambios en producción por este commit.
+
+## Cierre recurrente al arrancar Docker
+
+El drop-in `30-catalog-census.conf` añade, sin reemplazar los anteriores,
+un cierre de emergencia para los intents durables de cada ventana. Debe
+instalarse junto con una copia exacta de `research_live_census_boot.py` en
+`/opt/bakata/research-census/boot/`, usando el PYTHONPATH de la release de
+boot ya admitida. El root de coordinación debe existir antes de instalarlo.
+No requiere credenciales, no abre el lector ni modifica el checkpoint.
+Cada ejecución verifica los cierres anteriores, y excluye solo su propia
+ventana durante la comprobación previa a la concesión. Un intent ilegible o
+una forma sin intent bloquea el arranque en vez de permitir tráfico incierto.
+El hook se instala únicamente después de revisar el paquete y el orden de
+arranque real; no reiniciar Docker como parte de la instalación. El chequeo
+histórico de identidad del daemon/comercio sigue siendo conservador: tras un
+reinicio no se reanuda sin reconciliar la admisión del host. La seguridad de
+boot no implica reanudación automática de un intento incierto.
