@@ -429,7 +429,9 @@ final class VisibleCatalogPanel
                         SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
                     WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
-                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a></p>';
+                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a>';
+                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(ObservedMarketEvidence::url($id)).'">Abrir expediente actual</a>';
+                echo '</p>';
             } else {
                 self::filterForm($f);
                 $rows=self::browse($f,$page);
@@ -456,7 +458,9 @@ final class VisibleCatalogPanel
                 foreach (['display_price','suggested_price','display_stock'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
                 $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
                 echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
-                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
+                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a>';
+                if (!$history) echo '<br><a href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Abrir expediente</a>';
+                echo '</td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
             echo '</tbody></table></div>';

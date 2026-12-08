@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Bakata\Core\Intelligence;
 
+require_once __DIR__.'/PrivatePublicationReader.php';
+
 /** Strict, synthetic-only local view. No ledger access or request-controlled paths. */
 final class FunnelPublishedView
 {
@@ -114,24 +116,12 @@ final class FunnelPublishedView
         }
         return $d;
     }
-    public static function read(string $path=self::PATH,?int $now=null): array {
-        $now=$now??time();
-        $fail=static fn(string $status):array=>['status'=>$status,'data'=>null];
-        clearstatcache(true,$path);
-        if (is_link($path)) return $fail('invalid');
-        if (!file_exists($path)) return $fail('missing');
-        if (!is_file($path)) return $fail('invalid');
-        $f=@fopen($path,'rb');
-        if ($f===false) return $fail('invalid');
-        try {
-            $s=fstat($f);
-            if ($s===false||($s['mode']&0170000)!==0100000||($s['mode']&0027)!==0||$s['nlink']!==1||$s['size']<1||$s['size']>self::MAX_BYTES||$s['mtime']>$now) return $fail('invalid');
-            if ($now-$s['mtime']>self::MAX_AGE) return $fail('stale');
-            $raw=stream_get_contents($f,self::MAX_BYTES+1);
-            if (!is_string($raw)||strlen($raw)!==$s['size']) return $fail('invalid');
-            return ['status'=>'fresh','data'=>self::decode($raw,$now)];
-        } catch (\OutOfRangeException $e) { return $fail('stale'); }
-        catch (\Throwable $e) { return $fail('invalid'); }
-        finally { fclose($f); }
+    public static function read(string $path=self::PATH,?int $now=null): array
+    {
+        $result=PrivatePublicationReader::read($path,$now??time(),self::MAX_BYTES,self::MAX_AGE,
+            static fn(string $raw,int $at):array=>self::decode($raw, $at),null,true);
+        // Preserve the synthetic view's existing two-key result contract.
+        unset($result['published_at']);
+        return $result;
     }
 }
