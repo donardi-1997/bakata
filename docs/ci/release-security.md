@@ -76,3 +76,7 @@ unauthenticated; it is not a CD authorization mechanism.
 
 No AWS API, DNS, SSM, ECR publication, runner provisioning or deployment is
 performed by BCI.
+
+## Alcance de la decisión BCO-10c
+
+El propietario ha elegido una solicitud explícita única para el futuro canal BCO de producción. El contrato offline de preparación registra esa preferencia sin aprobar ningún despliegue ni certificar reglas activas. La tabla y los gates BCI/BPR anteriores siguen aplicables a sus mecanismos existentes; no se altera `infra/ci/bci-security-policy.json` ni las validaciones de promociones. Antes de activar otro canal, reconciliar las políticas y verificar la configuración efectiva. No se otorgan permisos ni se eluden restricciones de ejecución.

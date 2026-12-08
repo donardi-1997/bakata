@@ -13,8 +13,10 @@ TARGETS = {
 }
 PATH = "infra/iam/bakata-release-identity.proposed.json"
 PRODUCTION_APPROVAL = {
-    "mode": "single-owner", "reviewer": "donardi-1997", "reviewer_id": 306037785,
-    "manual_approval_required": True, "prevent_self_review": False,
+    "mode": "single-owner-explicit-dispatch",
+    "requester": "donardi-1997", "requester_id": 306037785,
+    "explicit_request_required": True, "required_event": "workflow_dispatch",
+    "manual_approval_required": False, "prevent_self_review": False,
     "administrator_bypass": False, "allowed_ref": "refs/heads/main",
     "live_protection_verified": False,
 }
