@@ -43,6 +43,14 @@ on:
         description: Optional exact artifact run attempt
         type: string
         required: false
+      expected_artifact_id:
+        description: Optional selected BPR artifact ID (requires digest and publisher)
+        type: string
+        required: false
+      expected_github_digest:
+        description: Optional selected GitHub container digest sha256:...
+        type: string
+        required: false
       approval_rehearsal:
         description: Rehearse manual production approval without AWS or deployment
         type: boolean
@@ -91,6 +99,8 @@ jobs:
           COMPONENT: ${{ inputs.component }}
           PUBLISHER_RUN: ${{ inputs.publisher_run }}
           PUBLISHER_ATTEMPT: ${{ inputs.publisher_attempt }}
+          EXPECTED_ARTIFACT_ID: ${{ inputs.expected_artifact_id }}
+          EXPECTED_GITHUB_DIGEST: ${{ inputs.expected_github_digest }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -98,6 +108,10 @@ jobs:
           if [[ -n "$PUBLISHER_RUN" || -n "$PUBLISHER_ATTEMPT" ]]; then
             [[ "$PUBLISHER_RUN" =~ ^[1-9][0-9]*$ && "$PUBLISHER_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
             args+=(--publisher-run "$PUBLISHER_RUN" --publisher-attempt "$PUBLISHER_ATTEMPT")
+          fi
+          if [[ -n "$EXPECTED_ARTIFACT_ID" || -n "$EXPECTED_GITHUB_DIGEST" ]]; then
+            [[ "$COMPONENT" == store && "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_GITHUB_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            args+=(--expected-artifact-id "$EXPECTED_ARTIFACT_ID" --expected-github-digest "$EXPECTED_GITHUB_DIGEST")
           fi
           python3 scripts/bakata_ops_release.py --source "$SOURCE_SHA" --target "$TARGET_ENV" --component "$COMPONENT" --repository-root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ops-release-plan.json" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

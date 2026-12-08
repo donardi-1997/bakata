@@ -232,3 +232,26 @@ Conserva GET de solo lectura, sin nuevos permisos, rutas o schedulers.
 El template generado del collector se actualiza; publicación y despliegue
 cloud pendientes de CI/revisión. BCO-10d deberá integrar el recibo autenticado
 de preparación, no confiar en este inventario para habilitar el motor.
+
+## BCO-10d — preparación fijada al artefacto seleccionado
+
+El portal genera instrucciones manuales de preparación por destino para un
+SHA con CI observado exitoso y paquete listado no caducado. Si hay varios
+paquetes, se selecciona explícitamente uno; no se sustituye el paquete al
+caducar o desaparecer. Las instrucciones se borran con evidencia inválida,
+selección diferente o sesión terminada. Solo se muestran comandos para el
+workflow existente de preparación (no dispatch automático ni despliegue).
+QA puede preparar un plan, pero conserva NO-GO operativo.
+
+El workflow acepta opcionalmente el par expected_artifact_id y
+expected_github_digest, solo store con run/attempt exactos. El preparador
+comprueba ID y digest externos contra API autenticada antes de descargar,
+recalcula SHA-256 de los bytes y exige que el recibo del verificador coincida.
+Conserva la validación previa de main, CI exacto, job y manifiesto interno.
+Emite binding canónico no autorizante de SHA, target digest, run/attempt CI,
+publisher, ID/digest y digest de recibo. No es firma, aprobación ni lease;
+requiere verificación de nuevo antes de uso operativo. Los consumidores
+manuales antiguos sin pin siguen siendo plan-only. Sin IAM, SSM, portal
+write API, dispatch automático, credenciales nuevas o despliegue. La UI
+solo presenta comandos; no se presenta un recibo real hasta ejecutar el
+workflow autenticado y revisar su artefacto de salida.

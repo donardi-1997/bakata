@@ -1,4 +1,5 @@
 import datetime as dt
+import hashlib
 from pathlib import Path
 import unittest
 from unittest.mock import patch, Mock
@@ -112,6 +113,71 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ProvenanceError,"not-unique"):
                 release.receive_bpr(Path("."),SHA,api,{"run_id":31,"run_attempt":1},99,1)
         api.download.assert_not_called()
+
+    def test_pinned_metadata_and_bytes_and_receipt(self):
+        raw=b"test"
+        h=hashlib.sha256(raw).hexdigest()
+        pin=release.artifact_pin(17,"sha256:"+h)
+        for fault in ("none","id","digest","bytes","receipt"):
+            api=Mock()
+            api.json.return_value=run(id=99,path=release.PUBLISH_WORKFLOW,event="workflow_dispatch")
+            artifact={"name":f"bpr-release-{SHA}-99-1","id":17,"expired":False,
+                      "digest":"sha256:"+h,"size_in_bytes":4,"workflow_run":{"id":99}}
+            receipt={"source_commit":SHA,"ci_run_id":31,"ci_run_attempt":1,
+                     "github_artifact_id":17,"github_artifact_sha256":h,
+                     "deployment_authorized":False,"deployment_performed":False}
+            if fault=="id": artifact["id"]=18
+            if fault=="digest": artifact["digest"]="sha256:"+"0"*64
+            if fault=="receipt": receipt["github_artifact_id"]=18
+            api.pages.side_effect=[[{"name":"publish","status":"completed","conclusion":"success"}],
+                                   [artifact],[run()]]
+            api.download.return_value=b"evil" if fault=="bytes" else raw
+            with patch.object(release,"is_main_ancestor",return_value=True), \
+                 patch.object(release,"verify_bundle",return_value=(receipt,{})) as verify:
+                args=(Path("."),SHA,api,{"run_id":31,"run_attempt":1},99,1)
+                if fault=="none":
+                    self.assertEqual(release.receive_bpr(*args,pin=pin),receipt)
+                else:
+                    with self.assertRaisesRegex(release.ProvenanceError,"selected-artifact-"):
+                        release.receive_bpr(*args,pin=pin)
+                if fault in ("id","digest"): api.download.assert_not_called()
+                if fault in ("id","digest","bytes"): verify.assert_not_called()
+
+    def test_binding_is_target_specific_and_non_authorizing(self):
+        bindings=[]
+        for target in ("production","qa"):
+            api=Mock()
+            api.pages.side_effect=[[run()],jobs()]
+            receipt={"source_commit":SHA,"deployment_authorized":False}
+            with patch.object(release,"is_main_ancestor",return_value=True), \
+                 patch.object(release,"receive_bpr",return_value=receipt) as receive:
+                result=release.plan(Path("."),SHA,target,api,publisher_run=99,publisher_attempt=1,
+                                    expected_artifact_id=17,expected_github_digest="sha256:"+"a"*64)
+            self.assertEqual(receive.call_args.kwargs["pin"],result["selected_artifact_pin"])
+            binding=result["preparation_binding"]
+            self.assertEqual(binding["receipt_sha256"],release.digest(receipt))
+            self.assertEqual(binding["binding_sha256"],release.digest({k:v for k,v in binding.items() if k!="binding_sha256"}))
+            self.assertEqual(binding["target"],target)
+            self.assertFalse(binding["deployment_authorized"])
+            self.assertFalse(result["deployment_authorized"])
+            self.assertEqual(result["decision"],"NO-GO")
+            bindings.append(binding["binding_sha256"])
+        self.assertNotEqual(*bindings)
+
+    def test_partial_or_invalid_pin_never_queries_api(self):
+        for kwargs in (
+            {"expected_artifact_id":17},
+            {"expected_github_digest":"sha256:"+"a"*64},
+            {"expected_artifact_id":True,"expected_github_digest":"sha256:"+"a"*64},
+            {"expected_artifact_id":17,"expected_github_digest":"latest"},
+            {"expected_artifact_id":17,"expected_github_digest":"sha256:"+"a"*64},
+            {"expected_artifact_id":17,"expected_github_digest":"sha256:"+"a"*64,
+             "publisher_run":99,"publisher_attempt":1,"component":"intelligence-census"},
+        ):
+            api=Mock()
+            with self.assertRaises(ValueError):
+                release.plan(Path("."),SHA,"production",api,**kwargs)
+            api.pages.assert_not_called()
 
     def test_census_component_uses_its_own_verifier(self):
         api=Mock()
