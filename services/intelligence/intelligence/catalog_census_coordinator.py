@@ -31,6 +31,7 @@ ROOT = Path("/var/lib/bakata-research/catalog-census")
 POLICY = Path("/etc/bakata/research/catalog-census-policy.json")
 KEY = {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": "CENSUS"}}
 MAX_WINDOW = 10
+MAX_SEED_BYTES = 32 * 1024 * 1024
 
 
 def private_root(root):
@@ -300,10 +301,14 @@ def _historical_audit(archive, directories, *, now):
 def _historical_snapshot(directories):
     """Read only the bounded, canonical records already admitted by audit."""
     snapshots = []
+    total_bytes = 0
     for directory in directories:
         source = Path(directory)
         raw = read_record(source/"run.json", 8192)
         plan = json.loads(raw)
+        if plan != policy(plan["run"], plan["store"], plan["first"], plan["last"],
+                          plan["until"], plan["operator"], plan["source_ref"]):
+            raise ValueError("Invalid historical snapshot plan")
         records = {"run.json": raw}
         hashes, times = [], []
         for page in range(plan["first"], plan["last"]+1):
@@ -322,6 +327,9 @@ def _historical_snapshot(directories):
         close = source/"closed.json"
         if os.path.lexists(close):
             records[close.name] = read_record(close, 8192)
+        total_bytes += sum(len(value) for value in records.values())
+        if total_bytes > MAX_SEED_BYTES:
+            raise ValueError("Historical snapshot exceeds bounded adoption size")
         snapshots.append((plan, records, hashes, times))
     return snapshots
 
