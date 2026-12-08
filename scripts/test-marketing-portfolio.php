@@ -30,6 +30,10 @@ try{
     file_put_contents($path,$raw);chmod($path,0640);touch($path,$now);
     ck(V::read($path,$now)['status']==='fresh');
     ck(V::read($path,$now+901)['status']==='stale');
+    $midnight=strtotime($d['as_of'].'T23:59:59Z');
+    touch($path,$midnight);
+    ck(V::read($path,$midnight+2)['status']==='stale');
+    touch($path,$now);
     ck(symlink($path,$link));ck(V::read($link,$now)['status']==='invalid');unlink($link);
     ck(link($path,$link));ck(V::read($path,$now)['status']==='invalid');unlink($link);
     chmod($path,0666);ck(V::read($path,$now)['status']==='invalid');
