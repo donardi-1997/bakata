@@ -195,3 +195,24 @@ obtener aprobación específica y ejecutar smoke post-deploy/rollback real.
 No se altera ningún workflow privilegiado, IAM, SSM o servidor. No se reutiliza
 el adapter BPR v2 con un packet directo. Pruebas offline cubren ambos destinos,
 Dev, cruces de target, CI/recibo alterado, gates, aceptación y compatibilidad v2.
+
+## BCO-10b — selector local de versiones observadas
+
+El portal permite seleccionar el SHA actual observado de main o un SHA de
+la muestra acotada de Foundation (solo push/manual, metadatos run/attempt),
+con deduplicación por run/attempt más reciente observado. No es una lista
+exhaustiva de commits elegibles ni prueba de ancestry histórica; el preparador
+autenticado sigue siendo obligatorio. Ambos destinos usan el mismo SHA
+seleccionado, nunca se instala automáticamente. La selección permanece solo
+en memoria durante la sesión, se conserva si sigue en la muestra y se borra
+si desaparece o caduca, falla el inventario o termina la sesión. Se recalcula
+la frescura al volver a la página y en el sondeo periódico.
+
+Muestra el estado del inventario census únicamente cuando coincide el SHA.
+El inventario BPR de tienda aún no existe en el portal: se declara sin
+verificar y se enlaza el workflow de empaquetado, no se deduce del CI.
+La consulta de artifacts de tienda queda para BCO-10c. No hay nuevos endpoints,
+permisos, collector, dispatch, aprobación ni ejecución. Los cuatro botones
+siguen deshabilitados; QA sigue pausado y Dev excluido. Pruebas browser cubren
+selección histórica fallida, conservación durante refresh, evidencia por SHA,
+PR-only CI, caducidad y limpieza.
