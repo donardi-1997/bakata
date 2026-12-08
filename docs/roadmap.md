@@ -5,6 +5,10 @@
 > estado actual. Para `main`, PR abiertos, Actions y bloqueos vigentes, consulte
 > [`integration-status-2026-12-05.md`](integration-status-2026-12-05.md).
 
+## Intelligence — ruta comercial consolidada
+
+Consultar [la guía maestra de consolidación](intelligence-consolidation.md) para las prioridades, autoridades de datos y gates del primer producto real. Reutilizar INT/BIF/BBA/IC/ICO/MKT/BAA existentes. Los registros históricos de abajo conservan su alcance.
+
 ## Sprint 01 — Foundation
 - [x] Repositorio y documentación inicial.
 - [x] Compose, script de instalación, tema y plugin base.

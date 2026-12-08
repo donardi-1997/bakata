@@ -10,6 +10,8 @@ PIN = re.compile(r"[0-9a-f]{40}")
 PRIVILEGED = re.compile(r"^\s+([A-Za-z0-9_-]+):\s*write\s*(?:#.*)?$")
 USE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
 TOP_JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+# Literal legacy routes only; not a proof of absence of indirect references.
+RETIRED_DEPLOY = re.compile(r"BakataGitHubDeployDevRole|Bakata-DeployDev|bakata-deploy-dev|\bdeploy_dev\b|\bDEPLOY_DEV_ROLE\b", re.I)
 LEGACY_PRIVILEGED_WORKFLOWS = {"ci.yml": [], "research-image-publish.yml": ["publish"]}
 CANDIDATE_OIDC_WORKFLOWS = {
     "qa-backup.yml": ["backup"],
@@ -18,6 +20,7 @@ CANDIDATE_OIDC_WORKFLOWS = {
     "qa-provision.yml": ["provision"],
     "qa-start.yml": ["start"],
     "qa-stop.yml": ["stop"],
+    "ecr-candidate-publish.yml": ["publish"],
 }
 
 
@@ -27,6 +30,8 @@ def inspect_workflow(name, source, allowed):
     job = None
     jobs = False
     for n, line in enumerate(source.splitlines(), 1):
+        if not line.lstrip().startswith("#") and RETIRED_DEPLOY.search(line):
+            findings.append(f"{name}:{n}: retired Dev deployment route rejected")
         if line.startswith("jobs:"):
             jobs = True
         elif re.match(r"^[^\s#]", line):

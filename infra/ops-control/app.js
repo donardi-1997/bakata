@@ -171,6 +171,15 @@ function renderRepository(container,data){
   const release=recent?repo.release:null;
   container.append(element("p",release?release.tag+" · "+localDate(release.published_at):"Sin release verificado; no significa que no existan releases."));
   container.append(link("Releases en GitHub","https://github.com/donardi-1997/bakata/releases"));
+  container.append(element("h3","Paquete de Intelligence · inventario de main"));
+  const census=recent?repo.census_artifact:null;
+  const labels={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+  if(census?.scope==="inventory-only"&&validSha(census.sha)&&Number.isSafeInteger(census.run_id)&&census.run_id>0&&Object.hasOwn(labels,census.artifact_state)){
+    const line=element("div",null,"actions");
+    line.append(element("span",labels[census.artifact_state]+" · CI "+census.ci_state+" · intento "+census.attempt),commitLink(census.sha),link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+census.run_id));
+    container.append(line);
+  }else container.append(element("p","Sin inventario reciente del paquete de Intelligence.","note"));
+  container.append(element("p","Metadatos únicamente: no certifican la integridad, autorización o instalación del paquete.","note"));
   if(recent)container.append(element("p","Captura del repositorio: "+localDate(repo.captured),"note"));
 }
 function backupAgeLabel(value){
@@ -192,6 +201,9 @@ function renderP1(data){
   container.append(element("p",release.decision==="review-required"?"Manifiesto estructuralmente válido; requiere verificación y aprobación humana.":"Despliegue bloqueado: sin manifiesto elegible."));
   if(release.decision==="review-required"&&/^[a-f0-9]{40}$/.test(release.commit||""))container.append(element("p","Candidato: "+release.commit,"note"));
   container.append(link("Revisar GitHub Actions","https://github.com/donardi-1997/bakata/actions"));
+  const marker=freshEvidence(data.p0,300000)?data.p0.production?.release_marker:null;
+  container.append(element("p",marker==="clear"?"Marcador histórico de release: libre (no certifica ausencia de otros bloqueos).":marker==="present"?"Marcador histórico de release: presente; requiere reconciliación.":"Marcador histórico de release: sin verificar.","note"));
+  container.append(element("p","Instalación Intelligence y rollback: sin recibo operativo verificado. No se infieren del CI.","note"));
   renderRepository(container,data);
   container.append(element("h3","Respaldos de producción"));
   const b=e.backup;
