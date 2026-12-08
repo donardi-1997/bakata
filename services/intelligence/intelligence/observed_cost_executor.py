@@ -1,0 +1,171 @@
+"""Explicit one-revision local economic calculation; no scheduler or commercial action.
+
+Run only from a trusted, reviewed checkout on the authorized Compose host.
+The Docker operator is privileged. This is not a sandbox or remote service.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+from .observed_cost_handoff import MAX_PACKET, consume, _constant
+from .observed_market import unique
+from .observed_cost_return import sign as sign_unit
+from .observed_campaign_return import sign as sign_campaign
+
+ROOT = Path(__file__).resolve().parents[3]
+KEY_ENV = "BAKATA_COST_RETURN_KEY_HEX"
+HEX = re.compile(r"[a-f0-9]{64}")
+MAX_ASSUMPTIONS = 8192
+TIMEOUT = 40
+LEDGER = r"\Bakata\Core\Intelligence\ObservedCostReview"
+
+
+class ExecutionRefused(RuntimeError):
+    pass
+
+
+def validate_selection(identity, revision, actor, mode):
+    if (type(identity) is not str or not HEX.fullmatch(identity)
+            or type(revision) is not str or not HEX.fullmatch(revision)
+            or type(actor) is not int or not 1 <= actor <= 2**63-1
+            or mode not in ("unit", "campaign")):
+        raise ValueError("Explicit identity, revision, operator and mode required")
+
+
+def read_json(raw, limit):
+    if type(raw) is not bytes or not 0 < len(raw) <= limit:
+        raise ValueError("Bounded input required")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=_constant)
+
+
+class ComposeTransport:
+    """Fixed CLI operations. No shell, caller-provided PHP or arbitrary paths."""
+
+    def __init__(self, root=ROOT):
+        self.root = Path(root).resolve(strict=True)
+        if not (self.root / "compose.yaml").is_file():
+            raise ValueError("Checkout missing")
+
+    def _wp(self, actor, code, *, data=b"", key=None, limit=MAX_PACKET):
+        env = os.environ.copy()
+        env.pop(KEY_ENV, None)
+        # Do not permit ambient Compose file or project redirection.
+        for name in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_ENV_FILES",
+                     "COMPOSE_PROFILES", "COMPOSE_PATH_SEPARATOR"):
+            env.pop(name, None)
+        command = ["docker", "compose", "--project-directory", str(self.root),
+                   "-f", str(self.root / "compose.yaml"), "run", "--rm",
+                   "--no-deps", "--pull", "never", "-T"]
+        if key is not None:
+            env[KEY_ENV] = key.hex()
+            command += ["-e", KEY_ENV]
+        command += ["cli", "wp", "--user="+str(actor), "eval", code]
+        # Fixed trusted CLI, no payload in argv or logs. Output is kept in an
+        # anonymous private temporary file and only a bounded prefix is read.
+        # A misbehaving local process can still consume disk until timeout.
+        with tempfile.TemporaryFile() as output:
+            try:
+                p = subprocess.run(command, cwd=self.root, env=env, input=data,
+                                   stdout=output, stderr=subprocess.DEVNULL,
+                                   timeout=TIMEOUT, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                raise ExecutionRefused("Local CLI unavailable or timed out") from None
+            if p.returncode != 0:
+                raise ExecutionRefused("Local CLI refused")
+            output.seek(0)
+            raw = output.read(limit+1)
+        if not 0 < len(raw) <= limit:
+            raise ExecutionRefused("Unexpected CLI output")
+        return raw
+
+    def project(self, identity, revision, actor, mode):
+        validate_selection(identity, revision, actor, mode)
+        reader = "currentCampaign" if mode == "campaign" else "currentResult"
+        # All substituted values are exact hex or a fixed method name.
+        code = (
+            f"$p={LEDGER}::project('{identity}','{revision}',time());"
+            "$s=$p['snapshot'];"
+            f"$r={LEDGER}::{reader}('{identity}',"
+            "['observed_at'=>$s['observed_at'],'digest'=>$s['observation_digest']],"
+            f"'{revision}',time());"
+            "echo json_encode($r===null?$p:['status'=>'existing-result-no-write'],JSON_THROW_ON_ERROR);"
+        )
+        return self._wp(actor, code)
+
+    def accept(self, identity, revision, actor, mode, signed, key):
+        validate_selection(identity, revision, actor, mode)
+        method = "acceptCampaign" if mode == "campaign" else "acceptResult"
+        code = (
+            "$raw=stream_get_contents(STDIN,32769);"
+            f"echo json_encode(['status'=>{LEDGER}::{method}($raw,time())],JSON_THROW_ON_ERROR);"
+        )
+        return self._wp(actor, code, data=signed, key=key, limit=1024)
+
+
+def execute(identity, revision, actor, mode, *, assumptions, key, transport, clock=time.time):
+    validate_selection(identity, revision, actor, mode)
+    if type(key) is not bytes or len(key) != 32:
+        raise ValueError("Dedicated key required")
+    if mode == "unit" and assumptions is not None:
+        raise ValueError("Unexpected campaign assumptions")
+    if mode == "campaign" and type(assumptions) is not dict:
+        raise ValueError("Explicit campaign assumptions required")
+    raw = transport.project(identity, revision, actor, mode)
+    packet = read_json(raw, MAX_PACKET)
+    if packet == {"status": "existing-result-no-write"}:
+        # Not an assertion that new assumptions equal those already stored.
+        return "existing-result-no-write"
+    now = int(clock())
+    result = consume(raw, now=now)
+    if result["revision_id"] != revision or result["unit"]["identity"] != identity:
+        raise ValueError("Unexpected selected revision")
+    signed = (sign_unit(raw, now=now, key=key) if mode == "unit"
+              else sign_campaign(raw, assumptions, now=now, key=key))
+    payload = json.dumps(signed, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(payload) > (16384 if mode == "unit" else 32768):
+        raise ValueError("Return size")
+    # No retries: a timeout after commit is an uncertain result. Operator must
+    # re-read current state before another explicit invocation.
+    try:
+        receipt = read_json(transport.accept(identity, revision, actor, mode, payload, key), 1024)
+        if type(receipt) is not dict or set(receipt) != {"status"} or receipt["status"] not in ("saved", "replay"):
+            raise ValueError("Receipt")
+    except (ExecutionRefused, ValueError, TypeError, KeyError, RecursionError):
+        raise ExecutionRefused("Import unconfirmed; inspect dossier before retry") from None
+    return receipt["status"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--identity", required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--wp-user", required=True, type=int)
+    parser.add_argument("--mode", required=True, choices=("unit", "campaign"))
+    parser.add_argument("--apply", action="store_true", required=True,
+                        help="Explicitly allow one private derived-result import")
+    args = parser.parse_args()
+    try:
+        secret = os.environ.get(KEY_ENV, "")
+        if not HEX.fullmatch(secret):
+            raise ValueError("Dedicated key unavailable")
+        assumptions = (read_json(sys.stdin.buffer.read(MAX_ASSUMPTIONS+1), MAX_ASSUMPTIONS)
+                       if args.mode == "campaign" else None)
+        status = execute(args.identity, args.revision, args.wp_user, args.mode,
+                         assumptions=assumptions, key=bytes.fromhex(secret),
+                         transport=ComposeTransport())
+    except ExecutionRefused as exc:
+        parser.exit(1, str(exc)+"\n")
+    except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
+        parser.exit(1, "Economic execution refused; inspect the private dossier.\n")
+    print(json.dumps({"status": status, "commercial_authorized": False,
+                      "dispatch_authorized": False, "spend_authorized": False}))
+
+
+if __name__ == "__main__":
+    main()

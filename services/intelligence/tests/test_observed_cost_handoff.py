@@ -150,3 +150,43 @@ class HandoffTests(unittest.TestCase):
             sign(raw,{**assumptions,"valid_until":NOW},now=NOW,key=key)
         with self.assertRaises(ValueError):
             sign(raw,{**assumptions,"scenarios":{"base":{},"stress":{}}},now=NOW,key=key)
+
+
+    def test_executor_bound_single_import_and_no_retry(self):
+        from intelligence.observed_cost_executor import execute, ExecutionRefused
+        from unittest.mock import Mock
+        data=packet()
+        identity=data["snapshot"]["identity"]
+        revision=data["revision_id"]
+        transport=Mock()
+        transport.project.return_value=encode(data)
+        transport.accept.return_value=b'{"status":"saved"}'
+        key=bytes(range(32))
+        def run(**overrides):
+            args=dict(identity=identity,revision=revision,actor=1,mode="unit",
+                      assumptions=None,key=key,transport=transport,clock=lambda:NOW)
+            return execute(**(args|overrides))
+        self.assertEqual(run(),"saved")
+        transport.project.assert_called_once_with(identity,revision,1,"unit")
+        transport.accept.assert_called_once()
+        signed=json.loads(transport.accept.call_args.args[4])
+        self.assertEqual(json.loads(signed["payload"])["revision_id"],revision)
+        transport.reset_mock()
+        transport.project.return_value=b'{"status":"existing-result-no-write"}'
+        self.assertEqual(run(),"existing-result-no-write")
+        transport.accept.assert_not_called()
+        transport.reset_mock()
+        transport.project.return_value=encode(data)
+        with self.assertRaises(ValueError):
+            run(revision="b"*64)
+        transport.accept.assert_not_called()
+        with self.assertRaises(ValueError):
+            run(mode="campaign")
+        with self.assertRaises(ValueError):
+            run(identity="not-a-digest")
+        with self.assertRaises(ValueError):
+            run(actor=True)
+        transport.accept.side_effect=ExecutionRefused("fixture failure")
+        with self.assertRaisesRegex(ExecutionRefused,"Import unconfirmed"):
+            run()
+        transport.accept.assert_called_once()

@@ -18,6 +18,7 @@ on:
       - 'services/intelligence/intelligence/observed_cost_handoff.py'
       - 'services/intelligence/intelligence/observed_cost_return.py'
       - 'services/intelligence/intelligence/observed_campaign_return.py'
+      - 'services/intelligence/intelligence/observed_cost_executor.py'
       - 'services/intelligence/intelligence/observed_campaign.py'
       - 'services/intelligence/intelligence/campaign_economics.py'
       - 'services/intelligence/tests/test_observed_cost_handoff.py'
@@ -60,7 +61,8 @@ jobs:
           result=$(mktemp)
           signed=$(mktemp)
           combined=$(mktemp)
-          trap 'rm -f "$packet" "$result" "$signed" "$combined"; unset BAKATA_COST_RETURN_KEY_HEX' EXIT
+          selection=$(mktemp)
+          trap 'rm -f "$packet" "$result" "$signed" "$combined" "$selection"; unset BAKATA_COST_RETURN_KEY_HEX' EXIT
           export BAKATA_COST_RETURN_KEY_HEX=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_PACKET_FIXTURE=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-review-ci.php)" > "$packet"
           PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_handoff < "$packet" > "$result"
@@ -99,7 +101,30 @@ jobs:
               evidence_refs={k:"fixture-"+k for k in EVIDENCE})
           print(json.dumps(dict(unit=unit,campaign=sign(raw,a,now=now,key=bytes.fromhex(os.environ["BAKATA_COST_RETURN_KEY_HEX"])))))
           PY
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$combined"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_EXECUTOR_FIXTURE=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$combined" > "$selection"
+          PYTHONPATH=services/intelligence python3 - "$selection" <<'PY'
+          import json,os,subprocess,sys,time
+          from intelligence.observed_cost_handoff import consume
+          with open(sys.argv[1],encoding="utf-8") as f:
+              selection=json.load(f)
+          packet=selection["packet"]
+          now=int(time.time())
+          u=consume(json.dumps(packet).encode(),now=now)["unit"]
+          a=selection["assumptions"]
+          a.update(review_sha256=u["review_sha256"],reviewed_at=now,valid_until=min(now+900,u["valid_until"]))
+          common=[sys.executable,"-m","intelligence.observed_cost_executor","--identity",u["identity"],
+                  "--revision",packet["revision_id"],"--wp-user",str(selection["actor"]),"--apply"]
+          def run(mode,expected):
+              raw=json.dumps(a).encode() if mode=="campaign" else b""
+              p=subprocess.run(common+["--mode",mode],input=raw,capture_output=True,timeout=100)
+              assert p.returncode==0,"executor refused"
+              assert json.loads(p.stdout)==dict(status=expected,commercial_authorized=False,dispatch_authorized=False,spend_authorized=False)
+          run("unit","saved")
+          run("campaign","saved")
+          run("unit","existing-result-no-write")
+          run("campaign","existing-result-no-write")
+          print("Local economic executor unit/COD and immutable-result rehearsal PASS")
+          PY
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export
         run: |

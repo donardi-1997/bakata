@@ -41,7 +41,7 @@ def collect(commit):
     files={}
     # Include transitive package-local imports, including function-local imports.
     queue=[MODULES+n+".py" for n in ("__init__","research_live_guarded_boot_stop",
-                                     "research_live_stop","research_live_recovery")]
+                                     "research_live_stop","research_live_recovery","research_live_historical_stop")]
     queue += ["scripts/"+s for s in SCRIPTS]
     available=set(git("ls-tree","-r","--name-only",commit,"services/intelligence/intelligence","scripts").decode().splitlines())
     while queue:

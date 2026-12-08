@@ -84,5 +84,10 @@ try {
     $reject(static fn()=>$ledger::acceptResult($raw,$now));
     $ck((int)$wpdb->get_var("SELECT COUNT(*) FROM `$table`")===1,'immutable result history');
     $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders,'Woo unchanged');
+    if (getenv('BAKATA_COST_EXECUTOR_FIXTURE')==='1') {
+        $selection=['actor'=>(int)$admins[0],'packet'=>$ledger::project($id,$next,time()),
+            'assumptions'=>json_decode($campaign['assumptions_payload'],true,12,JSON_THROW_ON_ERROR)];
+    }
 } finally { wp_set_current_user($prior); }
-echo "Signed economic return, live binding, revocation and supersession PASS\n";
+if (isset($selection)) echo json_encode($selection,JSON_THROW_ON_ERROR)."\n";
+else echo "Signed economic return, live binding, revocation and supersession PASS\n";
