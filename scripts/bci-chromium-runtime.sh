@@ -10,9 +10,11 @@ scratch=
 changed_sources=0
 changed_conf=0
 archives=
+replay_archive=
 cache_status=disabled
 cache_verified=0
 cache_saved=0
+cache_replayed=0
 cleanup() {
   local result=$? restore_failed=0
   trap - EXIT
@@ -22,14 +24,17 @@ cleanup() {
   if [[ "$changed_conf" == 1 ]]; then
     sudo rm -- "$apt_conf" || restore_failed=1
   fi
+  if [[ -n "$replay_archive" ]]; then
+    sudo rm -rf -- "$replay_archive" || restore_failed=1
+  fi
   if [[ -n "$archives" ]]; then
     sudo rm -rf -- "$archives" || restore_failed=1
   fi
   if [[ -n "$scratch" ]]; then rm -f -- "$scratch/original.sources" "$scratch/optimized.sources" "$scratch/network.conf"; rmdir -- "$scratch" || restore_failed=1; fi
   if [[ "$restore_failed" == 1 ]]; then result=1; fi
   local timing
-  timing=$(printf 'BCI_TIMING chromium_system_seconds=%s source=%s exit=%s apt_cache=%s verified=%s saved=%s' \
-    "$((SECONDS-started))" "$source_mode" "$result" "$cache_status" "$cache_verified" "$cache_saved")
+  timing=$(printf 'BCI_TIMING chromium_system_seconds=%s source=%s exit=%s apt_cache=%s verified=%s saved=%s replayed=%s' \
+    "$((SECONDS-started))" "$source_mode" "$result" "$cache_status" "$cache_verified" "$cache_saved" "$cache_replayed")
   printf '%s\n' "$timing"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf '%s\n' "$timing" >> "$GITHUB_STEP_SUMMARY"
@@ -100,6 +105,32 @@ fi
 # installation. A failed or empty export never authorizes skipping installation.
 if [[ -n "$archives" && "${BCI_APT_CACHE_HIT:-}" != true ]]; then
   cache_saved=$(python3 scripts/bci_apt_cache.py export "$archives" "$cache")
+  # Verify the real cold-cache export can be recovered through the exact
+  # privileged restore path. Reuse this run's APT indexes; do not reinstall
+  # packages, make another network request, or publish from a PR.
+  if [[ "$cache_saved" -gt 0 ]]; then
+    replay_archive=$(sudo mktemp -d /var/cache/apt/bci-playwright-replay.XXXXXXXX)
+    sudo chmod 0755 "$replay_archive"
+    cache_replayed=$(sudo /usr/bin/python3 scripts/bci_apt_cache.py restore "$cache" "$replay_archive")
+    if [[ "$cache_replayed" != "$cache_saved" ]]; then
+      echo 'BCI APT export/restore count mismatch' >&2
+      exit 1
+    fi
+    # Compare names and bytes to the original verified export, without
+    # parsing any package. The replay archive contains only approved .debs.
+    python3 - "$cache" "$replay_archive" <<'PY'
+import hashlib
+import sys
+from pathlib import Path
+
+def inventory(directory):
+    return {p.name: hashlib.file_digest(p.open("rb"), "sha256").hexdigest()
+            for p in Path(directory).glob("*.deb")}
+
+if inventory(sys.argv[1]) != inventory(sys.argv[2]):
+    raise SystemExit("BCI APT replay byte inventory mismatch")
+PY
+  fi
 fi
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'apt_saved=%s\n' "$cache_saved" >> "$GITHUB_OUTPUT"

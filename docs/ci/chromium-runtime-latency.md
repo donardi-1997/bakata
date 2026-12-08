@@ -67,3 +67,24 @@ La caché no sustituye el resolvedor ni el instalador Playwright.
 El summary y logs muestran cache hit/miss y cantidad verificada/exportada.
 La preparación paralela queda pendiente. No se atribuye reducción
 adicional sin medición de hits reales después de integrar.
+
+
+## Tercera iteración — prueba de recuperación real antes de publicar
+
+Run 48119772257 (c0eae0f): 7/7 checks requeridos aprobados; los demás
+workflows de PR también aprobaron. Desde el primer timestamp del runner
+hasta el último del gate: 245 s (4m05s), frente a 453 s en el primer
+candidato. Chromium admin 14 s, catálogo 53 s, comercio 47 s; los tres
+lanes observaron cache miss y exportaron 11 paquetes verificados cada uno.
+Por ello, la mejora de tiempo observada NO se atribuye al cache hit.
+La medición no incluye cola anterior al primer runner.
+
+Antes de permitir el guardado de una caché no vacía, el candidato
+reproduce la restauración de sus descargas reales en otro directorio
+root-owned recién creado. Exige igualdad de conteos, nombres y SHA256
+y elimina el directorio al salir. No reinstala paquetes ni hace un
+segundo apt-get update para esta prueba local. Los índices son los de la
+instalación de ese mismo run; un hit persistente sigue requiriendo
+actualización autenticada y validación completa. Se registra replayed
+en BCI_TIMING. No se cambia la regla de guardado solo desde main
+protegido ni se concede autoridad de despliegue.
