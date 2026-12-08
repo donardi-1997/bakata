@@ -436,6 +436,9 @@ class RunTests(unittest.TestCase):
             c = first["candidates"][0]
             self.assertEqual(c["matched"], 2)               # 500 ml listings only
             self.assertEqual(first["observation_delta"]["total"]["first_observed"], 3)
+            self.assertEqual(first["review_triage"]["counts"]["evidence-review"], 1)
+            self.assertFalse(first["review_triage"]["model_dispatch_authorized"])
+            self.assertEqual(first["review_triage"]["shortlist"], [])
             metrics = first["acquisition_metrics"]
             self.assertEqual(metrics["total"]["operations"], 3)
             self.assertEqual(metrics["total"]["logical_gets"], 3)
@@ -452,6 +455,7 @@ class RunTests(unittest.TestCase):
             for idx in (0, 2):
                 web.routes[q_vtex][idx]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
             second = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
+            self.assertIn("material-price-change", second["review_triage"]["items"][0]["signals"])
             delta = second["observation_delta"]["total"]
             self.assertEqual((delta["observed"], delta["changed"], delta["unchanged"], delta["price_changed"]), (3, 1, 2, 1))
             changed = [l for l in second["candidates"][0]["listings"] if l["price_change_pct"] is not None]

@@ -171,3 +171,19 @@ after the compatible reader is deployed, because older readers reject extra
 keys. No production flag, file or publication was changed. No authorization
 or AI scheduling is implied. Python projection and PHP contract tests cover
 the optional shape, invalid values, privacy and scope.
+
+## Phase 8 — market-change advisory triage
+Reuse existing market economics, matches, source outcomes and previous completed
+observations. Add a bounded local review_triage projection; no parallel BIF
+funnel, agent, database or model dispatcher. Default advisory policy: absolute
+same-currency price change of at least 500 basis points and shortlist up to ten
+candidates (policy values are versioned by the schema and explicit in output).
+First-observed matched listing, material price change or known availability
+change are signals, not proof of demand. Require complete source outcomes,
+known costs and positive median contribution, a confirmed available COP-priced
+match and fresh supplier evidence when a Dropi ID is present. Non-COP priced
+matches block advisory promotion because existing economics assumes COP.
+No qualifying signal means monitor, not proof of valid prior AI analysis.
+No coverage claim, commercial approval or model execution permission. Local
+report only; existing admin publication unchanged. Four new offline unit tests
+and integration assertions. No reduction of provider calls claimed.

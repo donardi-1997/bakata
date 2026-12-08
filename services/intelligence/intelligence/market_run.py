@@ -20,6 +20,7 @@ import sqlite3
 
 from .market_adapters import enrich_from_json_ld, fetch_catalog, search
 from .acquisition_metrics import AcquisitionMetrics
+from .market_triage import price_change_bps, triage
 
 JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
@@ -164,6 +165,8 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
                                     "brand": listing.brand, "gtin": listing.gtin, "price_minor": listing.price_minor,
                                     "list_price_minor": listing.list_price_minor, "available": listing.available,
                                     "stock_reported": listing.stock_reported, "price_change_pct": change,
+                                    "currency": listing.currency, "first_observed": previous is None,
+                                    "absolute_price_change_bps": price_change_bps(previous, listing),
                                     "availability_changed": bool(previous and previous[1] is not None
                                                                  and listing.available is not None
                                                                  and bool(previous[1]) != listing.available)})
@@ -183,9 +186,10 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         if commercial is not None:
             archive = _ingest(db, commercial, registry(sources, started), run_id, started, candidates, pairs, first_seen)
         delta = observation_delta(db, run_id)
+        review_triage = triage(report)
         acquisition = metrics.summary(unique_observed=delta["total"]["observed"])
         status = "completed"
-        return {"run_id": run_id, "observation_delta": delta, "acquisition_metrics": acquisition, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        return {"run_id": run_id, "observation_delta": delta, "acquisition_metrics": acquisition, "review_triage": review_triage, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "commercial_archive": archive,
                 "sources": [s.source for s in sources],
                 "blocked_sources": [{"source": s.source, "status": s.status, "reason": s.reason}
