@@ -159,6 +159,13 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(result["pulls"][0]["number"],254)
         self.assertEqual(result["main"]["sha"],"b"*40)
         self.assertEqual(result["release"]["tag"],"v3.0.0")
+        repo["census_artifact"]={"run_id":42,"attempt":1,"sha":"a"*40,"ci_state":"success","artifact_state":"listed","artifact_id":17,"deployment_authorized":True,"url":"never-show"}
+        census=portal.repository_evidence(repo,now,now)["census_artifact"]
+        self.assertEqual(census["scope"],"inventory-only")
+        self.assertNotIn("deployment_authorized",census)
+        self.assertNotIn("url",census)
+        repo["census_artifact"]["ci_state"]="failure"
+        self.assertIsNone(portal.repository_evidence(repo,now,now)["census_artifact"])
         self.assertNotIn("never-show",json.dumps(result))
         self.assertIsNone(portal.repository_evidence(repo,now,now+dt.timedelta(hours=2)))
         repo["pulls"].append(repo["pulls"][0])
