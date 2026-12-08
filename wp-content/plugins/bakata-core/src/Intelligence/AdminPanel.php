@@ -3,15 +3,12 @@ declare(strict_types=1);
 
 namespace Bakata\Core\Intelligence;
 
+require_once __DIR__.'/AdminNavigation.php';
+
 final class AdminPanel
 {
     public const CAPABILITY = 'manage_options';
     public const SLUG = 'bakata-intelligence';
-    /** Admin pages that load the Intelligence stylesheet. */
-    public const PAGES = ['bakata-intelligence', 'bakata-visible-catalog', 'bakata-catalog-review', 'bakata-alert-dashboard',
-        'bakata-commercial-center', 'bakata-operational-center', 'bakata-marketing-center',
-        'bakata-marketing-portfolio', 'bakata-market', 'bakata-analytics', 'bakata-funnel', 'bakata-dropi-connection'];
-
     public static function register(): void
     {
         add_action('admin_menu', [self::class, 'menu']);
@@ -118,50 +115,48 @@ final class AdminPanel
         echo '</p></div><div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page='.($summary!==null&&$summary['products']>0?'bakata-funnel':'bakata-visible-catalog'))).'">'.($summary!==null&&$summary['products']>0?'Abrir embudo':'Abrir catálogo').'</a><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-market')).'">Radar de mercado</a></div></section></section>';
     }
 
-    /** Module status cards and the data-flow diagram, from local publications only. */
+    /** Actionable owner-side aggregate. Do not infer a task count from stale or synthetic snapshots. */
+    private static function priorities(): void
+    {
+        $overview=null;
+        try { $overview=VisibleCatalogPanel::observedOverview(time()); } catch (\Throwable) {}
+        $url=static fn(string $status):string=>add_query_arg(['page'=>'bakata-funnel','bk_status'=>$status],admin_url('admin.php'));
+        echo '<section class="bk-card" id="bk-commercial-priorities" aria-label="Prioridades comerciales"><h2>Prioridades comerciales</h2><p class="bk-muted">Colas del catálogo observado completo. Consultar no ejecuta investigaciones ni autoriza ventas.</p>';
+        if ($overview===null) echo '<p role="status">Resumen comercial sin evidencia.</p>';
+        else echo '<p class="bk-muted">Consulta UTC: '.esc_html($overview['captured_at']).'</p>';
+        echo AdminCharts::queueLinks('Colas del catálogo observado',[
+            ['label'=>'Por investigar','value'=>$overview['review']??'Sin evidencia','hint'=>'Abrir candidatos vigentes','url'=>$url('review'),'tone'=>'primary'],
+            ['label'=>'Retenidos','value'=>$overview['retained']??'Sin evidencia','hint'=>'Consultar motivos de retención','url'=>$url('blocked'),'tone'=>'warning'],
+        ]);
+        echo '</section>';
+    }
+
+    /** Group existing routes by commercial task; keep all legacy page slugs and status readers. */
     private static function overview(): void
     {
-        $views = [
-            'bakata-visible-catalog' => ['Catálogo Dropi', 'Guardar productos visibles, actualizar observaciones de precio y stock, consultar historial.', null],
-            'bakata-market' => ['Radar de mercado', 'Precios públicos, competencia y economía por candidato.', MarketPublishedView::class],
-            'bakata-funnel' => ['Embudo de inteligencia', 'Candidatos reales, evidencia pendiente y seguimiento de la investigación.', null],
-            'bakata-catalog-review' => ['Revisión de catálogo', 'Captura Dropi y expediente de rentabilidad.', CatalogReviewPublishedView::class],
-            'bakata-alert-dashboard' => ['Radar comercial', 'Alertas de precio y stock archivadas.', AlertDashboardPublishedView::class],
-            'bakata-commercial-center' => ['Centro comercial', 'Decisiones y portafolio experimental.', null],
-            'bakata-operational-center' => ['Centro operativo', 'Experimentos, presupuesto y ciclo de producto.', OperationalPublishedView::class],
-            'bakata-marketing-center' => ['Centro de marketing', 'Campañas y creatividades revisadas.', MarketingPublishedView::class],
-            'bakata-marketing-portfolio' => ['Portafolio de marketing', 'Portafolio publicado de forma privada.', null],
-            'bakata-analytics' => ['Analítica avanzada', 'Consentimiento, medición y atribución de resultados.', null],
-        ];
-        $badges = ['fresh' => ['Publicación al día', 'success'], 'stale' => ['Publicación vencida', 'warning'],
-            'missing' => ['Sin publicación', 'muted'], 'invalid' => ['Publicación inválida', 'error']];
-        $market = null;
-        echo '<h2>Módulos</h2><p class="bk-muted">Explora candidatos, revisa evidencia, opera experimentos y mide resultados.</p><div class="bk-modules">';
-        foreach ($views as $slug => [$title, $text, $view]) {
-            $badge = AdminCharts::badge(in_array($slug, ['bakata-funnel', 'bakata-analytics', 'bakata-visible-catalog'], true) ? 'Consultar módulo' : 'Carga manual o revisión', 'muted');
-            if ($view !== null && class_exists($view) && $view::enabled()) {
-                $read = $view::read();
-                if ($slug === 'bakata-market') { $market = $read['data']; }
-                [$label, $tone] = $badges[$read['status']] ?? ['Estado desconocido', 'muted'];
-                $badge = AdminCharts::badge($label, $tone);
-            } elseif ($view !== null && class_exists($view)) {
-                $badge = AdminCharts::badge('Automático no habilitado', 'muted');
+        $groups=AdminNavigation::workspaces();
+        $badges=['fresh'=>['Publicación al día','success'],'stale'=>['Publicación vencida','warning'],
+            'missing'=>['Sin publicación','muted'],'invalid'=>['Publicación inválida','error']];
+        echo '<section id="bk-commercial-workspaces"><h2>Espacios de trabajo</h2><p class="bk-muted">Las rutas existentes se agrupan por tarea. El estado de una publicación no acredita una decisión comercial.</p><div class="bk-modules">';
+        foreach ($groups as $label=>$views) {
+            echo '<section class="bk-card"><h3>'.esc_html($label).'</h3><ul>';
+            foreach ($views as $slug=>$route) {
+                $title=$route['title'];$description=$route['description'];$view=$route['reader'];
+                $badge=AdminCharts::badge($route['direct']?'Consultar módulo':'Carga manual o revisión','muted');
+                if ($view!==null) {
+                    try {
+                        if (class_exists($view) && $view::enabled()) {
+                            $read=$view::read();
+                            [$status,$tone]=$badges[$read['status']]??['Estado desconocido','muted'];
+                            $badge=AdminCharts::badge($status,$tone);
+                        } elseif (class_exists($view)) $badge=AdminCharts::badge('Automático no habilitado','muted');
+                    } catch (\Throwable) { $badge=AdminCharts::badge('Estado no disponible','muted'); }
+                }
+                echo '<li><a href="'.esc_url(admin_url('admin.php?page='.$slug)).'"><strong>'.esc_html($title).'</strong></a><br><span class="bk-muted">'.esc_html($description).'</span><br>'.$badge.'</li>';
             }
-            echo '<a class="bk-module" href="' . esc_url(admin_url('admin.php?page=' . $slug)) . '"><strong>' . esc_html($title) . '</strong>'
-                . '<span>' . esc_html($text) . '</span>' . $badge . '</a>';
+            echo '</ul></section>';
         }
-        echo '</div>';
-        $sources = $market === null ? 'Sin publicación de mercado' : count($market['sources']) . ' fuentes permitidas';
-        $priced = $market === null ? null : count(array_filter($market['candidates'], static fn($c) => $c['market'] !== null));
-        $costs = $market === null ? null : count(array_filter($market['candidates'], static fn($c) => $c['missing_inputs'] === []));
-        echo '<section class="bk-card">' . AdminCharts::flow('Flujo de inteligencia comercial', [
-            ['label' => 'Fuentes públicas', 'detail' => $sources . '; robots.txt y bajo volumen', 'state' => $market === null ? 'pending' : 'ok'],
-            ['label' => 'Emparejamiento', 'detail' => 'GTIN, atributos y texto; probables a revisión', 'state' => $market === null ? 'pending' : 'ok'],
-            ['label' => 'Precio de mercado', 'detail' => $priced === null ? 'Pendiente de ejecución' : $priced . ' candidatos con precio', 'state' => $priced ? 'ok' : 'pending'],
-            ['label' => 'Costos Dropi', 'detail' => $costs === null || $costs === 0 ? 'Falta costo revisado y envío' : $costs . ' candidatos con costo', 'state' => $costs ? 'ok' : 'blocked'],
-            ['label' => 'Margen y CPA', 'detail' => $costs ? 'Escenarios p25/mediana/p75' : 'Desconocido hasta tener costos', 'state' => $costs ? 'ok' : 'blocked'],
-            ['label' => 'Paneles', 'detail' => 'Publicación privada de solo lectura', 'state' => $market === null ? 'pending' : 'ok'],
-        ]) . '</section>';
+        echo '</div></section>';
     }
 
     public static function render(): void
@@ -188,21 +183,22 @@ final class AdminPanel
             echo '<div role="status" class="notice notice-info"><p>' . esc_html($notices[$notice]) . '</p></div>';
         }
         self::executive();
+        self::priorities();
         self::overview();
         if (current_user_can('manage_woocommerce')) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bcc-inbox')).'">Centro de conversaciones · BCC WhatsApp</a></p>';
         if (class_exists(\Bakata\AgentDashboard\Dashboard::class)) echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-bba-dashboard')).'">Monitor de agentes · BBA</a></p>';
-        echo '<div class="bk-grid"><section class="bk-card">';
+        echo '<details class="bk-card" id="bk-intel-diagnostics"><summary>Configuración y diagnóstico técnico</summary><p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-dropi-connection')).'">Conexión Dropi</a></p>';
         DropifyDiagnostics::render();
-        echo '</section><section class="bk-card">';
+        echo '</details><details class="bk-card" id="bk-intel-lab"'.($snapshot!==null||isset($notices[$notice])?' open':'').'><summary>Laboratorio técnico · datos sintéticos</summary><p class="bk-muted">No forma parte del catálogo observado ni de las decisiones comerciales.</p><section>';
         echo '<h2>Cargar evaluación offline</h2><form method="post" enctype="multipart/form-data" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="bakata_intelligence_preview">';
         wp_nonce_field('bakata_intelligence_preview', 'bk_int_upload_nonce', false);
         echo '<label for="bk-snapshot">Snapshot JSON (máximo 256 KiB)</label> ';
         echo '<input id="bk-snapshot" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista previa', 'primary', 'bk_upload', false);
-        echo '</form><p class="bk-muted">La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p></section></div>';
+        echo '</form><p class="bk-muted">La vista previa es individual y caduca a los 15 minutos. No certifica la evidencia.</p></section>';
         if ($snapshot === null) {
-            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Esta vista previa es opcional y utiliza datos simulados. Para consultar candidatos reales, abre el <a href="' . esc_url(admin_url('admin.php?page=bakata-funnel')) . '">embudo de inteligencia</a>.</p></section></div>';
+            echo '<section class="bk-card"><h2>Sin evaluaciones cargadas</h2><p>Esta vista previa es opcional y utiliza datos simulados. Para consultar candidatos reales, abre el <a href="' . esc_url(admin_url('admin.php?page=bakata-funnel')) . '">embudo de inteligencia</a>.</p></section></details></div>';
             return;
         }
         $rows = $snapshot['rows'];
@@ -263,6 +259,6 @@ final class AdminPanel
         if ($filtered === []) {
             echo '<tr><td colspan="5">No hay candidatos para estos filtros.</td></tr>';
         }
-        echo '</tbody></table></div><p>Listo para revisión no significa aprobado para publicar.</p></div>';
+        echo '</tbody></table></div><p>Listo para revisión no significa aprobado para publicar.</p></details></div>';
     }
 }

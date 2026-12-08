@@ -97,17 +97,37 @@ try {
   const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
   assert.equal(await workspace.getByRole('link').count(),12);
   assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
+  assert.equal(await priorities.getByRole('link').count(),2);
+  assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
+  assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
+  const workspaces=page.locator('#bk-commercial-workspaces');
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
+  assert.equal(await workspaces.getByRole('link').count(),10);
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const navPages=await destinations(workspace.getByRole('link'));
+  const homePages=await destinations(workspaces.getByRole('link'));
+  assert.equal(new Set(navPages).size,12);
+  assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
+  const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  for(const slug of navPages) assert(registeredPages.includes(slug),'WordPress admin route registered: '+slug);
+  assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
   assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
   assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
   await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
+  await page.locator('#bk-intel-diagnostics > summary').click();
   await page.getByRole('heading',{name:'Diagnóstico local de Dropify'}).waitFor();
   await page.getByText('No se detectó el conector en la ruta estándar.').waitFor();
+  await page.locator('#bk-intel-lab > summary').click();
   await page.getByRole('heading',{name:'Sin evaluaciones cargadas'}).waitFor();
   await page.locator('#bk-snapshot').setInputFiles('/tmp/bakata-intelligence-preview.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_notice')==='loaded'),page.locator('#bk_upload').click()]);
   await page.getByRole('heading',{name:'Resumen de datos simulados'}).waitFor();
+  assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),true);
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert((await page.locator('table.widefat').innerText()).includes('77,77'));
   await page.locator('table.widefat summary').first().click();
@@ -204,6 +224,8 @@ try {
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
+  const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
+  assert(/^[a-f0-9]{64}$/.test(new URL(catalogDossier).searchParams.get('bk_research')));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards' && u.searchParams.get('bk_q')==='UX-CI-961',{waitUntil:'domcontentloaded'}),page.getByRole('navigation',{name:'Vista del catálogo'}).getByRole('link',{name:'Tarjetas'}).click()]);
   await page.getByRole('heading',{name:'UX fixture candidato'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
@@ -213,6 +235,7 @@ try {
   await page.screenshot({path:new URL('intelligence-catalog-mobile.png',reports).pathname,fullPage:true});
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
+  assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
   assert.equal(new URL(page.url()).searchParams.get('bk_view'),'cards');
@@ -223,7 +246,18 @@ try {
   await page.getByRole('link',{name:'Abrir expediente'}).click();
   await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await page.getByRole('heading',{name:'Investigación con IA · Solicitud'}).waitFor();
-  await page.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
+  const progress=page.locator('#bk-product-progress');
+  assert.equal(await progress.locator('li').count(),6);
+  assert.match(await progress.innerText(),/Solicitud registrada · no enviada/);
+  assert.match(await progress.innerText(),/Consultar revisión y cálculo/);
+  assert.equal(await progress.getByRole('link',{name:'Evaluación económica'}).getAttribute('href'),'#bk-cost-review');
+  assert.match(await progress.innerText(),/Sin autorización comercial/);
+  for(const target of await progress.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href'))))
+    assert.equal(await page.locator(target).count(),1);
+
+  await progress.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  await page.locator('#bk-product-decision').getByText('Sin autorización comercial',{exact:true}).waitFor();
   assert(await page.locator('.bk-product-detail').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'product dossier fits mobile');
   await page.screenshot({path:new URL('intelligence-dossier-mobile.png',reports).pathname,fullPage:true});
   // Cost review POST, server actor, successor and revocation; all on disposable fixture.
