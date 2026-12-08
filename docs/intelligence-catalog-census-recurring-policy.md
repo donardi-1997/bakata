@@ -247,3 +247,45 @@ No crea identidad/controlador, no ejecuta AWS/Docker, no consulta Dropi
 ni habilita el timer. Antes de instalar se necesita Full CI exacto,
 artefacto de main validado, transacción de instalación aprobada y
 preflight específico del host sin reiniciar el comercio.
+
+
+## Instalador transaccional candidato (sin activación)
+
+`scripts/research_census_install_transaction.py` introduce un motor de
+instalación inactiva compartido por CLI y pruebas aisladas. Verifica el ZIP
+contra Git y SHA-256; requiere checkout revisado bajo custodia root, paquete
+y documento de admisión root:root 0600. La admisión
+`bakata-census-install-admission-v1` debe registrar host, commit, SHA-256,
+ejecución Full CI, referencia de aprobación, expiración de hasta un día y
+estado `INACTIVE_INSTALL_APPROVED`. El documento es una declaración del
+canal autorizado, no una consulta independiente de GitHub ni una firma
+criptográfica. No se debe emitir hasta completar los controles pendientes
+del preflight real. La política de lectura permanece desaprobada.
+
+El motor reserva un lock persistente no bloqueante y un diario ligado a la
+admisión y al inventario. Valida ancestros, permisos y ausencia de destinos,
+crea directorios privados vacíos de coordinación y archivo antes del hook,
+escribe cada fichero en staging exclusivo con fsync y renameat2
+RENAME_NOREPLACE. El drop-in se escribe al final. No crea enlaces de
+activación, no usa daemon-reload, no inicia unidades y no reinicia Docker.
+La validación de unidades del host usa systemctl show y systemd-analyze
+verify; solo tras ella y la comprobación de bytes y modos se emite
+CENSUS_INACTIVE_INSTALL_PASS. La compatibilidad real de systemd sigue
+pendiente; el motor no ejecuta systemd en fixtures.
+
+Rollback exige el mismo ZIP, SHA, admisión y diario íntegro, ausencia de
+actividad/activación/controlador y raíces de censo vacías. Rechaza toda
+deriva antes de borrar; retira solo destinos exactos y staging candidato
+compatible, conserva lock, diario, recibos y directorios. Una instalación
+interrumpida después del diario admite rollback reanudable, no reinstalación
+automática. Un staging del propio diario interrumpido antes de publicarlo
+bloquea cualquier instalación hasta revisión manual (aún no se habrán
+escrito destinos). Tras adopción o activación se exige otro procedimiento
+de recuperación. No se considera probado un corte eléctrico real.
+
+Las pruebas de Foundation checks ejercen el mismo motor sobre directorios
+temporales: interrupciones, staging, rollback repetido, lock concurrente,
+conflictos, deriva, corrupción del diario y preservación de historial.
+No ejecutar CLI productiva hasta Full CI del SHA de main, transferencia
+verificada, revisión de custodia del checkout, preflight y aprobación
+separada. No crear identidad ni copiar historial dentro de esta transacción.
