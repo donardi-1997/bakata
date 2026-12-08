@@ -168,6 +168,24 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(tick(self.root, policy_path=self.policy, now=second.now,
                               adapter=second, clock=lambda: second.now)["tick_state"], "not-due")
 
+    def test_missing_admin_request_does_not_charge_or_reserve(self):
+        self.write_policy(total=13, mode="initial", goal=40)
+        runtime = OfflineRuntime()
+        before = status(self.root, now=1795748600)
+        gate = lambda policy, now: False
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=gate, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "awaiting-admin-request")
+        self.assertEqual(runtime.executions, 0)
+        after = status(self.root, now=1795748600)
+        self.assertEqual(after["budget_charged"], before["budget_charged"])
+        self.assertIsNone(after["active"])
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=lambda policy, now: True,
+                      clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(runtime.executions, 1)
+
     def test_initial_five_minute_mode_stops_at_authorized_product_goal(self):
         self.write_policy(total=13, mode="initial", goal=40)
         runtime = OfflineRuntime()
@@ -219,8 +237,6 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["budget_charged"], 3)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 class AdminRequestTests(unittest.TestCase):
     def test_bound_request_and_expiry(self):
@@ -244,3 +260,7 @@ class AdminRequestTests(unittest.TestCase):
         with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
             self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
             process.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
