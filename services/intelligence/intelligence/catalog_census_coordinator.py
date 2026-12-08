@@ -64,7 +64,8 @@ def initialize(root, *, name, archive, now):
                  "unique_products": 0, "requests_observed": 0, "requests_new": 0,
                   "errors": 0, "duplicates": 0, "initialized_at": now,
                   "budget_charged": 0, "budget_days": {}, "policy_digest": None,
-                 "next_due": None, "recurrence_authorized": False}
+                 "next_due": None, "recurrence_authorized": False,
+                  "goal_reached": False}
         r._txn(r._put(KEY, None, state))
     return status(root, now=now)
 
@@ -179,6 +180,42 @@ def compare_observations(previous, current):
     return {**result, "absence_assessed": False}
 
 
+def mode_policy(data, *, now):
+    """Validated separate policy modes; approval is never inferred from mode."""
+    expected = {"schema", "mode", "approved", "store", "interval_seconds", "pages_per_window",
+                "max_requests_per_day", "total_request_budget", "max_catalog_page",
+                "valid_until", "approval_ref", "goal_unique_products"}
+    if set(data) != expected or data["schema"] != "bakata-real-census-policy-v2":
+        raise ValueError("Unexpected modal census policy")
+    mode = data["mode"]
+    if mode not in ("initial", "maintenance"):
+        raise ValueError("Explicit initial or maintenance mode required")
+    if data["approved"] is not True:
+        return None
+    ints = ("interval_seconds", "pages_per_window", "max_requests_per_day",
+            "total_request_budget", "max_catalog_page", "valid_until")
+    if any(type(data[k]) is not int for k in ints):
+        raise ValueError("Invalid numeric authorization")
+    if mode == "initial":
+        valid = (data["interval_seconds"] == 300 and data["pages_per_window"] == MAX_WINDOW
+                 and 10 <= data["max_requests_per_day"] <= 2880
+                 and data["max_requests_per_day"] <= data["total_request_budget"] <= 20160
+                 and type(data["goal_unique_products"]) is int
+                 and 1 <= data["goal_unique_products"] <= 20000)
+    else:
+        valid = (MIN_INTERVAL <= data["interval_seconds"] <= MAX_INTERVAL
+                 and 1 <= data["pages_per_window"] <= MAX_WINDOW
+                 and data["pages_per_window"] <= data["max_requests_per_day"] <= 40
+                 and data["max_requests_per_day"] <= data["total_request_budget"] <= 280
+                 and data["goal_unique_products"] is None)
+    if (not valid or data["store"] != "1" or not 1 <= data["max_catalog_page"] <= 2000
+            or not now < data["valid_until"] <= now+7*86400
+            or not isinstance(data["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["approval_ref"])):
+        raise ValueError("Expired, missing or excessive modal authorization")
+    return data
+
+
 def read_policy(path, *, now):
     path = Path(path)
     info = path.lstat()
@@ -186,6 +223,8 @@ def read_policy(path, *, now):
             or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
         raise ValueError("Root-only explicit census policy required")
     data = json.loads(read_record(path, 8192))
+    if data.get("schema") == "bakata-real-census-policy-v2":
+        return mode_policy(data, now=now)
     expected = {"schema", "approved", "store", "interval_seconds", "pages_per_window",
                 "max_requests_per_day", "total_request_budget", "max_catalog_page",
                 "valid_until", "approval_ref"}
@@ -350,14 +389,20 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
         charges[day] = charges.get(day, 0)+count
     adopted = {"state": "adopted", "kind": "runtime", "directory": directory.name,
                "run": plan["run"], "pages": len(rows), "page_hashes": hashes,
+               "products": len(current),
                "pilot_ledger": str(path), "publication": publication, "history": history}
-    updated = dict(claim, active=None, state=result["state"], windows=claim["windows"]+1,
+    target = active.get("goal_target")
+    reached = target is not None and result["unique_products_observed"] >= target
+    updated = dict(claim, active=None, state="goal-reached" if reached else result["state"],
+                   windows=claim["windows"]+1,
+                   goal_reached=reached,
                    next_page=result["next_page"], pages_completed=result["pages_archived"],
                    unique_products=result["unique_products_observed"],
                    requests_observed=claim["requests_observed"]+len(rows),
                    requests_new=claim["requests_new"]+len(rows),
                    budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
-                   budget_days=charges, next_due=now+active["interval_seconds"],
+                   budget_days=charges,
+                   next_due=None if reached or result["next_page"] is None else now+active["interval_seconds"],
                    last_history=history)
     r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
 
@@ -393,8 +438,11 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
         digest = hashlib.sha256(encode(approved).encode()).hexdigest()
         if state["policy_digest"] not in (None, digest):
             raise ValueError("Policy changed; explicit reconciliation required, no budget reset")
+        goal = approved.get("goal_unique_products")
+        if state["goal_reached"] or (goal is not None and result["unique_products"] >= goal):
+            return {**result, "tick_state": "goal-reached", "next_update": None}
         if state["next_page"] is None:
-            return {**result, "tick_state": "traversal-closed", "next_update": None}
+            return {**result, "tick_state": "terminal-page-observed", "next_update": None}
         if state["next_due"] is not None and now < state["next_due"]:
             return {**result, "tick_state": "not-due", "next_update": state["next_due"]}
         # Charge the entire possible window BEFORE activation/provisioning.
@@ -405,6 +453,8 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
         remaining = [approved["pages_per_window"],
                      approved["max_catalog_page"]-state["next_page"]+1,
                      approved["total_request_budget"]-state["budget_charged"]]
+        if goal is not None:
+            remaining.append((goal-result["unique_products"]+9)//10)
         remaining.extend(approved["max_requests_per_day"]-state["budget_days"].get(day, 0) for day in days)
         count = min(remaining)
         if count <= 0 or until-now < 30:
@@ -422,6 +472,7 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
         active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
                   "reserved": count, "charged_days": days, "started_at": now,
                   "interval_seconds": approved["interval_seconds"],
+                  "goal_target": goal,
                   "predecessor_ledger": previous["pilot_ledger"]}
         charges = dict(state["budget_days"])
         for day in days:

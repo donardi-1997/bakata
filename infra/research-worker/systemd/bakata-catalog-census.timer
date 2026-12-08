@@ -4,8 +4,8 @@
 Description=Bakata catalog census local coordinator pulse (requires approval)
 
 [Timer]
-OnBootSec=10min
-OnUnitInactiveSec=6h
+OnBootSec=5min
+OnUnitInactiveSec=5min
 AccuracySec=1min
 Persistent=false
 Unit=bakata-catalog-census.service

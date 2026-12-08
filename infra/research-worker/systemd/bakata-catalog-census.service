@@ -2,6 +2,7 @@
 [Unit]
 Description=Bakata real catalog census checkpoint coordinator
 After=docker.service
+BindsTo=docker.service
 ConditionPathExists=/etc/bakata/research/catalog-census-policy.json
 
 [Service]
@@ -9,12 +10,13 @@ Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/opt/bakata/research
-Environment=PYTHONPATH=/opt/bakata/research/services/intelligence
+Environment=PYTHONPATH=/opt/bakata/research/services/intelligence:/opt/bakata/research/scripts
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=AWS_EC2_METADATA_DISABLED=true
 Environment=AWS_CONFIG_FILE=/dev/null
 Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
-ExecStart=/usr/bin/python3 -m intelligence.catalog_census_coordinator tick
+ExecStart=/usr/bin/python3 -m intelligence.catalog_census_runtime
+ExecStopPost=/usr/bin/python3 -m intelligence.catalog_census_runtime --close-active
 TimeoutStartSec=300
 TimeoutStopSec=30
 KillMode=control-group
@@ -25,6 +27,6 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/bakata-research/catalog-census
-RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 StandardOutput=journal
 StandardError=journal

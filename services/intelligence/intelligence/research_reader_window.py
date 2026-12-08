@@ -6,6 +6,7 @@ clients. Reader secret access remains in research_live_credential_delivery.
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import re
 import uuid
 
@@ -13,6 +14,7 @@ from .catalog_census_coordinator import read_policy, private_root
 from .research_local_autocensus import _lock
 from .research_reader_identity import ACCOUNT, ANCHOR, PROFILE, ROLE_ARN
 from .research_reader_stop_watchdog import GROUP, arm, requests, verify_schedule
+from .storage import encode
 
 # Proposed control identity, not a provisioned role or an authorization grant.
 CONTROL_ROLE = "BakataIntelligenceCatalogCensusController"
@@ -37,6 +39,27 @@ def reader_state(client):
             or type(profile.get("enabled")) is not bool or type(anchor.get("enabled")) is not bool):
         raise ValueError("Dedicated reader scope drift")
     return profile["enabled"], anchor["enabled"]
+
+
+def verify_active_window(*, policy_path, expected_policy_digest, roles,
+                         scheduler, watchdog_run, watchdog_at, now):
+    """Read-only per-page authorization check for an already activated window."""
+    approved = read_policy(policy_path, now=int(now.timestamp()))
+    if approved is None or hashlib.sha256(encode(approved).encode()).hexdigest() != expected_policy_digest:
+        raise ValueError("Approved policy changed during active window")
+    if reader_state(roles) != (True, True):
+        raise ValueError("Reader disabled or target drifted during page sequence")
+    if (not isinstance(watchdog_run, str) or not re.fullmatch(r"reader-[0-9a-f]{16}", watchdog_run)
+            or not isinstance(watchdog_at, str)):
+        raise ValueError("Exact persisted watchdog scope required")
+    at = datetime.fromisoformat(watchdog_at)
+    if at.tzinfo != timezone.utc:
+        raise ValueError("Watchdog UTC timestamp required")
+    expected = requests(watchdog_run, at, STOP_ROLE, now=at-timedelta(minutes=6))
+    for item in expected:
+        observed = scheduler.get_schedule(Name=item["Name"], GroupName=GROUP)
+        verify_schedule(observed, item)
+    return True
 
 
 def schedules(client):
@@ -76,6 +99,7 @@ def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
     approved = read_policy(policy_path, now=int(now.timestamp()))
     if approved is None:
         raise ValueError("Recurrent policy not approved")
+    approved_digest = hashlib.sha256(encode(approved).encode()).hexdigest()
     control_identity(sts)
     if reader_state(roles) != (False, False) or schedules(scheduler):
         raise ValueError("Previous reader window is not closed")
@@ -88,12 +112,15 @@ def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
     activated = False
     result = {"run": run, "deadline": int(deadline.timestamp()),
               "watchdog_at": at.isoformat(), "targets": 2,
+              "policy_digest": approved_digest,
               "state": "watchdog-verified", "provider_calls": 0}
 
     def admit():
         current = clock()
+        current_policy = read_policy(policy_path, now=int(current.timestamp()))
         if (current.tzinfo != timezone.utc or not now <= current < deadline
-                or read_policy(policy_path, now=int(current.timestamp())) != approved
+                or current_policy is None
+                or hashlib.sha256(encode(current_policy).encode()).hexdigest() != approved_digest
                 or reader_state(roles) != (True, True)):
             raise ValueError("Reader window revoked, expired or changed")
         observed = schedules(scheduler)

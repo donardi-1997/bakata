@@ -107,12 +107,18 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.policy = self.base/"approved.json"
         self.write_policy(total=23)
 
-    def write_policy(self, *, total, pages=10):
+    def write_policy(self, *, total, pages=10, mode=None, goal=None):
         data = {"schema": "bakata-real-census-policy-v1", "approved": True,
                 "store": "1", "interval_seconds": 21600, "pages_per_window": pages,
                 "max_requests_per_day": min(40, total), "total_request_budget": total,
                 "max_catalog_page": 2000, "valid_until": self.now+180000,
                 "approval_ref": "offline-owner-approval"}
+        if mode is not None:
+            data = {**data, "schema": "bakata-real-census-policy-v2", "mode": mode,
+                    "goal_unique_products": goal,
+                    "interval_seconds": 300 if mode == "initial" else 21600,
+                    "max_requests_per_day": min(10, total) if mode == "initial" else min(40, total)}
+
         self.policy.write_text(json.dumps(data))
         self.policy.chmod(0o600)
         if __import__("os").geteuid() != 0:
@@ -139,13 +145,13 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertFalse(result["coverage_verified"])
         self.assertEqual(first.executions, 1)
         self.assertEqual(tick(self.root, policy_path=self.policy, now=1795748600,
-                              adapter=first, clock=lambda: first.now)["tick_state"], "traversal-closed")
+                              adapter=first, clock=lambda: first.now)["tick_state"], "terminal-page-observed")
         with closing(sqlite3.connect(self.archive)) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0], 33)
         # No total was invented and no second terminal/page request occurred.
         self.assertEqual(first.pages, [4])
-        self.assertIsNotNone(result["next_due"])
+        self.assertIsNone(result["next_due"])
 
     def test_uses_exact_closed_predecessor_without_replaying_any_page(self):
         first = OfflineRuntime()
@@ -161,6 +167,26 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(second.pages, list(range(14, 24)))
         self.assertEqual(tick(self.root, policy_path=self.policy, now=second.now,
                               adapter=second, clock=lambda: second.now)["tick_state"], "not-due")
+
+    def test_initial_five_minute_mode_stops_at_authorized_product_goal(self):
+        self.write_policy(total=13, mode="initial", goal=40)
+        runtime = OfflineRuntime()
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["unique_products"], 40)
+        self.assertIsNone(result["next_due"])
+        self.assertTrue(result["goal_reached"])
+        self.assertEqual(result["budget_charged"], 4)
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=runtime.now+300,
+                              adapter=runtime, clock=lambda: runtime.now)["tick_state"], "goal-reached")
+        self.assertEqual(runtime.executions, 1)
+        for bad in ({"interval_seconds": 299}, {"pages_per_window": 9}, {"goal_unique_products": None}):
+            data = json.loads(self.policy.read_text())
+            data.update(bad)
+            self.policy.write_text(json.dumps(data))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read_policy(self.policy, now=runtime.now)
 
     def test_unresolved_publication_retains_charge_and_never_reexecutes(self):
         runtime = OfflineRuntime()
