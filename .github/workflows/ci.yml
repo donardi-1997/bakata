@@ -634,6 +634,8 @@ jobs:
           node qa/dropify-visible-export.mjs
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite ingest /tmp/bakata-dropify-visible-fixture.json --operator-ref ci-fixture
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite candidates --in-stock | python3 -c 'import json,sys; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["displayed_spread"]==10000 and rows[0]["sku"]=="025216"'
+      - name: Intelligence acquisition — offline deterministic DOM fixture
+        run: node --test qa/intelligence-acquisition.test.mjs
       - name: Browser QA — empty catalog
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1429,6 +1431,8 @@ jobs:
           node qa/dropify-visible-export.mjs
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite ingest /tmp/bakata-dropify-visible-fixture.json --operator-ref ci-fixture
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite candidates --in-stock | python3 -c 'import json,sys; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["displayed_spread"]==10000 and rows[0]["sku"]=="025216"'
+      - name: Intelligence acquisition — offline deterministic DOM fixture
+        run: node --test qa/intelligence-acquisition.test.mjs
       - name: Browser QA — empty catalog
         env:
           BAKATA_CI_FIXTURES: '1'

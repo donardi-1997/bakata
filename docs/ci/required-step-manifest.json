@@ -1,7 +1,8 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "a7a23c08b3cf96f0989697569336b0b976eb23f11449b9e7538f5dd6adc712a2",
+  "ci_workflow_sha256": "9f081a485c7c05c66bedcc114ff7ccebe693896d3080d0e570595f335bc3d0cd",
   "required_steps": [
+    "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
     "Intelligence jobs — persistent offline scheduler smoke",

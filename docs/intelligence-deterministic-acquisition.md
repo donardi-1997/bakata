@@ -187,3 +187,17 @@ No qualifying signal means monitor, not proof of valid prior AI analysis.
 No coverage claim, commercial approval or model execution permission. Local
 report only; existing admin publication unchanged. Four new offline unit tests
 and integration assertions. No reduction of provider calls claimed.
+
+## Phase 9 — offline comparative validation
+Seven paired fixture cases compare grounded model selection (scripted response)
+and deterministic selection using identical synthetic snapshots, references and
+search results. Assert exact search query/filter parity and returned reference
+parity for the scripted conservative baseline, 4 simulated model calls vs
+zero and 7 simulated search calls for each mode. A separate ambiguity case
+explicitly verifies divergence when the scripted model expands instead of
+retaining the original title. This is a contract experiment, not real-world
+accuracy, token, cost, latency or coverage measurement. Wire the existing
+synthetic Chromium spike into both parallel and serial browser_catalog lanes
+using existing locked Playwright dependencies. Update the required-step
+manifest and verified workflow SHA-256 without removing gates or changing
+workflow permissions. No deployment or external provider calls.
