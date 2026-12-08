@@ -20,6 +20,30 @@ class IdentityTests(unittest.TestCase):
             self.assertFalse(row["execution_authority"])
             self.assertFalse(row["environment_protection_verified"])
 
+    def test_single_owner_policy_does_not_authorize_execution(self):
+        prod = identity.candidate("production")
+        approval = prod["approval_policy"]
+        self.assertTrue(approval["manual_approval_required"])
+        self.assertFalse(approval["prevent_self_review"])
+        self.assertFalse(approval["administrator_bypass"])
+        self.assertFalse(approval["live_protection_verified"])
+        self.assertFalse(prod["execution_authority"])
+        self.assertIsNone(identity.candidate("qa")["approval_policy"])
+
+    def test_reject_approval_policy_drift(self):
+        for key, value in (("manual_approval_required", False),
+                           ("administrator_bypass", True),
+                           ("allowed_ref", "refs/heads/feature"),
+                           ("reviewer_id", 1), ("live_protection_verified", True)):
+            proposal = identity.expected_contract()
+            proposal["production_approval"][key] = value
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / identity.PATH
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(proposal))
+                with self.assertRaisesRegex(ValueError, "scope-drift"):
+                    identity.validate(tmp)
+
     def test_reject_privilege_or_trust_drift(self):
         for mutation in ("send", "wildcard", "qa-cross", "active", "region", "ref-missing", "ref-other", "environment-other"):
             proposal = copy.deepcopy(identity.expected_contract())

@@ -95,5 +95,15 @@
       },
       "execution_authority": false
     }
+  },
+  "production_approval": {
+    "mode": "single-owner",
+    "reviewer": "donardi-1997",
+    "reviewer_id": 306037785,
+    "manual_approval_required": true,
+    "prevent_self_review": false,
+    "administrator_bypass": false,
+    "allowed_ref": "refs/heads/main",
+    "live_protection_verified": false
   }
 }

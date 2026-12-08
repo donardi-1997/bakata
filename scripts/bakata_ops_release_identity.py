@@ -12,6 +12,12 @@ TARGETS = {
     "qa": ("BakataReleaseQaPreflight", "mi-0a10430256ad6f22d"),
 }
 PATH = "infra/iam/bakata-release-identity.proposed.json"
+PRODUCTION_APPROVAL = {
+    "mode": "single-owner", "reviewer": "donardi-1997", "reviewer_id": 306037785,
+    "manual_approval_required": True, "prevent_self_review": False,
+    "administrator_bypass": False, "allowed_ref": "refs/heads/main",
+    "live_protection_verified": False,
+}
 
 
 def expected_role(target):
@@ -45,6 +51,7 @@ def expected_contract():
         "account": ACCOUNT, "region": REGION, "repository": REPOSITORY,
         "session_seconds": 900, "activation": False,
         "roles": {target: expected_role(target) for target in TARGETS},
+        "production_approval": dict(PRODUCTION_APPROVAL),
     }
 
 
@@ -79,4 +86,5 @@ def candidate(target):
         "oidc_claims_verified": False,
         "role_provisioned_verified": False, "execution_authority": False,
         "activation": "not-configured" if target == "production" else "paused",
+        "approval_policy": dict(PRODUCTION_APPROVAL) if target == "production" else None,
     }

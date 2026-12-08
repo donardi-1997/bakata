@@ -41,6 +41,11 @@ on:
         description: Optional exact artifact run attempt
         type: string
         required: false
+      approval_rehearsal:
+        description: Rehearse manual production approval without AWS or deployment
+        type: boolean
+        default: false
+        required: false
       target:
         description: Logical environment (preparation only)
         type: choice
@@ -98,3 +103,37 @@ jobs:
           path: ${{ runner.temp }}/ops-release-plan.json
           if-no-files-found: ignore
           retention-days: 7
+  approval_rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'production' && inputs.approval_rehearsal == true
+    needs: prepare
+    environment: production
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record non-authorizing protected job result
+        env:
+          CANDIDATE_SHA: ${{ inputs.source }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          sha = os.environ["CANDIDATE_SHA"]
+          if not re.fullmatch(r"[a-f0-9]{40}", sha):
+              raise SystemExit("invalid candidate SHA")
+          receipt = {
+              "schema": "bakata-bco-approval-rehearsal-v1",
+              "candidate_sha": sha,
+              "workflow_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "actor_id": os.environ["GITHUB_ACTOR_ID"],
+              "environment": "production",
+              "protected_job_reached": True,
+              "approval_identity_verified": False,
+              "deployment_authorized": False,
+              "deployment_performed": False,
+          }
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write("Protected approval rehearsal only; no AWS or deployment.\n\n")
+              stream.write("```json\n" + json.dumps(receipt, sort_keys=True) + "\n```\n")
+          PY
