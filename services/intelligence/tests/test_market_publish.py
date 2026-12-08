@@ -85,6 +85,19 @@ class MarketPublishTests(unittest.TestCase):
         self.assertEqual(c["dropi_stock_reported"], 0)
         self.assertEqual(c["dropi_stock"], 0)
 
+    def test_projection_preserves_shared_reference_boundaries(self):
+        source = report()
+        for length in (64, 70, 128):
+            with self.subTest(length=length):
+                approval = "r" * length
+                source["candidates"][0]["supplier_approval_ref"] = approval
+                self.assertEqual(json.loads(encode(project(source)))["candidates"][0]["dropi_approval_ref"], approval)
+        for invalid in ("", "r"*129, "r/r", "r r", "r\n", "é", True):
+            with self.subTest(invalid=invalid):
+                source["candidates"][0]["supplier_approval_ref"] = invalid
+                with self.assertRaises(ValueError):
+                    project(source)
+
     def test_atomic_private_publish_idempotent_and_no_rollback(self):
         with tempfile.TemporaryDirectory() as parent:
             directory = Path(parent) / "view"
