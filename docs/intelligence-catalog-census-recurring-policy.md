@@ -195,3 +195,28 @@ correctiva de página 1 queda como observación separada, no página 14.
 Ver [contrato de admisión y custodia PKI](intelligence-catalog-controller-pki.md).
 Define los criterios de entrega, renovación y cierre. No aprueba emisión,
 activación ni presupuesto de consultas por sí mismo.
+
+
+## Admisión recurrente: identidad de módulos y captura correctiva
+
+Auditorías SSM de solo lectura 04ca9b15-ebc7-485c-bbc1-653306570ae2 y
+dacfdcf6-ddca-4c98-95e5-c6146cb509e6, 2026-12-08: confirmados cuatro
+archivos root:root 0600, sin enlaces adicionales, en
+boot-install-b8324bc3 (preflight.py, install_authorized.py, accepted.json,
+transaction.json). Se fijan sus SHA-256 en el runtime. La función de
+inventario instalada observa cuatro unidades, sus enlaces y el drop-in
+histórico; no se cambia el contrato del inventario. Se elimina la
+importación genérica de preflight/install_authorized y la mutación de
+sys.path, validando el conjunto antes de cargar bytes revisados en
+módulos privados. Se exige adicionalmente el drop-in 25-stock-pilot-069c6f9
+y el intent de cierre de la captura correctiva, con sus hashes y
+verificación del stop real, antes de admitir una ventana recurrente.
+
+Cualquier cambio de evidencia requiere revisión y nueva admisión: no hay
+fallback ni reparación automática. Pruebas sintéticas de colisión de
+módulos, deriva de archivos/permisos y stop ausente/inválido.
+La auditoría solo leyó archivos no secretos y metadatos; no obtuvo
+credenciales ni ejecutó los módulos instalados, no verificó todavía el
+runtime recurrente sobre el host, no modificó unidades o firewall, no
+consumió consultas ni generó identidad. Aún se requiere Full CI del SHA,
+revisión del paquete y una admisión de instalación separada.

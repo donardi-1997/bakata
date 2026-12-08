@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from types import ModuleType
 
 from .catalog_census_coordinator import (
     ROOT, POLICY, KEY, adopt_windows, ledger as coordinator_ledger,
@@ -44,12 +45,25 @@ from .research_live_credential_delivery import delivery
 from . import research_reader_identity as reader
 from .research_reader_window import _reader_window, control_identity, verify_active_window
 from .storage import encode
-from .research_live_census_boot import stops as recurring_stops, verify_installation as verify_boot_stop
+from .research_live_census_boot import (stops as recurring_stops, verify_installation as verify_boot_stop,
+                                        protected_file)
 
 CONFIG = Path("/etc/bakata/research/catalog-census-controller.json")
 PUBLISHER = Path("/opt/bakata/research/infra/research-worker/catalog-census-publication.php")
 CONTROL_PKI = Path("/etc/bakata/research/catalog-controller-identity/client")
 INSTALL_ROOT = Path("/var/lib/bakata-research/boot-install-b8324bc3")
+# Exact accepted host records observed in the read-only 2026-12-08 audit.
+# A changed installation requires a fresh reviewed admission, not a fallback.
+INSTALL_PINS = {
+    "preflight.py": "e55bf1c0b341708976ea9e4948daecf09946c13d56df4b5ec042344c09c0bc49",
+    "install_authorized.py": "c73c339184cb7cb7c56a2a5372a9f3e7c245d61391148456391ee777c29d0158",
+    "accepted.json": "779c79993e5ae64cc03cbbcfe3f3e668fed6c929a14aa87e0050508516ce15e6",
+    "transaction.json": "fbfb6d1a82aff831caa515ed5f9c3c0b1a55510069caebc474a2d4c9b9f02b22",
+}
+STOCK_STOP = INSTALL_ROOT.parent/"live-egress-stock-pilot-069c6f9"
+STOCK_DROP = Path("/etc/systemd/system/bakata-live-egress-stop.service.d/25-stock-pilot-069c6f9.conf")
+STOCK_STOP_SHA = "93fa9b92649614d7dab6bb54fdb2d486400801326cd585f32cd5c92e5c23804c"
+STOCK_DROP_SHA = "6bde058caeb1fa3c16668456bdf941a9ad441dd6239e2393980a8fc794b3fc3b"
 SECRET = SecretBinding(
     "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/research/dropify/intelligence-38PitQ",
     "d1f4c18f9a1503feac4cc72c575c02bd", "765761474007", "1")
@@ -141,14 +155,48 @@ def service_client(credentials, service):
             retries={"total_max_attempts": 1}, proxies={}, ignore_configured_endpoint_urls=True))
 
 
+def _pinned_host_record(path, digest):
+    """Accept only the reviewed root-owned file, not a search-path import."""
+    raw = protected_file(path)
+    if path.lstat().st_mode & 0o777 != 0o600 or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Installed admission evidence differs from reviewed pin: "+path.name)
+    return raw
+
+
+def _private_module(name, path, raw):
+    # Execute already-verified bytes with a private module name; do not import
+    # a generic preflight from sys.modules, sys.path or a stale bytecode cache.
+    module = ModuleType(name)
+    module.__file__ = str(path)
+    exec(compile(raw, str(path), "exec"), module.__dict__)
+    return module
+
+
+def _installed_admission():
+    # Read and verify the entire set before loading either module.
+    records = {name: _pinned_host_record(INSTALL_ROOT/name, digest)
+               for name, digest in INSTALL_PINS.items()}
+    receipt = json.loads(records["accepted.json"])
+    journal = json.loads(records["transaction.json"])
+    installed = _private_module("_bakata_census_installed_preflight",
+                                INSTALL_ROOT/"preflight.py", records["preflight.py"])
+    transaction = _private_module("_bakata_census_installed_transaction",
+                                  INSTALL_ROOT/"install_authorized.py", records["install_authorized.py"])
+    return installed, transaction, receipt, journal
+
+
+def verify_stock_stop():
+    _pinned_host_record(STOCK_DROP, STOCK_DROP_SHA)
+    _pinned_host_record(STOCK_STOP/"current.json", STOCK_STOP_SHA)
+    boundary = load_intent(STOCK_STOP)
+    if EmergencyStop(boundary).verify() is not True:
+        raise ValueError("Corrective stock capture stop not verified")
+    _pinned_host_record(STOCK_STOP/"current.json", STOCK_STOP_SHA)
+
+
 def production_admission(*, require_empty=True, active_run=None):
     """Validate installed barriers and unchanged commerce; never restart either."""
-    if INSTALL_ROOT not in [Path(p) for p in sys.path]:
-        sys.path.insert(0, str(INSTALL_ROOT))
-    import preflight as installed
-    import install_authorized as transaction
-    receipt = json.loads((INSTALL_ROOT/"accepted.json").read_text())
-    journal = json.loads((INSTALL_ROOT/"transaction.json").read_text())
+    installed, transaction, receipt, journal = _installed_admission()
     if (receipt["state"] != "PRODUCTION_PERMANENT_GUARDS_INSTALL_PASS"
             or transaction.inventory() != journal["candidate"]
             or installed.daemon() != receipt["docker"] or installed.commerce() != receipt["commerce"]):
@@ -159,6 +207,7 @@ def production_admission(*, require_empty=True, active_run=None):
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-4-13")).verify()
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-5-13")).verify()
     historical_stops()
+    verify_stock_stop()
     verify_boot_stop()
     recurring_stops(active_run=active_run)
     return True
