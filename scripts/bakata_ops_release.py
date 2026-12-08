@@ -14,6 +14,7 @@ from bpr_provenance import (
 )
 
 from bakata_ops_census_artifact import receive_census
+from bakata_ops_direct_release import route_requirements
 from bakata_ops_release_identity import candidate as identity_candidate, validate as validate_identity_proposal
 
 SCHEMA = "bakata-control-release-plan-v1"
@@ -98,6 +99,7 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
     result = {
         "schema": SCHEMA, "repository": REPOSITORY, "candidate_sha": source,
         "target": target, "component": component, "logical_instance": TARGETS[target],
+        "direct_store_contract": route_requirements(target) if component == "store" else None,
         "candidate_target_binding": dict(TARGET_BINDINGS[target]),
         "target_binding_verified": False,
         "candidate_identity": identity_candidate(target),
@@ -137,8 +139,8 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
     checks.append(artifact_check)
     checks.extend({"name":name,"state":"pending"} for name in REQUIRED
                   if name != artifact_check["name"])
-    # Owner policy: production-first before launch; do not activate QA or
-    # change existing QA acceptance or promotion policy by generating a plan.
+    # Independent destination selection does not activate QA or authorize
+    # execution. The optional existing QA promotion contract is unchanged.
     if target == "qa":
         checks.append({"name":"qa-activation-policy","state":"blocked","reason":"qa-paused-until-owner-alignment"})
     else:

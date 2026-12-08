@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - 'scripts/bakata_ops_release.py'
+      - 'scripts/bakata_ops_direct_release.py'
+      - 'scripts/test_bakata_ops_direct_release.py'
       - 'scripts/bakata_ops_release_identity.py'
       - 'scripts/test_bakata_ops_release_identity.py'
       - 'infra/iam/bakata-release-identity.proposed.json'
@@ -66,6 +68,8 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          python3 scripts/test_bpr_release_gate.py
+          python3 scripts/test_bakata_ops_direct_release.py
           python3 scripts/test_bakata_ops_release.py
           python3 scripts/test_bakata_ops_release_identity.py
           python3 scripts/test_bakata_ops_census_artifact.py

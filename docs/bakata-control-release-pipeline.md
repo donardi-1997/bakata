@@ -166,3 +166,32 @@ por destino están deshabilitados; no tienen handlers de ejecución. Se reutiliz
 GET /api/overview y sus límites de frescura; no hay nuevas rutas, IAM, SSM,
 permisos GitHub ni cambios de infraestructura. La prueba de navegador cubre
 estado inicial, PR-only CI, evidencias caducadas, error y logout.
+
+## BCO-10a — contrato directo desde main (solo preparación)
+
+Producción y QA seleccionables de forma independiente, Dev futuro excluido.
+La ruta BPR v2 QA→production se conserva sin cambios de comportamiento;
+no se fabrican recibos QA. El nuevo esquema bakata-bco-direct-release-v1
+reutiliza la validación estructural de artefactos, ventanas, preflight,
+restore, rollback y smoke. Fija source refs/heads/main, SHA completo,
+identidad candidata del destino (digest cuenta/región/ambiente/nodo SSM),
+run/attempt de Foundation y digest del recibo del verificador BPR. Solo
+store.zip first-party; census conserva su contrato de admisión separado.
+Los tests de aceptación previos se harán en candidato desechable aislado,
+con bytes exactos y runtime compatible con el destino, sin requerir QA vivo.
+Su evidencia queda ligada a target, digest del conjunto y evidencia smoke.
+Los gates incluyen autorización de propietario y destino, seguridad, lock
+durable, recuperación y reconciliación de autoridad histórica. No se permite
+Dev ni sustituir el destino después de preparar un packet.
+
+El validador directo recibe observaciones de CI/recibo y comprueba estructura
+y binding; no autentica diccionarios, ni verifica archivos reales, identidad
+humana, locks o resultados de runtime. Un packet estructuralmente correcto
+sigue NO-GO (direct-executor-not-implemented); QA conserva su pausa. La
+preparación existente expone los requisitos candidatos en direct_store_contract,
+no invoca el validador como gate operativo. El futuro motor debe recuperar
+provenance autenticada, verificar los bytes/evidencias y estado bajo lock,
+obtener aprobación específica y ejecutar smoke post-deploy/rollback real.
+No se altera ningún workflow privilegiado, IAM, SSM o servidor. No se reutiliza
+el adapter BPR v2 con un packet directo. Pruebas offline cubren ambos destinos,
+Dev, cruces de target, CI/recibo alterado, gates, aceptación y compatibilidad v2.
