@@ -88,3 +88,28 @@ instalación de ese mismo run; un hit persistente sigue requiriendo
 actualización autenticada y validación completa. Se registra replayed
 en BCI_TIMING. No se cambia la regla de guardado solo desde main
 protegido ni se concede autoridad de despliegue.
+
+
+## Cuarta iteración — preparación concurrente del navegador y tienda
+
+Run 48121109602 (5568e19): 194 s entre primer runner y gate, siete checks
+requeridos y tres workflows adicionales aprobados. Los tres lanes de
+navegador recuperaron exactamente sus 11 paquetes descargados, con
+igualdad de SHA256 (cache miss, prueba local de recuperación). Todavía
+no se ha observado un hit persistente.
+
+El candidato solapa únicamente scripts/bci-chromium-runtime.sh y
+scripts/bootstrap.sh, después de preparar el Compose aislado y los
+locks npm. El input bootstrap-store es opt-in en los tres lanes
+Foundation y sus equivalentes seriales; otros callers conservan el
+comportamiento. Cada comando se ejecuta una vez, ambos deben terminar
+con éxito y la siguiente etapa exige store-ready=true. No se omite el
+bootstrap ni se altera la secuencia de fixtures, el aislamiento de
+bases, las versiones o los gates. Se registran tiempos por comando y
+tiempo conjunto. Se actualiza el digest del manifiesto sin cambiar
+la lista de pasos ni los seis lanes requeridos. Pruebas unitarias
+verifican concurrencia y retorno de ambos resultados.
+
+El objetivo de 2–3 min es una hipótesis; comparar tiempos reales y
+mantener la ruta secuencial si la contención supera el ahorro. El
+store_runtime independiente puede convertirse en la nueva ruta crítica.

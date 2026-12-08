@@ -1,5 +1,14 @@
 name: BCI locked browser dependencies
 description: Install browser test npm dependencies from the committed lock; cache downloads only.
+inputs:
+  bootstrap-store:
+    description: Run the existing isolated store bootstrap concurrently with Chromium setup.
+    required: false
+    default: 'false'
+outputs:
+  store-ready:
+    description: True only when both parallel setup commands succeeded.
+    value: ${{ steps.chromium.outputs.store_ready }}
 runs:
   using: composite
   steps:
@@ -58,9 +67,14 @@ runs:
         PLAYWRIGHT_CACHE_HIT: ${{ steps.browsers.outputs.cache-hit }}
         BCI_APT_CACHE_ELIGIBLE: ${{ steps.apt_identity.outputs.eligible }}
         BCI_APT_CACHE_HIT: ${{ steps.apt_downloads.outputs.cache-hit }}
+        BCI_BOOTSTRAP_STORE: ${{ inputs.bootstrap-store }}
       run: |
         set -euo pipefail
-        bash scripts/bci-chromium-runtime.sh "$PLAYWRIGHT_CACHE_HIT"
+        if [[ "$BCI_BOOTSTRAP_STORE" == true ]]; then
+          python3 scripts/bci_parallel_setup.py "$PLAYWRIGHT_CACHE_HIT"
+        else
+          bash scripts/bci-chromium-runtime.sh "$PLAYWRIGHT_CACHE_HIT"
+        fi
     - name: Save verified APT downloads from protected main only
       if: steps.apt_identity.outputs.eligible == 'true' && steps.apt_downloads.outputs.cache-hit != 'true' && steps.chromium.outputs.apt_saved != '' && steps.chromium.outputs.apt_saved != '0' && github.ref == 'refs/heads/main' && github.ref_protected
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

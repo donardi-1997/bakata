@@ -555,9 +555,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare deterministic intelligence upload fixtures
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -613,9 +618,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Capture empty-catalog homepage baseline
         run: curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
       - name: Analytics privacy - consent and provider browser E2E
@@ -712,9 +722,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare public storefront configuration
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1348,9 +1363,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare deterministic intelligence upload fixtures
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1408,9 +1428,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Capture empty-catalog homepage baseline
         run: curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
       - name: Analytics privacy - consent and provider browser E2E
@@ -1509,9 +1534,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare public storefront configuration
         env:
           BAKATA_CI_FIXTURES: '1'
