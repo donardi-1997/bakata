@@ -12,7 +12,7 @@
     "ControllerAnchor": {
       "Type": "AWS::RolesAnywhere::TrustAnchor",
       "Properties": {
-        "Name": "bakata-prod-dropi-catalog-controller-ca",
+        "Name": "bakata-intelligence-catalog-census-controller-ca",
         "Enabled": false,
         "Source": {
           "SourceType": "CERTIFICATE_BUNDLE",
@@ -41,7 +41,7 @@
     "ControllerRole": {
       "Type": "AWS::IAM::Role",
       "Properties": {
-        "RoleName": "BakataIntelligenceDropiCatalogController",
+        "RoleName": "BakataIntelligenceCatalogCensusController",
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -60,7 +60,7 @@
               "Condition": {
                 "StringEquals": {
                   "aws:SourceAccount": "765761474007",
-                  "aws:PrincipalTag/x509Subject/CN": "bakata-prod-dropi-catalog-controller"
+                  "aws:PrincipalTag/x509Subject/CN": "bakata-intelligence-catalog-census-controller"
                 },
                 "ArnEquals": {
                   "aws:SourceArn": {
@@ -129,17 +129,6 @@
                       "iam:PassedToService": "scheduler.amazonaws.com"
                     }
                   }
-                },
-                {
-                  "Sid": "ReadWatchdogPolicy",
-                  "Effect": "Allow",
-                  "Action": [
-                    "iam:GetRole",
-                    "iam:ListRolePolicies",
-                    "iam:GetRolePolicy",
-                    "iam:ListAttachedRolePolicies"
-                  ],
-                  "Resource": "arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX"
                 }
               ]
             }
@@ -164,7 +153,7 @@
     "ControllerProfile": {
       "Type": "AWS::RolesAnywhere::Profile",
       "Properties": {
-        "Name": "bakata-prod-dropi-catalog-controller",
+        "Name": "bakata-intelligence-catalog-census-controller",
         "Enabled": false,
         "DurationSeconds": 900,
         "AcceptRoleSessionName": false,
@@ -176,7 +165,7 @@
             ]
           }
         ],
-        "SessionPolicy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ExactReaderProfile\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetProfile\",\"rolesanywhere:EnableProfile\",\"rolesanywhere:DisableProfile\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470\"},{\"Sid\":\"ExactReaderAnchor\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetTrustAnchor\",\"rolesanywhere:EnableTrustAnchor\",\"rolesanywhere:DisableTrustAnchor\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2\"},{\"Sid\":\"ExactWatchdogScheduleNames\",\"Effect\":\"Allow\",\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:DeleteSchedule\"],\"Resource\":[\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile\",\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor\"]},{\"Sid\":\"ListScheduleMetadata\",\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"},{\"Sid\":\"PassDisableOnlyWatchdog\",\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}}},{\"Sid\":\"ReadWatchdogPolicy\",\"Effect\":\"Allow\",\"Action\":[\"iam:GetRole\",\"iam:ListRolePolicies\",\"iam:GetRolePolicy\",\"iam:ListAttachedRolePolicies\"],\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\"}]}",
+        "SessionPolicy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ExactReaderProfile\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetProfile\",\"rolesanywhere:EnableProfile\",\"rolesanywhere:DisableProfile\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470\"},{\"Sid\":\"ExactReaderAnchor\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetTrustAnchor\",\"rolesanywhere:EnableTrustAnchor\",\"rolesanywhere:DisableTrustAnchor\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2\"},{\"Sid\":\"ExactWatchdogScheduleNames\",\"Effect\":\"Allow\",\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:DeleteSchedule\"],\"Resource\":[\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile\",\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor\"]},{\"Sid\":\"ListScheduleMetadata\",\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"},{\"Sid\":\"PassDisableOnlyWatchdog\",\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}}}]}",
         "Tags": [
           {
             "Key": "Project",

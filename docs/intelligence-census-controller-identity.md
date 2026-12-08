@@ -2,17 +2,17 @@
 
 Target account 765761474007, us-east-1, production. Do not deploy into another
 account. Independent from reader, writer, SSO, SSM and existing collector
-roles. Dedicated controller-only CA and leaf subject CN `bakata-prod-dropi-catalog-controller`.
+roles. Dedicated controller-only CA and leaf subject CN `bakata-intelligence-catalog-census-controller`.
 Create the CA/key on the intended trusted host; transfer only public CA PEM.
 Never commit private keys or temporary credentials. The stack provisions
 both anchor and profile disabled, with no activation parameter and no timers.
 Provisioning and later activation require explicit operator approval.
 
-Role `BakataIntelligenceDropiCatalogController`, session 900 seconds, fixed trust anchor, account and CN.
+Role `BakataIntelligenceCatalogCensusController`, session 900 seconds, fixed trust anchor, account and CN.
 Inline role and profile session policies are identical. It can read, enable
 and disable exactly the existing reader profile/anchor; create/read/delete
 the two watchdog name patterns in the exact group, list schedule metadata,
-read the existing watchdog role policy and pass only that role to Scheduler.
+pass only that role to Scheduler.
 No direct secret retrieval, supplier writes, writer modification, new IAM
 roles, new access keys, watchdog updates or arbitrary scheduler targets.
 ListSchedules is account-wide read-only because the API does not support
@@ -22,7 +22,7 @@ resource-level restriction for that action. Caller must filter exact group.
 candidate: reader scope, writer denial, exact schedule names and group,
 no UpdateSchedule, exact PassRole service, secret read/write and IAM admin
 denials. This is simulated policy evidence, not live STS or authorization
-to make changes. Reconcile exact runtime requirements with PR #289 before
+to make changes. The recovered OpenCode runtime uses this exact controller role name; its local proposed template enabled both identity resources by default and had a broader schedule prefix. Retain this disabled, narrower candidate, and remove the duplicate template after the recovery snapshot is published. No IAM policy reads are required by the recovered runtime. Reconcile exact runtime requirements with PR #289 before
 deploying. No attached managed policies or static access keys.
 
 ## Important limits
