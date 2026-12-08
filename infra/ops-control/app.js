@@ -34,7 +34,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -188,6 +188,44 @@ function backupAgeLabel(value){
   const hours=Math.floor(age/3600000);
   return hours+" h "+Math.floor(age%3600000/60000)+" min"+(age>86400000?" · mayor de 24 h":"");
 }
+// BCO-09a: observation only. Each environment is an independent destination.
+function renderReleases(data){
+  const panel=$("releases");panel.replaceChildren();
+  panel.append(element("h2","Centro de despliegues"),element("p","Producción y QA son destinos independientes. El modelo objetivo no exige pasar primero por QA.","note"));
+  const repo=freshEvidence(data.p1,3600000)?data.p1.repository:null;
+  const repoAge=Date.now()-Date.parse(repo?.captured||"");
+  const main=Number.isFinite(repoAge)&&repoAge>=-30000&&repoAge<=3600000&&validSha(repo?.main?.sha)?repo.main.sha:null;
+  const p0=freshEvidence(data.p0,300000)?data.p0:null;
+  const prod=p0?.production;
+  const host=prod?.commit_basis==="mounted-checkout"&&validSha(prod.commit)?prod.commit:null;
+  const ci=Array.isArray(p0?.workflows)?p0.workflows.find(r=>r.workflow==="foundation"):null;
+  const exact=main&&ci?.head_sha===main&&["push","workflow_dispatch"].includes(ci.event)&&Number.isSafeInteger(ci.run_id)&&ci.run_id>0&&Number.isSafeInteger(ci.run_attempt)&&ci.run_attempt>0;
+  const summary=element("div",null,"metric");summary.append(element("div","Último main observado","label"));
+  summary.append(main?commitLink(main):element("strong","Sin verificar"));
+  summary.append(element("p",exact?"CI exacto observado: "+(ci.status==="completed"?(ci.conclusion||"sin conclusión"):ci.status):"CI exacto de main: sin verificar","note"));
+  if(exact)summary.append(link("Consultar CI","https://github.com/donardi-1997/bakata/actions/runs/"+ci.run_id));
+  summary.append(element("p","El resultado de CI no certifica el artefacto ni autoriza una instalación.","note"));panel.append(summary);
+  const destinations=element("div",null,"grid");
+  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
+    const card=element("article",null,"card");card.dataset.target=id;
+    card.append(element("h3",name),element("p",policy,"note"));
+    const dl=element("dl");const dd=element("dd");
+    dd.append(observed?commitLink(observed):element("span","Sin verificar"));
+    dl.append(element("dt","Checkout observado"),dd);
+    const candidate=element("dd");candidate.append(main?commitLink(main):element("span","Sin verificar"));
+    dl.append(element("dt","Candidato observado de main"),candidate);
+    dl.append(element("dt","Comparación"),element("dd",main&&observed?(main===observed?"SHA coincidente":"SHA distinto; no certifica instalación"):"Sin evidencia suficiente"));
+    dl.append(element("dt","Autorización"),element("dd","NO-GO · adaptador y gates pendientes"));
+    card.append(dl);
+    const actions=element("div",null,"actions");
+    for(const label of ["Desplegar a "+name,"Rollback "+name]){
+      const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+    }
+    card.append(actions);destinations.append(card);
+  }
+  panel.append(destinations,element("p","Dev: destino futuro, no habilitado. No se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
+}
+
 function renderP1(data){
   const container=$("p1");container.replaceChildren();
   const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
@@ -451,7 +489,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -468,7 +506,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
