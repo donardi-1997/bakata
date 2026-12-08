@@ -255,3 +255,21 @@ manuales antiguos sin pin siguen siendo plan-only. Sin IAM, SSM, portal
 write API, dispatch automático, credenciales nuevas o despliegue. La UI
 solo presenta comandos; no se presenta un recibo real hasta ejecutar el
 workflow autenticado y revisar su artefacto de salida.
+
+## BCO-11a — núcleo transaccional de despliegue directo
+
+Se extrae la primitiva interna de transacción BPR sin cambiar la validación
+pública v2 ni el orden de sus operaciones. La ruta directa valida su propio
+manifest y el binding de preparación BCO-10d, sin fabricar evidencia de QA.
+La única integración nueva es rehearse(), sin CLI ni adapter inyectable:
+crea su propio directorio temporal y usa archivos desechables, staging
+privado, lock POSIX, backup y restore de bytes, switch atómico, smoke
+sintético y journal durable. Simula fallo de backup, lock ocupado, switch
+parcial, smoke y rollback ambiguo. Reporta estado observado del lease y
+staging antes de eliminar el entorno temporal; no prueba persistencia de un
+servidor real. Nunca retorna autorización ni instalación real. QA sigue
+pausado y Dev excluido. Los diccionarios son fixtures/observaciones, no
+aprobación autenticada. No se toca AWS ni se habilita ejecución directa.
+BCO-11b requiere preflight real read-only, adapter con identidad y paths
+fijos, backup de aplicación/datos verificable y pruebas runtime aisladas;
+se mantiene NO-GO hasta aprobación, autoridad efectiva y recuperación.
