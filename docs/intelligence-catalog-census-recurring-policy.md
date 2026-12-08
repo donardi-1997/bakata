@@ -188,3 +188,62 @@ El fin observado, meta, presupuesto, expiración o error detienen el avance.
 Una solicitud del botón no autoriza superar el límite ni resuelve páginas
 inciertas. Las trece páginas históricas son el seed del censo; la lectura
 correctiva de página 1 queda como observación separada, no página 14.
+
+
+## Contrato de admisión PKI
+
+Ver [contrato de admisión y custodia PKI](intelligence-catalog-controller-pki.md).
+Define los criterios de entrega, renovación y cierre. No aprueba emisión,
+activación ni presupuesto de consultas por sí mismo.
+
+
+## Admisión recurrente: identidad de módulos y captura correctiva
+
+Auditorías SSM de solo lectura 04ca9b15-ebc7-485c-bbc1-653306570ae2 y
+dacfdcf6-ddca-4c98-95e5-c6146cb509e6, 2026-12-08: confirmados cuatro
+archivos root:root 0600, sin enlaces adicionales, en
+boot-install-b8324bc3 (preflight.py, install_authorized.py, accepted.json,
+transaction.json). Se fijan sus SHA-256 en el runtime. La función de
+inventario instalada observa cuatro unidades, sus enlaces y el drop-in
+histórico; no se cambia el contrato del inventario. Se elimina la
+importación genérica de preflight/install_authorized y la mutación de
+sys.path, validando el conjunto antes de cargar bytes revisados en
+módulos privados. Se exige adicionalmente el drop-in 25-stock-pilot-069c6f9
+y el intent de cierre de la captura correctiva, con sus hashes y
+verificación del stop real, antes de admitir una ventana recurrente.
+
+Cualquier cambio de evidencia requiere revisión y nueva admisión: no hay
+fallback ni reparación automática. Pruebas sintéticas de colisión de
+módulos, deriva de archivos/permisos y stop ausente/inválido.
+La auditoría solo leyó archivos no secretos y metadatos; no obtuvo
+credenciales ni ejecutó los módulos instalados, no verificó todavía el
+runtime recurrente sobre el host, no modificó unidades o firewall, no
+consumió consultas ni generó identidad. Aún se requiere Full CI del SHA,
+revisión del paquete y una admisión de instalación separada.
+
+
+## Ensayo de instalación y recuperación inactiva
+
+La suite de paquete de censo verifica ahora el ZIP exacto del commit y
+ensaya el orden de escritura en un TemporaryDirectory propio. Copia
+release versionada, hook de cierre, service, timer, política inicial
+desaprobada y, al final, el drop-in de recuperación. No instala nada en
+rutas reales ni crea enlaces de activación. Conserva marcadores sintéticos
+de checkpoint, archivo, guard existente y comercio. Se rechaza cualquier
+destino preexistente antes de escribir el diario.
+
+El diario liga commit, SHA-256 del paquete, bytes y modos candidatos.
+La recuperación reconstruye el inventario desde el paquete verificado,
+rechaza deriva de cualquier destino o diario corrupto antes de eliminar,
+y solo retira archivos candidatos exactos; conserva evidencia, históricos
+y directorios. Se simulan interrupciones después del diario, en la release,
+en cada frontera de hook/unidades/política/drop-in y durante rollback,
+seguido de recuperación repetida. Recibo
+CENSUS_INSTALL_RECOVERY_REHEARSAL_PASS identifica límites ensayados.
+
+Este ensayo es de filesystem, no una prueba real de systemd, nftables,
+capacidad del host, carga de módulos root ni compatibilidad de arranque.
+No crea identidad/controlador, no ejecuta AWS/Docker, no consulta Dropi
+ni habilita el timer. Antes de instalar se necesita Full CI exacto,
+artefacto de main validado, transacción de instalación aprobada y
+preflight específico del host sin reiniciar el comercio.

@@ -320,15 +320,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker compose -f services/intelligence/compose.yaml config --quiet
-          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
-          fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
-          echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
-          mkdir -p qa/reports
-          printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
-          printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
-          docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
-          docker compose -f services/intelligence/compose.yaml run --rm -T fixture
+          # Only image downloads overlap; no store containers or credentials yet.
+          (
+            set -euo pipefail
+            docker compose -f services/intelligence/compose.yaml config --quiet
+            docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
+            fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
+            echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
+            mkdir -p qa/reports
+            printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
+            printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+            docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
+            docker compose -f services/intelligence/compose.yaml run --rm -T fixture
+          ) &
+          fixture_pid=$!
+          bash scripts/bci-store-prefetch.sh &
+          prefetch_pid=$!
+          fixture_rc=0
+          prefetch_rc=0
+          wait "$fixture_pid" || fixture_rc=$?
+          wait "$prefetch_pid" || prefetch_rc=$?
+          printf 'BCI_TIMING intelligence_fixture_exit=%s store_prefetch_exit=%s\n' "$fixture_rc" "$prefetch_rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Prefetch is optional; the existing Compose startup must still succeed.
+          test "$fixture_rc" -eq 0
       - name: Record BuildKit fixture cache hit
         if: steps.build_fixture.outputs.cached_layers != '0'
         run: echo 'BCI_CACHE buildkit fixture=hit' >> "$GITHUB_STEP_SUMMARY"
@@ -379,10 +393,12 @@ jobs:
         uses: ./.github/actions/bci-store-bootstrap
       - name: Smoke test
         run: |
-          docker compose run --rm -T cli wp core is-installed
-          docker compose run --rm -T cli wp plugin is-active woocommerce
-          docker compose run --rm -T cli wp plugin is-active bakata-core
-          docker compose run --rm -T cli wp theme is-active bakata
+          docker compose run --rm -T cli sh -eu -c '
+            wp core is-installed
+            wp plugin is-active woocommerce
+            wp plugin is-active bakata-core
+            wp theme is-active bakata
+          '
           curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
           grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
           grep -F 'design-system.css' /tmp/bakata-home.html
@@ -555,9 +571,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare deterministic intelligence upload fixtures
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -613,9 +634,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Capture empty-catalog homepage baseline
         run: curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
       - name: Analytics privacy - consent and provider browser E2E
@@ -714,9 +740,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare public storefront configuration
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -751,6 +782,7 @@ jobs:
           php -l scripts/cart-fixtures-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
           node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
           node qa/cart.mjs
       - name: Browser QA — Colombian checkout before submission
         env:
@@ -761,8 +793,7 @@ jobs:
           node --check qa/checkout.mjs
           node --check qa/checkout-accessibility.mjs
           node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1113,15 +1144,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker compose -f services/intelligence/compose.yaml config --quiet
-          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
-          fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
-          echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
-          mkdir -p qa/reports
-          printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
-          printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
-          docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
-          docker compose -f services/intelligence/compose.yaml run --rm -T fixture
+          # Only image downloads overlap; no store containers or credentials yet.
+          (
+            set -euo pipefail
+            docker compose -f services/intelligence/compose.yaml config --quiet
+            docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
+            fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
+            echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
+            mkdir -p qa/reports
+            printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
+            printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+            docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
+            docker compose -f services/intelligence/compose.yaml run --rm -T fixture
+          ) &
+          fixture_pid=$!
+          bash scripts/bci-store-prefetch.sh &
+          prefetch_pid=$!
+          fixture_rc=0
+          prefetch_rc=0
+          wait "$fixture_pid" || fixture_rc=$?
+          wait "$prefetch_pid" || prefetch_rc=$?
+          printf 'BCI_TIMING intelligence_fixture_exit=%s store_prefetch_exit=%s\n' "$fixture_rc" "$prefetch_rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Prefetch is optional; the existing Compose startup must still succeed.
+          test "$fixture_rc" -eq 0
       - name: Record BuildKit fixture cache hit
         if: steps.build_fixture.outputs.cached_layers != '0'
         run: echo 'BCI_CACHE buildkit fixture=hit' >> "$GITHUB_STEP_SUMMARY"
@@ -1172,10 +1217,12 @@ jobs:
         uses: ./.github/actions/bci-store-bootstrap
       - name: Smoke test
         run: |
-          docker compose run --rm -T cli wp core is-installed
-          docker compose run --rm -T cli wp plugin is-active woocommerce
-          docker compose run --rm -T cli wp plugin is-active bakata-core
-          docker compose run --rm -T cli wp theme is-active bakata
+          docker compose run --rm -T cli sh -eu -c '
+            wp core is-installed
+            wp plugin is-active woocommerce
+            wp plugin is-active bakata-core
+            wp theme is-active bakata
+          '
           curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
           grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
           grep -F 'design-system.css' /tmp/bakata-home.html
@@ -1350,9 +1397,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare deterministic intelligence upload fixtures
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1410,9 +1462,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Capture empty-catalog homepage baseline
         run: curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
       - name: Analytics privacy - consent and provider browser E2E
@@ -1513,9 +1570,14 @@ jobs:
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Install isolated browser QA tools
+        id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
       - name: Bootstrap local store
-        uses: ./.github/actions/bci-store-bootstrap
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
       - name: Prepare public storefront configuration
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1550,6 +1612,7 @@ jobs:
           php -l scripts/cart-fixtures-ci.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
           node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
           node qa/cart.mjs
       - name: Browser QA — Colombian checkout before submission
         env:
@@ -1560,8 +1623,7 @@ jobs:
           node --check qa/checkout.mjs
           node --check qa/checkout-accessibility.mjs
           node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
