@@ -255,7 +255,8 @@ try {
   for(const target of await progress.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href'))))
     assert.equal(await page.locator(target).count(),1);
 
-  await page.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  await progress.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  await page.locator('#bk-product-decision').getByText('Sin autorización comercial',{exact:true}).waitFor();
   assert(await page.locator('.bk-product-detail').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'product dossier fits mobile');
   await page.screenshot({path:new URL('intelligence-dossier-mobile.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('page')==='bakata-funnel' && u.searchParams.get('bk_q')==='UX-CI-961' && u.searchParams.get('bk_status')==='review',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al embudo',exact:true}).click()]);
