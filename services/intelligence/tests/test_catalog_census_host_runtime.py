@@ -1,4 +1,6 @@
 import json
+import hashlib
+import sys
 import os
 from pathlib import Path
 import tempfile
@@ -61,6 +63,93 @@ class HostRuntimeTests(unittest.TestCase):
             metadata.start()
             self.addCleanup(metadata.stop)
         return path
+
+    def test_pinned_record_rejects_drift_and_wrong_permissions(self):
+        path = self.root/"preflight.py"
+        raw = b"def daemon(): return 'reviewed'\n"
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        digest = hashlib.sha256(raw).hexdigest()
+        # The shared protected_file helper verifies root metadata and ancestors.
+        # Mock it here because temporary fixtures are not production paths.
+        with patch.object(runtime, "protected_file", return_value=raw) as read:
+            self.assertEqual(runtime._pinned_host_record(path, digest), raw)
+            read.assert_called_once_with(path)
+            with self.assertRaises(ValueError):
+                runtime._pinned_host_record(path, "0"*64)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                runtime._pinned_host_record(path, digest)
+
+    def test_installed_admission_ignores_generic_imports_and_verifies_all_pins_first(self):
+        original_path = list(sys.path)
+        records = {"preflight.py": b"def daemon(): return 'reviewed'\n",
+                   "install_authorized.py": b"def inventory(): return {'reviewed': True}\n",
+                   "accepted.json": b'{"state":"approved"}',
+                   "transaction.json": b'{"candidate":{"reviewed":true}}'}
+        events = []
+        def read(path, digest):
+            self.assertEqual(digest, runtime.INSTALL_PINS[path.name])
+            events.append(path.name)
+            return records[path.name]
+        sentinel = SimpleNamespace(daemon=lambda: "wrong")
+        with patch.dict(sys.modules, {"preflight": sentinel, "install_authorized": sentinel}), \
+             patch.object(runtime, "_pinned_host_record", side_effect=read):
+            installed, transaction, receipt, journal = runtime._installed_admission()
+            self.assertEqual(installed.daemon(), "reviewed")
+            self.assertEqual(transaction.inventory(), {"reviewed": True})
+            self.assertEqual(receipt["state"], "approved")
+            self.assertEqual(journal["candidate"], {"reviewed": True})
+            self.assertIs(sys.modules["preflight"], sentinel)
+            self.assertIs(sys.modules["install_authorized"], sentinel)
+            self.assertEqual(sys.path, original_path)
+        self.assertEqual(events, list(runtime.INSTALL_PINS))
+        with patch.object(runtime, "_pinned_host_record", side_effect=ValueError("drift")), \
+             patch.object(runtime, "_private_module") as load:
+            with self.assertRaises(ValueError):
+                runtime._installed_admission()
+            load.assert_not_called()
+
+    def test_stock_stop_checks_pins_and_live_guard(self):
+        from unittest.mock import call
+        with patch.object(runtime, "_pinned_host_record") as read, \
+             patch.object(runtime, "load_intent", return_value="stock-boundary") as intent, \
+             patch.object(runtime, "EmergencyStop") as stop:
+            stop.return_value.verify.return_value = True
+            runtime.verify_stock_stop()
+            self.assertEqual(read.call_args_list, [
+                call(runtime.STOCK_DROP, runtime.STOCK_DROP_SHA),
+                call(runtime.STOCK_STOP/"current.json", runtime.STOCK_STOP_SHA),
+                call(runtime.STOCK_STOP/"current.json", runtime.STOCK_STOP_SHA)])
+            intent.assert_called_once_with(runtime.STOCK_STOP)
+            stop.assert_called_once_with("stock-boundary")
+            stop.return_value.verify.return_value = False
+            with self.assertRaises(ValueError):
+                runtime.verify_stock_stop()
+        with patch.object(runtime, "_pinned_host_record", side_effect=ValueError("drift")), \
+             patch.object(runtime, "EmergencyStop") as stop:
+            with self.assertRaises(ValueError):
+                runtime.verify_stock_stop()
+            stop.assert_not_called()
+
+    def test_production_admission_requires_corrective_stock_stop(self):
+        installed = SimpleNamespace(daemon=lambda: "docker", commerce=lambda: "commerce",
+                                    no_pilot=lambda: None)
+        transaction = SimpleNamespace(inventory=lambda: "candidate")
+        receipt = {"state": "PRODUCTION_PERMANENT_GUARDS_INSTALL_PASS",
+                   "docker": "docker", "commerce": "commerce"}
+        journal = {"candidate": "candidate"}
+        with patch.object(runtime, "_installed_admission",
+                          return_value=(installed, transaction, receipt, journal)), \
+             patch.object(runtime, "load_intent"), patch.object(runtime, "EmergencyStop"), \
+             patch.object(runtime, "historical_stops"), \
+             patch.object(runtime, "verify_stock_stop", side_effect=ValueError("stock stop drift")), \
+             patch.object(runtime, "verify_boot_stop") as boot, \
+             patch.object(runtime, "recurring_stops") as recurring:
+            with self.assertRaises(ValueError):
+                runtime.production_admission()
+            boot.assert_not_called()
+            recurring.assert_not_called()
 
     def test_exact_controller_configuration_and_rejected_drift(self):
         path = self.write_config()
