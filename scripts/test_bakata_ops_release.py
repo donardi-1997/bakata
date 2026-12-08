@@ -32,6 +32,86 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(result["deployment_authorized"])
         self.assertFalse(result["deployment_performed"])
         self.assertEqual(api.pages.call_args_list[1].args,("actions/runs/31/attempts/1/jobs","jobs"))
+    def test_production_binding_is_explicit_but_not_attested(self):
+        result,_=assess()
+        binding=result["candidate_target_binding"]
+        self.assertEqual(binding["managed_instance"],"mi-03c850e1e5e8f0cc5")
+        self.assertEqual(binding["hostname"],"ip-172-26-1-7")
+        self.assertEqual(binding["environment"],"production")
+        self.assertFalse(result["target_binding_verified"])
+        self.assertFalse(result["candidate_identity"]["execution_authority"])
+        self.assertFalse(result["candidate_identity"]["environment_protection_verified"])
+        self.assertFalse(result["legacy_route"]["eligible"])
+        self.assertEqual(result["legacy_route"]["document"],"Bakata-DeployDev")
+        self.assertTrue(any(c["name"]=="legacy-deployment-route-reconciled" and c["state"]=="pending" for c in result["checks"]))
+        self.assertFalse(result["deployment_authorized"])
+    def test_qa_binding_is_distinct_and_still_paused(self):
+        prod,_=assess()
+        qa,_=assess("qa")
+        self.assertNotEqual(prod["candidate_target_binding"]["managed_instance"],qa["candidate_target_binding"]["managed_instance"])
+        self.assertEqual(qa["candidate_target_binding"]["activation"],"paused")
+        self.assertFalse(qa["target_binding_verified"])
+        self.assertFalse(qa["deployment_authorized"])
+    def test_verified_artifact_does_not_authorize_deploy(self):
+        api=Mock()
+        api.pages.side_effect=[[run()],jobs()]
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"receive_bpr",return_value={"source_commit":SHA,"deployment_authorized":False}) as receive:
+            result=release.plan(Path("."),SHA,"production",api,publisher_run=99,publisher_attempt=1)
+        receive.assert_called_once()
+        self.assertEqual(result["artifact_receipt"]["source_commit"],SHA)
+        self.assertTrue(any(c["name"]=="immutable-artifact-and-provenance" and c["state"]=="verified" for c in result["checks"]))
+        self.assertEqual(result["decision"],"NO-GO")
+        self.assertFalse(result["deployment_authorized"])
+
+    def test_invalid_artifact_receipt_blocks(self):
+        api=Mock()
+        api.pages.side_effect=[[run()],jobs()]
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"receive_bpr",side_effect=release.ProvenanceError("artifact-plan-binding-mismatch")):
+            result=release.plan(Path("."),SHA,"production",api,publisher_run=99,publisher_attempt=1)
+        self.assertIsNone(result["artifact_receipt"])
+        self.assertTrue(any(c["name"]=="immutable-artifact-and-provenance" and c["state"]=="blocked" for c in result["checks"]))
+
+    def test_receive_exact_bpr_publisher_and_recheck_ci(self):
+        api=Mock()
+        api.json.return_value=run(id=99,path=release.PUBLISH_WORKFLOW,event="workflow_dispatch")
+        artifact={"name":f"bpr-release-{SHA}-99-1","id":17,"expired":False,
+                  "size_in_bytes":4,"workflow_run":{"id":99}}
+        api.pages.side_effect=[[{"name":"publish","status":"completed","conclusion":"success"}],
+                               [artifact],[run()]]
+        api.download.return_value=b"test"
+        receipt={"source_commit":SHA,"ci_run_id":31,"ci_run_attempt":1,
+                 "deployment_authorized":False,"deployment_performed":False}
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"verify_bundle",return_value=(receipt,{})) as verify:
+            self.assertEqual(release.receive_bpr(Path("."),SHA,api,{"run_id":31,"run_attempt":1},99,1),receipt)
+        api.download.assert_called_once_with("actions/artifacts/17/zip")
+        self.assertEqual(verify.call_args.kwargs["remote_artifact"],artifact)
+
+    def test_receive_rejects_wrong_artifact_without_download(self):
+        api=Mock()
+        api.json.return_value=run(id=99,path=release.PUBLISH_WORKFLOW,event="workflow_dispatch")
+        api.pages.side_effect=[[{"name":"publish","status":"completed","conclusion":"success"}],
+                               [{"name":f"bpr-release-{SHA}-99-2","id":17}]]
+        with patch.object(release,"is_main_ancestor",return_value=True):
+            with self.assertRaisesRegex(release.ProvenanceError,"not-unique"):
+                release.receive_bpr(Path("."),SHA,api,{"run_id":31,"run_attempt":1},99,1)
+        api.download.assert_not_called()
+
+    def test_census_component_uses_its_own_verifier(self):
+        api=Mock()
+        api.pages.side_effect=[[run()],jobs()]
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"receive_census",return_value={"decision":"verified"}) as census, \
+             patch.object(release,"receive_bpr") as bpr:
+            result=release.plan(Path("."),SHA,"production",api,publisher_run=31,publisher_attempt=1,component="intelligence-census")
+        census.assert_called_once()
+        bpr.assert_not_called()
+        self.assertEqual(result["component"],"intelligence-census")
+        self.assertEqual(result["decision"],"NO-GO")
+        self.assertFalse(result["deployment_authorized"])
+
     def test_qa_paused(self):
         result,_=assess("qa")
         self.assertEqual(result["logical_instance"],"bakata-qa-2gb")
