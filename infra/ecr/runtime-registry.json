@@ -1,0 +1,502 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Bakata shared immutable private runtime registry for QA and production. No IAM or deployment resources.",
+  "Resources": {
+    "RepositoryMariadb": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/mariadb",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryMariadbQa": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/mariadb-qa",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryWordpressCli": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/wordpress-cli",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryWordpressFpm": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/wordpress-fpm",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryNginx": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/nginx",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryIntelligence": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/intelligence",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryCoordinator": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/coordinator",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryProxyAws": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/proxy-aws",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryProxy": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/proxy",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryLiveProxy": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/live-proxy",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryBqiWpCli": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/bqi-wp-cli",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryResearchWorker": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/research-worker",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    },
+    "RepositoryResearchLiveWorker": {
+      "Type": "AWS::ECR::Repository",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "RepositoryName": "bakata/runtime/research-live-worker",
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": true
+        },
+        "EncryptionConfiguration": {
+          "EncryptionType": "AES256"
+        },
+        "EmptyOnDelete": false,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "SharedRuntime"
+          },
+          {
+            "Key": "ManagedBy",
+            "Value": "CloudFormation"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RepositoryMariadbUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryMariadb",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryMariadbQaUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryMariadbQa",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryWordpressCliUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryWordpressCli",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryWordpressFpmUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryWordpressFpm",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryNginxUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryNginx",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryIntelligenceUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryIntelligence",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryCoordinatorUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryCoordinator",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryProxyAwsUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryProxyAws",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryProxyUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryProxy",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryLiveProxyUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryLiveProxy",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryBqiWpCliUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryBqiWpCli",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryResearchWorkerUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryResearchWorker",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "RepositoryResearchLiveWorkerUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "RepositoryResearchLiveWorker",
+          "RepositoryUri"
+        ]
+      }
+    }
+  }
+}
