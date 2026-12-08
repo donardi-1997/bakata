@@ -43,6 +43,27 @@ Objetivo inicial 180–240 s de ruta crítica en condiciones normales.
 Si el mirror oficial resulta más lento o falla, revertir el cambio o
 revisar una estrategia de espejo alternativo; no saltarse dependencias.
 
-La caché de paquetes APT y la preparación paralela quedan para un
-bloque posterior. No introducir .deb restaurados de una caché no
-verificada ni modificar los límites de confianza del runner.
+## Segunda iteración — caché de descargas APT verificadas
+
+Run 48117469673: los siete checks requeridos pasaron. Ruta crítica
+7m33s frente a ~11m20s anterior, una comparación observacional y no
+prueba causal. Chromium admin 328 s, catalog 230 s, commerce 14 s.
+Persistió la variabilidad de red, por lo que se incorpora caché de
+archivos .deb únicamente. Key exacta por runner Noble x64, ImageVersion,
+semana UTC, lock npm y hashes de helpers; sin restore-keys.
+Si la versión de imagen no está disponible se conserva la ruta previa.
+Guardar solo desde main protegido. El primer run de PR puede ser un miss
+y no precalienta main.
+
+Se usa un directorio APT privado root-owned de vida corta; los bytes
+restaurados se validan contra índices APT actualizados con verificación
+normal y Error-Mode=any, tamaño y SHA-256 exactos, sin ejecutar ni leer
+metadatos del .deb. No se cachean índices, claves, configuración, binarios
+instalados ni locks. Se rechazan enlaces, nombres desconocidos y versiones
+ambiguas; se limita a 128 archivos/128 MiB. Si refrescar índices falla, no
+se importa nada y la instalación normal sigue siendo obligatoria.
+Se exportan únicamente descargas verificadas de una instalación exitosa.
+La caché no sustituye el resolvedor ni el instalador Playwright.
+El summary y logs muestran cache hit/miss y cantidad verificada/exportada.
+La preparación paralela queda pendiente. No se atribuye reducción
+adicional sin medición de hits reales después de integrar.
