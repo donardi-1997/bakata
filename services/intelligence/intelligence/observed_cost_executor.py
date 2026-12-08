@@ -30,6 +30,28 @@ class ExecutionRefused(RuntimeError):
     pass
 
 
+def cli_failure_category(raw):
+    """Return a fixed diagnostic only; never expose raw CLI output."""
+    diagnostic = raw.lower()
+    patterns = (
+        ("unknown flag", "compose-option"),
+        ("no such image", "image-unavailable"),
+        ("pull access denied", "image-unavailable"),
+        ("network not found", "network-unavailable"),
+        ("error establishing a database connection", "database-unavailable"),
+        ("operator required", "operator-refused"),
+        ("invalid user", "operator-refused"),
+        ("review not current", "review-not-current"),
+        ("review changed", "review-changed"),
+        ("review unavailable", "review-unavailable"),
+        ("current research intent required", "intent-refused"),
+        ("result authentication", "authentication-refused"),
+        ("parse error", "php-parse-error"),
+        ("fatal error", "php-fatal-error"),
+    )
+    return next((category for marker, category in patterns if marker.encode() in diagnostic), "unclassified")
+
+
 def validate_selection(identity, revision, actor, mode):
     if (type(identity) is not str or not HEX.fullmatch(identity)
             or type(revision) is not str or not HEX.fullmatch(revision)
@@ -79,15 +101,17 @@ class ComposeTransport:
         # Fixed trusted CLI, no payload in argv or logs. Output is kept in an
         # anonymous private temporary file and only a bounded prefix is read.
         # A misbehaving local process can still consume disk until timeout.
-        with tempfile.TemporaryFile() as output:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
             try:
                 p = subprocess.run(command, cwd=self.root, env=env, input=data,
-                                   stdout=output, stderr=subprocess.DEVNULL,
+                                   stdout=output, stderr=errors,
                                    timeout=TIMEOUT, check=False)
             except (OSError, subprocess.TimeoutExpired):
                 raise ExecutionRefused("Local CLI unavailable or timed out") from None
             if p.returncode != 0:
-                raise ExecutionRefused("Local CLI refused")
+                errors.seek(0)
+                category = cli_failure_category(errors.read(16384))
+                raise ExecutionRefused("Local CLI refused [" + category + "]")
             output.seek(0)
             raw = output.read(limit+1)
         if not 0 < len(raw) <= limit:
@@ -126,17 +150,30 @@ def execute(identity, revision, actor, mode, *, assumptions, key, transport, clo
         raise ValueError("Unexpected campaign assumptions")
     if mode == "campaign" and type(assumptions) is not dict:
         raise ValueError("Explicit campaign assumptions required")
-    raw = transport.project(identity, revision, actor, mode)
-    packet = read_json(raw, MAX_PACKET)
+    try:
+        raw = transport.project(identity, revision, actor, mode)
+    except ExecutionRefused as exc:
+        # Transport messages are fixed categories, never raw process output.
+        raise ExecutionRefused("Projection failed") from exc
+    try:
+        packet = read_json(raw, MAX_PACKET)
+    except (ValueError, TypeError, RecursionError):
+        raise ExecutionRefused("Projection JSON refused") from None
     if packet == {"status": "existing-result-no-write"}:
         # Not an assertion that new assumptions equal those already stored.
         return "existing-result-no-write"
     now = int(clock())
-    result = consume(raw, now=now)
-    if result["revision_id"] != revision or result["unit"]["identity"] != identity:
-        raise ValueError("Unexpected selected revision")
-    signed = (sign_unit(raw, now=now, key=key) if mode == "unit"
-              else sign_campaign(raw, assumptions, now=now, key=key))
+    try:
+        result = consume(raw, now=now)
+        if result["revision_id"] != revision or result["unit"]["identity"] != identity:
+            raise ValueError("Unexpected selected revision")
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+        raise ValueError("Projection binding or calculation refused") from exc
+    try:
+        signed = (sign_unit(raw, now=now, key=key) if mode == "unit"
+                  else sign_campaign(raw, assumptions, now=now, key=key))
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise ExecutionRefused("Signing refused") from None
     payload = json.dumps(signed, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(payload) > (16384 if mode == "unit" else 32768):
         raise ValueError("Return size")
@@ -146,7 +183,9 @@ def execute(identity, revision, actor, mode, *, assumptions, key, transport, clo
         receipt = read_json(transport.accept(identity, revision, actor, mode, payload, key), 1024)
         if type(receipt) is not dict or set(receipt) != {"status"} or receipt["status"] not in ("saved", "replay"):
             raise ValueError("Receipt")
-    except (ExecutionRefused, ValueError, TypeError, KeyError, RecursionError):
+    except ExecutionRefused as exc:
+        raise ExecutionRefused("Import unconfirmed; inspect dossier before retry") from exc
+    except (ValueError, TypeError, KeyError, RecursionError):
         raise ExecutionRefused("Import unconfirmed; inspect dossier before retry") from None
     return receipt["status"]
 
@@ -172,7 +211,12 @@ def main():
                          assumptions=assumptions, key=bytes.fromhex(secret),
                          transport=ComposeTransport(project=args.compose_project))
     except ExecutionRefused as exc:
-        parser.exit(1, str(exc)+"\n")
+        # Only fixed transport diagnostics may cross the process boundary.
+        cause = exc.__cause__
+        detail = str(cause) if isinstance(cause, ExecutionRefused) else ""
+        if not re.fullmatch(r"Local CLI refused \[(?:compose-option|image-unavailable|network-unavailable|database-unavailable|operator-refused|review-not-current|review-changed|review-unavailable|intent-refused|authentication-refused|php-parse-error|php-fatal-error|unclassified)\]|Local CLI unavailable or timed out|Unexpected CLI output", detail):
+            detail = ""
+        parser.exit(1, str(exc)+(" / "+detail if detail else "")+"\n")
     except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
         parser.exit(1, "Economic execution refused; inspect the private dossier.\n")
     print(json.dumps({"status": status, "commercial_authorized": False,

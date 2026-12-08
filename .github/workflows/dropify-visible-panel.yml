@@ -118,7 +118,19 @@ jobs:
           def run(mode,expected):
               raw=json.dumps(a).encode() if mode=="campaign" else b""
               p=subprocess.run(common+["--mode",mode],input=raw,capture_output=True,timeout=100)
-              assert p.returncode==0,"executor refused"
+              if p.returncode != 0:
+                  # The executor emits fixed messages; never dump its subprocess stderr.
+                  diagnostic=p.stderr.decode("utf-8",errors="replace").strip()
+                  stages=("Projection failed","Projection JSON refused","Signing refused",
+                          "Import unconfirmed; inspect dossier before retry","Economic execution refused; inspect the private dossier.")
+                  stage,sep,detail=diagnostic.partition(" / ")
+                  categories=("compose-option","image-unavailable","network-unavailable","database-unavailable",
+                              "operator-refused","review-not-current","review-changed","review-unavailable",
+                              "intent-refused","authentication-refused","php-parse-error","php-fatal-error","unclassified")
+                  allowed_details=tuple("Local CLI refused ["+c+"]" for c in categories)+("Local CLI unavailable or timed out","Unexpected CLI output")
+                  safe=stage if stage in stages else "unclassified executor failure"
+                  if sep and detail in allowed_details and stage in stages: safe+=" / "+detail
+                  raise AssertionError("executor "+mode+" "+expected+": "+safe)
               assert json.loads(p.stdout)==dict(status=expected,commercial_authorized=False,dispatch_authorized=False,spend_authorized=False)
           run("unit","saved")
           run("campaign","saved")

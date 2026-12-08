@@ -218,3 +218,9 @@ class HandoffTests(unittest.TestCase):
                 with patch("intelligence.observed_cost_executor.subprocess.run", side_effect=fake_run):
                     self.assertEqual(transport._wp(1, "fixture"), b"{}")
             self.assertEqual(ComposeTransport(root).project, "bakata")
+
+    def test_cli_diagnostics_never_return_raw_stderr(self):
+        from intelligence.observed_cost_executor import cli_failure_category
+        self.assertEqual(cli_failure_category(b"PHP Fatal error: Operator required; private data"), "operator-refused")
+        self.assertEqual(cli_failure_category(b"Error: unknown flag: --pull"), "compose-option")
+        self.assertEqual(cli_failure_category(b"arbitrary private payload"), "unclassified")
