@@ -32,6 +32,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(result["deployment_authorized"])
         self.assertFalse(result["deployment_performed"])
         self.assertEqual(api.pages.call_args_list[1].args,("actions/runs/31/attempts/1/jobs","jobs"))
+    def test_independent_direct_route_metadata(self):
+        prod,_=assess()
+        qa,_=assess("qa")
+        for target,result in (("production",prod),("qa",qa)):
+            contract=result["direct_store_contract"]
+            self.assertEqual(contract["target"],target)
+            self.assertEqual(contract["source_ref"],"refs/heads/main")
+            self.assertFalse(contract["qa_promotion_required"])
+            self.assertFalse(contract["execution_enabled"])
+            self.assertIn("isolated_candidate_acceptance",contract["required_gates"])
+            self.assertEqual(result["decision"],"NO-GO")
+        self.assertNotEqual(prod["direct_store_contract"]["target_ref_sha256"],
+                            qa["direct_store_contract"]["target_ref_sha256"])
+
     def test_production_binding_is_explicit_but_not_attested(self):
         result,_=assess()
         binding=result["candidate_target_binding"]
@@ -109,6 +123,7 @@ class ReleaseTests(unittest.TestCase):
         census.assert_called_once()
         bpr.assert_not_called()
         self.assertEqual(result["component"],"intelligence-census")
+        self.assertIsNone(result["direct_store_contract"])
         self.assertEqual(result["decision"],"NO-GO")
         self.assertFalse(result["deployment_authorized"])
 

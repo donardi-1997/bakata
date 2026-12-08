@@ -80,29 +80,8 @@ def artifact_set_sha256(artifacts):
     ).hexdigest()
 
 
-def validate(manifest, *, now=None):
-    """Return sanitized blockers. A passing result is not deployment approval."""
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None or now.utcoffset() != timedelta(0):
-        raise ValueError("clock-must-be-utc")
-    if not isinstance(manifest, dict) or set(manifest) != {
-        "schema", "release_ref", "source", "target", "created_at",
-        "valid_until", "artifacts", "preflight", "backup", "rollback",
-        "smoke", "gates",
-    }:
-        raise ValueError("invalid-manifest-schema")
-    if manifest["schema"] != "bakata-bpr-promotion-v2":
-        raise ValueError("unsupported-schema")
-    _opaque(manifest["release_ref"], "invalid-release-ref")
-
-    source = manifest["source"]
-    if not isinstance(source, dict) or set(source) != {"environment", "commit"}:
-        raise ValueError("invalid-source")
-    if source["environment"] != "qa" or not isinstance(source["commit"], str) or not COMMIT.fullmatch(source["commit"]):
-        raise ValueError("source-must-be-qa-commit")
-
-    if manifest["target"] != "production":
-        raise ValueError("target-must-be-production")
+def _validate_release_evidence(manifest, now):
+    """Shared structural checks; does not grant execution authority."""
     created = _utc(manifest["created_at"], "created-at")
     until = _utc(manifest["valid_until"], "valid-until")
     if created > now or until <= now or until <= created or until - created > MAX_AGE:
@@ -206,6 +185,35 @@ def validate(manifest, *, now=None):
     smoke_time = _utc(smoke["completed_at"], "smoke-completed-at")
     if smoke_time > now or now - smoke_time > MAX_AGE:
         raise ValueError("smoke-evidence-stale")
+
+
+
+def validate(manifest, *, now=None):
+    """Return sanitized blockers. A passing result is not deployment approval."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() != timedelta(0):
+        raise ValueError("clock-must-be-utc")
+    if not isinstance(manifest, dict) or set(manifest) != {
+        "schema", "release_ref", "source", "target", "created_at",
+        "valid_until", "artifacts", "preflight", "backup", "rollback",
+        "smoke", "gates",
+    }:
+        raise ValueError("invalid-manifest-schema")
+    if manifest["schema"] != "bakata-bpr-promotion-v2":
+        raise ValueError("unsupported-schema")
+    _opaque(manifest["release_ref"], "invalid-release-ref")
+
+    source = manifest["source"]
+    if not isinstance(source, dict) or set(source) != {"environment", "commit"}:
+        raise ValueError("invalid-source")
+    if source["environment"] != "qa" or not isinstance(source["commit"], str) or not COMMIT.fullmatch(source["commit"]):
+        raise ValueError("source-must-be-qa-commit")
+
+    if manifest["target"] != "production":
+        raise ValueError("target-must-be-production")
+    _validate_release_evidence(manifest, now)
+    artifacts = manifest["artifacts"]
+    backup = manifest["backup"]
 
     gates = manifest["gates"]
     if not isinstance(gates, dict) or set(gates) != set(REQUIRED_GATES):
