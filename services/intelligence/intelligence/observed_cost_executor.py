@@ -18,6 +18,7 @@ from .observed_cost_handoff import MAX_PACKET, consume, _constant
 from .observed_market import unique
 from .observed_cost_return import sign as sign_unit
 from .observed_campaign_return import sign as sign_campaign
+from .observed_cost_key import open_key
 
 COMPOSE_PROJECT = re.compile(r"(?:bakata|bci-[1-9][0-9]{0,19}-catalog-panel)")
 KEY_ENV = "BAKATA_COST_RETURN_KEY_HEX"
@@ -291,18 +292,28 @@ def main():
     parser.add_argument("--mode", required=True, choices=("unit", "campaign"))
     parser.add_argument("--compose-project", default="bakata",
                         help="Fixed bakata project or explicit disposable catalog CI project")
+    parser.add_argument("--key-file", help="Absolute private host key file; mutually exclusive with key environment")
     parser.add_argument("--apply", action="store_true", required=True,
                         help="Explicitly allow one private derived-result import")
     args = parser.parse_args()
     try:
-        secret = os.environ.get(KEY_ENV, "")
-        if not HEX.fullmatch(secret):
-            raise ValueError("Dedicated key unavailable")
-        assumptions = (read_json(sys.stdin.buffer.read(MAX_ASSUMPTIONS+1), MAX_ASSUMPTIONS)
-                       if args.mode == "campaign" else None)
-        status = execute(args.identity, args.revision, args.wp_user, args.mode,
-                         assumptions=assumptions, key=bytes.fromhex(secret),
-                         transport=ComposeTransport(project=args.compose_project))
+        secret = os.environ.get(KEY_ENV)
+        def run(key):
+            assumptions = (read_json(sys.stdin.buffer.read(MAX_ASSUMPTIONS+1), MAX_ASSUMPTIONS)
+                           if args.mode == "campaign" else None)
+            return execute(args.identity, args.revision, args.wp_user, args.mode,
+                           assumptions=assumptions, key=key,
+                           transport=ComposeTransport(project=args.compose_project))
+        if args.key_file is not None:
+            if secret is not None:
+                raise ValueError("Dedicated key unavailable")
+            with open_key(args.key_file) as key:
+                status = run(key)
+        else:
+            # Preserve the existing disposable CI interface.
+            if secret is None or not HEX.fullmatch(secret):
+                raise ValueError("Dedicated key unavailable")
+            status = run(bytes.fromhex(secret))
     except ExecutionRefused as exc:
         # Only fixed transport diagnostics may cross the process boundary.
         cause = exc.__cause__
