@@ -63,6 +63,18 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   aislada contiene WordPress completo, `wp-config.php`, directorios de
   plugins, temas y uploads. **No** reutilizar el `wp-config.php` extraído
   sin auditoría: podría contener secretos o endpoints comerciales.
+- SSM `c7ee1078-de3c-4b30-94f6-10cac836531c` Success/0: 100 PHP del
+  tema y Core sin errores de sintaxis usando la imagen WordPress fijada,
+  `--network none`, filesystem read-only y contenedor efímero. No probó
+  bootstrap de WP. Inspección `952004d6-7f32-4ff2-8714-c77268548158`:
+  `wp-config.php` extraído usa variables Docker y contiene auth keys;
+  **no se ha utilizado** para arrancar la candidata.
+- Preflight `57e67ee1-9cc4-4ce3-b89b-cc30776f73fb` no concluyente por
+  forma de invocar PHP mediante shell; red eliminada. Diagnóstico corregido
+  `553221a1-3a3a-482c-b34d-4b26ec4c8668` confirmó red `internal`,
+  intento HTTP bloqueado (`php -r` exit 0), sin proxy env, red eliminada.
+  Esto no demuestra la ausencia de todos los canales comerciales dentro
+  de WordPress: no arrancar la aplicación restaurada sin bloqueo y revisión.
 
 ## Gates pendientes
 

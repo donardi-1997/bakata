@@ -200,6 +200,24 @@ def main():
         report["status"] = "blocked"
         report["error_class"] = type(error).__name__
         report["reason"] = str(error) if isinstance(error, RuntimeError) else "drill-error"
+        # Preserve the isolated data volume, not the temporary password held
+        # by the container configuration. Never remove an unrelated container.
+        try:
+            inspected = subprocess.run(["docker", "inspect", CONTAINER],
+                                       capture_output=True, timeout=15)
+            if inspected.returncode == 0:
+                container = json.loads(inspected.stdout)[0]
+                if (container["Config"]["Labels"].get("bakata.purpose")
+                        == "isolated-restore-rehearsal"
+                        and container["HostConfig"]["NetworkMode"] == "none"
+                        and any(m.get("Name") == VOLUME and m.get("Destination") == "/var/lib/mysql"
+                                for m in container["Mounts"])):
+                    subprocess.run(["docker", "rm", "-f", CONTAINER],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   check=True, timeout=30)
+                    report["failed_container_credentials_removed"] = True
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            report["failed_container_credentials_removed"] = False
         return 2
     finally:
         print(json.dumps(report, sort_keys=True), flush=True)
