@@ -247,27 +247,32 @@ class HandoffTests(unittest.TestCase):
 
     def test_compose_transport_real_subprocess_binary_stdio(self):
         import os
+        import subprocess
         import sys
         import tempfile
         from pathlib import Path
         from unittest.mock import patch
         from intelligence.observed_cost_executor import ComposeTransport, ExecutionRefused, KEY_ENV
-        if os.name != "posix":
-            self.skipTest("POSIX executable fixture")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "compose.yaml").write_text("name: bakata\n", encoding="utf-8")
             # Local fixture only: no Docker daemon, network or real database.
-            docker = root / "docker"
-            docker.write_text("#!"+sys.executable+"\n"
-                "import json, os, sys\n"
+            docker = root / "docker_fixture.py"
+            docker.write_text("import json, os, sys\n"
                 "raw=sys.stdin.buffer.read()\n"
                 "if raw == b'fail':\n"
                 "    sys.stderr.write('unknown flag: fixture-private-marker')\n"
                 "    sys.exit(1)\n"
                 "sys.stdout.write(json.dumps({'size':len(raw),'has_key':bool(os.getenv('BAKATA_COST_RETURN_KEY_HEX'))}))\n", encoding="utf-8")
-            docker.chmod(0o700)
-            with patch.dict(os.environ, {"PATH":str(root)+os.pathsep+os.environ.get("PATH",""),KEY_ENV:"f"*64}):
+            # /tmp is intentionally noexec in the isolated runtime. Execute the
+            # installed interpreter, reading this fixture as data; never invoke Docker.
+            real_run = subprocess.run
+            def run_fixture(command, **kwargs):
+                self.assertEqual(command[:2], ["docker", "compose"])
+                self.assertEqual(command[command.index("-p")+1], "bci-123-catalog-panel")
+                return real_run([sys.executable, str(docker), *command[1:]], **kwargs)
+            with patch.dict(os.environ, {KEY_ENV:"f"*64}), \
+                    patch("intelligence.observed_cost_executor.subprocess.run", side_effect=run_fixture):
                 transport=ComposeTransport(root,project="bci-123-catalog-panel")
                 self.assertEqual(json.loads(transport._wp(1,"fixture")), {"size":0,"has_key":False})
                 # Exercise the public transport methods, not just the private subprocess helper.
