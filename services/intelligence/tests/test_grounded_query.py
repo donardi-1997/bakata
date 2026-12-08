@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock
 from test_observed_market import packet, NOW, AT
 from intelligence.observed_market import canonical, digest
-from intelligence.grounded_query import choose, verify_plan, MODEL
+from intelligence.grounded_query import choose, choose_deterministic, verify_plan, MODEL
 from intelligence.agentcore_pilot_worker import run_once
 
 def ambiguous():
@@ -146,3 +146,67 @@ class QueryTests(unittest.TestCase):
                                                 now=n,converse=model,enabled=True))
         invoke.assert_not_called()
         finish.assert_called_once_with(p["request_id"],"a"*64,"uncertain",None,None)
+
+
+class DeterministicQueryTests(unittest.TestCase):
+    def test_known_alias_single_reference_and_ambiguity(self):
+        p = ambiguous()
+        a = reference(p, "Cepillo para vasos con ventosa")
+        b = reference(p, "Cepillo para copas con ventosa")
+        for refs, expected in (([], "limpia vaso"), ([a], "cepillo para vasos con ventosa"),
+                               ([a, a], "cepillo para vasos con ventosa"),
+                               ([a, b], "limpia vaso"), ([b, a], "limpia vaso")):
+            plan = choose_deterministic(p, refs, now=NOW, enabled=True)
+            self.assertEqual(plan["candidate"], expected)
+            self.assertFalse(plan["commercial_authorized"])
+            self.assertEqual(plan, verify_plan(p, plan, now=NOW))
+
+    def test_normal_titles_and_conflicting_measure_preserved(self):
+        p = packet()
+        for title in ("Termo acero 1 L", "Termo acero 500 ml 2 piezas",
+                      "Termo acero inoxidable 500 ml"):
+            plan = choose_deterministic(p, [reference(p, title)], now=NOW, enabled=True)
+            self.assertEqual(plan["candidate"], "termo acero 500 ml")
+
+    def test_disabled_stale_and_unbound_fail_closed(self):
+        p = ambiguous()
+        r = reference(p, "Cepillo para vasos con ventosa")
+        with self.assertRaises(ValueError):
+            choose_deterministic(p, [r], now=NOW)
+        with self.assertRaises(ValueError):
+            choose_deterministic(p, [r], now=NOW+86401, enabled=True)
+        r["observation_digest"] = "0"*64
+        with self.assertRaises(ValueError):
+            choose_deterministic(p, [r], now=NOW, enabled=True)
+
+    def test_worker_preserves_reservation_and_one_search(self):
+        p = ambiguous()
+        events = []
+        def claim(*args):
+            events.append("claim")
+            return {"attempt_id":"a"*64,"snapshot":p}
+        def planner(s,n):
+            events.append("deterministic-plan")
+            return choose_deterministic(s, [reference(s,"Cepillo para vasos con ventosa")],
+                                        now=n, enabled=True)
+        def search(**kwargs):
+            events.append("search")
+            self.assertIn("cepillo para vasos con ventosa", kwargs["searchQuery"])
+            return {"results":[]}
+        def finish(*args):
+            events.append("finish")
+            self.assertEqual(args[2:], ("completed",0,0))
+        result = run_once(p["identity"],p["request_id"],claim=claim,finish=finish,invoke=search,
+                          clock=lambda:NOW,planner=planner,planner_strategy="grounded-deterministic-v1")
+        self.assertEqual(events, ["claim","deterministic-plan","search","finish"])
+        self.assertEqual(result["query_strategy"], "grounded-deterministic-v1")
+        self.assertFalse(result["commercial_authorized"])
+        self.assertFalse(result["coverage_verified"])
+
+    def test_strategy_without_planner_never_searches(self):
+        from intelligence.agentcore_discovery import discover
+        invoke = Mock()
+        with self.assertRaises(ValueError):
+            discover(packet(),now=NOW,invoke=invoke,enabled=True,
+                     planner_strategy="grounded-deterministic-v1")
+        invoke.assert_not_called()

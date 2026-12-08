@@ -56,3 +56,29 @@ request count is not an OS-level network audit.
 
 Non-goals: live provider requests, credentials, timers, production deployment,
 new IAM, catalog publication, and changes to existing authorization scope.
+
+## Phase 2 — targeted source audit and deterministic grounded query
+Reviewed the source paths on the phase-1 branch (not a complete repository-wide
+call graph or measured production usage):
+- Dropify live capture, archive and census are already deterministic.
+- extraction.py / listing.py / engine.py parse structured product data.
+- market_adapters.py / market_run.py already query VTEX, Shopify and WooCommerce
+  using the existing bounded PoliteFetcher; market_sources.py retains access
+  status (including blocked sources). No additional live sources were admitted.
+- agentcore_discovery.py defaults to deterministic query planning plus one
+  external AgentCore Web Search request, not a Bedrock Converse invocation.
+- grounded_query.py optionally calls Bedrock Converse when multiple validated
+  phrases exist; agentcore_sso_operator.py activates the model role only with
+  the existing explicit --grounded option.
+- BIF market fixture workflows do not establish live integration.
+
+Added an alternative --grounded-deterministic mode, mutually exclusive with
+--grounded, retaining the existing behavior of the latter. The only automatic
+expansion is the existing reviewed "limpia vaso" alias when exactly one distinct
+eligible manual reference exists. All other cases keep the catalog phrase.
+Same bound reference checks, measurement checks, single-use claim, search
+quota, uncertainty semantics and unreviewed result contract; no model role or
+Converse request in the new path. Strategy is labeled grounded-deterministic-v1.
+The external search operation remains chargeable independently of inference.
+No real call or cost reduction is claimed. Before enabling in real operations,
+compare query quality on a representative reviewed fixture set and complete CI.
