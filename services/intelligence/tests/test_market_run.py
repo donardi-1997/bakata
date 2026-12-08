@@ -277,6 +277,60 @@ class EconomicsTests(unittest.TestCase):
         self.assertEqual(saturation(9, 2, 1), "alta")
 
 
+class ObservationDeltaTests(unittest.TestCase):
+    def test_completed_history_unknown_transitions_and_absence(self):
+        from dataclasses import replace
+        from intelligence.market_adapters import MarketListing, SearchResult
+        from intelligence.market_store import begin_run, finish_run, record_search, observation_delta, previous_listing
+        with closing(open_store(":memory:")) as db:
+            base = MarketListing("sh", "1", "Termo", "https://sh.example.co/products/t", None, None,
+                                 None, "COP", 100000, None, True, 5)
+            def write(rows, status):
+                ident = begin_run(db, ["sh"], 1)
+                result = SearchResult("sh", "termo", base.url, "ok", "fixture", "a"*64, tuple(rows))
+                record_search(db, ident, result)
+                finish_run(db, ident, status)
+                return ident
+            first = write([base, replace(base, external_id="2"), replace(base, external_id="3"),
+                           replace(base, external_id="4")], "completed")
+            failed = write([replace(base, price_minor=900000)], "failed")
+            current = write([replace(base, price_minor=120000, available=False, stock_reported=0),
+                             replace(base, external_id="2", price_minor=None, stock_reported=None, brand="Marca"),
+                             replace(base, external_id="3", currency="USD", price_minor=1000),
+                             replace(base, external_id="5")], "completed")
+            delta = observation_delta(db, current)
+            self.assertEqual(delta, observation_delta(db, current))
+            self.assertEqual(delta["total"], {"observed":4, "first_observed":1, "changed":3, "unchanged":0,
+                "price_changed":1, "availability_changed":1, "stock_changed":1,
+                "information_gained":1, "information_lost":1})
+            self.assertEqual(delta["by_source"]["sh"], delta["total"])
+            self.assertFalse(delta["absence_evaluated"])
+            self.assertFalse(delta["coverage_verified"])
+            self.assertEqual(previous_listing(db, current, "sh", "1")[0], 100000)
+            self.assertEqual(observation_delta(db, first)["total"]["first_observed"], 4)
+            self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone()[0], 3)
+            with self.assertRaises(ValueError):
+                observation_delta(db, failed+100)
+
+    def test_empty_run_and_same_identity_across_sources(self):
+        from dataclasses import replace
+        from intelligence.market_adapters import MarketListing, SearchResult
+        from intelligence.market_store import begin_run, finish_run, record_search, observation_delta
+        with closing(open_store(":memory:")) as db:
+            row = MarketListing("sh", "1", "Termo", "https://sh.example.co/products/t", None, None,
+                                None, "COP", 100000, None, None, None)
+            first = begin_run(db, ["sh","vt"], 1)
+            for item in (row, replace(row, source="vt", url="https://vt.example.co/1/p")):
+                result = SearchResult(item.source, "termo", item.url, "ok", "fixture", "a"*64, (item,))
+                record_search(db, first, result)
+                record_search(db, first, result)
+            finish_run(db, first, "completed")
+            self.assertEqual(observation_delta(db, first)["total"]["observed"], 2)
+            empty = begin_run(db, ["sh"], 1)
+            self.assertEqual(observation_delta(db, empty)["total"]["observed"], 0)
+            self.assertEqual(observation_delta(db, empty)["by_source"], {})
+
+
 class RunTests(unittest.TestCase):
     def test_cli_reads_persistent_bridge_without_candidate_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -336,6 +390,7 @@ class RunTests(unittest.TestCase):
             first = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
             c = first["candidates"][0]
             self.assertEqual(c["matched"], 2)               # 500 ml listings only
+            self.assertEqual(first["observation_delta"]["total"]["first_observed"], 3)
             self.assertEqual(c["rejected_similar"], 1)       # the 1 L product
             self.assertEqual(c["economics"]["market"]["min"], 2560000)
             self.assertIsNone(c["economics"]["scenarios"])
@@ -344,6 +399,8 @@ class RunTests(unittest.TestCase):
             for idx in (0, 2):
                 web.routes[q_vtex][idx]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
             second = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
+            delta = second["observation_delta"]["total"]
+            self.assertEqual((delta["observed"], delta["changed"], delta["unchanged"], delta["price_changed"]), (3, 1, 2, 1))
             changed = [l for l in second["candidates"][0]["listings"] if l["price_change_pct"] is not None]
             self.assertEqual([(l["source"], l["price_change_pct"]) for l in changed], [("vt", -10.0)])
             self.assertEqual(db.execute("SELECT count(*) FROM listings WHERE run_id=1").fetchone()[0], 3)

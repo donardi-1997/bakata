@@ -26,7 +26,7 @@ from .market_dropi import (catalog_candidates as load_bridge_candidates, load as
                            market_to_base_ratio)
 from .market_ingest import evidence_ref, ingest_candidates, ingest_listings, registry, utc_now
 from .market_sources import SOURCES, usable
-from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_observation, queue_review,
+from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_listing, observation_delta, queue_review,
                            record_match, record_search)
 from .market_matching import CONFIRMED, PROBABLE, Match, match, tokens
 from .storage import CommercialStore
@@ -147,9 +147,10 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
                         decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin) \
                             if decision.reasons != ("reviewed_equivalence",) else decision
                     pairs.append((candidate["id"], listing, decision, ref))
-                    previous = previous_observation(db, run_id, listing.source, listing.external_id)
+                    previous = previous_listing(db, run_id, listing.source, listing.external_id)
                     change = None
-                    if previous and previous[0] and listing.price_minor and previous[0] != listing.price_minor:
+                    if (previous and previous[0] and listing.price_minor and previous[0] != listing.price_minor
+                            and listing.currency is not None and listing.currency == previous[3]):
                         change = round(100 * (listing.price_minor - previous[0]) / previous[0], 1)
                     matched.append({"state": decision.state, "score": decision.score, "source": listing.source,
                                     "title": listing.title, "url": listing.url, "seller": listing.seller,
@@ -174,8 +175,9 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         archive = None
         if commercial is not None:
             archive = _ingest(db, commercial, registry(sources, started), run_id, started, candidates, pairs, first_seen)
+        delta = observation_delta(db, run_id)
         status = "completed"
-        return {"run_id": run_id, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        return {"run_id": run_id, "observation_delta": delta, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "commercial_archive": archive,
                 "sources": [s.source for s in sources],
                 "blocked_sources": [{"source": s.source, "status": s.status, "reason": s.reason}

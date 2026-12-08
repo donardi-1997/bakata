@@ -127,3 +127,17 @@ and update both copies in its second run. Preserve all market/economics/history
 assertions. Explicitly test both identical deduplication and conflicting
 identity rejection with no rows returned. No production logic or security
 gate changes; exact-head CI is required again.
+
+## Phase 5 — incremental market observation summary
+Reuse the existing market SQLite archive (no schema migration). The report adds
+an observation_delta summary of distinct source/product identities compared
+with their latest earlier completed run. Failed/running runs are not baselines.
+Classify first observed, changed, unchanged; distinguish known-to-known price
+(same explicit currency), stock and availability changes from information
+gained/lost. First observed does not imply a new supplier product. Missing
+identities are not treated as removed and coverage remains unverified. The
+existing per-match price comparison now also requires matching currency.
+No change to raw observations, retention, matching, publication projection,
+provider calls or AI dispatch; this is incremental analysis, not an incremental
+network capture or a measured reduction in external calls. Existing synthetic
+Dropi history and real census contracts remain untouched.
