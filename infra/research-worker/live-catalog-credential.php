@@ -17,11 +17,12 @@ function bakata_live_credential_frame(string $raw, string $store, string $ref): 
     return $data['token'];
 }
 
-function bakata_live_credential_provision($wpdb,string $store,string $token,int $page): void {
+function bakata_live_credential_provision($wpdb,string $store,string $token,int $page,int $first=1,int $last=3): void {
     // This guard is additional to the isolated-image and ledger checks.
     if (!defined('DB_NAME') || DB_NAME!=='research'
         || !defined('DB_HOST') || DB_HOST!=='127.0.0.1:3306'
-        || $wpdb->prefix!=='wp_' || $page<1 || $page>3
+        || $wpdb->prefix!=='wp_' || $first<1 || $last>2000 || $last-$first>=10
+        || $page<$first || $page>$last
         || !preg_match('/\A[1-9][0-9]{0,9}\z/D',$store)
         || !preg_match('/\A[!-~]{1,1000}\z/D',$token)) {
         throw new RuntimeException('Research credential target denied.');
@@ -31,7 +32,7 @@ function bakata_live_credential_provision($wpdb,string $store,string $token,int 
         $rows=$wpdb->get_results("SELECT id,token FROM wp_dropi_tokens LIMIT 2",ARRAY_A);
         if (!is_array($rows) || $wpdb->last_error!=='') throw new RuntimeException('Credential read failed.');
         if (count($rows)===0) {
-            if ($page!==1 || $wpdb->insert('wp_dropi_tokens',[
+            if ($page!==$first || $wpdb->insert('wp_dropi_tokens',[
                 'id'=>$store,'store'=>'Research','token'=>$token,
                 'create_prod_empr'=>0,'sync'=>'MANUALMENTE'
             ],['%s','%s','%s','%d','%s'])!==1) throw new RuntimeException('Credential provision failed.');

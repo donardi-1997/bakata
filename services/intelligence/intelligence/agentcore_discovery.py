@@ -53,7 +53,7 @@ def relevant(title, host, path, candidate, alias):
                 and bool(words & {"vaso","vasos","copa","copas"}))
     return match(candidate, title).state == PROBABLE
 
-def discover(snapshot, *, now, invoke, enabled=False, planner=None):
+def discover(snapshot, *, now, invoke, enabled=False, planner=None, planner_strategy="grounded-choice-v1"):
     """Perform at most one search with an injected, authorized SDK operation.
 
     Caller must enforce single-use invocation, quota and no SDK retries.
@@ -64,6 +64,8 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
     if enabled is not True:
         raise ValueError("pilot disabled")
     row = validate(snapshot, now)
+    if planner_strategy not in ("grounded-choice-v1", "grounded-deterministic-v1") or (planner is None and planner_strategy != "grounded-choice-v1"):
+        raise ValueError("invalid planner strategy")
     if planner is None:
         query, candidate, alias = plan_query(row["title"])
         strategy = "deterministic-v2"
@@ -74,7 +76,7 @@ def discover(snapshot, *, now, invoke, enabled=False, planner=None):
         query = candidate + " precio Colombia COP"
         # Grounded search may change the phrase, never the product identity or relevance gate.
         _, _, alias = plan_query(row["title"])
-        strategy = "grounded-choice-v1"
+        strategy = planner_strategy
     result = invoke(webSearchId=TOOL, searchQuery=query, maxResults=MAX_RESULTS,
                     filters={"domainFilter": {"exclude": list(EXCLUDED)}})
     if type(result) is not dict or type(result.get("results")) is not list or len(result["results"]) > MAX_RESULTS:

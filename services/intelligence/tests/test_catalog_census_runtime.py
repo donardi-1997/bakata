@@ -1,0 +1,266 @@
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from intelligence.catalog_census_coordinator import (
+    adopt_pilot, initialize, materialize_window, read_policy,
+    reconcile_active, status, tick,
+)
+from intelligence.dropify_bridge import BridgeArchive
+from intelligence.dropify_capture import policy
+from intelligence.research_live_pilot import PilotLedger, run
+from test_research_live_pilot import LivePilotTests
+
+
+class OfflineRuntime:
+    """The real durable runtime/archive contracts; only transport/panel are fake."""
+    def __init__(self, *, terminal=False, publish_error=False):
+        self.now = LivePilotTests.now = 1795748400
+        self.now = 1795748600
+        self.executions = 0
+        self.pages = []
+        self.terminal = terminal
+        self.publish_error = publish_error
+        self.published = {}
+
+    def raw(self, scope):
+        count = 3 if self.terminal else 10
+        return LivePilotTests.raw(self.as_fixture(), scope, count=count)
+
+    def as_fixture(self):
+        return self
+
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        self.archive = archive
+        assert read_policy(policy_path, now=self.now)["approved"] is True
+        directory = Path(root)/claim["directory"]
+        directory.mkdir(mode=0o700)
+        with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+            ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                           now=self.now, predecessor=predecessor)
+        with closing(ledger):
+            with closing(sqlite3.connect(archive)) as db:
+                db.execute("PRAGMA synchronous=FULL")
+                result = run(ledger, BridgeArchive(db), lambda scope, timeout:
+                    self.raw(scope), clock=lambda: self.now, sleep=self.sleep)
+            hashes = []
+            for page in result["pages"]:
+                assert page["page"] not in self.pages
+                self.pages.append(page["page"])
+                hashes.append(page["sha256"])
+            materialize_window(directory, ledger)
+        (directory/"runtime-receipt.json").write_text(json.dumps({
+            "pilot_ledger": str(directory/"ledger.sqlite"),
+            "reader_state": "reader-disabled-verified", "egress_closed": True}))
+        if self.publish_error:
+            raise RuntimeError("offline publication")
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def publish(self, directory, hashes):
+        total = 0
+        for path in sorted(Path(directory).glob("page-*.json")):
+            data = json.loads(path.read_bytes())
+            assert hashlib.sha256(path.read_bytes()).hexdigest() in hashes
+            for product in data["rows"]:
+                self.published[product["external_id"]] = (data["captured_at"], product)
+                total += 1
+        return {"state": "intelligence-verified", "page_hashes": hashes, "products": total}
+
+    def verify_publication(self, directory, hashes):
+        # Read back seed observations too, as the real publication adapter must.
+        with closing(sqlite3.connect(self.archive)) as db:
+            for ident, at, payload in db.execute("SELECT id,at,payload FROM observations"):
+                self.published[ident] = (at, json.loads(payload))
+        return self.publish(directory, hashes)
+
+
+class RuntimeIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.archive = self.base/"bridge.sqlite"
+        self.now = 1795748400
+        self.root = self.base/"coordinator"
+        self.root.mkdir(mode=0o700)
+        with closing(sqlite3.connect(self.archive)) as db:
+            archive = BridgeArchive(db)
+            with closing(PilotLedger.initialize(self.base/"seed.sqlite",
+                    policy("pilot-seed", "1", 1, 3, self.now+600, "ci", "a"*64),
+                    now=self.now)) as seed:
+                fixture = LivePilotTests(methodName="test_partial_stop_archive_and_no_replay")
+                fixture.now = self.now
+                run(seed, archive, lambda scope, timeout: fixture.raw(scope),
+                    clock=lambda: fixture.now, sleep=fixture.sleep)
+        self.now = fixture.now
+        self.archive.chmod(0o600)
+        initialize(self.root, name="catalog-ci", archive=self.archive, now=self.now)
+        adopt_pilot(self.root, self.base/"seed.sqlite", now=self.now)
+        self.policy = self.base/"approved.json"
+        self.write_policy(total=23)
+
+    def write_policy(self, *, total, pages=10, mode=None, goal=None):
+        data = {"schema": "bakata-real-census-policy-v1", "approved": True,
+                "store": "1", "interval_seconds": 21600, "pages_per_window": pages,
+                "max_requests_per_day": min(40, total), "total_request_budget": total,
+                "max_catalog_page": 2000, "valid_until": self.now+180000,
+                "approval_ref": "offline-owner-approval"}
+        if mode is not None:
+            data = {**data, "schema": "bakata-real-census-policy-v2", "mode": mode,
+                    "goal_unique_products": goal,
+                    "interval_seconds": 300 if mode == "initial" else 21600,
+                    "max_requests_per_day": min(10, total) if mode == "initial" else min(40, total)}
+
+        self.policy.write_text(json.dumps(data))
+        self.policy.chmod(0o600)
+        if __import__("os").geteuid() != 0:
+            # Exercise the root-only production rule without chown or SDK I/O.
+            info = self.policy.lstat()
+            from types import SimpleNamespace
+            fake = SimpleNamespace(st_uid=0, st_nlink=1, st_mode=info.st_mode, st_size=info.st_size)
+            original = Path.lstat
+            self.policy_metadata = patch.object(Path, "lstat",
+                lambda path: fake if path == self.policy else original(path))
+            self.policy_metadata.start()
+            self.addCleanup(self.policy_metadata.stop)
+
+    def test_checkpoint_budget_archive_history_and_idempotent_recovery(self):
+        first = OfflineRuntime(terminal=True)
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=first, clock=lambda: first.now)
+        self.assertEqual((result["tick_state"], result["pages_completed"],
+                          result["unique_products"], result["next_page"]), ("window-reconciled", 4, 33, None))
+        # Ten calls were reserved but only the terminal one was charged.
+        self.assertEqual(result["budget_charged"], 4)
+        self.assertEqual(result["last_history"]["new"], 3)
+        self.assertEqual(result["traversal" if "traversal" in result else "state"], "terminal-page-observed")
+        self.assertFalse(result["coverage_verified"])
+        self.assertEqual(first.executions, 1)
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=1795748600,
+                              adapter=first, clock=lambda: first.now)["tick_state"], "terminal-page-observed")
+        with closing(sqlite3.connect(self.archive)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0], 33)
+        # No total was invented and no second terminal/page request occurred.
+        self.assertEqual(first.pages, [4])
+        self.assertIsNone(result["next_due"])
+
+    def test_uses_exact_closed_predecessor_without_replaying_any_page(self):
+        first = OfflineRuntime()
+        tick(self.root, policy_path=self.policy, now=1795748600,
+             adapter=first, clock=lambda: first.now)
+        second = OfflineRuntime()
+        second.now = first.now+21600
+        result = tick(self.root, policy_path=self.policy, now=second.now,
+                      adapter=second, clock=lambda: second.now)
+        self.assertEqual((result["pages_completed"], result["next_page"],
+                          result["unique_products"], result["budget_charged"]), (23, 24, 230, 23))
+        self.assertEqual(first.pages, list(range(4, 14)))
+        self.assertEqual(second.pages, list(range(14, 24)))
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=second.now,
+                              adapter=second, clock=lambda: second.now)["tick_state"], "not-due")
+
+    def test_missing_admin_request_does_not_charge_or_reserve(self):
+        self.write_policy(total=13, mode="initial", goal=40)
+        runtime = OfflineRuntime()
+        before = status(self.root, now=1795748600)
+        gate = lambda policy, now: False
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=gate, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "awaiting-admin-request")
+        self.assertEqual(runtime.executions, 0)
+        after = status(self.root, now=1795748600)
+        self.assertEqual(after["budget_charged"], before["budget_charged"])
+        self.assertIsNone(after["active"])
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=lambda policy, now: True,
+                      clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(runtime.executions, 1)
+
+    def test_initial_five_minute_mode_stops_at_authorized_product_goal(self):
+        self.write_policy(total=13, mode="initial", goal=40)
+        runtime = OfflineRuntime()
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["unique_products"], 40)
+        self.assertIsNone(result["next_due"])
+        self.assertTrue(result["goal_reached"])
+        self.assertEqual(result["budget_charged"], 4)
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=runtime.now+300,
+                              adapter=runtime, clock=lambda: runtime.now)["tick_state"], "goal-reached")
+        self.assertEqual(runtime.executions, 1)
+        for bad in ({"interval_seconds": 299}, {"pages_per_window": 9}, {"goal_unique_products": None}):
+            data = json.loads(self.policy.read_text())
+            data.update(bad)
+            self.policy.write_text(json.dumps(data))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read_policy(self.policy, now=runtime.now)
+
+    def test_unresolved_publication_retains_charge_and_never_reexecutes(self):
+        runtime = OfflineRuntime()
+        runtime.publish_error = True
+        with self.assertRaisesRegex(RuntimeError, "offline publication"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertEqual(claim["state"], "incomplete")
+        self.assertEqual(claim["budget_charged"], 13)
+        self.assertEqual(claim["active"]["reserved"], 10)
+        self.assertEqual(claim["errors"], 1)
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=1795748600,
+                              adapter=runtime, clock=lambda: runtime.now)["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        runtime.publish_error = False
+        result = reconcile_active(self.root, adapter=runtime, now=1795749000)
+        self.assertEqual((result["budget_charged"], result["next_page"],
+                          result["pages_completed"]), (13, 14, 13))
+        self.assertEqual(runtime.executions, 1)
+        self.assertEqual(runtime.pages, list(range(4, 14)))
+
+    def test_budget_stops_before_runtime_and_policy_drift_never_resets_charges(self):
+        self.write_policy(total=3, pages=3)
+        runtime = OfflineRuntime()
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "authorization-budget-or-deadline-limit")
+        self.assertEqual(runtime.executions, 0)
+        self.assertEqual(result["budget_charged"], 3)
+
+
+
+class AdminRequestTests(unittest.TestCase):
+    def test_bound_request_and_expiry(self):
+        from intelligence.catalog_census_runtime import valid_admin_request
+        now=1795748600
+        request=dict(schema="bakata-catalog-census-request-v1",request_id="catalog-"+"a"*32,
+                     operator_id=1,requested_at=now,expires_at=now+604800)
+        policy=dict(approval_ref=request["request_id"],valid_until=now+3600)
+        self.assertTrue(valid_admin_request(request,policy,now))
+        self.assertFalse(valid_admin_request(None,policy,now))
+        self.assertFalse(valid_admin_request(request,dict(policy,approval_ref="other"),now))
+        self.assertFalse(valid_admin_request(request,dict(policy,valid_until=now+604801),now))
+        self.assertFalse(valid_admin_request(dict(request,operator_id=True),policy,now))
+        self.assertFalse(valid_admin_request(dict(request,command="anything"),policy,now))
+        self.assertFalse(valid_admin_request(request,policy,now+604800))
+
+    def test_unavailable_transport_fails_closed(self):
+        from intelligence.catalog_census_runtime import require_admin_request
+        with patch("intelligence.catalog_census_runtime.subprocess.run",side_effect=OSError):
+            self.assertFalse(require_admin_request({"mode":"initial"},1795748600))
+        with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
+            self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
+            process.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

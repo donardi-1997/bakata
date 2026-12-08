@@ -216,6 +216,7 @@ def p0_evidence(value, now):
                     and host.get("release_marker") == "clear")
         health = {k:host.get(k) if host.get(k) in P0_STATES else "unknown"
                   for k in ("wordpress","database","storefront","woo_store_api")}
+        health["release_marker"] = host.get("release_marker") if host.get("release_marker") in ("clear","present") else "unknown"
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
@@ -293,7 +294,17 @@ def repository_evidence(value,captured,now):
     if type(value) is not dict: return None
     stamp=devops_stamp(value.get("captured"),captured)
     if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
-    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None}
+    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None,"census_artifact":None}
+    a=value.get("census_artifact")
+    if (type(a) is dict and all(type(a.get(k)) is int and 0<a[k]<10**16 for k in ("run_id","attempt"))
+        and isinstance(a.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",a["sha"])
+        and a.get("ci_state") in ("success","failure","cancelled","timed_out","pending","unknown")
+        and a.get("artifact_state") in ("listed","missing","expired","unknown")
+        and (a["artifact_state"]=="unknown" or a["ci_state"]=="success")
+        and ((a["artifact_state"]=="listed" and type(a.get("artifact_id")) is int and 0<a["artifact_id"]<10**16)
+             or (a["artifact_state"]!="listed" and a.get("artifact_id") is None))):
+        result["census_artifact"]={k:a[k] for k in ("run_id","attempt","sha","ci_state","artifact_state","artifact_id")}
+        result["census_artifact"]["scope"]="inventory-only"
     main=value.get("main")
     if type(main) is dict and isinstance(main.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",main["sha"]):
         result["main"]={"sha":main["sha"]}

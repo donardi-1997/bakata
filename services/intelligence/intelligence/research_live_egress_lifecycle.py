@@ -32,12 +32,14 @@ def restore(payload):
 
 class EgressLifecycle:
     def __init__(self,state,root,binding,*,until,clock=time.time,monotonic=time.monotonic,
-                 execute=command,firewall=None,apply_filter=restore):
+                 execute=command,firewall=None,apply_filter=restore,intent_state=None):
         if (os.geteuid()!=0 or type(binding) is not EgressBinding or type(until) is not int
                 or not isinstance(state,Path) or not isinstance(root,Path)
                 or not state.is_absolute() or root!=state/"runs"/binding.run):
             raise ValueError("Trusted exact lifecycle scope required")
-        self.state,self.root,self.binding,self.until=state,root,binding,until
+        if intent_state is not None and intent_state != state/"egress":
+            raise ValueError("Exact separate egress intent directory required")
+        self.state,self.root,self.binding,self.until=state if intent_state is None else intent_state,root,binding,until
         self.clock,self.monotonic=clock,monotonic
         self.execute,self.apply_filter=execute,apply_filter
         self.firewall=DenyAdapter(binding) if firewall is None else firewall

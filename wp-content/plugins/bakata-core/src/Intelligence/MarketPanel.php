@@ -52,6 +52,22 @@ final class MarketPanel
                 array_slice($priced,0,15))).'</section>';
     }
 
+    private static function acquisitionCharts(array $a): void
+    {
+        echo '<section class="bk-card"><h2>Adquisición determinista</h2>'
+            .'<p>Solo mercado estructurado y enriquecimiento JSON-LD. No incluye Dropi ni AgentCore. '
+            .'Cobertura no verificada; costos y tokens del proveedor no medidos.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Productos observados','value'=>(string)$a['unique_observed'],'hint'=>'Identidades únicas por fuente','tone'=>'primary'],
+            ['label'=>'Primera observación','value'=>(string)$a['first_observed'],'hint'=>'No implica producto nuevo del proveedor','tone'=>'accent'],
+            ['label'=>'Modificados','value'=>(string)$a['changed'],'hint'=>'Sin cambios: '.$a['unchanged'],'tone'=>'warning'],
+            ['label'=>'Operaciones correctas','value'=>$a['ok'].' / '.$a['operations'],'hint'=>'Bloqueos: '.$a['blocked'].' · errores de estructura: '.$a['unparseable'],'tone'=>'success'],
+            ['label'=>'Solicitudes lógicas','value'=>(string)$a['logical_gets'],'hint'=>'Intentos del transporte: '.($a['budgeted_opener_attempts']===null?'Desconocido':(string)$a['budgeted_opener_attempts']),'tone'=>'accent'],
+            ['label'=>'Duración medida','value'=>number_format($a['elapsed_ms']/1000,2,',','.').' s','hint'=>'Invocaciones al modelo en este flujo: 0','tone'=>'muted'],
+        ]);
+        echo '</section>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) { wp_die('Acceso no autorizado.','',['response'=>403]); }
@@ -72,6 +88,7 @@ final class MarketPanel
         $d=$p['data'];
         if ($d===null) { echo '</div>'; return; }
         self::charts($d);
+        if (isset($d['acquisition'])) { self::acquisitionCharts($d['acquisition']); }
         $priced=count(array_filter($d['candidates'],static fn($c)=>$c['market']!==null));
         echo '<p>Ejecución '.esc_html((string)$d['run_id']).' · '.esc_html($d['generated_at']).' · Fuentes: '
             .esc_html(implode(', ',$d['sources'])).' · Candidatos: '.esc_html((string)count($d['candidates']))

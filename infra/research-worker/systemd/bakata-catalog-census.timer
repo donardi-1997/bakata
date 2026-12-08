@@ -1,0 +1,14 @@
+# Disabled by default. This local pulse is NOT authority for a provider request.
+# Configure cadence via a reviewed timer drop-in and matching bounded policy.
+[Unit]
+Description=Bakata catalog census local coordinator pulse (requires approval)
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=1min
+Persistent=false
+Unit=bakata-catalog-census.service
+
+[Install]
+WantedBy=timers.target

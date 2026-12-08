@@ -1,0 +1,84 @@
+<?php
+declare(strict_types=1);
+// Local application-only adapter inside an existing isolated WordPress CLI.
+// Reads reviewed page projections on stdin. No supplier/client identity here.
+define('WP_USE_THEMES', false);
+define('DOING_CRON', true);
+$_SERVER['HTTP_HOST'] = 'bakata.store';
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['REQUEST_METHOD'] = 'GET';
+require '/var/www/html/wp-load.php';
+require_once ABSPATH.'wp-admin/includes/template.php';
+if ($argc !== 2 || ($argv[1] !== 'publish' && $argv[1] !== 'verify')) {
+    throw new RuntimeException('Explicit publication mode required.');
+}
+wp_set_current_user(1);
+if (!current_user_can('manage_options')) {
+    throw new RuntimeException('Application capability denied.');
+}
+$input = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+if (!is_array($input) || array_keys($input) !== ['pages', 'pageHashes']) {
+    throw new RuntimeException('Exact publication input required.');
+}
+$class = 'Bakata\\Core\\Intelligence\\VisibleCatalogPanel';
+$decoded = [];
+$seen = [];
+foreach ($input['pages'] as $frame) {
+    foreach ($class::decode(json_encode($frame, JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE), time()) as $row) {
+        if (isset($seen[$row['identity'].'#'.$row['observed_at']])) {
+            throw new RuntimeException('Duplicate observation projection.');
+        }
+        $seen[$row['identity'].'#'.$row['observed_at']] = true;
+        $decoded[] = $row;
+    }
+}
+if (!$decoded || count($input['pageHashes']) !== count($input['pages'])
+    || count(array_unique($input['pageHashes'], SORT_STRING)) !== count($input['pageHashes'])
+    || array_filter($input['pageHashes'], static fn($sha): bool =>
+        !is_string($sha) || preg_match('/\A[a-f0-9]{64}\z/D', $sha) !== 1)) {
+    throw new RuntimeException('Empty or ambiguous publication.');
+}
+$total = count($decoded);
+$allLatest = [];
+if ($argv[1] !== 'verify') {
+    foreach ($decoded as $row) {
+        $latest = $class::observedLatest($row['identity']);
+        if ($latest !== null && $latest['observed_at'] >= $row['observed_at']) {
+            throw new RuntimeException('Not a strictly new observation; read-only reconciliation required.');
+        }
+    }
+    $persisted = $class::persist($decoded, 1);
+    if ($persisted['inserted'] !== $total || $persisted['replayed'] !== 0) {
+        throw new RuntimeException('Publication is not exact; do not repeat persist automatically.');
+    }
+}
+foreach ($decoded as $row) {
+    $stored = $class::observedLatest($row['identity']);
+    if (!$stored || $stored['observed_at'] !== $row['observed_at'] || !hash_equals($stored['digest'], $row['digest'])) {
+        throw new RuntimeException('Observation readback mismatch.');
+    }
+    $allLatest[$row['identity']] = $stored;
+}
+$summary = $class::summary();
+$html = ''; $renderHashes = [];
+for ($page = 1; $page <= max(1, (int)ceil($summary['products']/50)); $page++) {
+    $_GET = ['page' => 'bakata-visible-catalog', 'bk_view' => 'cards', 'bk_page' => (string)$page];
+    ob_start();
+    $class::render();
+    $fragment = ob_get_clean();
+    $renderHashes[] = hash('sha256', $fragment);
+    $html .= $fragment;
+}
+foreach ($decoded as $row) {
+    $product = json_decode($row['payload'], true, 8, JSON_THROW_ON_ERROR);
+    if (!str_contains($html, esc_html($product['title'])) || !str_contains($html, $row['identity'])) {
+        throw new RuntimeException('Product missing from actual Intelligence renderer.');
+    }
+}
+echo json_encode([
+    'state' => 'intelligence-verified',
+    'products' => $total,
+    'identityReadbacks' => count($allLatest),
+    'summary' => $summary,
+    'rendered_page_sha256' => $renderHashes,
+], JSON_THROW_ON_ERROR);

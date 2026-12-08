@@ -130,6 +130,9 @@ Intelligence\ObservedMarketEvidence::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';
 Intelligence\ObservedResearchRequest::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchAttempt.php';
+require_once __DIR__ . '/src/Intelligence/ObservedCostReview.php';
+require_once __DIR__ . '/src/Intelligence/ObservedCostReviewPanel.php';
+Intelligence\ObservedCostReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
@@ -163,7 +166,7 @@ add_action('admin_enqueue_scripts', static function (): void {
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
     // BCC WhatsApp reuses the Intelligence design system but has its own submenu slug.
-    if ((!in_array($page, Intelligence\AdminPanel::PAGES, true) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
+    if ((!Intelligence\AdminNavigation::contains($page) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
         || !current_user_can(\Bakata\Core\WhatsApp\Admin::CAP)) {
         return;
     }

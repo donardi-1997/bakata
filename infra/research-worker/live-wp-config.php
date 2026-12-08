@@ -23,16 +23,21 @@ foreach (['AUTH_KEY','SECURE_AUTH_KEY','LOGGED_IN_KEY','NONCE_KEY','AUTH_SALT','
 if (getenv('BAKATA_LIVE_PAGE_MODE')==='1') {
     $run=getenv('BAKATA_PILOT_RUN');$store=getenv('BAKATA_PILOT_STORE');
     $last=getenv('BAKATA_PILOT_LAST');$until=getenv('BAKATA_PILOT_UNTIL');
+    $first=getenv('BAKATA_PILOT_FIRST');
+    // Legacy pilot images/launchers had an implicit first page of one.
+    if ($first===false && preg_match('/\A[1-3]\z/D',$last?:'')) $first='1';
     if (!preg_match('/\Apilot-[A-Za-z0-9_-]{1,58}\z/D',$run?:'')
         || !preg_match('/\A[1-9][0-9]{0,9}\z/D',$store?:'')
-        || !preg_match('/\A[1-3]\z/D',$last?:'')
+        || !preg_match('/\A[1-9][0-9]{0,3}\z/D',$last?:'')
+        || !preg_match('/\A[1-9][0-9]{0,3}\z/D',$first?:'')
+        || (int)$first>(int)$last || (int)$last>2000 || (int)$last-(int)$first>=10
         || !preg_match('/\A[0-9]{10}\z/D',$until?:'')
         || (int)$until<=time() || (int)$until>time()+1800) exit(1);
     define('BAKATA_DROPIFY_BATCH_ENABLED',true);
     define('BAKATA_DROPIFY_BATCH_HOST','research.invalid');
     define('BAKATA_DROPIFY_BATCH_RUN',$run);
     define('BAKATA_DROPIFY_BATCH_STORE',$store);
-    define('BAKATA_DROPIFY_BATCH_FIRST',1);
+    define('BAKATA_DROPIFY_BATCH_FIRST',(int)$first);
     define('BAKATA_DROPIFY_BATCH_LAST',(int)$last);
     define('BAKATA_DROPIFY_BATCH_UNTIL',(int)$until);
 }

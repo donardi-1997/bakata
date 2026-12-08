@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Bakata\Core\Intelligence;
 
+require_once __DIR__.'/AdminNavigation.php';
+
 /**
  * Server-side, dependency-free SVG charts for Bakatá Intelligence admin pages.
  *
@@ -178,12 +180,8 @@ final class AdminCharts
     /** Navigation follows the commercial workflow. Only fixed, registered page slugs are linked. */
     public static function navigation(string $current, callable $url): string
     {
-        $groups=[
-            'Descubrir'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-dropi-connection'=>'Conexión Dropi','bakata-market'=>'Mercado','bakata-funnel'=>'Embudo'],
-            'Decidir y operar'=>['bakata-catalog-review'=>'Revisión de catálogo','bakata-alert-dashboard'=>'Alertas','bakata-commercial-center'=>'Centro comercial','bakata-operational-center'=>'Operaciones'],
-            'Crecer y medir'=>['bakata-marketing-center'=>'Marketing','bakata-marketing-portfolio'=>'Portafolio','bakata-analytics'=>'Analítica'],
-        ];
-        if (!in_array($current,array_keys(array_merge(...array_values($groups))),true)) { return ''; }
+        if (!AdminNavigation::contains($current)) { return ''; }
+        $groups=AdminNavigation::groups();
         $html='<nav class="bk-workspace-nav" aria-label="Navegación de Intelligence">';
         foreach ($groups as $label=>$links) {
             $html.='<div class="bk-workspace-nav__group"><span class="bk-workspace-nav__label">'.self::e($label).'</span><ul class="bk-workspace-nav__links">';

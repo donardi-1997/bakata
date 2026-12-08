@@ -17,7 +17,7 @@ import time
 from .agentcore_pilot_worker import WordPress, _id, run_once
 from .agentcore_discovery import REGION
 from .observed_market import validate
-from .grounded_query import choose, options_for
+from .grounded_query import choose, choose_deterministic, options_for
 
 ACCOUNT = "765761474007"
 ROLE = "bakata-agentcore-prod-pilot"
@@ -109,7 +109,10 @@ def main(argv=None):
     modes = p.add_mutually_exclusive_group(required=True)
     modes.add_argument("--preflight", action="store_true")
     modes.add_argument("--execute-once", action="store_true")
-    p.add_argument("--grounded", action="store_true", help="Enable one bounded model selection using current manual references")
+    grounding = p.add_mutually_exclusive_group()
+    grounding.add_argument("--grounded", action="store_true", help="Enable one bounded model selection using current manual references")
+    grounding.add_argument("--grounded-deterministic", action="store_true",
+                           help="Use conservative grounded rules without assuming the model role")
     args = p.parse_args(argv)
     try:
         identity, request_id = _id(args.identity), _id(args.request)
@@ -122,6 +125,14 @@ def main(argv=None):
         client = authorized_client(args.profile, session_factory=boto3.Session, config=config)
         invoke = client.invoke_web_search  # check SDK operation before claim
         planner = None
+        strategy = "grounded-choice-v1"
+        if args.grounded_deterministic:
+            refs = wp.grounding(packet, int(time.time()))
+            strategy = "grounded-deterministic-v1"
+            planner = lambda s,n: choose_deterministic(s, wp.grounding(s,n), now=n, enabled=True)
+            if args.preflight:
+                print("DETERMINISTIC_PREFLIGHT_PASS: current references="+str(len(refs))+"; no model role, inference or search")
+                return 0
         if args.grounded:
             refs = wp.grounding(packet, int(time.time()))
             model = authorized_client(args.profile, session_factory=boto3.Session, config=config, model=True)
@@ -134,7 +145,8 @@ def main(argv=None):
         if args.preflight:
             print("PREFLIGHT_PASS: request valid; restricted role assumed; no search or reservation")
             return 0
-        out = run_once(identity, request_id, claim=wp.claim, finish=wp.finish, invoke=invoke, planner=planner)
+        out = run_once(identity, request_id, claim=wp.claim, finish=wp.finish, invoke=invoke,
+                       planner=planner, planner_strategy=strategy)
     except Exception as error:
         print("Discovery not confirmed: " + type(error).__name__, file=sys.stderr)
         return 1

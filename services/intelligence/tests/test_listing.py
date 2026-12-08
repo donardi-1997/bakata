@@ -50,6 +50,23 @@ class ListingTests(unittest.TestCase):
             extract_listings(b"x" * (MAX_HTML + 1))
         self.assertEqual(extract_listings(b"<script type='application/ld+json'>{bad</script>"), ())
 
+
+    def test_shared_jsonld_traversal_retains_output_contracts(self):
+        from intelligence.extraction import extract_products
+        body = page({"@graph": [{"@type": "WebPage"},
+                    {"@type": "Product", "name": "Termo", "sku": "T1",
+                     "offers": {"@type": "Offer", "price": "129900", "priceCurrency": "COP"}}]})
+        legacy, rich = extract_products(body)[0], extract_listings(body)[0]
+        self.assertEqual((legacy.title, legacy.sku, legacy.currency, legacy.price_minor),
+                         (rich.title, rich.sku, rich.currency, rich.price_minor))
+        self.assertEqual(extract_products(b'<script type="application/ld+json">{bad}</script>'), ())
+        with self.assertRaises(ValueError):
+            extract_products(b"x" * 524289)
+        # Keep legacy strict decoding and rich replacement decoding distinct.
+        with self.assertRaises(UnicodeDecodeError):
+            extract_products(b"\xff")
+        self.assertEqual(extract_listings(b"\xff"), ())
+
     def test_gtin_check_digit(self):
         self.assertEqual(gtin("4006381333931"), "04006381333931")
         self.assertIsNone(gtin("4006381333932"))

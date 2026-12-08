@@ -13,6 +13,7 @@ final class VisibleCatalogPanel
     {
         add_action('admin_menu',[self::class,'menu'],20);
         add_action('wp_ajax_'.self::ACTION,[self::class,'save']);
+        add_action('admin_post_bakata_catalog_census_request',[self::class,'submitCensusRequest']);
     }
     public static function menu(): void
     {
@@ -398,13 +399,100 @@ final class VisibleCatalogPanel
         echo '</div>';
         if (!$rows) echo '<div class="bk-empty-state"><strong>Sin observaciones para estos filtros.</strong><span>Prueba con otros criterios o limpia los filtros.</span></div>';
     }
+    // The browser can request a single bounded traversal. Only the separately
+    // reviewed host policy/identity may authorize actual supplier calls.
+    private const CENSUS_REQUEST = 'bakata_catalog_census_request_v1';
+    private const CENSUS_PAUSE = 'bakata_catalog_census_pause_v1';
+
+    public static function censusRequestValid($r,int $now): bool
+    {
+        return is_array($r) && array_keys($r)===['schema','request_id','operator_id','requested_at','expires_at']
+            && $r['schema']==='bakata-catalog-census-request-v1'
+            && is_string($r['request_id']) && preg_match('/\Acatalog-[a-f0-9]{32}\z/D',$r['request_id'])===1
+            && is_int($r['operator_id']) && $r['operator_id']>0
+            && is_int($r['requested_at']) && is_int($r['expires_at'])
+            && $r['requested_at']<=$now && $now<$r['expires_at']
+            && $r['expires_at']-$r['requested_at']===604800;
+    }
+
+    public static function censusRequest(int $now): ?array
+    {
+        // Read only; CLI transport must use an authorized WP actor.
+        if (!current_user_can(AdminPanel::CAPABILITY)) throw new \RuntimeException('Access');
+        $r=get_option(self::CENSUS_REQUEST,false);
+        if (!self::censusRequestValid($r,$now) || get_option(self::CENSUS_PAUSE,false)!==false
+            || !user_can($r['operator_id'],AdminPanel::CAPABILITY)) return null;
+        return $r;
+    }
+
+    public static function submitCensusRequest(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY) || ($_SERVER['REQUEST_METHOD']??'')!=='POST')
+            wp_die('Acceso no autorizado.','',['response'=>403]);
+        check_admin_referer('bakata_catalog_census_request');
+        $mode=$_POST['bk_census_action']??null;
+        if (!is_string($mode) || !in_array($mode,['start','pause'],true))
+            wp_die('Solicitud inválida.','',['response'=>400]);
+        global $wpdb;
+        $lock='bk_census_request_'.substr(hash('sha256',DB_NAME.':'.$wpdb->options),0,40);
+        if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,3)',$lock))!=='1')
+            wp_die('Control de censo ocupado.','',['response'=>503]);
+        try {
+            // Do not replace a consumed or uncertain request. A new round needs
+            // reconciliation and a fresh root policy; no budget reset from WP.
+            wp_cache_delete(self::CENSUS_REQUEST,'options');
+            wp_cache_delete(self::CENSUS_PAUSE,'options');
+            wp_cache_delete('notoptions','options');
+            $existing=get_option(self::CENSUS_REQUEST,false);
+            if ($mode==='start' && $existing===false && get_option(self::CENSUS_PAUSE,false)===false) {
+                $now=time();
+                if (!add_option(self::CENSUS_REQUEST,['schema'=>'bakata-catalog-census-request-v1',
+                    'request_id'=>'catalog-'.bin2hex(random_bytes(16)),'operator_id'=>get_current_user_id(),
+                    'requested_at'=>$now,'expires_at'=>$now+604800],'',false))
+                    throw new \RuntimeException('Request not confirmed');
+            } elseif ($mode==='pause' && $existing!==false && get_option(self::CENSUS_PAUSE,false)===false) {
+                if (!add_option(self::CENSUS_PAUSE,1,'',false)) throw new \RuntimeException('Pause not confirmed');
+            }
+        } catch (\Throwable) {
+            wp_die('Solicitud no confirmada. Revisa el estado antes de repetir.','',['response'=>503]);
+        } finally { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
+        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG.'&bk_view=cards'),303);
+        exit;
+    }
+
+    private static function renderCensusRequest(): void
+    {
+        $existing=get_option(self::CENSUS_REQUEST,false);
+        $active=self::censusRequest(time());
+        echo '<section class="bk-card"><h2>Lectura completa del catálogo</h2>';
+        echo '<p>Lectura por lotes hasta la página final observada o los límites aprobados. No publica productos ni envía pedidos.</p>';
+        if ($existing===false && get_option(self::CENSUS_PAUSE,false)===false) {
+            $mode='start';$label='Leer todo el catálogo';
+            echo '<p>La solicitud queda pendiente hasta la admisión del lector y una política operativa vigente.</p>';
+        } elseif ($active!==null) {
+            $mode='pause';$label='Pausar nuevas ventanas';
+            echo '<p role="status">Solicitud registrada; la ejecución depende de la política y del lector operativo. No confirma que haya una lectura activa.</p>';
+            echo '<p>Referencia: <code>'.esc_html($active['request_id']).'</code></p>';
+        } else {
+            echo '<p role="status">Solicitud pausada, vencida o no válida. Requiere conciliación del operador antes de otra lectura.</p></section>';
+            return;
+        }
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+        wp_nonce_field('bakata_catalog_census_request');
+        echo '<input type="hidden" name="action" value="bakata_catalog_census_request"><input type="hidden" name="bk_census_action" value="'.esc_attr($mode).'">';
+        echo '<button type="submit" class="button button-primary">'.esc_html($label).'</button></form>';
+        if ($mode==='pause') echo '<p>La pausa impide nuevas ventanas; no interrumpe una solicitud ya reservada. No reinicia el presupuesto.</p>';
+        echo '</section>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
         echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
-        echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. No hay paginación automática ni consultas adicionales por el botón.</p>';
+        self::renderCensusRequest();
+        echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. Ese guardado manual no hace consultas adicionales.</p>';
         echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
         $prior=$wpdb->suppress_errors(true);
         try {
@@ -429,7 +517,9 @@ final class VisibleCatalogPanel
                         SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
                     WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
-                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a></p>';
+                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a>';
+                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(ObservedMarketEvidence::url($id)).'">Abrir expediente actual</a>';
+                echo '</p>';
             } else {
                 self::filterForm($f);
                 $rows=self::browse($f,$page);
@@ -456,7 +546,9 @@ final class VisibleCatalogPanel
                 foreach (['display_price','suggested_price','display_stock'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
                 $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
                 echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
-                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a></td></tr>';
+                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a>';
+                if (!$history) echo '<br><a href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Abrir expediente</a>';
+                echo '</td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
             echo '</tbody></table></div>';

@@ -1,7 +1,8 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "412e1bd824c1bf184affaaf7d09ecfc50b4e6630418ba852d55fcf6bd505e1e7",
+  "ci_workflow_sha256": "212e6e0c2c00eb590a25e8d437cda0c511744e207bd267d1de7635bee7aef7c9",
   "required_steps": [
+    "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
     "Intelligence jobs — persistent offline scheduler smoke",
@@ -75,10 +76,12 @@
     "Mercado Pago reconciler — pinned plugin runtime correlation contract",
     "Dropify offline tools — syntax and quarantine callbacks",
     "Dropify credential vault — authenticated encryption",
-    "Dropify reservation — concurrent isolated MariaDB claimants"
+    "Dropify reservation — concurrent isolated MariaDB claimants",
+    "Build verified inactive catalog census package",
+    "Upload verified inactive catalog census package"
   ],
   "nightly_steps": [
     "Lighthouse diagnostic report"
   ],
-  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates."
+  "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates. Census release export adds a source-bound, inactive ZIP and receipt to both validation lanes without deployment authority or removal of required steps."
 }

@@ -19,6 +19,8 @@ from contextlib import closing
 import sqlite3
 
 from .market_adapters import enrich_from_json_ld, fetch_catalog, search
+from .acquisition_metrics import AcquisitionMetrics
+from .market_triage import price_change_bps, triage
 
 JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
@@ -26,7 +28,7 @@ from .market_dropi import (catalog_candidates as load_bridge_candidates, load as
                            market_to_base_ratio)
 from .market_ingest import evidence_ref, ingest_candidates, ingest_listings, registry, utc_now
 from .market_sources import SOURCES, usable
-from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_observation, queue_review,
+from .market_store import (approved_pairs, begin_run, finish_run, open_store, previous_listing, observation_delta, queue_review,
                            record_match, record_search)
 from .market_matching import CONFIRMED, PROBABLE, Match, match, tokens
 from .storage import CommercialStore
@@ -99,6 +101,12 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
     reviewed = approved_pairs(db)
     pairs, first_seen = [], {}
     enriched_budget, enriched_cache = {}, {}
+    metrics = AcquisitionMetrics(fetcher)
+    fetcher = metrics
+
+    def archive_result(result):
+        record_search(db, run_id, result)
+        metrics.record_result(result)
 
     def seen(result):
         if result.status == "ok" and result.source not in first_seen:
@@ -109,10 +117,12 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         for source in [s for s in sources if s.kind == "shopify-catalog"]:
             pages = fetch_catalog(source, fetcher)
             for page in pages:
-                record_search(db, run_id, page)
+                archive_result(page)
                 seen(page)
                 catalogs.extend((listing, evidence_ref(page)) for listing in page.listings)
-            catalog_status[source.source] = pages[-1].status if pages else "empty"
+            # Do not hide an earlier failed/filtered page behind a later successful page.
+            catalog_status[source.source] = next((page.status for page in pages if page.status != "ok"),
+                                                 "ok" if pages else "empty")
         report = []
         for candidate in candidates:
             query = query_for(candidate["name"])
@@ -120,7 +130,7 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
             found = []
             for source in [s for s in sources if s.kind != "shopify-catalog"]:
                 result = search(source, query, fetcher)
-                record_search(db, run_id, result)
+                archive_result(result)
                 seen(result)
                 searches[source.source] = result.status
                 found.extend((listing, True, evidence_ref(result)) for listing in result.listings)
@@ -140,20 +150,23 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
                         if key not in enriched_cache:
                             enriched_budget[listing.source] = enriched_budget.get(listing.source, 0) + 1
                             page_result, enriched_cache[key] = enrich_from_json_ld(listing, fetcher)
-                            record_search(db, run_id, page_result)
+                            archive_result(page_result)
                         listing = enriched_cache[key]
                         decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin) \
                             if decision.reasons != ("reviewed_equivalence",) else decision
                     pairs.append((candidate["id"], listing, decision, ref))
-                    previous = previous_observation(db, run_id, listing.source, listing.external_id)
+                    previous = previous_listing(db, run_id, listing.source, listing.external_id)
                     change = None
-                    if previous and previous[0] and listing.price_minor and previous[0] != listing.price_minor:
+                    if (previous and previous[0] and listing.price_minor and previous[0] != listing.price_minor
+                            and listing.currency is not None and listing.currency == previous[3]):
                         change = round(100 * (listing.price_minor - previous[0]) / previous[0], 1)
                     matched.append({"state": decision.state, "score": decision.score, "source": listing.source,
                                     "title": listing.title, "url": listing.url, "seller": listing.seller,
                                     "brand": listing.brand, "gtin": listing.gtin, "price_minor": listing.price_minor,
                                     "list_price_minor": listing.list_price_minor, "available": listing.available,
                                     "stock_reported": listing.stock_reported, "price_change_pct": change,
+                                    "currency": listing.currency, "first_observed": previous is None,
+                                    "absolute_price_change_bps": price_change_bps(previous, listing),
                                     "availability_changed": bool(previous and previous[1] is not None
                                                                  and listing.available is not None
                                                                  and bool(previous[1]) != listing.available)})
@@ -172,8 +185,11 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         archive = None
         if commercial is not None:
             archive = _ingest(db, commercial, registry(sources, started), run_id, started, candidates, pairs, first_seen)
+        delta = observation_delta(db, run_id)
+        review_triage = triage(report)
+        acquisition = metrics.summary(unique_observed=delta["total"]["observed"])
         status = "completed"
-        return {"run_id": run_id, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        return {"run_id": run_id, "observation_delta": delta, "acquisition_metrics": acquisition, "review_triage": review_triage, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "commercial_archive": archive,
                 "sources": [s.source for s in sources],
                 "blocked_sources": [{"source": s.source, "status": s.status, "reason": s.reason}
