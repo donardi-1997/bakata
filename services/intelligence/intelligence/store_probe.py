@@ -76,6 +76,10 @@ class PoliteFetcher:
     _last: dict = field(default_factory=dict)
     _count: dict = field(default_factory=dict)
 
+    def request_counts(self) -> dict[str, int]:
+        """Snapshot of budgeted opener attempts (including robots, excluding redirects)."""
+        return dict(self._count)
+
     def _wait(self, host: str, delay: float) -> None:
         if self._count.get(host, 0) >= self.max_requests:
             raise Blocked("request budget exhausted")

@@ -49,6 +49,24 @@ $bad=$d; $bad['candidates'][0]['status']='buy_now'; reject($bad,'status enum');
 $bad=$d; $bad['candidates'][0]['market']['min']=99999999; reject($bad,'min above median');
 $bad=$d; $bad['candidates'][0]['token']='x'; reject($bad,'extra key');
 
+$extended=$d;
+$extended['acquisition']=['blocked'=>1,'budgeted_opener_attempts'=>null,'changed'=>1,
+    'coverage_verified'=>false,'elapsed_ms'=>1500,'first_observed'=>1,'http_error'=>0,
+    'logical_gets'=>3,'model_calls'=>0,'ok'=>2,'operations'=>3,'other'=>0,
+    'unchanged'=>2,'unique_observed'=>4,'unparseable'=>0];
+ksort($extended);
+$decoded=Snapshot::decode(json_encode($extended,JSON_THROW_ON_ERROR));
+check($decoded['acquisition']['unique_observed']===4,'optional acquisition counters');
+$bad=$extended; $bad['acquisition']['unique_observed']=5; reject($bad,'acquisition inconsistent totals');
+$bad=$extended; $bad['acquisition']['model_calls']=1; reject($bad,'acquisition inference scope');
+$bad=$extended; $bad['acquisition']['coverage_verified']=true; reject($bad,'acquisition coverage claim');
+$bad=$extended; $bad['acquisition']['token']='secret'; reject($bad,'acquisition extra key');
+$bad=$extended; $bad['acquisition']['elapsed_ms']=-1; reject($bad,'acquisition negative duration');
+$method=new ReflectionMethod(Panel::class,'acquisitionCharts');
+ob_start(); $method->invoke(null,$decoded['acquisition']); $acqHtml=ob_get_clean();
+check(str_contains($acqHtml,'Adquisición determinista') && str_contains($acqHtml,'Desconocido')
+    && str_contains($acqHtml,'No incluye Dropi ni AgentCore'),'acquisition display scope');
+
 $path=tempnam(sys_get_temp_dir(),'bk-market-');
 $link=$path.'-l';
 try {

@@ -53,11 +53,31 @@ final class MarketSnapshot
         self::ck(is_array($p) && ($p['scheme']??'')==='https' && isset($p['host']) && !isset($p['user'],$p['pass']) && !isset($p['port']));
     }
 
+    private static function acquisition(mixed $a): void
+    {
+        self::keys($a,['blocked','budgeted_opener_attempts','changed','coverage_verified','elapsed_ms',
+            'first_observed','http_error','logical_gets','model_calls','ok','operations','other',
+            'unchanged','unique_observed','unparseable']);
+        self::ck($a['coverage_verified']===false && $a['model_calls']===0);
+        foreach (['blocked','changed','elapsed_ms','first_observed','http_error','logical_gets','ok',
+                  'operations','other','unchanged','unique_observed','unparseable'] as $key) {
+            self::int($a[$key],false,0,1000000000);
+        }
+        self::int($a['budgeted_opener_attempts'],true,0,1000000000);
+        self::ck($a['operations']===$a['ok']+$a['blocked']+$a['http_error']+$a['unparseable']+$a['other']);
+        self::ck($a['unique_observed']===$a['first_observed']+$a['changed']+$a['unchanged']);
+    }
+
     public static function decode(string $raw): array
     {
         self::ck(strlen($raw)>0 && strlen($raw)<=self::MAX_BYTES);
         $d=json_decode($raw,true,8,JSON_THROW_ON_ERROR);
-        self::keys($d,['approval_granted','blocked','candidates','generated_at','run_id','schema','sources']);
+        if (is_array($d) && array_key_exists('acquisition',$d)) {
+            self::keys($d,['acquisition','approval_granted','blocked','candidates','generated_at','run_id','schema','sources']);
+            self::acquisition($d['acquisition']);
+        } else {
+            self::keys($d,['approval_granted','blocked','candidates','generated_at','run_id','schema','sources']);
+        }
         self::ck($d['schema']==='bakata-market-report-v1' && $d['approval_granted']===false);
         self::int($d['run_id'],false,1);
         self::ck(is_string($d['generated_at']) && \DateTimeImmutable::createFromFormat(DATE_ATOM,$d['generated_at'])!==false);

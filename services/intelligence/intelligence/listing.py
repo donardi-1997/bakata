@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-import json
 import re
 
-from .extraction import JsonLdParser
+from .extraction import jsonld_nodes
 
 MAX_HTML = 4_194_304
 CURRENCIES = ("COP", "USD", "EUR")
@@ -129,50 +128,33 @@ def _offers(offers):
     return currency, single, low, high, count, availability
 
 
-def _nodes(document):
-    data = json.loads(document, parse_float=Decimal)
-    nodes = data if isinstance(data, list) else [data]
-    if isinstance(data, dict) and isinstance(data.get("@graph"), list):
-        nodes = [data] + data["@graph"]
-    return [n for n in nodes[:200] if isinstance(n, dict)]
-
-
 def extract_listings(body: bytes) -> tuple[Listing, ...]:
-    if len(body) > MAX_HTML:
-        raise ValueError("HTML exceeds limit")
-    parser = JsonLdParser()
-    parser.feed(body.decode("utf-8-sig", errors="replace"))
     result: list[Listing] = []
-    for document in parser.documents:
-        try:
-            nodes = _nodes(document)
-        except (ValueError, RecursionError):
+    for node in jsonld_nodes(body, max_html=MAX_HTML, max_nodes=200, errors="replace"):
+        kind = node.get("@type")
+        if kind != "Product" and not (isinstance(kind, list) and "Product" in kind):
             continue
-        for node in nodes:
-            kind = node.get("@type")
-            if kind != "Product" and not (isinstance(kind, list) and "Product" in kind):
-                continue
-            title = _text(node.get("name"))
-            if title is None:
-                continue
-            code = None
-            for key in ("gtin13", "gtin", "gtin12", "gtin14", "gtin8", "ean"):
-                code = gtin(node.get(key))
-                if code:
-                    break
-            currency, single, low, high, count, availability = _offers(node.get("offers"))
-            rating = review = None
-            aggregate = node.get("aggregateRating")
-            if isinstance(aggregate, dict):
-                value = aggregate.get("ratingValue")
-                rating = str(value) if isinstance(value, (int, Decimal, str)) and re.fullmatch(r"\d(?:\.\d{1,2})?", str(value)) else None
-                raw = aggregate.get("reviewCount", aggregate.get("ratingCount"))
-                review = int(raw) if isinstance(raw, (int, str)) and str(raw).isdigit() and int(raw) < 10**7 else None
-            listing = Listing(title, _text(node.get("url"), 2048), _text(node.get("sku"), 128), code,
-                              _brand(node), _text(node.get("mpn") or node.get("model"), 128),
-                              currency, single, low, high, count, availability, rating, review)
-            if listing not in result:
-                result.append(listing)
-            if len(result) >= 100:
-                return tuple(result)
+        title = _text(node.get("name"))
+        if title is None:
+            continue
+        code = None
+        for key in ("gtin13", "gtin", "gtin12", "gtin14", "gtin8", "ean"):
+            code = gtin(node.get(key))
+            if code:
+                break
+        currency, single, low, high, count, availability = _offers(node.get("offers"))
+        rating = review = None
+        aggregate = node.get("aggregateRating")
+        if isinstance(aggregate, dict):
+            value = aggregate.get("ratingValue")
+            rating = str(value) if isinstance(value, (int, Decimal, str)) and re.fullmatch(r"\d(?:\.\d{1,2})?", str(value)) else None
+            raw = aggregate.get("reviewCount", aggregate.get("ratingCount"))
+            review = int(raw) if isinstance(raw, (int, str)) and str(raw).isdigit() and int(raw) < 10**7 else None
+        listing = Listing(title, _text(node.get("url"), 2048), _text(node.get("sku"), 128), code,
+                          _brand(node), _text(node.get("mpn") or node.get("model"), 128),
+                          currency, single, low, high, count, availability, rating, review)
+        if listing not in result:
+            result.append(listing)
+        if len(result) >= 100:
+            return tuple(result)
     return tuple(result)
