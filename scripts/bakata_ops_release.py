@@ -18,21 +18,13 @@ from bpr_provenance import (
 from bakata_ops_census_artifact import receive_census
 from bakata_ops_direct_release import route_requirements, digest
 from bakata_ops_release_identity import candidate as identity_candidate, validate as validate_identity_proposal
+from bakata_ops_targets import DESTINATIONS, candidate_binding
 
 SCHEMA = "bakata-control-release-plan-v1"
 # Logical names are not physical resource identities. These are reviewed
 # candidate bindings, not live attestations or permission grants.
-TARGETS = {"production": "bakata-prod-2gb", "qa": "bakata-qa-2gb"}
-TARGET_BINDINGS = {
-    "production": {"account": "765761474007", "region": "us-east-1",
-                   "managed_instance": "mi-03c850e1e5e8f0cc5",
-                   "hostname": "ip-172-26-1-7", "environment": "production",
-                   "activation": "not-configured"},
-    "qa": {"account": "765761474007", "region": "us-east-1",
-           "managed_instance": "mi-0a10430256ad6f22d",
-           "hostname": "ip-172-26-4-126", "environment": "qa",
-           "activation": "paused"},
-}
+TARGETS = {target: d.logical_instance for target, d in DESTINATIONS.items()}
+TARGET_BINDINGS = {target: candidate_binding(target) for target in DESTINATIONS}
 LEGACY_ROLE = "BakataGitHubDeployDevRole"
 LEGACY_DOCUMENT = "Bakata-DeployDev"
 REQUIRED = (
