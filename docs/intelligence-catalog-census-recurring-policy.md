@@ -188,3 +188,10 @@ El fin observado, meta, presupuesto, expiración o error detienen el avance.
 Una solicitud del botón no autoriza superar el límite ni resuelve páginas
 inciertas. Las trece páginas históricas son el seed del censo; la lectura
 correctiva de página 1 queda como observación separada, no página 14.
+
+
+## Contrato de admisión PKI
+
+Ver [contrato de admisión y custodia PKI](intelligence-catalog-controller-pki.md).
+Define los criterios de entrega, renovación y cierre. No aprueba emisión,
+activación ni presupuesto de consultas por sí mismo.
