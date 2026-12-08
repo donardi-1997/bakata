@@ -224,6 +224,8 @@ try {
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
+  const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
+  assert(/^[a-f0-9]{64}$/.test(new URL(catalogDossier).searchParams.get('bk_research')));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards' && u.searchParams.get('bk_q')==='UX-CI-961',{waitUntil:'domcontentloaded'}),page.getByRole('navigation',{name:'Vista del catálogo'}).getByRole('link',{name:'Tarjetas'}).click()]);
   await page.getByRole('heading',{name:'UX fixture candidato'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
@@ -233,6 +235,7 @@ try {
   await page.screenshot({path:new URL('intelligence-catalog-mobile.png',reports).pathname,fullPage:true});
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
+  assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
   assert.equal(new URL(page.url()).searchParams.get('bk_view'),'cards');
@@ -243,7 +246,17 @@ try {
   await page.getByRole('link',{name:'Abrir expediente'}).click();
   await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await page.getByRole('heading',{name:'Investigación con IA · Solicitud'}).waitFor();
-  await page.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
+  const progress=page.locator('#bk-product-progress');
+  assert.equal(await progress.locator('li').count(),6);
+  assert.match(await progress.innerText(),/Solicitud registrada · no enviada/);
+  assert.match(await progress.innerText(),/Sin evaluación vinculada/);
+  assert.match(await progress.innerText(),/Sin autorización comercial/);
+  for(const target of await progress.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href'))))
+    assert.equal(await page.locator(target).count(),1);
+
+  await progress.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  await page.locator('#bk-product-decision').getByText('Sin autorización comercial',{exact:true}).waitFor();
   assert(await page.locator('.bk-product-detail').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'product dossier fits mobile');
   await page.screenshot({path:new URL('intelligence-dossier-mobile.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('page')==='bakata-funnel' && u.searchParams.get('bk_q')==='UX-CI-961' && u.searchParams.get('bk_status')==='review',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al embudo',exact:true}).click()]);

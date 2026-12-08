@@ -212,6 +212,22 @@ $v['equivalence']='confirmed';$another['payload']=json_encode($v,JSON_THROW_ON_E
 try {$market::referenceQuality($new,[$another]);throw new LogicException('Unverified provenance accepted');} catch(RuntimeException) {}
 $ck(str_contains($market::productOverview($new,$c,[$another]),'Calidad de evidencia no disponible'));
 $ck(str_contains($markup,'#bk-product-reference-quality') && str_contains($markup,'Equivalencia, demanda y cobertura de mercado siguen sin verificar'));
+$context=$request::dossierContext($new);
+$ck($context['available']===true && $context['request']['request_id']===$snapshot['request_id'] && $context['attempt']['state']==='completed');
+$progress=$market::dossierProgress($new,$c,$entries,$context);
+$ck(count($progress)===6 && $progress[0]['value']==='Por investigar' && $progress[1]['value']==='Búsqueda finalizada · por revisar');
+$ck($progress[2]['value']==='Referencias manuales por validar' && $progress[3]['value']==='Sin evaluación vinculada' && $progress[4]['value']==='Sin autorización comercial' && $progress[5]['value']==='Sin resultados vinculados');
+$ck($market::dossierProgress($new,$c,[$older],$context)[2]['value']==='Sin comparables actuales');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>false])[1]['value']==='Estado no disponible');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>['state'=>'uncertain']])[1]['value']==='Resultado incierto');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>['state'=>'reserved']])[1]['value']==='Intento reservado · sin confirmar');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>null])[1]['value']==='Solicitud registrada · no enviada');
+$ck($market::dossierProgress($new,$c,[$another],$context)[2]['value']==='Evidencia no disponible');
+$badCandidate=$c;$badCandidate['payload_sha256']=str_repeat('0',64);
+try {$market::dossierProgress($new,$badCandidate,$entries,$context);throw new LogicException('Wrong observation accepted');} catch(InvalidArgumentException) {}
+$progressMarkup=$market::productOverview($new,$c,$entries,$context);
+$ck(str_contains($progressMarkup,'id="bk-product-progress"') && str_contains($progressMarkup,'Búsqueda finalizada · por revisar'));
+$ck(str_contains($progressMarkup,'no se enlazan por nombre o SKU'));
 echo "Observed product dossier presentation and evidence binding PASS\n";
 
 /* Bounded current-observation research states; old requests are not carried forward. */
@@ -236,6 +252,12 @@ $afterOverview=$panel::observedOverview($now+9);
 $ck($afterOverview['research']['completed']===0);
 $ck($afterOverview['research']['requested']===$beforeOverview['research']['requested']-1);
 $ck($afterOverview['research']['manual']===$beforeOverview['research']['manual']-1);
+$nextContext=$request::dossierContext($next);
+$ck($nextContext===['available'=>true,'request'=>null,'attempt'=>null]);
+$nextProgress=$market::dossierProgress($next,$observed::observedCandidate($next,$now+9),$market::entries($next['identity']),$nextContext);
+$ck($nextProgress[1]['value']==='Sin solicitud' && $nextProgress[2]['value']==='Sin comparables actuales');
+$ck($nextProgress[3]['value']==='Sin evaluación vinculada');
+
 
 try {$request::pageRequests(array_fill(0,21,$observed::observedCandidate($next,$now+9)));throw new LogicException('Unbounded request batch');} catch(InvalidArgumentException) {}
 try {$attempt::pageAttempts(array_fill(0,21,$snapshot['request_id']));throw new LogicException('Unbounded attempt batch');} catch(InvalidArgumentException) {}
