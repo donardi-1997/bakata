@@ -294,7 +294,28 @@ def repository_evidence(value,captured,now):
     if type(value) is not dict: return None
     stamp=devops_stamp(value.get("captured"),captured)
     if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
-    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None,"census_artifact":None}
+    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None,"census_artifact":None,"store_artifacts":None}
+    rows=value.get("store_artifacts")
+    if type(rows) is list and len(rows)<=2:
+        clean=[]; seen=set()
+        for row in rows:
+            if (type(row) is not dict or not all(type(row.get(k)) is int and 0<row[k]<10**16 for k in ("run_id","attempt"))
+                or row["run_id"] in seen or not all(isinstance(row.get(k),str) and re.fullmatch("[a-f0-9]{40}",row[k]) for k in ("sha","builder_sha"))
+                or row.get("publisher_state") not in ("success","failure","cancelled","timed_out","pending","unknown")
+                or row.get("artifact_state") not in ("listed","missing","expired","unknown")
+                or (row["publisher_state"]!="success" and row["artifact_state"]!="unknown")): break
+            item={k:row[k] for k in ("sha","builder_sha","run_id","attempt","publisher_state","artifact_state")}
+            item.update(scope="inventory-only",artifact_id=None,github_digest=None,expires_at=None)
+            if row["artifact_state"]=="listed":
+                try: expiry=dt.datetime.fromisoformat(row["expires_at"])
+                except (KeyError,TypeError,ValueError,OverflowError): break
+                if (expiry.tzinfo is None or type(row.get("artifact_id")) is not int or not 0<row["artifact_id"]<10**16
+                    or not isinstance(row.get("github_digest"),str) or not re.fullmatch("sha256:[a-f0-9]{64}",row["github_digest"])): break
+                if expiry<=now: item["artifact_state"]="expired"
+                else: item.update(artifact_id=row["artifact_id"],github_digest=row["github_digest"],expires_at=expiry.isoformat())
+            elif any(row.get(k) is not None for k in ("artifact_id","github_digest","expires_at")): break
+            seen.add(row["run_id"]); clean.append(item)
+        else: result["store_artifacts"]=clean
     a=value.get("census_artifact")
     if (type(a) is dict and all(type(a.get(k)) is int and 0<a[k]<10**16 for k in ("run_id","attempt"))
         and isinstance(a.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",a["sha"])

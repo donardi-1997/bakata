@@ -216,3 +216,19 @@ permisos, collector, dispatch, aprobación ni ejecución. Los cuatro botones
 siguen deshabilitados; QA sigue pausado y Dev excluido. Pruebas browser cubren
 selección histórica fallida, conservación durante refresh, evidencia por SHA,
 PR-only CI, caducidad y limpieza.
+
+## BCO-10c — inventario acotado de paquetes de tienda
+
+El collector slow observa hasta dos ejecuciones del publisher BPR en main,
+solo workflow_dispatch del repositorio fijo y título estructurado exacto.
+Distingue SHA solicitado del SHA del builder; liga nombre, run/attempt,
+repositorio, rama e identidad del builder al metadato de artifact. Consulta
+hasta dos listados completos acotados; un error queda desconocido. No
+se descarga ZIP ni se comprueba su contenido. SHA-256 mostrado es el digest
+externo del contenedor GitHub, no el del ZIP interno ni prueba de procedencia.
+El portal sanea la muestra, reevalúa caducidad, muestra solo filas del SHA
+seleccionado y no interpreta ausencia en la muestra como ausencia global.
+Conserva GET de solo lectura, sin nuevos permisos, rutas o schedulers.
+El template generado del collector se actualiza; publicación y despliegue
+cloud pendientes de CI/revisión. BCO-10d deberá integrar el recibo autenticado
+de preparación, no confiar en este inventario para habilitar el motor.
