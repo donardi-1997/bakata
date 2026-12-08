@@ -15,6 +15,8 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
+      - 'scripts/bif-observed-pilot-preflight.php'
+      - 'scripts/bif-observed-candidate-preflight.php'
       - 'services/intelligence/intelligence/observed_cost_handoff.py'
       - 'services/intelligence/intelligence/observed_cost_return.py'
       - 'services/intelligence/intelligence/observed_campaign_return.py'
@@ -181,6 +183,44 @@ jobs:
           run("unit","existing-result-no-write")
           run("campaign","existing-result-no-write")
           print("Local economic executor unit/COD and immutable-result rehearsal PASS")
+          PY
+          php -l scripts/bif-observed-candidate-preflight.php
+          python3 - "$selection" <<'PY'
+          import json,os,subprocess,sys
+          from pathlib import Path
+          with open(sys.argv[1],encoding="utf-8") as f:
+              selected=json.load(f)
+          snapshot=selected["packet"]["snapshot"]
+          binding={k:snapshot[k] for k in ("identity","observed_at","observation_digest")}
+          code=Path("scripts/bif-observed-candidate-preflight.php").read_text(encoding="utf-8").split("\n",1)[1]
+          command=["docker","compose","run","--rm","--no-deps","--pull","never","-T","cli","wp"]
+          env=os.environ.copy()
+          env.pop("BAKATA_COST_RETURN_KEY_HEX",None)
+          def read(value,actor):
+              args=command+([f"--user={actor}"] if actor is not None else [])+["eval",code]
+              return subprocess.run(args,input=json.dumps(value).encode(),capture_output=True,env=env,timeout=80)
+          denied=read(binding,None)
+          assert denied.returncode!=0 and not denied.stdout
+          wrong=read({**binding,"observation_digest":"0"*64},selected["actor"])
+          assert wrong.returncode!=0 and not wrong.stdout
+          malformed=read({**binding,"extra":True},selected["actor"])
+          assert malformed.returncode!=0 and not malformed.stdout
+          valid=read(binding,selected["actor"])
+          assert valid.returncode==0,"Exact candidate preflight refused"
+          r=json.loads(valid.stdout)
+          assert r["schema"]=="bakata-observed-candidate-preflight-v1"
+          assert r["binding"]==binding
+          assert r["catalog"]["status"]=="review"
+          assert r["research"]["request_registered"] is True
+          assert r["economics"]==dict(review_status="recorded",missing_inputs=0,
+              unit_status="scenario-prepared",campaign_status="blocked-by-assumptions")
+          assert not any(r[k] for k in ("provider_called","dispatch_authorized","commercial_authorized","spend_authorized"))
+          assert r["market"]["equivalence_verified"] is False and r["market"]["demand_verified"] is False
+          again=read(binding,selected["actor"])
+          assert again.returncode==0
+          other=json.loads(again.stdout)
+          assert {k:v for k,v in r.items() if k!="checked_at"}=={k:v for k,v in other.items() if k!="checked_at"}
+          print("Exact candidate private readiness, binding, authorization and repeat read PASS")
           PY
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export

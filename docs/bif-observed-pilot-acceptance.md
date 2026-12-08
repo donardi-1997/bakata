@@ -25,3 +25,13 @@ Sustituir ID_OPERADOR por el ID real autorizado. El script no inicia consultas a
 | A6. Aprendizaje | Cohorte conciliada de pedidos/entregas/recaudos/devoluciones y gasto real | No escalar por métricas incompletas |
 
 El primer piloto no implica censo recurrente. El ledger económico ya fue validado con fixtures en #284, pero faltan aprovisionamiento/rotación de clave, recuperación de tres tablas y aceptación del transporte operativo. El productor BBA observado y las autorizaciones de fuentes siguen siendo gates independientes. Mantener todos los límites y estados sin autorización. 
+
+## Preflight de un expediente exacto
+
+Después de A0, seleccionar explícitamente una identidad y su fecha/digest actual desde el expediente privado, sin resolver por nombre o SKU. El operador pasa un objeto JSON privado por stdin (máximo 1024 bytes, solo identity, observed_at, observation_digest) al script:
+
+```sh
+docker compose run --rm --no-deps --pull never -T cli wp --user=ID_OPERADOR eval "$(tail -n +2 scripts/bif-observed-candidate-preflight.php)" < SELECCION_PRIVADA.json
+```
+
+Verificar previamente host/proyecto/release y custodiar la selección y salida localmente. No introducir secretos ni payloads de catálogo. Se reutilizan triage, contexto de solicitud, calidad de referencias y lectores de ledger. Expone estados y conteos, no precios, referencias, supuestos, contenidos de búsqueda ni cálculos monetarios. Identidad/timestamp/digest incorrectos, errores de lectura y actor no autorizado se rechazan. No crea ni reserva intentos, no indica cupo disponible, no verifica equivalencia/demanda ni habilita operaciones. Relectura de la observación al final, sin garantía de snapshot atómico o de vigencia posterior. La aceptación requiere revalidar cada gate y autorización al actuar. CI comprueba enlace exacto, rechazo de actor/selección, estados unitarios/COD y repetición de lectura en el MariaDB desechable existente.
