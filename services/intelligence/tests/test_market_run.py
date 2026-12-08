@@ -277,6 +277,51 @@ class EconomicsTests(unittest.TestCase):
         self.assertEqual(saturation(9, 2, 1), "alta")
 
 
+class AcquisitionMetricsTests(unittest.TestCase):
+    def test_scope_and_exact_logical_counts_with_reused_fetcher(self):
+        from intelligence.acquisition_metrics import AcquisitionMetrics
+        from intelligence.market_adapters import SearchResult
+        from intelligence.store_probe import Blocked
+        routes = {
+            "https://sh.example.co/robots.txt": Response(200, "text/plain", b"User-agent: *\nDisallow: /private"),
+            "https://sh.example.co/a": Response(200, "application/json", b"[]"),
+        }
+        fetch = PoliteFetcher(open=lambda u,t: routes[u], clock=lambda:0.0, sleep=lambda s:None)
+        fetch.get("https://sh.example.co/a")  # earlier run; robots already cached
+        ticks = iter((0,10,30,40,70,100))
+        metrics = AcquisitionMetrics(fetch, clock=lambda:next(ticks))
+        self.assertEqual(metrics.get("https://sh.example.co/a").body, b"[]")
+        with self.assertRaises(Blocked):
+            metrics.get("https://sh.example.co/private")
+        metrics.record_result(SearchResult("sh","a","https://sh.example.co/a","ok","fixture","a"*64,()))
+        metrics.record_result(SearchResult("sh","b","https://sh.example.co/private","blocked","fixture",None,()))
+        report = metrics.summary(unique_observed=0)
+        total = report["total"]
+        self.assertEqual((total["logical_gets"],total["budgeted_opener_attempts"],total["responses"]), (2,1,1))
+        self.assertEqual((total["blocked_exceptions"],total["returned_body_bytes"],total["get_elapsed_ns"]), (1,2,50))
+        self.assertEqual((total["operations"],total["ok"],total["blocked"],total["body_digest_receipts"]), (2,1,1,1))
+        self.assertEqual(report["elapsed_ns"],100)
+        self.assertNotIn("/private", json.dumps(report))
+        self.assertFalse(report["coverage_verified"])
+
+    def test_generic_transport_does_not_invent_opener_counts_or_costs(self):
+        from intelligence.acquisition_metrics import AcquisitionMetrics
+        from unittest.mock import Mock
+        fetch = Mock()
+        fetch.get.return_value = Response(200,"application/json",b"[]")
+        metrics = AcquisitionMetrics(fetch)
+        metrics.get("https://sh.example.co/a")
+        fetch.get.side_effect = RuntimeError("fixture")
+        with self.assertRaises(RuntimeError):
+            metrics.get("https://sh.example.co/b")
+        report = metrics.summary(unique_observed=0)
+        self.assertEqual(report["total"]["other_exceptions"],1)
+        self.assertIsNone(report["total"]["budgeted_opener_attempts"])
+        self.assertIsNone(report["provider_token_usage"])
+        self.assertIsNone(report["cost"])
+        self.assertEqual(fetch.get.call_count,2)
+
+
 class ObservationDeltaTests(unittest.TestCase):
     def test_completed_history_unknown_transitions_and_absence(self):
         from dataclasses import replace
@@ -391,6 +436,14 @@ class RunTests(unittest.TestCase):
             c = first["candidates"][0]
             self.assertEqual(c["matched"], 2)               # 500 ml listings only
             self.assertEqual(first["observation_delta"]["total"]["first_observed"], 3)
+            metrics = first["acquisition_metrics"]
+            self.assertEqual(metrics["total"]["operations"], 3)
+            self.assertEqual(metrics["total"]["logical_gets"], 3)
+            self.assertEqual(metrics["total"]["budgeted_opener_attempts"], 5)  # two robots + three gets
+            self.assertEqual(metrics["total"]["unique_observed"], 3)
+            self.assertEqual(metrics["by_source"]["vt"]["listing_rows"], 2)
+            self.assertEqual(metrics["model_calls"], 0)
+            self.assertIsNone(metrics["cost"])
             self.assertEqual(c["rejected_similar"], 1)       # the 1 L product
             self.assertEqual(c["economics"]["market"]["min"], 2560000)
             self.assertIsNone(c["economics"]["scenarios"])

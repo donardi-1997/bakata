@@ -141,3 +141,20 @@ No change to raw observations, retention, matching, publication projection,
 provider calls or AI dispatch; this is incremental analysis, not an incremental
 network capture or a measured reduction in external calls. Existing synthetic
 Dropi history and real census contracts remain untouched.
+
+## Phase 6 — scoped acquisition observability
+Add acquisition_metrics to the local structured market-run report. A run-scoped
+wrapper observes existing logical get calls, returned body bytes and elapsed
+monotonic nanoseconds (including pacing and robots checks), with source outcome
+and listing-row counters from the existing archived results. Distinct observed
+identities come from observation_delta. PoliteFetcher exposes a copy of its
+budgeted opener counters; subtract the pre-run snapshot to include only current
+run attempts, including robots but not redirects inside the opener. Generic
+transports report unknown attempts, not zero. Counts are not wire-level HTTP
+requests; bytes exclude headers and internal robots bodies. The total elapsed
+clock includes the measured market-run processing after metrics initialization.
+No inference exists in this scoped path; model_calls=0 is a code-path assertion,
+not a provider meter. Token usage and monetary costs remain unknown. No new
+network calls, retained response bodies, URL telemetry, persistence schema or
+publication change. Dropi and AgentCore metrics are outside this scope. Two
+new offline regression tests plus integration assertions.

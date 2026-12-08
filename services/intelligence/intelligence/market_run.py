@@ -19,6 +19,7 @@ from contextlib import closing
 import sqlite3
 
 from .market_adapters import enrich_from_json_ld, fetch_catalog, search
+from .acquisition_metrics import AcquisitionMetrics
 
 JSON_LD_PER_SOURCE = 10  # product-page reads per source and run, only for probable pairs without GTIN
 from .market_economics import Costs, evaluate, saturation
@@ -99,6 +100,12 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
     reviewed = approved_pairs(db)
     pairs, first_seen = [], {}
     enriched_budget, enriched_cache = {}, {}
+    metrics = AcquisitionMetrics(fetcher)
+    fetcher = metrics
+
+    def archive_result(result):
+        record_search(db, run_id, result)
+        metrics.record_result(result)
 
     def seen(result):
         if result.status == "ok" and result.source not in first_seen:
@@ -109,7 +116,7 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         for source in [s for s in sources if s.kind == "shopify-catalog"]:
             pages = fetch_catalog(source, fetcher)
             for page in pages:
-                record_search(db, run_id, page)
+                archive_result(page)
                 seen(page)
                 catalogs.extend((listing, evidence_ref(page)) for listing in page.listings)
             # Do not hide an earlier failed/filtered page behind a later successful page.
@@ -122,7 +129,7 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
             found = []
             for source in [s for s in sources if s.kind != "shopify-catalog"]:
                 result = search(source, query, fetcher)
-                record_search(db, run_id, result)
+                archive_result(result)
                 seen(result)
                 searches[source.source] = result.status
                 found.extend((listing, True, evidence_ref(result)) for listing in result.listings)
@@ -142,7 +149,7 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
                         if key not in enriched_cache:
                             enriched_budget[listing.source] = enriched_budget.get(listing.source, 0) + 1
                             page_result, enriched_cache[key] = enrich_from_json_ld(listing, fetcher)
-                            record_search(db, run_id, page_result)
+                            archive_result(page_result)
                         listing = enriched_cache[key]
                         decision = match(candidate["name"], listing.title, listing_gtin=listing.gtin) \
                             if decision.reasons != ("reviewed_equivalence",) else decision
@@ -176,8 +183,9 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
         if commercial is not None:
             archive = _ingest(db, commercial, registry(sources, started), run_id, started, candidates, pairs, first_seen)
         delta = observation_delta(db, run_id)
+        acquisition = metrics.summary(unique_observed=delta["total"]["observed"])
         status = "completed"
-        return {"run_id": run_id, "observation_delta": delta, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        return {"run_id": run_id, "observation_delta": delta, "acquisition_metrics": acquisition, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "commercial_archive": archive,
                 "sources": [s.source for s in sources],
                 "blocked_sources": [{"source": s.source, "status": s.status, "reason": s.reason}
