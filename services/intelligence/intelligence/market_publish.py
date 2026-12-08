@@ -16,6 +16,7 @@ import secrets
 import stat
 
 from .market_report import STATUS, risks, status_code
+from .references import ref
 
 NAME = "market.json"
 MAX_BYTES = 262144
@@ -87,7 +88,8 @@ def project(report: dict, *, include_acquisition: bool = False) -> dict:
             if (c.get("dropi") or {}).get("status") == "fresh" else None,
             "dropi_capture_at": c.get("supplier_captured_at") or dropi.get("captured_at"),
             "dropi_capture_sha256": c.get("supplier_page_sha256"),
-            "dropi_approval_ref": c.get("supplier_approval_ref"),
+            "dropi_approval_ref": (None if c.get("supplier_approval_ref") is None
+                                   else ref(c["supplier_approval_ref"])),
             "dropi_sku": c.get("supplier_sku") or dropi.get("sku") or None,
             "dropi_type": c.get("supplier_type"),
             "dropi_stock_reported": c.get("supplier_stock_reported")

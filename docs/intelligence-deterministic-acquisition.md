@@ -201,3 +201,6 @@ synthetic Chromium spike into both parallel and serial browser_catalog lanes
 using existing locked Playwright dependencies. Update the required-step
 manifest and verified workflow SHA-256 without removing gates or changing
 workflow permissions. No deployment or external provider calls.
+
+## Dropi bridge reference interoperability — 2026-12-08
+A read-only audit of the retained BIF-01 archive confirmed three distinct 70-character page approval references, all accepted by the existing `references.ref` contract (1–128 ASCII alphanumeric/dot/underscore/hyphen). All thirty identities and page links were present. The market reader and PHP market snapshot had inconsistent 64-character limits. Reuse the original reference validator at the reader and publisher boundaries and align only `dropi_approval_ref` in PHP. Preserve references verbatim; do not truncate, hash-substitute, migrate, or treat these identifiers as authorization. Other reference/identity limits and publication gates remain unchanged. Synthetic roundtrip and invalid-input regressions cover 70 and 128 characters and malformed values. Deploy the compatible PHP reader before publishing projections containing longer references. No fresh supplier capture, real archive mutation, or provider search is authorized by this correction.
