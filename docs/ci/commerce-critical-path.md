@@ -80,3 +80,13 @@ Compose startup to retry if prefetch fails. Preserve all fixture,
 scheduler and runtime verification commands and their order.
 Log prefetch and fixture exit codes. No new runner or persistent cache.
 Measure actual overlap and contention before accepting.
+
+## Workflow repair
+
+The f2f1667 candidate had a corrupted workflow due to replacement-string
+expansion of the shell pattern containing dollar-sign and apostrophe.
+GitHub did not expose a workflow run for that SHA. Reconstructed ci.yml
+from the last green d228a58, applied exactly two literal replacements,
+verified the complete reverse transform reproduces the previous file,
+and checked unchanged job and step inventories before updating the digest.
+No test removal or gate changes. Exact-head CI remains required.
