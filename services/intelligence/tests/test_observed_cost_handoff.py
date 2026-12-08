@@ -232,3 +232,10 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(validation_category(ValueError("Unexpected selected revision")), "revision-selection")
         self.assertEqual(validation_category(ValueError("private value 123")), "unclassified")
         self.assertEqual(validation_category(OSError("/private/path")), "local-io")
+
+    def test_safe_error_location_excludes_private_paths_and_message(self):
+        from intelligence.observed_cost_executor import safe_error_location
+        try:
+            raise ValueError("private message /secret/path")
+        except ValueError as exc:
+            self.assertEqual(safe_error_location(exc), "ValueError@unknown:0")

@@ -103,13 +103,27 @@ jobs:
           PY
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_EXECUTOR_FIXTURE=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$combined" > "$selection"
           PYTHONPATH=services/intelligence python3 - "$selection" <<'PY'
-          import json,os,subprocess,sys,time
+          import json,os,re,subprocess,sys,time
           from intelligence.observed_cost_handoff import consume
+          from intelligence.observed_cost_executor import (ComposeTransport, safe_error_location,
+              validation_category, DIAGNOSTIC_FILES, DIAGNOSTIC_TYPES)
           with open(sys.argv[1],encoding="utf-8") as f:
               selection=json.load(f)
           packet=selection["packet"]
           now=int(time.time())
           u=consume(json.dumps(packet).encode(),now=now)["unit"]
+          # Exercise the real read-only transport independently before any import.
+          # This must return the same selected revision, not an archived fixture.
+          try:
+              transport=ComposeTransport(project=os.environ["COMPOSE_PROJECT_NAME"])
+              projected=transport.project(u["identity"],packet["revision_id"],selection["actor"],"unit")
+              live=consume(projected,now=int(time.time()))
+              assert live["revision_id"]==packet["revision_id"] and live["unit"]["identity"]==u["identity"]
+              assert live["review_payload_sha256"]==packet["review_payload_sha256"]
+          except Exception as exc:
+              raise AssertionError("read-only executor preflight: "+validation_category(exc)+" / "+safe_error_location(exc)) from None
+          print("Real executor projection and current revision binding PASS")
+          now=int(time.time())
           a=selection["assumptions"]
           a.update(review_sha256=u["review_sha256"],reviewed_at=now,valid_until=min(now+900,u["valid_until"]))
           common=[sys.executable,"-m","intelligence.observed_cost_executor","--identity",u["identity"],
@@ -132,6 +146,9 @@ jobs:
                   validation_messages=tuple("Economic execution refused ["+c+"]; inspect the private dossier." for c in set(VALIDATION_CATEGORIES.values())|{"local-io","json","encoding","unclassified"})
                   safe=stage if stage in stages or stage in validation_messages else "unclassified executor failure"
                   if sep and detail in allowed_details and stage in stages: safe+=" / "+detail
+                  match=re.fullmatch(r"([A-Za-z]+)@([a-z_]+[.]py|unknown):([0-9]{1,6})",detail)
+                  if sep and stage in validation_messages and match and match[1] in DIAGNOSTIC_TYPES|{"Other"} and match[2] in DIAGNOSTIC_FILES|{"unknown"}:
+                      safe+=" / "+detail
                   raise AssertionError("executor "+mode+" "+expected+": "+safe)
               assert json.loads(p.stdout)==dict(status=expected,commercial_authorized=False,dispatch_authorized=False,spend_authorized=False)
           run("unit","saved")

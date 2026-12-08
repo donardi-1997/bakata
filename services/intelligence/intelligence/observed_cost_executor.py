@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 from .observed_cost_handoff import MAX_PACKET, consume, _constant
 from .observed_market import unique
@@ -87,6 +88,32 @@ def validation_category(exc):
         return "encoding"
     return VALIDATION_CATEGORIES.get(str(exc), "unclassified")
 
+
+
+DIAGNOSTIC_FILES = frozenset({
+    "observed_cost_executor.py", "observed_cost_handoff.py",
+    "observed_economics.py", "observed_market.py", "observed_cost_return.py",
+    "observed_campaign.py", "observed_campaign_return.py", "scoring.py",
+    "subprocess.py", "pathlib.py", "tempfile.py",
+})
+DIAGNOSTIC_TYPES = frozenset({
+    "ValueError", "TypeError", "KeyError", "OSError", "OverflowError",
+    "RecursionError", "JSONDecodeError", "UnicodeDecodeError",
+    "FileNotFoundError", "PermissionError", "ExecutionRefused",
+})
+
+
+def safe_error_location(exc):
+    """Only fixed source basenames, line numbers and built-in type names."""
+    kind = type(exc).__name__
+    if kind not in DIAGNOSTIC_TYPES:
+        kind = "Other"
+    frames = traceback.extract_tb(exc.__traceback__)
+    for frame in reversed(frames):
+        name = Path(frame.filename).name
+        if name in DIAGNOSTIC_FILES:
+            return f"{kind}@{name}:{frame.lineno}"
+    return kind + "@unknown:0"
 
 
 def cli_failure_category(raw):
@@ -278,7 +305,7 @@ def main():
         parser.exit(1, str(exc)+(" / "+detail if detail else "")+"\n")
     except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError) as exc:
         cause = exc.__cause__ if str(exc) == "Projection binding or calculation refused" else exc
-        parser.exit(1, "Economic execution refused ["+validation_category(cause)+"]; inspect the private dossier.\n")
+        parser.exit(1, "Economic execution refused ["+validation_category(cause)+"]; inspect the private dossier. / "+safe_error_location(cause)+"\n")
     print(json.dumps({"status": status, "commercial_authorized": False,
                       "dispatch_authorized": False, "spend_authorized": False}))
 
