@@ -97,3 +97,7 @@ aceptar operaciones específicas de release revisadas; no es un canal de
 shell arbitrario, administración de credenciales ni alternativa para ejecutar
 acciones bloqueadas por otros controles. Esta etapa no concede OIDC,
 no crea documentos SSM ni roles y no ejecuta despliegues.
+
+## BCO-07b — recepción del artefacto BPR
+
+La preparación en main admite opcionalmente el par publisher_run y publisher_attempt. El plan consulta el publisher y job exactos, exige éxito y main, selecciona un único artefacto no caducado para el SHA solicitado, limita tamaño, descarga por API autenticada y reutiliza verify_bundle. Reconsulta el CI exacto y rechaza discrepancias entre el recibo y el plan. Solo conserva el recibo, no extrae ni instala el paquete. Un recibo válido sigue siendo NO-GO, y QA sigue pausado. El verificador aplica al artefacto BPR existente, no al ZIP del censo: este requiere un contrato de admisión separado. No se concede OIDC ni permiso de despliegue.
