@@ -55,3 +55,28 @@ and coverage tests to both corresponding mandatory cart steps, with
 updated workflow digest. No changes to lock, cache or deployment.
 Actual benefit and session independence require green exact-head CI;
 compare all three width results and existing screenshots/audits.
+
+
+## Cart measured; overlap store image downloads with Intelligence tests
+
+Run 48128349951 at d228a58: 215 s runner-to-gate, seven required checks
+passed. Cart step 19.34 s versus 24.63 s; concurrent viewports 16.46 s,
+all three results successful and unchanged coupon/quantity assertions.
+Checkout pair 19.60 s, six widths successful with no submission.
+Commerce 206 s, including 44 s Chromium with verified APT hit; all
+three browser lanes hit cache. The overall comparison remains variable.
+
+Store runtime 153 s: fixture build and test block 38.02 s, of which
+build/load ~5.54 s and remaining tests ~32.48 s. Store preparation
+22.55 s included ~11.7 s of image downloads and ~10.5 s DB health wait.
+Rather than replacing the tested Intelligence image or its cache,
+prefetch the existing digest-pinned db, wordpress and CLI images
+while the original fixture build/tests run. Only in hosted isolated
+store_runtime and serial_store_runtime lanes before .env exists.
+No container, database, secret or additional image version created.
+Bound optional prefetch to 40 s (+5s kill grace), join both children,
+preserve mandatory fixture exit status, and allow the existing
+Compose startup to retry if prefetch fails. Preserve all fixture,
+scheduler and runtime verification commands and their order.
+Log prefetch and fixture exit codes. No new runner or persistent cache.
+Measure actual overlap and contention before accepting.
