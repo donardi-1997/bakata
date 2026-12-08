@@ -101,3 +101,6 @@ fi
 if [[ -n "$archives" && "${BCI_APT_CACHE_HIT:-}" != true ]]; then
   cache_saved=$(python3 scripts/bci_apt_cache.py export "$archives" "$cache")
 fi
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'apt_saved=%s\n' "$cache_saved" >> "$GITHUB_OUTPUT"
+fi
