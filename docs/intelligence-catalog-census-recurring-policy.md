@@ -148,3 +148,9 @@ arranque real; no reiniciar Docker como parte de la instalación. El chequeo
 histórico de identidad del daemon/comercio sigue siendo conservador: tras un
 reinicio no se reanuda sin reconciliar la admisión del host. La seguridad de
 boot no implica reanudación automática de un intento incierto.
+
+## Paquete de instalación candidato
+
+`scripts/research_census_release_package.py --commit <SHA exacto revisado> --output <ZIP nuevo>` genera un paquete determinista y verifica contenido contra Git, con SHA-256 y manifiesto. El runtime se destina a una release propia en `/opt/bakata/research-census/releases/<SHA>`; el hook de cierre se conserva en su ruta estable independiente. El ZIP contiene fuentes, unidades y política **no aprobada**, no datos reales ni material de PKI. Construir el paquete no instala nada ni activa el timer. El material criptográfico queda a cargo del procedimiento PKI autorizado; nunca transferir claves privadas al repositorio ni al paquete.
+
+Preflight de lectura SSM c0e822a9-5bd6-433f-9d4d-73e4d2841154: auditoría SQLite íntegra, 13 páginas, 130 IDs, siguiente 14, 43 GiB libres (redondeado), 1133 MiB disponibles en esa medición; WordPress y MariaDB saludables, timer no instalado. No representa una prueba de capacidad durante captura. Antes de instalar, adoptar el historial sin nuevas llamadas, verificar imágenes/host, validar el paquete exacto, registrar transacción de instalación y mantener políticas desaprobadas.
