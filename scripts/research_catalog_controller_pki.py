@@ -206,6 +206,22 @@ def main():
             and type(approval["valid_until"]) is int
             and now.timestamp() < approval["valid_until"] <= now.timestamp()+86400,
             "Invalid issuance approval")
+    # Bind the command to the reviewed, root-controlled checkout. The
+    # transfer channel independently verifies all files and Git objects.
+    checkout = Path.cwd()
+    parents(Path("/"), checkout/"placeholder")
+    require(Path(__file__).resolve() == checkout/"scripts/research_catalog_controller_pki.py",
+            "Run from reviewed checkout root")
+    git_env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+               "GIT_OPTIONAL_LOCKS": "0"}
+    def git(*args):
+        return subprocess.check_output(["/usr/bin/git", *args], cwd=checkout,
+                                       env=git_env, text=True, timeout=15).strip()
+    require(git("rev-parse", "HEAD") == approval["source_sha"]
+            and git("rev-parse", "--show-toplevel") == str(checkout)
+            and not git("status", "--porcelain", "--untracked-files=all"),
+            "Reviewed source mismatch")
     # External trusted administrative preflight must establish disabled
     # reader/profile, no active windows and exact CI. No AWS calls here.
     parents(Path("/"), BASE/"placeholder")
