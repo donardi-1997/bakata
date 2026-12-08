@@ -288,3 +288,56 @@ class HandoffTests(unittest.TestCase):
                 self.assertNotIn("fixture-private-marker",str(err.exception))
                 with self.assertRaises(ValueError):
                     transport._wp(1,"fixture",data=b"x"*32769)
+
+    def test_private_key_file_initialization_rotation_and_lock(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from intelligence.observed_cost_key import change_key, open_key
+        if os.name != "posix":
+            self.skipTest("Linux host custody contract")
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            root.chmod(0o700)
+            path=root/"economic-return.key"
+            with self.assertRaises(FileNotFoundError):
+                with open_key(path):
+                    pass
+            change_key(path,rotate=False)
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            with open_key(path) as original:
+                self.assertEqual(len(original),32)
+                with self.assertRaises(OSError):
+                    change_key(path,rotate=True)
+            with self.assertRaises(ValueError):
+                change_key(path,rotate=False)
+            change_key(path,rotate=True)
+            with open_key(path) as rotated:
+                self.assertNotEqual(original,rotated)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                with open_key(path):
+                    pass
+            path.chmod(0o600)
+            root.chmod(0o755)
+            with self.assertRaises(ValueError):
+                with open_key(path):
+                    pass
+            root.chmod(0o700)
+            other=root/"other"
+            path.rename(other)
+            path.symlink_to(other)
+            with self.assertRaises(OSError):
+                with open_key(path):
+                    pass
+            path.unlink()
+            os.link(other,path)
+            with self.assertRaises(ValueError):
+                with open_key(path):
+                    pass
+            path.unlink()
+            other.rename(path)
+            path.write_bytes(b"malformed")
+            with self.assertRaises(ValueError):
+                with open_key(path):
+                    pass
