@@ -17,6 +17,7 @@ import stat
 import time
 
 from .dropify_capture import durable, policy, read_record
+from .dropify_bridge import decode
 from .dropify_census import audit
 from .research_local_autocensus import _lock
 from .research_local_history import changed
@@ -61,7 +62,8 @@ def initialize(root, *, name, archive, now):
                  "archive_inode": info.st_ino, "windows": 0, "active": None,
                  "state": "ready", "next_page": 1, "pages_completed": 0,
                  "unique_products": 0, "requests_observed": 0, "requests_new": 0,
-                 "errors": 0, "duplicates": 0, "initialized_at": now,
+                  "errors": 0, "duplicates": 0, "initialized_at": now,
+                  "budget_charged": 0, "budget_days": {}, "policy_digest": None,
                  "next_due": None, "recurrence_authorized": False}
         r._txn(r._put(KEY, None, state))
     return status(root, now=now)
@@ -150,11 +152,13 @@ def adopt_pilot(root, pilot_path, *, now):
             result = audit(db, [directory], now=datetime.fromtimestamp(now, timezone.utc))
         receipt = {"state": "adopted", "directory": directory.name, "kind": "historical-seed",
                    "run": s["run"], "pages": len(rows), "page_hashes": hashes,
+                   "pilot_ledger": str(pilot.path),
                    "provider_calls_this_execution": 0, "original_requests": len(rows)}
         updated = dict(state, windows=1, state=result["state"], active=None,
                        next_page=result["next_page"], pages_completed=result["pages_archived"],
                        unique_products=result["unique_products_observed"],
-                       requests_observed=len(rows))
+                       requests_observed=len(rows), budget_charged=len(rows),
+                       budget_days=_days([row["reserved_at"] for row in rows]))
         r._txn(r._put(window_key(1), None, receipt), r._put(KEY, claim, updated))
     return status(root, now=now)
 
@@ -204,23 +208,236 @@ def read_policy(path, *, now):
     return data
 
 
-def tick(root, *, policy_path=POLICY, now):
-    """Fail closed until a policy and the extended real-reader adapter are admitted."""
+def _day(now):
+    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _days(times):
+    result = {}
+    for at in times:
+        day = _day(at)
+        result[day] = result.get(day, 0)+1
+    return result
+
+
+def _plan_from_ledger(pilot):
+    s = pilot.status()
+    return policy(s["run"], s["store"], s.get("first", 1), s["last"],
+                  s["until"], s["operator"], s["source_ref"])
+
+
+def materialize_window(directory, pilot):
+    """Only immutable archived evidence; never call a transport or retry a page."""
+    s = pilot.status()
+    if s["state"] not in ("pilot-limit", "terminal-page-observed", "window-sealed"):
+        raise ValueError("Close/reconcile the runtime before publishing its checkpoint")
+    rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+    if (not rows or [r["page"] for r in rows] != list(range(s.get("first", 1), s["next_page"]))
+            or any(r["state"] != "archived" or hashlib.sha256(r["raw"]).hexdigest() != r["sha"] for r in rows)):
+        raise ValueError("Uncertain or changed page; never skip it")
+    durable(directory/"run.json", encode(_plan_from_ledger(pilot)).encode())
+    for row in rows:
+        durable(directory/f"attempt-{row['page']:03d}.json",
+                encode({"run": s["run"], "page": row["page"], "at": row["reserved_at"]}).encode())
+        durable(directory/f"page-{row['page']:03d}.json", row["raw"])
+    if s["state"] == "window-sealed":
+        durable(directory/"closed.json", encode(pilot.seal_window()).encode())
+
+
+def adopt_windows(root, directories, pilot_path, *, now):
+    """Adopt a previously reconciled traversal (including sealed handoffs)."""
     root = private_root(root)
-    with _lock(root):
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path))) as pilot:
+        state = r._read(KEY)
+        if state["windows"] or state["active"] is not None or not directories:
+            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
+        with closing(sqlite3.connect(Path(state["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
+            result = audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
+        last_plan = json.loads(read_record(Path(directories[-1])/"run.json", 8192))
+        if (_plan_from_ledger(pilot) != last_plan or last_plan["store"] != "1"
+                or pilot.status()["state"] not in ("pilot-limit", "terminal-page-observed")):
+            raise ValueError("Exact final closed seed ledger required")
+        last_rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+        if (not last_rows or any(row["state"] != "archived" or
+                read_record(Path(directories[-1])/f"page-{row['page']:03d}.json", 262144) != row["raw"]
+                or hashlib.sha256(row["raw"]).hexdigest() != row["sha"] for row in last_rows)):
+            raise ValueError("Final seed ledger differs from audited evidence")
+        claim = dict(state, active={"kind": "historical-traversal"}, state="adopting")
+        r._txn(r._put(KEY, state, claim))
+        operations = []
+        times = []
+        for n, source in enumerate(directories, 1):
+            source = Path(source)
+            plan = json.loads(read_record(source/"run.json", 8192))
+            directory = root/f"window-{n:04d}"
+            directory.mkdir(mode=0o700)
+            durable(directory/"run.json", encode(plan).encode())
+            hashes = []
+            for page in range(plan["first"], plan["last"]+1):
+                path = source/f"page-{page:03d}.json"
+                if not path.exists():
+                    break
+                raw = read_record(path, 262144)
+                marker = read_record(source/f"attempt-{page:03d}.json", 8192)
+                times.append(json.loads(marker)["at"])
+                durable(directory/path.name, raw)
+                durable(directory/f"attempt-{page:03d}.json", marker)
+                hashes.append(hashlib.sha256(raw).hexdigest())
+            if (source/"closed.json").exists():
+                durable(directory/"closed.json", read_record(source/"closed.json", 8192))
+            receipt = {"state": "adopted", "kind": "historical-seed", "directory": directory.name,
+                       "run": plan["run"], "pages": len(hashes), "page_hashes": hashes,
+                       "pilot_ledger": str(pilot.path) if n == len(directories) else None}
+            operations.append(r._put(window_key(n), None, receipt))
+        updated = dict(state, windows=len(directories), active=None, state=result["state"],
+                       next_page=result["next_page"], pages_completed=result["pages_archived"],
+                       unique_products=result["unique_products_observed"], requests_observed=len(times),
+                       budget_charged=len(times), budget_days=_days(times))
+        r._txn(*operations, r._put(KEY, claim, updated))
+    return status(root, now=now)
+
+
+def _finalize(root, r, claim, *, adapter, read_only, now):
+    """Re-read the actual ledger/archive, never trust executor-reported counts."""
+    active = claim["active"]
+    directory = root/active["directory"]
+    plan = json.loads(read_record(directory/"run.json", 8192))
+    if plan != active["plan"]:
+        raise ValueError("Claimed authorization changed")
+    receipt = json.loads(read_record(directory/"runtime-receipt.json", 8192))
+    path = Path(receipt["pilot_ledger"])
+    if path.resolve() != path or root not in path.parents:
+        raise ValueError("Runtime ledger outside private coordinator root")
+    with closing(PilotLedger(path)) as pilot:
+        if (_plan_from_ledger(pilot) != plan or pilot.status()["state"] not in
+                ("pilot-limit", "terminal-page-observed") or receipt["reader_state"] != "reader-disabled-verified"
+                or receipt["egress_closed"] is not True):
+            raise ValueError("Runtime not independently closed/reconciled")
+        rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+        if (not rows or [row["page"] for row in rows] != list(range(plan["first"], pilot.status()["next_page"]))
+                or any(row["state"] != "archived" or
+                    read_record(directory/f"page-{row['page']:03d}.json", 262144) != row["raw"]
+                    or hashlib.sha256(row["raw"]).hexdigest() != row["sha"] for row in rows)):
+            raise ValueError("Uncertain page or changed runtime evidence")
+        attempts = [row["reserved_at"] for row in rows]
+        if any(not active["started_at"] <= at < plan["until"] for at in attempts):
+            raise ValueError("Request outside charged window")
+        hashes = [row["sha"] for row in rows]
+    windows = [root/r._read(window_key(n))["directory"] for n in range(1, claim["windows"]+1)]
+    with closing(sqlite3.connect(Path(claim["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Archive integrity failure")
+        result = audit(db, windows+[directory], now=datetime.fromtimestamp(now, timezone.utc))
+        current, previous = [], []
+        for row in rows:
+            at, page = decode(row["raw"], datetime.fromtimestamp(now, timezone.utc))
+            for product in page["rows"]:
+                current.append(product)
+                old = db.execute("SELECT payload FROM observations WHERE store=? AND id=? AND at<? ORDER BY at DESC LIMIT 1",
+                                 ("1", product["external_id"], at)).fetchone()
+                if old:
+                    previous.append(json.loads(old[0]))
+    history = compare_observations(previous, current)
+    if not read_only:
+        durable(directory/"publication-attempt.json", encode({"page_hashes": hashes}).encode())
+    publication = adapter.verify_publication(directory, hashes) if read_only else adapter.publish(directory, hashes)
+    if publication != {"state": "intelligence-verified", "page_hashes": hashes, "products": len(current)}:
+        raise ValueError("Exact Intelligence readback required before advancing checkpoint")
+    charges = dict(claim["budget_days"])
+    for day in active["charged_days"]:
+        charges[day] -= active["reserved"]
+    for day, count in _days(attempts).items():
+        charges[day] = charges.get(day, 0)+count
+    adopted = {"state": "adopted", "kind": "runtime", "directory": directory.name,
+               "run": plan["run"], "pages": len(rows), "page_hashes": hashes,
+               "pilot_ledger": str(path), "publication": publication, "history": history}
+    updated = dict(claim, active=None, state=result["state"], windows=claim["windows"]+1,
+                   next_page=result["next_page"], pages_completed=result["pages_archived"],
+                   unique_products=result["unique_products_observed"],
+                   requests_observed=claim["requests_observed"]+len(rows),
+                   requests_new=claim["requests_new"]+len(rows),
+                   budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
+                   budget_days=charges, next_due=now+active["interval_seconds"],
+                   last_history=history)
+    r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
+
+
+def reconcile_active(root, *, adapter, now):
+    """Explicit read-only recovery. Never executes the runtime or replays persist."""
+    root = private_root(root)
+    with _lock(root), ledger(root) as r:
+        claim = r._read(KEY)
+        if claim["active"] is None or claim["active"].get("kind") != "runtime":
+            raise ValueError("No active runtime claim")
+        _finalize(root, r, claim, adapter=adapter, read_only=True, now=now)
+    return status(root, now=now)
+
+
+def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
+    """One durable bounded tick; no implicit deployment/identity/transport."""
+    root = private_root(root)
+    clock = (lambda: now) if clock is None else clock
+    with _lock(root), ledger(root) as r:
         result = status(root, now=now)
+        if result["active"] is not None:
+            return {**result, "tick_state": "blocked-active-claim", "next_update": None}
         if not Path(policy_path).exists():
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         approved = read_policy(policy_path, now=now)
         if approved is None:
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
-        # A reviewed source extension is not deployment admission. Until the
-        # rebuilt immutable worker/proxy and window controller are admitted,
-        # never downgrade to a fixture or bypass the deployed runtime contract.
-        return {**result, "tick_state": "blocked-reader-window-extension",
-                "next_update": None, "required_next_page": result["next_page"],
-                "requested_window_pages": approved["pages_per_window"],
-                "recurrence_authorized": True, "reader_activated": False}
+        if adapter is None:
+            return {**result, "tick_state": "blocked-runtime-admission", "next_update": None,
+                    "recurrence_authorized": True, "reader_activated": False}
+        state = r._read(KEY)
+        digest = hashlib.sha256(encode(approved).encode()).hexdigest()
+        if state["policy_digest"] not in (None, digest):
+            raise ValueError("Policy changed; explicit reconciliation required, no budget reset")
+        if state["next_page"] is None:
+            return {**result, "tick_state": "traversal-closed", "next_update": None}
+        if state["next_due"] is not None and now < state["next_due"]:
+            return {**result, "tick_state": "not-due", "next_update": state["next_due"]}
+        # Charge the entire possible window BEFORE activation/provisioning.
+        # At a UTC rollover charge both possible days conservatively; only a
+        # fully reconciled ledger may release proven unused reservations.
+        until = min(now+270, approved["valid_until"])
+        days = sorted({_day(now), _day(until-1)})
+        remaining = [approved["pages_per_window"],
+                     approved["max_catalog_page"]-state["next_page"]+1,
+                     approved["total_request_budget"]-state["budget_charged"]]
+        remaining.extend(approved["max_requests_per_day"]-state["budget_days"].get(day, 0) for day in days)
+        count = min(remaining)
+        if count <= 0 or until-now < 30:
+            return {**result, "tick_state": "authorization-budget-or-deadline-limit",
+                    "next_update": None}
+        if not state["windows"]:
+            raise ValueError("Adopt the verified predecessor before recurring continuation")
+        previous = r._read(window_key(state["windows"]))
+        if not previous.get("pilot_ledger"):
+            raise ValueError("Exact closed predecessor ledger required")
+        import uuid
+        prior_plan = json.loads(read_record(root/previous["directory"]/"run.json", 8192))
+        plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", state["next_page"],
+                      state["next_page"]+count-1, until, approved["approval_ref"], prior_plan["source_ref"])
+        active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
+                  "reserved": count, "charged_days": days, "started_at": now,
+                  "interval_seconds": approved["interval_seconds"],
+                  "predecessor_ledger": previous["pilot_ledger"]}
+        charges = dict(state["budget_days"])
+        for day in days:
+            charges[day] = charges.get(day, 0)+count
+        claim = dict(state, active=active, policy_digest=digest,
+                     budget_charged=state["budget_charged"]+count, budget_days=charges)
+        r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
+        try:
+            adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
+            _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))
+        except BaseException:
+            blocked = dict(claim, errors=claim["errors"]+1)
+            r._txn(r._put(KEY, claim, blocked))
+            raise
+    return {**status(root, now=int(clock())), "tick_state": "window-reconciled",
+            "next_update": status(root, now=int(clock()))["next_due"]}
 
 
 def main():
