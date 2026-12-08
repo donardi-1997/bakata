@@ -11,7 +11,7 @@ Fecha: 2026-12-01. Alcance: solo presentación en wp-admin; no cambia contratos,
   - `flow()`: diagrama de etapas como lista ordenada HTML (se reparte en varias filas).
   - `kpis()`, `badge()`, `header()` (incluye `wp-header-end` para que WordPress ubique los avisos debajo de la cabecera).
   Todo el texto se escapa dentro de la clase. Los SVG llevan `role="img"`, `<title>`, `<desc>` y una tabla oculta para lectores de pantalla; los gráficos HTML son legibles de forma nativa.
-- `assets/intelligence-admin.css`: estilos acotados a `.bk-intel`, colores de la identidad Bakatá (verde #1F3A37, terracota #B86842, marfil), foco visible, `prefers-reduced-motion` y `forced-colors`. Se carga solo en las páginas de `AdminPanel::PAGES`, con versión por fecha de modificación.
+- `assets/intelligence-admin.css`: estilos acotados a `.bk-intel`, colores de la identidad Bakatá (verde #1F3A37, terracota #B86842, marfil), foco visible, `prefers-reduced-motion` y `forced-colors`. Se carga solo en las páginas de `AdminNavigation::contains()`, con versión por fecha de modificación.
 
 ## Diagramas por panel
 
@@ -78,3 +78,8 @@ Segunda iteración BIUX-11: CI afcf9e0f verde (8 aprobados, 7 seriales omitidos)
 Corrección de CI fa5fa9ff: el fixture original tiene madurez 2026-12-22, posterior al 2026-12-06; reemplazar solo as_of invalidaba la relación mature_on <= as_of. Se trasladan conjuntamente las fechas sintéticas de la proyección y se recalcula el hash de portafolio. Se añade comprobación de ambos lectores bajo UID 33 y captura previa a las aserciones de marketing. Las reglas reales de madurez, frescura y autorización permanecen intactas. No se ejecutó deploy: Foundation falló en browser_admin. Preflight AWS de solo lectura confirmó host productivo saludable, HEAD 49f338d4, checkout limpio y ausencia de marcador de release.
 
 Revisión final c39fcfe7: Foundation y Dropify PASS, 15 capturas disponibles (artefacto 16002337033). La captura BBA móvil excedió 390px (538px reales), aunque las tarjetas cabían. Se encapsulan las cuatro tablas en regiones desplazables y enfocables, se acotan los controles y se añade comprobación de overflow de la página completa. La corrección debe pasar CI antes de promoción; el plugin BBA sigue siendo un panel QA de informes sintéticos, no se activa automáticamente en producción.
+
+
+### Registro de navegación consolidado
+
+`AdminNavigation.php` contiene una sola tabla de 12 slugs, con grupos y etiquetas de cabecera, metadatos de los 10 destinos comerciales, indicador de consulta directa y lector de publicación cuando aplica. `AdminCharts::navigation()`, `AdminPanel::overview()` y la selección del CSS en bakata-core.php consumen esta tabla; no mantener listas paralelas. El inicio y la conexión Dropi se excluyen del grid comercial, no de la navegación. BCC conserva su excepción de estilos y sus permisos. Se mantienen títulos, orden, URLs, lectores, capacidades, registro de WordPress y acciones POST existentes. No es un router ni una fuente de autorización. Añadir una ruta exige registrar su callback/guard en WordPress y actualizar el contrato de pruebas. Pruebas PHP de conjunto, unicidad, metadata y página activa, y browser de paridad de destinos y estilos.

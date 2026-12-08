@@ -48,6 +48,43 @@ check(C::badge($evil,'error')==='<span class="bk-badge bk-tone-error">&lt;script
 check(str_contains(C::header('T',$evil),'<h1>T</h1>') && !str_contains(C::header('T',$evil),'<script>'),'header');
 check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::money(90000)==='$900','money');
 
+// The registry is the shared source for header, home and stylesheet membership.
+// Pin the supported page set independently, so accidental route loss fails CI.
+$registry=\Bakata\Core\Intelligence\AdminNavigation::class;
+$expected=['bakata-intelligence','bakata-visible-catalog','bakata-funnel','bakata-market',
+    'bakata-alert-dashboard','bakata-catalog-review','bakata-commercial-center','bakata-operational-center',
+    'bakata-marketing-center','bakata-marketing-portfolio','bakata-analytics','bakata-dropi-connection'];
+check($registry::pages()===$expected,'registry preserves all routes and order');
+$groupPages=[];
+foreach ($registry::groups() as $links) foreach ($links as $slug=>$label) {
+    check(!isset($groupPages[$slug]) && $label!=='','unique named navigation destination');
+    $groupPages[$slug]=$label;
+}
+check(array_keys($groupPages)===$expected,'header groups match registry');
+$homePages=[];
+$workspaces=$registry::workspaces();
+check(array_keys($workspaces)===['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento'],'six home workspaces');
+foreach ($workspaces as $routes) foreach ($routes as $slug=>$route) {
+    check(!isset($homePages[$slug]) && $registry::contains($slug),'unique home destination in registry');
+    check($route['title']!=='' && $route['description']!=='' && is_bool($route['direct']),'home metadata complete');
+    $homePages[$slug]=$route;
+}
+check(array_keys($homePages)===array_slice($expected,1,-1),'home excludes only summary and configuration');
+check($homePages['bakata-market']['reader']===\Bakata\Core\Intelligence\MarketPublishedView::class,'market reader preserved');
+check($homePages['bakata-catalog-review']['reader']===\Bakata\Core\Intelligence\CatalogReviewPublishedView::class,'catalog reader preserved');
+check($homePages['bakata-alert-dashboard']['reader']===\Bakata\Core\Intelligence\AlertDashboardPublishedView::class,'alert reader preserved');
+check($homePages['bakata-operational-center']['reader']===\Bakata\Core\Intelligence\OperationalPublishedView::class,'operational reader preserved');
+check($homePages['bakata-marketing-center']['reader']===\Bakata\Core\Intelligence\MarketingPublishedView::class,'marketing reader preserved');
+foreach ($expected as $slug) {
+    check($registry::contains($slug),'stylesheet membership');
+    $doc=xml(C::navigation($slug,static fn(string $s):string=>'/wp-admin/admin.php?page='.$s));
+    $xpath=new DOMXPath($doc);
+    $active=$xpath->query('//a[@aria-current="page"]');
+    check($active->length===1 && $active->item(0)->getAttribute('href')==='/wp-admin/admin.php?page='.$slug,'exact active destination');
+}
+foreach (['','unknown','bakata-bcc-inbox','bakata-intelligence-extra','BAKATA-INTELLIGENCE'] as $slug)
+    check(!$registry::contains($slug) && C::navigation($slug,static fn(string $s):string=>$s)==='','unknown route excluded');
+
 // Navigation uses fixed slugs, one current page and escaped URL attributes.
 $nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
 check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');

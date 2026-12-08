@@ -3,15 +3,12 @@ declare(strict_types=1);
 
 namespace Bakata\Core\Intelligence;
 
+require_once __DIR__.'/AdminNavigation.php';
+
 final class AdminPanel
 {
     public const CAPABILITY = 'manage_options';
     public const SLUG = 'bakata-intelligence';
-    /** Admin pages that load the Intelligence stylesheet. */
-    public const PAGES = ['bakata-intelligence', 'bakata-visible-catalog', 'bakata-catalog-review', 'bakata-alert-dashboard',
-        'bakata-commercial-center', 'bakata-operational-center', 'bakata-marketing-center',
-        'bakata-marketing-portfolio', 'bakata-market', 'bakata-analytics', 'bakata-funnel', 'bakata-dropi-connection'];
-
     public static function register(): void
     {
         add_action('admin_menu', [self::class, 'menu']);
@@ -137,37 +134,15 @@ final class AdminPanel
     /** Group existing routes by commercial task; keep all legacy page slugs and status readers. */
     private static function overview(): void
     {
-        $groups=[
-            'Catálogo'=>[
-                ['bakata-visible-catalog','Catálogo Dropi','Observaciones e historial.',null],
-            ],
-            'Embudo'=>[
-                ['bakata-funnel','Embudo de inteligencia','Candidatos y expedientes reales.',null],
-            ],
-            'Mercado'=>[
-                ['bakata-market','Radar de mercado','Precios y comparables.',MarketPublishedView::class],
-                ['bakata-alert-dashboard','Radar comercial','Alertas archivadas de precio y stock.',AlertDashboardPublishedView::class],
-            ],
-            'Rentabilidad'=>[
-                ['bakata-catalog-review','Revisión de catálogo','Captura archivada y rentabilidad vinculada.',CatalogReviewPublishedView::class],
-            ],
-            'Experimentos'=>[
-                ['bakata-commercial-center','Centro comercial','Decisiones y portafolio experimental.',null],
-                ['bakata-operational-center','Centro operativo','Presupuesto y ciclo de producto.',OperationalPublishedView::class],
-                ['bakata-marketing-center','Centro de marketing','Campañas y creatividades revisadas.',MarketingPublishedView::class],
-                ['bakata-marketing-portfolio','Portafolio de marketing','Portafolio privado.',null],
-            ],
-            'Rendimiento'=>[
-                ['bakata-analytics','Analítica avanzada','Consentimiento, medición y atribución.',null],
-            ],
-        ];
+        $groups=AdminNavigation::workspaces();
         $badges=['fresh'=>['Publicación al día','success'],'stale'=>['Publicación vencida','warning'],
             'missing'=>['Sin publicación','muted'],'invalid'=>['Publicación inválida','error']];
         echo '<section id="bk-commercial-workspaces"><h2>Espacios de trabajo</h2><p class="bk-muted">Las rutas existentes se agrupan por tarea. El estado de una publicación no acredita una decisión comercial.</p><div class="bk-modules">';
         foreach ($groups as $label=>$views) {
             echo '<section class="bk-card"><h3>'.esc_html($label).'</h3><ul>';
-            foreach ($views as [$slug,$title,$description,$view]) {
-                $badge=AdminCharts::badge(in_array($slug,['bakata-funnel','bakata-analytics','bakata-visible-catalog'],true)?'Consultar módulo':'Carga manual o revisión','muted');
+            foreach ($views as $slug=>$route) {
+                $title=$route['title'];$description=$route['description'];$view=$route['reader'];
+                $badge=AdminCharts::badge($route['direct']?'Consultar módulo':'Carga manual o revisión','muted');
                 if ($view!==null) {
                     try {
                         if (class_exists($view) && $view::enabled()) {
