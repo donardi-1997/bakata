@@ -776,8 +776,7 @@ jobs:
           node --check qa/checkout.mjs
           node --check qa/checkout-accessibility.mjs
           node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1590,8 +1589,7 @@ jobs:
           node --check qa/checkout.mjs
           node --check qa/checkout-accessibility.mjs
           node qa/checkout-accessibility.mjs
-          node qa/checkout.mjs
-          BAKATA_QA_NEGATIVE=1 node qa/checkout.mjs
+          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
