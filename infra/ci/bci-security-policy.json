@@ -34,6 +34,9 @@
     ],
     "qa-stop.yml": [
       "stop"
+    ],
+    "ecr-candidate-publish.yml": [
+      "publish"
     ]
   },
   "candidate_rules": {
@@ -44,5 +47,5 @@
     "require_distinct_roles": true,
     "require_no_legacy_auto_deploy": true
   },
-  "notes": "Candidate subject format derives from the immutable repository-ID trust example. Exact job-scoped OIDC grants cover manual BQI QA workflows only; verify environment protection and IAM claims before configuring roles. No AWS policy deployed."
+  "notes": "Candidate subject format derives from the immutable repository-ID trust example. Exact job-scoped OIDC grants cover manual BQI QA workflows and the protected ECR candidate publisher only; verify environment protection and IAM claims before configuring roles. No AWS policy deployed by this contract."
 }
