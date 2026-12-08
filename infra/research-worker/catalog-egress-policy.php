@@ -9,7 +9,7 @@ function bakata_research_catalog_request_allowed($url,$args,$scope,$token,$now)
         || count($scope)!==5 || !is_string($scope['run']??null)
         || !preg_match('/\Apilot-[A-Za-z0-9_-]{1,58}\z/D',$scope['run'])
         || !is_string($scope['store']??null) || !preg_match('/\A[1-9][0-9]{0,9}\z/D',$scope['store'])
-        || !is_int($scope['page']??null) || $scope['page']<1 || $scope['page']>3
+        || !is_int($scope['page']??null) || $scope['page']<1 || $scope['page']>2000
         || !is_int($scope['until']??null) || $scope['until']<=$now || $scope['until']>$now+1800
         || !is_string($scope['attempt']??null) || !preg_match('/\A[0-9a-f]{32}\z/D',$scope['attempt'])
         || !is_string($token) || !preg_match('/\A[!-~]{1,1000}\z/D',$token)) {

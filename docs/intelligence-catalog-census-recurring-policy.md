@@ -1,0 +1,160 @@
+# Políticas propuestas — censo inicial 1.000 y mantenimiento
+
+**Estado: PROPOSAL / NOT APPROVED / NOT DEPLOYED.** No se creó el rol ni una
+nueva autoridad permanente. No hay autorización para leer la página 14.
+El censo real conciliado sigue en  130 productos / 13 páginas, siguiente 14.
+Los IDs y ARNs de recursos existentes no son secretos. No contiene CA privada,
+credencial de cliente, token ni catálogo real.
+
+## 1. Política exacta del controlador IAM
+
+Plantilla para validación: `infra/research-worker/catalog-census-controller.template.json`.
+`aws cloudformation validate-template` fue exitoso y devolvió
+`CAPABILITY_NAMED_IAM` (validación, no despliegue).
+
+Rol nuevo propuesto: `BakataIntelligenceCatalogCensusController`. Trust solo
+`rolesanywhere.amazonaws.com`, anclado a una **CA nueva independiente**, mismo
+account y CN `bakata-intelligence-catalog-census-controller`. El perfil nuevo
+requiere sesiones temporales de 900 segundos. **El lector y su anchor siguen
+deshabilitados entre ventanas.** El perfil de control, carente de acceso a
+secretos/proveedor, no es el perfil del lector.
+
+Permisos identidad propuestos, sin wildcard de recursos excepto el prefijo
+`reader-????????????????-profile` y `reader-????????????????-anchor` para schedules aún no emitidos:
+
+| Capacidad | Recurso exacto |
+|---|---|
+| `GetProfile`, `EnableProfile`, `DisableProfile` | Perfil lector existente `e4832a27-3259-44e5-a53d-92bd746fa470` |
+| `GetTrustAnchor`, `EnableTrustAnchor`, `DisableTrustAnchor` | Anchor lector existente `bab496f6-d084-4b2b-903a-4766c7f692f2` |
+| `ListSchedules` | `*` obligatorio: AWS Scheduler no admite autorización IAM por recurso/grupo para esta operación. La petición en SDK sigue pasando `GroupName=bakata-prod-reader-stop`, inspecciona el token de paginación y falla cerrado si existe una página adicional. |
+| `CreateSchedule`, `GetSchedule`, `DeleteSchedule` | `arn:aws:scheduler:us-east-1:${AWS::AccountId}:schedule/bakata-prod-reader-stop/reader-????????????????-{profile,anchor}` (dos patrones separados) |
+| `iam:PassRole`, condición `iam:PassedToService=scheduler.amazonaws.com` | Sólo rol watchdog instalado `arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX` |
+
+No permite `secretsmanager:*`, `dropi:*`, modificaciones IAM, `UpdateSchedule`,
+`CreateScheduleGroup`, STS administrativo, ECS, Lambda al comercio, pedidos ni
+publicación WooCommerce. `PassRole` no concede los permisos del executor al
+controlador; el rol delegado sólo puede apagar exactamente esos mismos targets.
+Las peticiones del SDK son construidas por el watchdog existente con ambos
+`Disable` e inventario leído antes de habilitar.
+
+La CA y clave privada del controlador se mantendrán fuera de Git y S3, en una
+carpeta privada del host. Solo el PEM público se entregará a CloudFormation.
+Servidor AWS existente: signing helper local con hash fijado y clientes SDK sin
+perfil, metadata, cadena SSO, credenciales ambiente ni reintentos implícitos.
+Crear el rol y el material criptográfico requiere aprobación explícita de esta
+propuesta y posterior verificación contra outputs exactos.
+
+## 2. Política de censo inicial solicitada
+
+Archivo: `infra/research-worker/catalog-census-policy.initial.example.json`.
+
+```json
+{
+  "schema": "bakata-real-census-policy-v2",
+  "mode": "initial",
+  "approved": false,
+  "store": "1",
+  "interval_seconds": 300,
+  "pages_per_window": 10,
+  "max_requests_per_day": 100,
+  "total_request_budget": 100,
+  "max_catalog_page": 100,
+  "valid_until": null,
+  "approval_ref": null,
+  "goal_unique_products": 1000
+}
+```
+
+Para activar, el operador deberá cambiar `approved` a `true`, aprobar una fecha
+exacta de expiración no mayor a siete días y asignar un `approval_ref`
+identificador. **Los valores actuales `null` aún no autorizan nada.**
+
+Presupuesto: 13 llamadas históricas + **87** para llegar de la página 14 a la
+100 si cada una devuelve diez nuevos IDs. El objetivo es hasta  1.000 únicos,
+no una prueba de que exista exactamente ese total. La meta, un terminal parcial
+o vacío, página 100, presupuesto agotado o expiración cierran el avance; no se
+descontará una página nueva hasta reconciliar intentos exactos. La reserva
+preactivación carga conservadoramente la ventana posible y libera solo
+garantías verificadas. Un intento incierto queda cargado y bloquea.
+
+Ritmo objetivo: diez páginas cada 300 s; pausa individual mínima 10 s, mismo
+host aislado/mTLS, IP fija validada en el momento de uso, watchdog antes de
+habilitar y egreso/cierre del lector en `finally`. **Esta tasa propuesta no es
+una afirmación sobre un límite oficial de Dropi**, actualmente no documentado
+en la evidencia de esta ejecución. Se aplica cualquier límite más restrictivo
+observado/autorizado; no se reintentan errores 429/5xx ni respuestas inciertas.
+Timeouts/deadlines, persistencia o captura incompleta bloquean la cadencia.
+`Persistent=false`: no compensación acumulada ni tormenta de llamadas al
+restaurar servicio.
+
+## 3. Mantenimiento separado
+
+`maintenance` opcional: intervalo configurable entre 6 y 24 horas, ventanas de
+1–10 páginas, hasta 40 consultas/día y 280 acumuladas durante un plazo máximo
+de siete días. Ejemplo desaprobado:
+`catalog-census-policy.maintenance.example.json`. Es una autoridad distinta de
+la fase inicial. **No se activa como continuación implícita de la meta 1.000.**
+No añade autoridad para borrar historial ni deducir ausencia del proveedor.
+
+## 4. Integración y activación pendientes
+
+El checkpoint/coordinador utiliza los recibos locales existentes y una reserva
+antes del acceso. Pruebas offline verifican: ventanas consecutivas, exportar el
+leder archivado, actualización de checkpoint, meta, presupuesto agotado y
+recuperación sin reejecución del transporte.
+
+`reader_window` ya implementa control exclusivo por ventana; IAM real todavía
+no existe. Antes de activar se necesita el adaptador productivo completo,
+publicación exacta en `VisibleCatalogPanel`, adopción del seed 1–13 sin
+recaptura e instalación de las unidades validadas. El timer es solo pulso
+local de cinco minutos; la autoridad real siempre vuelve a leer el presupuesto,
+la cadencia, el checkpoint y la caducidad aprobados. No depende de OpenCode
+ni de una sesión SSO.
+
+**Aprobación conjunta solicitada:** crear la identidad y CA del controlador con
+estos permisos, validar la implementación exacta y, solo tras Full CI del SHA
+revisado, instalar la política inicial aprobada y activar el timer hasta
+1.000/terminal/presupuesto/expiración. No aprueba mantenimiento ni páginas 101+.
+La ejecución consolidada sigue pendiente de la aprobación explícita.
+
+[intelligence-catalog-census-recurring-policy.md]
+
+## Recuperación del código local
+
+El commit recuperado 634097c aún no estaba listo para operar. Se consolidó la
+plantilla de #290 con perfil y anchor deshabilitados y presupuesto 100/100,
+se eliminó el flock anidado, se vinculó la sesión al plazo reservado, se
+materializó el ledger una sola vez, y se corrigió la composición deny/lease/
+shape y el contexto PHP. Se reserva una copia de archivo activa bajo
+catalog-census-archive; las evidencias históricas permanecen intactas.
+Antes de desplegar sigue siendo obligatorio comprobar el arranque de las
+barreras para nuevas ventanas recurrentes, las dependencias del host, la
+adopción de los trece recibos reales y la primera ejecución supervisada.
+No hay autorización nueva ni cambios en producción por este commit.
+
+## Cierre recurrente al arrancar Docker
+
+El drop-in `30-catalog-census.conf` añade, sin reemplazar los anteriores,
+un cierre de emergencia para los intents durables de cada ventana. Debe
+instalarse junto con una copia exacta de `research_live_census_boot.py` en
+`/opt/bakata/research-census/boot/`, usando el PYTHONPATH de la release de
+boot ya admitida. El root de coordinación debe existir antes de instalarlo.
+No requiere credenciales, no abre el lector ni modifica el checkpoint.
+Cada ejecución verifica los cierres anteriores, y excluye solo su propia
+ventana durante la comprobación previa a la concesión. Un intent ilegible o
+una forma sin intent bloquea el arranque en vez de permitir tráfico incierto.
+El hook se instala únicamente después de revisar el paquete y el orden de
+arranque real; no reiniciar Docker como parte de la instalación. El chequeo
+histórico de identidad del daemon/comercio sigue siendo conservador: tras un
+reinicio no se reanuda sin reconciliar la admisión del host. La seguridad de
+boot no implica reanudación automática de un intento incierto.
+
+## Paquete de instalación candidato
+
+`scripts/research_census_release_package.py --commit <SHA exacto revisado> --output <ZIP nuevo>` genera un paquete determinista y verifica contenido contra Git, con SHA-256 y manifiesto. El runtime se destina a una release propia en `/opt/bakata/research-census/releases/<SHA>`; el hook de cierre se conserva en su ruta estable independiente. El ZIP contiene fuentes, unidades y política **no aprobada**, no datos reales ni material de PKI. Construir el paquete no instala nada ni activa el timer. El material criptográfico queda a cargo del procedimiento PKI autorizado; nunca transferir claves privadas al repositorio ni al paquete.
+
+Preflight de lectura SSM c0e822a9-5bd6-433f-9d4d-73e4d2841154: auditoría SQLite íntegra, 13 páginas, 130 IDs, siguiente 14, 43 GiB libres (redondeado), 1133 MiB disponibles en esa medición; WordPress y MariaDB saludables, timer no instalado. No representa una prueba de capacidad durante captura. Antes de instalar, adoptar el historial sin nuevas llamadas, verificar imágenes/host, validar el paquete exacto, registrar transacción de instalación y mantener políticas desaprobadas.
+
+## Distribución del paquete
+
+Foundation checks conserva el ZIP verificado y `receipt.json` como artefacto `census-release-<job>-<run>-<attempt>` durante siete días, tanto en el carril paralelo como en el serial opt-in. La construcción usa el commit exacto del checkout (en PR puede ser el merge sintético); el recibo identifica ese SHA, no el head del PR. Solo es un candidato inactivo, no una autorización de instalación ni un despliegue: no contiene claves, no ejecuta AWS y no habilita servicios. La aceptación del artefacto completo requiere CI aprobado y revisión del canal de instalación autorizado. Se elimina así la necesidad de reconstruir el ZIP desde fuentes parciales en el servidor.
