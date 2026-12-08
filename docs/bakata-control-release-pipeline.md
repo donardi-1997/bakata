@@ -142,3 +142,27 @@ La captura del propietario confirma production guardado con main como única ram
 Esta decisión sustituye el requisito organizativo de dos personas de las notas anteriores. El propietario informa haber desactivado Prevent self-review; sigue requerido donardi-1997, main exacta y bypass administrativo desactivado. Se distingue aprobación explícita de una separación humana independiente: esta última no se exige durante la etapa unipersonal. La declaración no constituye evidencia de la configuración guardada ni autorización de una instalación concreta. Se mantienen CI, procedencia, permisos mínimos, backup, rollback, registro y restricciones de herramientas. El contrato offline conserva live_protection_verified=false.
 
 El workflow existente admite un ensayo opcional de aprobación, solo manual en main, target production y tras preparar el plan. El job utiliza environment production, permissions vacíos, no checkout, no credenciales AWS ni OIDC, y escribe un resumen explícitamente no autorizante. Llegar al job no acredita por sí solo quién aprobó ni que las reglas estén vigentes: revisar el historial de aprobación en GitHub. No prueba el token OIDC ni ejecuta instalaciones. QA no entra al ensayo. El conector no permite dispatch: el ensayo no se ha ejecutado. No se provisionan roles ni se modifica AWS. No usar este ensayo para eludir restricciones de otras operaciones.
+
+
+## BCO-09a — destinos independientes y centro de despliegues
+
+Decisión del propietario: main es la fuente común; producción y QA son
+opciones independientes, sin tránsito obligatorio por QA. Dev podrá ser
+un tercer destino futuro, con identidad y contrato propios, no la antigua
+ruta Dev. QA sigue pausado hasta decisión de habilitación. Esta decisión
+fija el modelo objetivo; no sustituye todavía los gates operativos BPR
+vigentes que exigen QA previo, ni autoriza una instalación. Antes de activar
+el motor directo a producción se debe revisar explícitamente ese contrato,
+conservar sus controles de CI exacto, procedencia, backup/restore, lock,
+autorización, smoke y rollback, y definir pruebas adecuadas al destino.
+
+El portal de solo lectura presenta sección Despliegues con dos tarjetas
+independientes, último SHA de main observado, checkout productivo observado
+(no recibo de instalación), comparación y CI más reciente solo cuando
+coinciden SHA, evento push/manual y metadatos run/attempt. No usa éxito
+histórico o PR para inferir elegibilidad. QA no tiene observación de checkout.
+Dev se menciona como futuro, no como destino seleccionable. Ambos botones
+por destino están deshabilitados; no tienen handlers de ejecución. Se reutiliza
+GET /api/overview y sus límites de frescura; no hay nuevas rutas, IAM, SSM,
+permisos GitHub ni cambios de infraestructura. La prueba de navegador cubre
+estado inicial, PR-only CI, evidencias caducadas, error y logout.
