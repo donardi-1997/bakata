@@ -1,6 +1,7 @@
 # Controlador de censo — contrato de admisión y custodia PKI
 
-Estado: candidato para revisión del propietario. No constituye emisión,
+Estado: vigencias de certificados aprobadas por el propietario el 2026-12-08.
+El contrato sigue sujeto a revisión e integración. No constituye emisión,
 instalación, activación ni autorización de consultas a Dropi.
 
 ## Alcance y separación de responsabilidades
@@ -21,20 +22,24 @@ broker o pilotos. Si el canal administrativo no permite emitir material
 o no existe un procedimiento aprobado, se mantiene el estado bloqueado.
 No se deben sortear restricciones del entorno.
 
-## Parámetros propuestos para aprobación
+## Parámetros del contrato
 
-| Parámetro | Candidato |
+| Parámetro | Valor |
 |---|---|
-| Vigencia máxima de la CA | 365 días |
-| Vigencia máxima del certificado cliente | 90 días, siempre dentro de la vigencia de la CA |
+| Vigencia máxima de la CA | 365 días (aprobado por el propietario) |
+| Vigencia máxima del certificado cliente | 90 días (aprobado por el propietario), siempre dentro de la vigencia de la CA |
 | Revisión preventiva | 30 días antes del vencimiento del cliente o CA |
 | Sesión de Roles Anywhere | 900 segundos (contrato existente) |
 | Custodia de claves privadas | Administración autorizada, exclusivamente en el servidor |
 | Política de renovación | Manual y revisada; no se instala un timer de emisión |
 
-Las vigencias son propuestas, no decisiones ejecutadas. El propietario debe
-aprobarlas o indicar otras antes de emitir. No confundir duración de un
-certificado con vigencia de una autorización comercial.
+Decisión del propietario, 2026-12-08: «Apruebo una vigencia de 365 días para
+la CA y 90 días para el certificado cliente. Actualiza el contrato PKI.»
+La aprobación se limita a esas dos vigencias; no acredita emisión ni aprueba
+un procedimiento nuevo. La revisión preventiva de 30 días y la renovación
+manual se mantienen como criterios propuestos, pendientes de revisión.
+No confundir duración de un certificado con vigencia de una autorización
+comercial.
 
 ## Contrato de entrega y aceptación
 
