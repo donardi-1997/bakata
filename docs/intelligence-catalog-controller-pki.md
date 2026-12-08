@@ -105,3 +105,35 @@ prueba STS, el paquete recurrente, el seed, las barreras de arranque y la
 política ligada a la solicitud deben aprobarse y verificarse antes de operar.
 No se instala un timer ni se altera Docker, WordPress o MariaDB por este
 documento.
+
+
+## Procedimiento candidato de emisión local (pendiente de aprobación)
+
+`scripts/research_catalog_controller_pki.py` propone emisión local mediante
+Cryptography, curva P-256 y SHA-256; CA autocertificada con pathlen 0,
+keyCertSign/cRLSign, cliente no CA con digitalSignature y clientAuth.
+Las dos vigencias son exactamente las aprobadas, dentro de la cadena.
+El script no llama AWS, no imprime claves, no activa perfiles ni lectores.
+La CA se custodia bajo `/etc/bakata/research/catalog-controller-ca` y la
+identidad en la ruta exacta del runtime, directorios 0700 y archivos 0400.
+No se exportan claves; la CA pública se entrega por un procedimiento separado.
+La clave CA permanece local sin passphrase, protegida por root; esta decisión
+requiere revisión del propietario y de la custodia antes de emitir.
+
+Requiere checkout exacto bajo custodia root y Full CI, recibo administrativo
+root:root 0600 `bakata-controller-pki-issuance-v1` con host, estado
+PKI_ISSUANCE_APPROVED, approval_ref, source_sha, full_ci y valid_until
+(hasta 24 h). El canal administrativo debe verificar lector/anchor/perfil
+deshabilitados, ausencia de watchdogs y colisiones, ausencia de ventanas
+activas y política no aprobada. La CLI comprueba host, policy, unidades,
+helper y checkout; el recibo no sustituye la verificación AWS externa.
+
+La reserva exclusiva .catalog-controller-pki-issuance persiste la aprobación;
+la emisión genera material en staging privado, verifica clave/cadena y
+restricciones, publica las dos rutas mediante rename no-replace, revalida
+y emite un recibo de huellas y fechas. Una interrupción conserva los archivos
+privados, bloquea reemisión y requiere revisión administrativa; no hay
+eliminación ni rollback automático de material criptográfico. El recibo
+completo es condición para el futuro stack. Foundation checks ensaya el
+motor en un directorio temporal con claves sintéticas, cadena OpenSSL y
+cuatro fronteras de interrupción. No se crean recursos de producción en CI.
