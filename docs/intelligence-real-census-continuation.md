@@ -231,6 +231,51 @@ provider census or a current deletion/absence assessment.
 
 ## Checkpoint/coordinator preparation (not deployed)
 
+### Recurrent control adapter: offline validated, not operational
+
+`research_reader_window.reader_window` now implements the control-plane
+lifecycle using the existing autocensus lock and watchdog builder/readback:
+
+- Same private store root serializes activation, execution and finally-disable.
+- Approved root-only policy and dedicated control STS identity checked before
+  mutation; reader/writer/operator identities explicitly rejected as controllers.
+- Both independent disable schedules created/read back before enabling either
+  reader target. Scope is pinned to the existing reader profile/anchor/role.
+- Admission callback rechecks policy, time, identity state and both exact
+  schedules before a page. Deadline remains 270 seconds.
+- Callback closes/verifies the run's existing egress and teardown before
+  finally disabling both targets. Partial enable and task failures still close.
+  Ambiguous egress/disable retains watchdog schedules and raises, never retries.
+- No credential chain, provider transport, secret read, CLI activation, timer
+  installation or IAM provisioning is added. Explicit SDK clients only.
+
+Eleven offline tests passed, including concurrent exclusion, partial arm/enable,
+policy revocation, expiry, task exceptions, failed closure, and rejecting a prior
+active window. This is **not** proof of a deployed recurrent worker.
+
+Read-only AWS discovery found only `bakata-prod-dropi-catalog-reader` (disabled)
+and `bakata-prod-dropi-credential-writer` (enabled) Roles Anywhere profiles.
+`GetRole(BakataIntelligenceCatalogCensusController)` returned `NoSuchEntity`.
+That role name is a proposed admission contract, not a provisioned identity.
+The reader's inline policy is named `PinnedCurrentSecretReadOnly`; no reader
+or writer permissions were expanded. No operator SSO credentials were placed
+on the host.
+
+Remaining integration requires an owner-approved, independently bootstrappable
+restricted control identity and recurrent policy. Its reviewed permission
+proposal must cover enable/disable/get of only the exact reader targets,
+bounded own watchdog create/get/list/delete and passing only the existing
+disable-only watchdog role; **no provider secret read or IAM policy mutation**.
+Trust/bootstrap and least-privilege policy require separate review before
+provisioning. Do not turn the disabled reader into its own always-on controller.
+
+The timer's current `AF_UNIX`-only sandbox intentionally cannot call AWS.
+Completing admission also requires a reviewed network/sandbox change and wiring
+the control adapter to durable budget/checkpoint/receipt reconciliation and
+the existing isolated runtime. The window adapter deliberately does not claim
+to perform that still-pending integration. Timer remains uninstalled/disabled,
+the CLI `tick` remains fail-closed, and no page 14 was requested.
+
 `catalog_census_coordinator` reuses the existing durable local receipt store,
 exclusive autocensus file lock, archive auditor and history field-comparison
 function. Fixture-specific census/schedule/receipt APIs are **not** opened to
