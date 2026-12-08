@@ -63,3 +63,37 @@ Observación 2026-12-06: SSM 91fabe6e-6677-4a62-8a34-006db4bf9663 confirmó
 checkout 17e136e8, last-success 17e136e8 y ausencia de in-progress. Es una
 consulta puntual del procedimiento histórico, no prueba de backup ni release
 nuevo. No se modificaron servidores.
+
+## BCO-07a — identificación del destino y reconciliación del CD legado
+
+Inventario de lectura del 8 de diciembre de 2026 (cuenta 765761474007,
+us-east-1): ambos nodos SSM Online. Producción corresponde a
+`mi-03c850e1e5e8f0cc5` / `ip-172-26-1-7`; QA a
+`mi-0a10430256ad6f22d` / `ip-172-26-4-126`. Los nombres lógicos no
+constituyen prueba de identidad. QA permanece pausado según política del
+propietario. No renombrar recursos como parte de esta etapa.
+
+El proveedor OIDC de GitHub existe. El único documento SSM propio enumerado
+fue `Bakata-DeployDev` (Command, versión 1, Active); el rol legado
+`BakataGitHubDeployDevRole` mantiene trust del repositorio en main y una
+política inline que permite SendCommand a dicho documento **y al nodo
+productivo actual**. No tiene políticas administradas adjuntas. No debe
+reactivarse el antiguo workflow Dev. Reconciliar esta autoridad antes de
+habilitar otra ruta de despliegue; no revocarla sin revisar dependencias y
+obtener autorización específica. La presencia de permisos no prueba que
+un despliegue haya ocurrido ni que el ejecutable del documento siga siendo
+el correcto.
+
+El plan BCO incorpora bindings candidatos de cuenta/región/host/SSM,
+excluye explícitamente la ruta Dev y registra como pendientes la protección
+del environment, la identidad del job y la reconciliación del rol legado.
+Sigue NO-GO incluso con CI verde. No se han verificado las reglas efectivas
+de environment de GitHub: la API disponible no admite esa consulta.
+
+Próximo contrato: recepción de artefacto de procedencia verificada, identidad
+del destino comprobada de forma independiente, autorización de instalación,
+lock compartido, comprobaciones de salud y rollback. El adaptador solo podrá
+aceptar operaciones específicas de release revisadas; no es un canal de
+shell arbitrario, administración de credenciales ni alternativa para ejecutar
+acciones bloqueadas por otros controles. Esta etapa no concede OIDC,
+no crea documentos SSM ni roles y no ejecuta despliegues.

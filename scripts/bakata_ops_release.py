@@ -13,13 +13,29 @@ from bpr_provenance import (
 )
 
 SCHEMA = "bakata-control-release-plan-v1"
+# Logical names are not physical resource identities. These are reviewed
+# candidate bindings, not live attestations or permission grants.
 TARGETS = {"production": "bakata-prod-2gb", "qa": "bakata-qa-2gb"}
+TARGET_BINDINGS = {
+    "production": {"account": "765761474007", "region": "us-east-1",
+                   "managed_instance": "mi-03c850e1e5e8f0cc5",
+                   "hostname": "ip-172-26-1-7", "environment": "production",
+                   "activation": "not-configured"},
+    "qa": {"account": "765761474007", "region": "us-east-1",
+           "managed_instance": "mi-0a10430256ad6f22d",
+           "hostname": "ip-172-26-4-126", "environment": "qa",
+           "activation": "paused"},
+}
+LEGACY_ROLE = "BakataGitHubDeployDevRole"
+LEGACY_DOCUMENT = "Bakata-DeployDev"
 REQUIRED = (
     "immutable-artifact-and-provenance",
     "verified-target-identity-and-current-release",
     "verified-backup-and-restore",
     "approved-maintenance-window-and-operator",
     "target-scoped-release-adapter",
+    "verified-protected-environment-and-job-identity",
+    "legacy-deployment-route-reconciled",
     "verified-post-deploy-smoke-and-rollback-plan",
 )
 
@@ -29,6 +45,10 @@ def plan(root, source, target, api, *, now=None):
     result = {
         "schema": SCHEMA, "repository": REPOSITORY, "candidate_sha": source,
         "target": target, "logical_instance": TARGETS[target],
+        "candidate_target_binding": dict(TARGET_BINDINGS[target]),
+        "target_binding_verified": False,
+        "legacy_route": {"role": LEGACY_ROLE, "document": LEGACY_DOCUMENT,
+                         "eligible": False, "reason": "retired-dev-route-not-production-adapter"},
         "created_at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
         "decision": "NO-GO", "ci": None, "checks": [],
         "deployment_authorized": False, "deployment_performed": False,

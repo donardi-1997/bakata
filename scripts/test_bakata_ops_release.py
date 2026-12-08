@@ -32,6 +32,24 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(result["deployment_authorized"])
         self.assertFalse(result["deployment_performed"])
         self.assertEqual(api.pages.call_args_list[1].args,("actions/runs/31/attempts/1/jobs","jobs"))
+    def test_production_binding_is_explicit_but_not_attested(self):
+        result,_=assess()
+        binding=result["candidate_target_binding"]
+        self.assertEqual(binding["managed_instance"],"mi-03c850e1e5e8f0cc5")
+        self.assertEqual(binding["hostname"],"ip-172-26-1-7")
+        self.assertEqual(binding["environment"],"production")
+        self.assertFalse(result["target_binding_verified"])
+        self.assertFalse(result["legacy_route"]["eligible"])
+        self.assertEqual(result["legacy_route"]["document"],"Bakata-DeployDev")
+        self.assertTrue(any(c["name"]=="legacy-deployment-route-reconciled" and c["state"]=="pending" for c in result["checks"]))
+        self.assertFalse(result["deployment_authorized"])
+    def test_qa_binding_is_distinct_and_still_paused(self):
+        prod,_=assess()
+        qa,_=assess("qa")
+        self.assertNotEqual(prod["candidate_target_binding"]["managed_instance"],qa["candidate_target_binding"]["managed_instance"])
+        self.assertEqual(qa["candidate_target_binding"]["activation"],"paused")
+        self.assertFalse(qa["target_binding_verified"])
+        self.assertFalse(qa["deployment_authorized"])
     def test_qa_paused(self):
         result,_=assess("qa")
         self.assertEqual(result["logical_instance"],"bakata-qa-2gb")
