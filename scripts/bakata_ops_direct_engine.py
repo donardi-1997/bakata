@@ -12,7 +12,7 @@ import tempfile
 
 from bakata_ops_direct_release import validate, digest, target_digest, GATES
 from bpr_release_gate import artifact_set_sha256
-from bpr_durable_lease import DurableLeaseStore
+from bpr_durable_lease import DurableLeaseStore, LeaseReconciliationRequired
 from bpr_promotion import (
     PromotionError, _execute_validated_transaction, _safe_packet_file,
     verify_packet_files, PREFLIGHT_CHECKS, APPLICATION_SMOKE_CHECKS,
@@ -90,9 +90,6 @@ class _DisposableTarget:
 
     def acquire_lock(self, release_ref):
         import fcntl
-        if self.fault == "locked":
-            # A real competing lock is held by the rehearsal wrapper.
-            pass
         fd = os.open(self.lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -213,10 +210,19 @@ def rehearse(manifest, packet_root, *, ci, receipt, preparation, now=None, fault
         state = lease.inspect()
         retry_blocked = False
         if state and state["status"] == "active":
+            # Probe the journal itself using a new attempt. Prior-state drift
+            # must not be mistaken for proof that the durable lease blocks.
             try:
-                _execute_validated_transaction(manifest,packet_root,adapter,**kwargs)
-            except PromotionError as exc:
-                retry_blocked = str(exc) in ("durable-lease-reconciliation-required","target-preflight-failed","fixture-prior-drift")
+                unexpected = lease.acquire(
+                    release_ref=manifest["release_ref"],run_ref="fixture:direct:attempt-2",
+                    previous_fingerprint=state["previous_fingerprint"],
+                    candidate_fingerprint=state["candidate_fingerprint"],
+                )
+            except LeaseReconciliationRequired:
+                retry_blocked = True
+            else:
+                unexpected.close()
+                raise PromotionError("fixture-active-lease-accepted-retry")
         return {"schema":"bakata-bco-direct-rehearsal-v1", "mode":"disposable-fixture",
                 "target":manifest["target"],"target_ref_sha256":gate["target_ref_sha256"],
                 "manifest_sha256":gate["manifest_sha256"],"preparation_sha256":preparation["binding_sha256"],
