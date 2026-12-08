@@ -158,3 +158,33 @@ Preflight de lectura SSM c0e822a9-5bd6-433f-9d4d-73e4d2841154: auditoría SQLite
 ## Distribución del paquete
 
 Foundation checks conserva el ZIP verificado y `receipt.json` como artefacto `census-release-<job>-<run>-<attempt>` durante siete días, tanto en el carril paralelo como en el serial opt-in. La construcción usa el commit exacto del checkout (en PR puede ser el merge sintético); el recibo identifica ese SHA, no el head del PR. Solo es un candidato inactivo, no una autorización de instalación ni un despliegue: no contiene claves, no ejecuta AWS y no habilita servicios. La aceptación del artefacto completo requiere CI aprobado y revisión del canal de instalación autorizado. Se elimina así la necesidad de reconstruir el ZIP desde fuentes parciales en el servidor.
+
+
+## Control manual en Intelligence — candidato
+
+El botón «Leer todo el catálogo» registra una solicitud de recorrido inicial
+con referencia catalog-<32 hex>, actor autenticado y caducidad de siete días.
+No abre AWS, no llama a Dropi, no cambia el presupuesto ni instala un timer.
+Capacidad de administración, POST, nonce y exclusión SQL; una sola solicitud
+persistida sin sustitución ni reinicio desde WordPress. «Pausar nuevas
+ventanas» revoca la señal de solicitud; no cancela una ventana ya reservada.
+La reactivación/otra ronda queda fuera de este cambio y requiere reconciliación.
+
+El runtime consulta la señal mediante CLI local fija, solo para modo initial,
+antes de reservar una nueva ventana bajo el lock existente. La política root
+aprobada debe vincular approval_ref a la referencia del botón y expirar a más
+tardar con ella. Ausencia, pausa, actor sin capacidad, CLI inválida o
+inaccesible bloquean la nueva reserva. No se obtiene autoridad desde WP ni se
+aceptan comandos, rutas, límites o secretos desde la solicitud. La identidad
+controladora, policy y timer continúan pendientes de admisión. No confundir
+solicitud registrada con ejecución en curso. La UI no publica aún un estado
+verificado del watchdog o progreso del coordinador.
+
+Para recorrido completo, 1000 es un objetivo intermedio, no una certificación
+de cobertura. El operador deberá aprobar límites de páginas/solicitudes y
+vencimiento; se puede configurar goal_unique_products hasta 20000 y
+max_catalog_page hasta 2000 (límites técnicos, no presupuesto autorizado).
+El fin observado, meta, presupuesto, expiración o error detienen el avance.
+Una solicitud del botón no autoriza superar el límite ni resuelve páginas
+inciertas. Las trece páginas históricas son el seed del censo; la lectura
+correctiva de página 1 queda como observación separada, no página 14.

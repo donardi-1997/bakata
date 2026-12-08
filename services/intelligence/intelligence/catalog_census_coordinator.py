@@ -424,7 +424,7 @@ def reconcile_active(root, *, adapter, now):
     return status(root, now=now)
 
 
-def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
+def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None):
     """One durable bounded tick; no implicit deployment/identity/transport."""
     root = private_root(root)
     clock = (lambda: now) if clock is None else clock
@@ -451,6 +451,8 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
             return {**result, "tick_state": "terminal-page-observed", "next_update": None}
         if state["next_due"] is not None and now < state["next_due"]:
             return {**result, "tick_state": "not-due", "next_update": state["next_due"]}
+        if request_check is not None and request_check(approved, now) is not True:
+            return {**result, "tick_state": "awaiting-admin-request", "next_update": None}
         # Charge the entire possible window BEFORE activation/provisioning.
         # At a UTC rollover charge both possible days conservatively; only a
         # fully reconciled ledger may release proven unused reservations.

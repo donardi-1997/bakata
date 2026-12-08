@@ -168,6 +168,24 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(tick(self.root, policy_path=self.policy, now=second.now,
                               adapter=second, clock=lambda: second.now)["tick_state"], "not-due")
 
+    def test_missing_admin_request_does_not_charge_or_reserve(self):
+        self.write_policy(total=13, mode="initial", goal=40)
+        runtime = OfflineRuntime()
+        before = status(self.root, now=1795748600)
+        gate = lambda policy, now: False
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=gate, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "awaiting-admin-request")
+        self.assertEqual(runtime.executions, 0)
+        after = status(self.root, now=1795748600)
+        self.assertEqual(after["budget_charged"], before["budget_charged"])
+        self.assertIsNone(after["active"])
+        result = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, request_check=lambda policy, now: True,
+                      clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(runtime.executions, 1)
+
     def test_initial_five_minute_mode_stops_at_authorized_product_goal(self):
         self.write_policy(total=13, mode="initial", goal=40)
         runtime = OfflineRuntime()
@@ -217,6 +235,31 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["tick_state"], "authorization-budget-or-deadline-limit")
         self.assertEqual(runtime.executions, 0)
         self.assertEqual(result["budget_charged"], 3)
+
+
+
+class AdminRequestTests(unittest.TestCase):
+    def test_bound_request_and_expiry(self):
+        from intelligence.catalog_census_runtime import valid_admin_request
+        now=1795748600
+        request=dict(schema="bakata-catalog-census-request-v1",request_id="catalog-"+"a"*32,
+                     operator_id=1,requested_at=now,expires_at=now+604800)
+        policy=dict(approval_ref=request["request_id"],valid_until=now+3600)
+        self.assertTrue(valid_admin_request(request,policy,now))
+        self.assertFalse(valid_admin_request(None,policy,now))
+        self.assertFalse(valid_admin_request(request,dict(policy,approval_ref="other"),now))
+        self.assertFalse(valid_admin_request(request,dict(policy,valid_until=now+604801),now))
+        self.assertFalse(valid_admin_request(dict(request,operator_id=True),policy,now))
+        self.assertFalse(valid_admin_request(dict(request,command="anything"),policy,now))
+        self.assertFalse(valid_admin_request(request,policy,now+604800))
+
+    def test_unavailable_transport_fails_closed(self):
+        from intelligence.catalog_census_runtime import require_admin_request
+        with patch("intelligence.catalog_census_runtime.subprocess.run",side_effect=OSError):
+            self.assertFalse(require_admin_request({"mode":"initial"},1795748600))
+        with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
+            self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
+            process.assert_not_called()
 
 
 if __name__ == "__main__":
