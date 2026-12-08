@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 import zipfile
 
 from research_census_release_package import pack, verify, sha, git, ROOT, SERVICE, TIMER, DROP, CONTROLLER, INITIAL, INFRA, PUBLISHER
@@ -144,6 +145,50 @@ class CensusReleaseTests(unittest.TestCase):
             self.assertTrue(tx.receipt.exists() and tx.recovered.exists())
         print(json.dumps({"state": "CENSUS_TRANSACTION_FIXTURES_PASS",
                           "fault_cases": len(cases), "activation": False}), flush=True)
+
+
+    def test_controller_pki_isolated_issuance(self):
+        from research_catalog_controller_pki import prepare, verify_on_disk, ISSUER, IDENTITY, STAGING
+        now = datetime.now(timezone.utc)
+        approval = {"approval_ref": "synthetic-fixture-only"}
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            marker = base/"existing-reader"
+            marker.write_bytes(b"preserve")
+            result = prepare(base, approval, now)
+            self.assertEqual(result["state"], "CENSUS_CONTROLLER_PKI_LOCAL_PASS")
+            self.assertFalse(result["activation"])
+            self.assertFalse(result["aws_resources_created"])
+            self.assertEqual(result["provider_calls"], 0)
+            self.assertNotEqual(result["ca_sha256"], result["client_sha256"])
+            verified = verify_on_disk(base/ISSUER, base/IDENTITY)
+            self.assertEqual(verified["ca_sha256"], result["ca_sha256"])
+            self.assertEqual(verified["client_sha256"], result["client_sha256"])
+            subprocess.run(["openssl", "verify", "-purpose", "sslclient", "-CAfile",
+                            str(base/ISSUER/"ca.pem"), str(base/IDENTITY/"client/client.pem")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
+            with self.assertRaises(ValueError):
+                prepare(base, approval, now)
+            self.assertEqual(marker.read_bytes(), b"preserve")
+            key = base/IDENTITY/"client/client.key"
+            key.chmod(0o644)
+            with self.assertRaises(ValueError):
+                verify_on_disk(base/ISSUER, base/IDENTITY)
+        class Interrupted(Exception):
+            pass
+        for phase in ("reserved", "staged", "issuer-published", "client-published"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp).resolve()
+                def fault(at):
+                    if at == phase:
+                        raise Interrupted()
+                with self.assertRaises(Interrupted):
+                    prepare(base, approval, now, fault=fault)
+                self.assertFalse((base/STAGING/"receipt.json").exists())
+                with self.assertRaises(ValueError):
+                    prepare(base, approval, now)
+        print(json.dumps({"state": "CENSUS_CONTROLLER_PKI_FIXTURES_PASS",
+                          "fault_cases": 4, "activation": False}), flush=True)
 
 
 if __name__ == "__main__":
