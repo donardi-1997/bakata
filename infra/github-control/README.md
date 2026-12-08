@@ -3,7 +3,10 @@
 Prerequisite: BGC-01 merged (#308). Owner screenshot confirms installation
 selected only Bakatá with Administration write and Metadata read. Independently
 verify App identity, installation permissions, and repository selection via
-read-only authentication during BGC-04. App ID still needs owner confirmation.
+read-only authentication during BGC-04. Owner screenshots identify the private
+App ID `6122381` and installation ID `190603086`. Bind both identifiers to
+the expected repository and owner IDs from BGC-01; they are identifiers, not
+credentials or proof of successful authentication. Reject mismatched identities.
 
 This template creates exactly one initially empty Secrets Manager secret in
 account 765761474007 / us-east-1. No IAM role, resource policy, Lambda, new KMS
