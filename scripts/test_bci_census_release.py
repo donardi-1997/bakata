@@ -11,6 +11,7 @@ import zipfile
 
 from research_census_release_package import pack, verify, sha, git, ROOT, SERVICE, TIMER, DROP, CONTROLLER, INITIAL, INFRA, PUBLISHER
 from research_census_install_rehearsal import rehearse
+from research_census_install_transaction import Transaction, package_plan, stage_for, STATE, PRIVATE
 
 
 class CensusReleaseTests(unittest.TestCase):
@@ -57,10 +58,92 @@ class CensusReleaseTests(unittest.TestCase):
         self.assertIs(recovery["activation"], False)
         self.assertTrue(recovery["rollback_interrupt_recovered"])
         print(json.dumps(recovery, sort_keys=True), flush=True)
+        self.transaction_scenarios(package_plan(raw, commit, digest), commit, digest)
         print(json.dumps({"state":"CENSUS_RELEASE_PACKAGE_VERIFIED",
                           "commit":commit,"sha256":digest,
                           "files":len(manifest["files"]),"bytes":len(raw),
                           "activation":False},sort_keys=True),flush=True)
+
+
+    def transaction_scenarios(self, plan, commit, digest):
+        class Interrupted(Exception):
+            pass
+
+        names = list(plan)
+        cases = [("journal", ""), ("staged", names[0]),
+                 ("staged", names[-1]), ("published", names[0]),
+                 ("published", names[len(names)//2]),
+                 ("published", names[-1]), ("validated", "")]
+        for phase, target in cases:
+            with self.subTest(phase=phase, target=target), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                tx = Transaction(root, plan, commit, digest, {"fixture": True})
+                marker = root/"history"
+                marker.write_bytes(b"preserve")
+                def inject(at, name):
+                    if (at, name) == (phase, target):
+                        raise Interrupted()
+                def validate():
+                    inject("validated", "")
+                with self.assertRaises(Interrupted):
+                    tx.install(validate=validate, fault=inject)
+                self.assertTrue(tx.journal.is_file())
+                with self.assertRaises(ValueError):
+                    tx.install()
+                # Interrupt deletion once, then recover repeatedly.
+                if any((root/n).exists() or stage_for(root/n).exists() for n in names):
+                    def stop_remove(at, name):
+                        if at == "removed":
+                            raise Interrupted()
+                    with self.assertRaises(Interrupted):
+                        tx.rollback(fault=stop_remove)
+                result = tx.rollback()
+                self.assertEqual(result["state"], "CENSUS_INSTALL_ROLLBACK_PASS")
+                self.assertEqual(tx.rollback(), result)
+                self.assertTrue(all(not os.path.lexists(root/n) and
+                                    not os.path.lexists(stage_for(root/n)) for n in names))
+                self.assertEqual(marker.read_bytes(), b"preserve")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            tx = Transaction(root, plan, commit, digest, {"fixture": True})
+            with tx.locked():
+                with self.assertRaises(BlockingIOError):
+                    tx.install()
+            # Reject a dangling link at a destination before journal creation.
+            late = root/names[-1]
+            late.parent.mkdir(parents=True)
+            late.symlink_to(root/"missing")
+            with self.assertRaises(ValueError):
+                tx.install()
+            self.assertFalse(tx.journal.exists())
+            late.unlink()
+            result = tx.install()
+            self.assertEqual(result["state"], "CENSUS_INACTIVE_INSTALL_PASS")
+            self.assertFalse(result["activation"])
+            self.assertTrue(all((root/n).read_bytes() == plan[n][0] for n in names))
+            self.assertTrue(all((root/n).stat().st_mode & 0o777 == plan[n][1] for n in names))
+            # Existing historical state must prevent rollback.
+            history = root/PRIVATE[0]/"history"
+            history.write_bytes(b"adopted")
+            with self.assertRaises(ValueError):
+                tx.rollback()
+            history.unlink()
+            late.chmod(0o600)
+            before = {n: (root/n).read_bytes() for n in names}
+            with self.assertRaises(ValueError):
+                tx.rollback()
+            self.assertEqual(before, {n: (root/n).read_bytes() for n in names})
+            late.chmod(plan[names[-1]][1])
+            original = tx.journal.read_bytes()
+            tx.journal.write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                tx.rollback()
+            self.assertEqual(before, {n: (root/n).read_bytes() for n in names})
+            tx.journal.write_bytes(original)
+            tx.rollback()
+            self.assertTrue(tx.receipt.exists() and tx.recovered.exists())
+        print(json.dumps({"state": "CENSUS_TRANSACTION_FIXTURES_PASS",
+                          "fault_cases": len(cases), "activation": False}), flush=True)
 
 
 if __name__ == "__main__":
