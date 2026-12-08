@@ -113,3 +113,32 @@ verifican concurrencia y retorno de ambos resultados.
 El objetivo de 2–3 min es una hipótesis; comparar tiempos reales y
 mantener la ruta secuencial si la contención supera el ahorro. El
 store_runtime independiente puede convertirse en la nueva ruta crítica.
+
+
+## Quinta iteración — consolidación del smoke WP-CLI
+
+Run 48123684134 (443379c): 282 s desde primer runner hasta gate,
+7/7 checks obligatorios y tres workflows adicionales verdes. La
+preparación paralela terminó correctamente en los tres jobs; el
+solapamiento medido fue 18.99 s admin, 17.12 s comercio y 18.52 s
+catálogo (suma de duraciones individuales menos duración conjunta,
+no un ahorro causal entre runs). El catálogo siguió siendo la ruta
+crítica: 273 s de job y 179.58 s de Chromium, con miss de caché;
+los logs muestran reintentos de descarga en el mirror us-west-2
+mediante la lista de mirrors de APT. No se atribuye estabilidad al
+cache hasta observar un hit persistente.
+
+Store runtime terminó en 152 s. El smoke WP-CLI tardó ~9.5 s incluyendo
+verificaciones HTTP; se consolidan las cuatro invocaciones de lectura
+WP-CLI dentro del mismo contenedor efímero, cada una como un proceso
+separado, con sh -eu para detenerse ante cualquier fallo. Se conservan
+los checks de core, ambos plugins, tema, todas las comprobaciones HTTP,
+la imagen digest-pinned, usuario, mounts y orden de fixtures. Se aplica
+la misma modificación a la lane serial; no se reutiliza un contenedor
+entre pruebas que modifican estado. El digest del manifiesto se actualiza
+sin alterar inventario. Ahorro todavía no medido.
+
+Próximo punto de decisión: validar SHA exacto, integrar para permitir
+publicación desde main protegido y medir recuperación persistente.
+No es razonable seguir atribuyendo los cambios de latencia al cache
+mientras todas las ejecuciones sigan siendo misses.

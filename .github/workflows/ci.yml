@@ -379,10 +379,12 @@ jobs:
         uses: ./.github/actions/bci-store-bootstrap
       - name: Smoke test
         run: |
-          docker compose run --rm -T cli wp core is-installed
-          docker compose run --rm -T cli wp plugin is-active woocommerce
-          docker compose run --rm -T cli wp plugin is-active bakata-core
-          docker compose run --rm -T cli wp theme is-active bakata
+          docker compose run --rm -T cli sh -eu -c '
+            wp core is-installed
+            wp plugin is-active woocommerce
+            wp plugin is-active bakata-core
+            wp theme is-active bakata
+          '
           curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
           grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
           grep -F 'design-system.css' /tmp/bakata-home.html
@@ -1185,10 +1187,12 @@ jobs:
         uses: ./.github/actions/bci-store-bootstrap
       - name: Smoke test
         run: |
-          docker compose run --rm -T cli wp core is-installed
-          docker compose run --rm -T cli wp plugin is-active woocommerce
-          docker compose run --rm -T cli wp plugin is-active bakata-core
-          docker compose run --rm -T cli wp theme is-active bakata
+          docker compose run --rm -T cli sh -eu -c '
+            wp core is-installed
+            wp plugin is-active woocommerce
+            wp plugin is-active bakata-core
+            wp theme is-active bakata
+          '
           curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o /tmp/bakata-home.html
           grep -F 'Pequeños cambios. Grandes días.' /tmp/bakata-home.html
           grep -F 'design-system.css' /tmp/bakata-home.html
