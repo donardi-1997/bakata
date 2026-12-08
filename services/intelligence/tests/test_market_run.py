@@ -83,6 +83,54 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((rows[0].price_minor, rows[0].list_price_minor), (5990000, 6990000))
         self.assertIsNone(rows[1].price_minor)
 
+    def test_structured_registry_and_operation_gate(self):
+        from intelligence.market_adapters import ADAPTERS, adapter_for
+        self.assertEqual(set(ADAPTERS), {"vtex-search", "shopify-suggest", "woocommerce-store-api", "shopify-catalog"})
+        self.assertEqual(adapter_for(SHOP, "search").collection_path, ("resources", "results", "products"))
+        from unittest.mock import Mock
+        transport = Mock()
+        for source in (CAT, by_name("olimpica"), by_name("falabella")):
+            with self.assertRaises(ValueError):
+                search(source, "termo", transport)
+        transport.get.assert_not_called()
+
+    def test_empty_distinct_from_structural_drift(self):
+        from unittest.mock import Mock
+        for source, valid_empty in ((VTEX, []), (WOO, []), (SHOP, shop_payload())):
+            transport = Mock()
+            transport.get.return_value = Response(200, "application/json", json.dumps(valid_empty).encode())
+            self.assertEqual(search(source, "termo", transport).status, "ok")
+            transport.get.return_value = Response(200, "application/json", b'{"unexpected":[]}')
+            self.assertEqual(search(source, "termo", transport).status, "unparseable")
+            self.assertEqual(transport.get.call_count, 2)
+        transport = Mock()
+        transport.get.return_value = Response(200, "application/json", b'[{}]')
+        self.assertEqual(search(VTEX, "termo", transport).status, "unparseable")
+        transport.get.assert_called_once()
+
+    def test_invalid_json_media_duplicate_keys_and_nonfinite(self):
+        from unittest.mock import Mock
+        for mime, body in (("text/html", b'[]'),
+                           ("application/json", b'{"resources":{"results":{"products":[],"products":[]}}}'),
+                           ("application/json", b'{"resources":{"results":{"products":[NaN]}}}')):
+            transport = Mock()
+            transport.get.return_value = Response(200, mime, body)
+            self.assertEqual(search(SHOP, "termo", transport).status, "unparseable")
+            transport.get.assert_called_once()
+
+    def test_conflicting_identity_and_blocked_http_no_fallback(self):
+        from unittest.mock import Mock
+        transport = Mock()
+        payload = [vtex_product("1", "Termo", 1000), vtex_product("1", "Termo", 2000)]
+        transport.get.return_value = Response(200, "application/json", json.dumps(payload).encode())
+        self.assertEqual(search(VTEX, "termo", transport).status, "unparseable")
+        for status in (401, 403, 429):
+            transport.reset_mock()
+            transport.get.return_value = Response(status, "text/html", b'blocked')
+            result = search(VTEX, "termo", transport)
+            self.assertEqual((result.status, result.listings), ("blocked", ()))
+            transport.get.assert_called_once()
+
     def test_search_url_encodes_query_and_robots_block_is_recorded(self):
         self.assertIn("ft=termo%20acero", search_url(VTEX, "termo acero"))
         web = Web()
@@ -122,6 +170,7 @@ class CatalogTests(unittest.TestCase):
         result = fetch_catalog(CAT, fetcher(web))
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0].listings, ())
+        self.assertEqual(result[0].status, "unparseable")
         self.assertEqual(result[1].listings[0].external_id, "9")
 
     def test_invalid_catalogue_shape_not_successful_empty_page(self):

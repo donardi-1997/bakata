@@ -112,7 +112,9 @@ def run(db, candidates, sources, fetcher, costs, commercial=None, dropi=None) ->
                 record_search(db, run_id, page)
                 seen(page)
                 catalogs.extend((listing, evidence_ref(page)) for listing in page.listings)
-            catalog_status[source.source] = pages[-1].status if pages else "empty"
+            # Do not hide an earlier failed/filtered page behind a later successful page.
+            catalog_status[source.source] = next((page.status for page in pages if page.status != "ok"),
+                                                 "ok" if pages else "empty")
         report = []
         for candidate in candidates:
             query = query_for(candidate["name"])

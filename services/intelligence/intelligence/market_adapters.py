@@ -11,6 +11,8 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 from urllib.parse import quote, urlsplit, urlunsplit
+from types import MappingProxyType
+from typing import Callable
 
 from .listing import gtin
 from .market_sources import MarketSource, USABLE
@@ -78,15 +80,9 @@ def _clean_url(url: str, host: str) -> str | None:
 
 
 def search_url(source: MarketSource, query: str) -> str:
-    q = quote(query, safe="")
-    if source.kind == "vtex-search":
-        return f"https://{source.host}/api/catalog_system/pub/products/search?ft={q}&_from=0&_to={MAX_RESULTS - 1}"
-    if source.kind == "shopify-suggest":
-        return (f"https://{source.host}/search/suggest.json?q={q}"
-                f"&resources%5Btype%5D=product&resources%5Blimit%5D={MAX_RESULTS}")
-    if source.kind == "woocommerce-store-api":
-        return f"https://{source.host}/wp-json/wc/store/v1/products?search={q}&per_page={MAX_RESULTS}"
-    raise ValueError("Source kind has no search adapter")
+    spec = adapter_for(source, "search")
+    return f"https://{source.host}" + spec.endpoint.format(query=quote(query, safe=""), limit=spec.limit,
+                                                            last=spec.limit - 1)
 
 
 def parse_vtex(source: MarketSource, data) -> list[MarketListing]:
@@ -219,18 +215,91 @@ def enrich_from_json_ld(listing: MarketListing, fetcher: PoliteFetcher) -> tuple
     return SearchResult(listing.source, f"jsonld:{listing.external_id}", listing.url, "ok", detail, digest, ()), enriched
 
 
-PARSERS = {"vtex-search": parse_vtex, "shopify-suggest": parse_shopify, "woocommerce-store-api": parse_woocommerce,
-           "shopify-catalog": parse_shopify_catalog}
+@dataclass(frozen=True)
+class StructuredAdapter:
+    operation: str
+    endpoint: str
+    collection_path: tuple[str, ...]
+    limit: int
+    parser: Callable
+
+
+# Single executable registry for existing structured market sources.
+# HTML enrichment remains separate; no browser/model fallback is registered.
+ADAPTERS = MappingProxyType({
+    "vtex-search": StructuredAdapter("search", "/api/catalog_system/pub/products/search?ft={query}&_from=0&_to={last}", (), MAX_RESULTS, parse_vtex),
+    "shopify-suggest": StructuredAdapter("search", "/search/suggest.json?q={query}&resources%5Btype%5D=product&resources%5Blimit%5D={limit}",
+                                        ("resources", "results", "products"), MAX_RESULTS, parse_shopify),
+    "woocommerce-store-api": StructuredAdapter("search", "/wp-json/wc/store/v1/products?search={query}&per_page={limit}",
+                                               (), MAX_RESULTS, parse_woocommerce),
+    "shopify-catalog": StructuredAdapter("catalog", "/products.json?limit={limit}&page={page}", ("products",), 250, parse_shopify_catalog),
+})
+PARSERS = MappingProxyType({kind: spec.parser for kind, spec in ADAPTERS.items()})
 CATALOG_PAGES = 4
+
+
+def adapter_for(source, operation):
+    if source.status != USABLE:
+        raise ValueError("Source is not usable")
+    spec = ADAPTERS.get(source.kind)
+    if spec is None or spec.operation != operation:
+        raise ValueError("No admitted structured adapter for operation")
+    return spec
+
+
+def _unique_json(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("Non-finite JSON value")
+
+
+def decode_structured(source, spec, response):
+    """Validate the envelope before interpreting records; no network or fallback."""
+    mime = response.content_type.split(";", 1)[0].strip().lower()
+    if mime != "application/json" and not (mime.startswith("application/") and mime.endswith("+json")):
+        raise ValueError("Unexpected JSON media type")
+    data = json.loads(response.body.decode("utf-8-sig"), object_pairs_hook=_unique_json,
+                      parse_constant=_reject_constant)
+    records = data
+    for key in spec.collection_path:
+        if not isinstance(records, dict) or key not in records:
+            raise ValueError("Unexpected collection envelope")
+        records = records[key]
+    if not isinstance(records, list) or len(records) > spec.limit:
+        raise ValueError("Unexpected collection cardinality")
+    rows = spec.parser(source, data)
+    unique = {}
+    for row in rows:
+        previous = unique.setdefault(row.external_id, row)
+        if previous != row:
+            raise ValueError("Conflicting product identity")
+    return len(records), tuple(unique.values())
+
+
+def _collection_outcome(raw_count, rows):
+    if raw_count and not rows:
+        return "unparseable", f"0 valid listings from {raw_count} records"
+    return "ok", f"{len(rows)} listings from {raw_count} records"
+
+
+def _http_outcome(status):
+    return "blocked" if status in (401, 403, 429) else "http_error"
+
 
 
 def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchResult]:
     """Whole small public catalogue (≤ CATALOG_PAGES × 250 products), stopping at the first short page."""
-    if source.status != USABLE or source.kind != "shopify-catalog":
-        raise ValueError("Source is not a usable Shopify catalogue")
+    spec = adapter_for(source, "catalog")
     results = []
     for page in range(1, min(CATALOG_PAGES, source.max_queries_per_run) + 1):
-        url = f"https://{source.host}/products.json?limit=250&page={page}"
+        url = f"https://{source.host}" + spec.endpoint.format(limit=spec.limit, page=page)
         try:
             response = fetcher.get(url)
         except Blocked as error:
@@ -238,30 +307,23 @@ def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchRe
             break
         digest = hashlib.sha256(response.body).hexdigest()
         if response.status != 200:
-            results.append(SearchResult(source.source, f"catalog:{page}", url, "http_error", f"http {response.status}", digest, ()))
+            results.append(SearchResult(source.source, f"catalog:{page}", url, _http_outcome(response.status), f"http {response.status}", digest, ()))
             break
         try:
-            data = json.loads(response.body.decode("utf-8-sig"))
-            if not isinstance(data, dict) or not isinstance(data.get("products"), list):
-                raise ValueError("Invalid catalogue response shape")
-            raw_count = len(data["products"])
-            if raw_count > 250:
-                raise ValueError("Catalogue page exceeds requested size")
-            listings = parse_shopify_catalog(source, data)
-        except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as error:
+            raw_count, listings = decode_structured(source, spec, response)
+        except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError) as error:
             results.append(SearchResult(source.source, f"catalog:{page}", url, "unparseable", type(error).__name__, digest, ()))
             break
-        results.append(SearchResult(source.source, f"catalog:{page}", url, "ok", f"{len(listings)} listings from {raw_count} records", digest,
-                                    tuple(listings)))
+        status, detail = _collection_outcome(raw_count, listings)
+        results.append(SearchResult(source.source, f"catalog:{page}", url, status, detail, digest, listings))
         # Filtered rows are not evidence of a terminal supplier page.
-        if raw_count < 250:
+        if raw_count < spec.limit:
             break
     return results
 
 
 def search(source: MarketSource, query: str, fetcher: PoliteFetcher) -> SearchResult:
-    if source.status != USABLE:
-        raise ValueError("Source is not usable")
+    spec = adapter_for(source, "search")
     query = " ".join(str(query).split())[:100]
     if not query:
         raise ValueError("Empty query")
@@ -272,13 +334,10 @@ def search(source: MarketSource, query: str, fetcher: PoliteFetcher) -> SearchRe
         return SearchResult(source.source, query, url, "blocked", str(error), None, ())
     digest = hashlib.sha256(response.body).hexdigest()
     if response.status not in (200, 206):
-        return SearchResult(source.source, query, url, "http_error", f"http {response.status}", digest, ())
+        return SearchResult(source.source, query, url, _http_outcome(response.status), f"http {response.status}", digest, ())
     try:
-        data = json.loads(response.body.decode("utf-8-sig"))
-        listings = PARSERS[source.kind](source, data)
-    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        raw_count, listings = decode_structured(source, spec, response)
+    except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError) as error:
         return SearchResult(source.source, query, url, "unparseable", type(error).__name__, digest, ())
-    unique = {}
-    for row in listings:
-        unique.setdefault(row.external_id, row)
-    return SearchResult(source.source, query, url, "ok", f"{len(unique)} listings", digest, tuple(unique.values()))
+    status, detail = _collection_outcome(raw_count, listings)
+    return SearchResult(source.source, query, url, status, detail, digest, listings)

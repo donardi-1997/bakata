@@ -96,3 +96,22 @@ not successful empty catalogues. Require the existing usable shopify-catalog
 kind and respect its configured page budget within the existing four-page cap.
 A terminal response or budget cap still does not certify supplier coverage.
 Tests use only fixtures. No live acquisition, new source admission or publication.
+
+## Phase 4 — registered structured adapters and response drift
+The existing market_adapters module owns an immutable executable registry of
+the four structured adapter types, endpoints, collection paths, maximum row
+counts and parsers. It reuses the existing source status and transport controls.
+Unsupported operations and non-usable sources are rejected before fetching.
+No browser/model fallback is registered. Dropi's separate guarded connector and
+JSON-LD enrichment are unchanged.
+
+Validate media type, JSON syntax (including duplicate keys and non-finite
+constants), collection envelope and row bounds before normalization.
+A genuinely empty collection is distinct from a malformed response or a
+nonempty collection with zero valid identities. Conflicting duplicate
+identities are rejected; identical duplicates are collapsed. Partial
+normalization records raw versus accepted counts. HTTP 401/403/429 are marked
+blocked and not retried by these adapters. Catalogue summary preserves the
+first non-ok page instead of hiding it behind a later successful page.
+This is deterministic response validation, not a proof of source coverage or
+comprehensive schema-drift detection. No live provider or competitor requests.
