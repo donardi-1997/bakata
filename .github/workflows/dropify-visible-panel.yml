@@ -15,6 +15,7 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
+      - 'scripts/test-visible-catalog-cost-restore-ci.sh'
       - 'scripts/bif-observed-pilot-preflight.php'
       - 'scripts/bif-observed-candidate-preflight.php'
       - 'services/intelligence/intelligence/observed_cost_handoff.py'
@@ -222,6 +223,7 @@ jobs:
           assert {k:v for k,v in r.items() if k!="checked_at"}=={k:v for k,v in other.items() if k!="checked_at"}
           print("Exact candidate private readiness, binding, authorization and repeat read PASS")
           PY
+          bash scripts/test-visible-catalog-cost-restore-ci.sh "$selection"
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export
         run: |
