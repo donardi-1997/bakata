@@ -53,6 +53,27 @@ jobs:
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
         run: docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-persistence-ci.php)"
+      - name: Observed pilot read-only readiness preflight
+        run: |
+          set -euo pipefail
+          php -l scripts/bif-observed-pilot-preflight.php
+          code="$(tail -n +2 scripts/bif-observed-pilot-preflight.php)"
+          if docker compose run --rm -T cli wp eval "$code" >/dev/null 2>&1; then
+            echo "Unauthenticated preflight unexpectedly accepted"; exit 1
+          fi
+          actor="$(docker compose run --rm -T cli wp user list --role=administrator --field=ID)"
+          [[ "$actor" =~ ^[1-9][0-9]*$ ]]
+          docker compose run --rm -T cli wp --user="$actor" eval "$code" | python3 -c '
+          import json,sys
+          r=json.load(sys.stdin)
+          assert r["schema"]=="bakata-observed-pilot-preflight-v1"
+          c=r["catalog"]
+          assert c["products"]>0 and c["review"]>0 and c["retained"]>0
+          assert c["products"]==c["review"]+c["retained"]
+          assert r["status"]=="candidates-for-review"
+          assert not any(r[k] for k in ("provider_called","dispatch_authorized","commercial_authorized","spend_authorized"))
+          print("Observed pilot aggregate preflight PASS")
+          '
       - name: Cost review ledger and PHP-Python private handoff on disposable MariaDB
         run: |
           set -euo pipefail
