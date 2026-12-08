@@ -97,6 +97,19 @@ class ReleaseTests(unittest.TestCase):
                 release.receive_bpr(Path("."),SHA,api,{"run_id":31,"run_attempt":1},99,1)
         api.download.assert_not_called()
 
+    def test_census_component_uses_its_own_verifier(self):
+        api=Mock()
+        api.pages.side_effect=[[run()],jobs()]
+        with patch.object(release,"is_main_ancestor",return_value=True), \
+             patch.object(release,"receive_census",return_value={"decision":"verified"}) as census, \
+             patch.object(release,"receive_bpr") as bpr:
+            result=release.plan(Path("."),SHA,"production",api,publisher_run=31,publisher_attempt=1,component="intelligence-census")
+        census.assert_called_once()
+        bpr.assert_not_called()
+        self.assertEqual(result["component"],"intelligence-census")
+        self.assertEqual(result["decision"],"NO-GO")
+        self.assertFalse(result["deployment_authorized"])
+
     def test_qa_paused(self):
         result,_=assess("qa")
         self.assertEqual(result["logical_instance"],"bakata-qa-2gb")

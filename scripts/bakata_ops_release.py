@@ -13,6 +13,8 @@ from bpr_provenance import (
     _positive_int, PUBLISH_WORKFLOW, MAX_BUNDLE_BYTES,
 )
 
+from bakata_ops_census_artifact import receive_census
+
 SCHEMA = "bakata-control-release-plan-v1"
 # Logical names are not physical resource identities. These are reviewed
 # candidate bindings, not live attestations or permission grants.
@@ -85,14 +87,16 @@ def receive_bpr(root, source, api, ci, run_id, attempt):
     return receipt
 
 
-def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_attempt=None):
+def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_attempt=None, component="store"):
     if target not in TARGETS or not isinstance(source, str) or not COMMIT.fullmatch(source):
         raise ValueError("invalid-release-request")
+    if component not in ("store", "intelligence-census"):
+        raise ValueError("invalid-release-component")
     if (publisher_run is None) != (publisher_attempt is None):
         raise ValueError("incomplete-publisher-reference")
     result = {
         "schema": SCHEMA, "repository": REPOSITORY, "candidate_sha": source,
-        "target": target, "logical_instance": TARGETS[target],
+        "target": target, "component": component, "logical_instance": TARGETS[target],
         "candidate_target_binding": dict(TARGET_BINDINGS[target]),
         "target_binding_verified": False,
         "legacy_route": {"role": LEGACY_ROLE, "document": LEGACY_DOCUMENT,
@@ -122,7 +126,8 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
             artifact_check.update(state="blocked", reason="exact-main-ci-required")
         else:
             try:
-                result["artifact_receipt"] = receive_bpr(root, source, api, result["ci"],
+                receive = receive_census if component == "intelligence-census" else receive_bpr
+                result["artifact_receipt"] = receive(root, source, api, result["ci"],
                                                          publisher_run, publisher_attempt)
                 artifact_check.update(state="verified")
             except ProvenanceError as exc:
@@ -144,6 +149,7 @@ def main(argv=None):
     parser.add_argument("--target", choices=sorted(TARGETS), required=True)
     parser.add_argument("--repository-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--component", choices=("store","intelligence-census"), default="store")
     parser.add_argument("--publisher-run", type=int)
     parser.add_argument("--publisher-attempt", type=int)
     args = parser.parse_args(argv)
@@ -154,7 +160,8 @@ def main(argv=None):
             raise ValueError("builder-checkout-mismatch")
         api = GitHubApi(REPOSITORY, os.environ.get("GITHUB_TOKEN",""), "https://api.github.com")
         result = plan(args.repository_root,args.source,args.target,api,
-                      publisher_run=args.publisher_run,publisher_attempt=args.publisher_attempt)
+                      publisher_run=args.publisher_run,publisher_attempt=args.publisher_attempt,
+                      component=args.component)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(result,stream,sort_keys=True,indent=2)
             stream.write("\n")
