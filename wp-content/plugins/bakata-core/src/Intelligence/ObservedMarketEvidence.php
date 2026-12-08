@@ -187,7 +187,7 @@ final class ObservedMarketEvidence
     }
 
     /** Read-only progress across the existing commercial lifecycle. No state transition. */
-    public static function dossierProgress(array $row,array $candidate,array $entries,?array $research=null): array
+    public static function dossierProgress(array $row,array $candidate,array $entries,?array $research=null,bool $costPanel=false): array
     {
         if (($candidate['identity']??null)!==$row['identity']
             || ($candidate['observed_at']??null)!==$row['observed_at']
@@ -204,22 +204,22 @@ final class ObservedMarketEvidence
             ['label'=>'Observación del proveedor','value'=>$review?'Por investigar':'Retenida','tone'=>$review?'primary':'warning','anchor'=>'bk-product-origin'],
             ['label'=>'Investigación','value'=>$state['label'],'tone'=>$state['tone'],'anchor'=>'bk-product-research'],
             ['label'=>'Mercado y equivalencia','value'=>$market,'tone'=>$marketTone,'anchor'=>'bk-product-reference-quality'],
-            ['label'=>'Evaluación económica','value'=>'Sin evaluación vinculada','tone'=>'muted','anchor'=>'bk-product-economics'],
+            ['label'=>'Evaluación económica','value'=>$costPanel?'Consultar revisión y cálculo':'Sin evaluación vinculada','tone'=>'muted','anchor'=>$costPanel?'bk-cost-review':'bk-product-economics'],
             ['label'=>'Decisión y experimentación','value'=>'Sin autorización comercial','tone'=>'warning','anchor'=>'bk-product-decision'],
             ['label'=>'Rendimiento','value'=>'Sin resultados vinculados','tone'=>'muted','anchor'=>'bk-product-decision'],
         ];
     }
 
-    private static function progressMarkup(array $row,array $candidate,array $entries,?array $research): string
+    private static function progressMarkup(array $row,array $candidate,array $entries,?array $research,bool $costPanel): string
     {
         $h='<section class="bk-card" id="bk-product-progress"><h3>Estado del expediente</h3><p class="bk-muted">Estados de esta observación exacta, no etapas aprobadas ni avance porcentual.</p><ul>';
-        foreach (self::dossierProgress($row,$candidate,$entries,$research) as $stage)
+        foreach (self::dossierProgress($row,$candidate,$entries,$research,$costPanel) as $stage)
             $h.='<li><a href="#'.esc_attr($stage['anchor']).'">'.esc_html($stage['label']).'</a> · '.AdminCharts::badge($stage['value'],$stage['tone']).'</li>';
         return $h.'</ul></section>';
     }
 
     /** Pure presentation of an observed candidate. Missing facts remain explicitly unknown. */
-    public static function productOverview(array $row,array $c,array $entries,?array $research=null): string
+    public static function productOverview(array $row,array $c,array $entries,?array $research=null,bool $costPanel=false): string
     {
         $references=self::referenceSummary($row,$entries);
         $number=static fn($n):string=>$n===null?'Desconocido':number_format($n,0,',','.');
@@ -240,7 +240,7 @@ final class ObservedMarketEvidence
             $h.='<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value!==''?$value:'Sin dato').'</dd></div>';
         }
         $h.='</dl><div class="bk-product__actions"><a class="button" href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$c['identity']],admin_url('admin.php'))).'">Historial del producto</a></div></section>';
-        $h.=self::progressMarkup($row,$c,$entries,$research);
+        $h.=self::progressMarkup($row,$c,$entries,$research,$costPanel);
         $h.='<div class="bk-grid"><section class="bk-card" id="bk-product-decision"><h3>Preparación comercial</h3>'.AdminCharts::badge('Sin autorización comercial','warning')
             .'<p>'.($held?'Actualiza o revisa la observación antes de solicitar investigación.':'Completa y valida evidencia antes de decidir una prueba.').'</p>'
             .'<ul class="bk-evidence-checklist">';
@@ -268,8 +268,9 @@ final class ObservedMarketEvidence
             $c=FunnelPanel::observedCandidate($row,time());
             $entries=self::entries($id);
             $research=ObservedResearchRequest::dossierContext($row);
-            echo self::productOverview($row,$c,$entries,$research);
+            echo self::productOverview($row,$c,$entries,$research,true);
             ObservedResearchRequest::render($row,$c,$research);
+            ObservedCostReviewPanel::render($row,$c,time());
             echo '<section class="bk-card" id="bk-product-add-reference"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
             $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];
             $result=isset($_GET['bk_result'])&&is_string($_GET['bk_result'])?$_GET['bk_result']:'';

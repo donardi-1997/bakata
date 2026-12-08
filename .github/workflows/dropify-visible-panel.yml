@@ -9,9 +9,22 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchRequest.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchAttempt.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedCostReview.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedCostReviewPanel.php'
+      - 'wp-content/plugins/bakata-core/bakata-core.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php'
       - 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js'
       - 'scripts/test-visible-catalog*.php'
+      - 'services/intelligence/intelligence/observed_cost_handoff.py'
+      - 'services/intelligence/intelligence/observed_cost_return.py'
+      - 'services/intelligence/intelligence/observed_campaign_return.py'
+      - 'services/intelligence/intelligence/observed_cost_executor.py'
+      - 'services/intelligence/intelligence/observed_campaign.py'
+      - 'services/intelligence/intelligence/campaign_economics.py'
+      - 'services/intelligence/tests/test_observed_cost_handoff.py'
+      - 'services/intelligence/intelligence/observed_economics.py'
+      - 'services/intelligence/intelligence/observed_market.py'
+      - 'services/intelligence/intelligence/scoring.py'
       - 'qa/dropify-visible-save.mjs'
       - 'qa/dropify-visible-export.mjs'
       - 'qa/package.json'
@@ -40,6 +53,114 @@ jobs:
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
         run: docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-persistence-ci.php)"
+      - name: Cost review ledger and PHP-Python private handoff on disposable MariaDB
+        run: |
+          set -euo pipefail
+          umask 077
+          packet=$(mktemp)
+          result=$(mktemp)
+          signed=$(mktemp)
+          combined=$(mktemp)
+          selection=$(mktemp)
+          trap 'rm -f "$packet" "$result" "$signed" "$combined" "$selection"; unset BAKATA_COST_RETURN_KEY_HEX' EXIT
+          export BAKATA_COST_RETURN_KEY_HEX=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_PACKET_FIXTURE=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-review-ci.php)" > "$packet"
+          PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_handoff < "$packet" > "$result"
+          python3 - "$result" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding="utf-8") as f:
+              r=json.load(f)
+          assert r["schema"]=="bakata-local-cost-calculation-v1"
+          assert r["unit"]["status"]=="scenario-prepared"
+          assert r["unit"]["contribution_minor"]==5540500
+          assert r["unit"]["unit_break_even_ad_cost_minor"]==5540500
+          assert not any(r[k] for k in ("transport_verified","live_revision_verified","commercial_authorized","dispatch_authorized","spend_authorized"))
+          print("Private PHP-Python economic handoff fixture PASS")
+          PY
+          PYTHONPATH=services/intelligence python3 -m intelligence.observed_cost_return < "$packet" > "$signed"
+          PYTHONPATH=services/intelligence python3 - "$packet" "$signed" > "$combined" <<'PY'
+          import json,os,sys,time
+          from intelligence.observed_cost_handoff import consume
+          from intelligence.observed_campaign_return import sign
+          from intelligence.observed_campaign import SCHEMA,ALLOCATION,EVIDENCE
+          with open(sys.argv[1],"rb") as f:
+              raw=f.read()
+          with open(sys.argv[2],encoding="utf-8") as f:
+              unit=json.load(f)
+          now=int(time.time())
+          u=consume(raw,now=now)["unit"]
+          a=dict(schema=SCHEMA,identity=u["identity"],observed_at=u["observed_at"],
+              observation_digest=u["observation_digest"],review_sha256=u["review_sha256"],
+              currency="COP",unit="minor-100-per-peso",assumption_ref="cod-ci",reviewer_ref="fixture",
+              reviewed_at=now,valid_until=min(now+900,u["valid_until"]),allocation=ALLOCATION,
+              losses=dict(failed_delivery_loss_minor=1800000,return_loss_minor=3000000),
+              plan=dict(placed_orders=20,ad_cpa_minor=2000000,fixed_test_cost_minor=10000000,
+                        max_loss_minor=50000000,target_profit_per_placed_order_minor=100000),
+              scenarios=dict(base=dict(retained_bps=8000,failed_delivery_bps=1500,returned_bps=500),
+                             stress=dict(retained_bps=6500,failed_delivery_bps=2500,returned_bps=1000)),
+              evidence_refs={k:"fixture-"+k for k in EVIDENCE})
+          print(json.dumps(dict(unit=unit,campaign=sign(raw,a,now=now,key=bytes.fromhex(os.environ["BAKATA_COST_RETURN_KEY_HEX"])))))
+          PY
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_COST_EXECUTOR_FIXTURE=1 -e BAKATA_COST_RETURN_KEY_HEX cli wp eval "$(tail -n +2 scripts/test-visible-catalog-cost-return-ci.php)" < "$combined" > "$selection"
+          PYTHONPATH=services/intelligence python3 - "$selection" <<'PY'
+          import json,os,re,subprocess,sys,time
+          from intelligence.observed_cost_handoff import consume
+          from intelligence.observed_cost_executor import (ComposeTransport, safe_error_location,
+              validation_category, DIAGNOSTIC_FILES, DIAGNOSTIC_TYPES)
+          with open(sys.argv[1],encoding="utf-8") as f:
+              selection=json.load(f)
+          packet=selection["packet"]
+          now=int(time.time())
+          u=consume(json.dumps(packet).encode(),now=now)["unit"]
+          # Exercise the real read-only transport independently before any import.
+          # This must return the same selected revision, not an archived fixture.
+          phase="construct"
+          try:
+              transport=ComposeTransport(project=os.environ["COMPOSE_PROJECT_NAME"])
+              phase="project"
+              projected=transport.project(u["identity"],packet["revision_id"],selection["actor"],"unit")
+              phase="consume"
+              live=consume(projected,now=int(time.time()))
+              phase="binding"
+              assert live["revision_id"]==packet["revision_id"] and live["unit"]["identity"]==u["identity"]
+              assert live["review_payload_sha256"]==packet["review_payload_sha256"]
+          except Exception as exc:
+              raise AssertionError("read-only executor preflight "+phase+": "+validation_category(exc)+" / "+safe_error_location(exc)) from None
+          print("Real executor projection and current revision binding PASS")
+          now=int(time.time())
+          a=selection["assumptions"]
+          a.update(review_sha256=u["review_sha256"],reviewed_at=now,valid_until=min(now+900,u["valid_until"]))
+          common=[sys.executable,"-m","intelligence.observed_cost_executor","--identity",u["identity"],
+                  "--revision",packet["revision_id"],"--wp-user",str(selection["actor"]),
+                  "--compose-project",os.environ["COMPOSE_PROJECT_NAME"],"--apply"]
+          def run(mode,expected):
+              raw=json.dumps(a).encode() if mode=="campaign" else b""
+              p=subprocess.run(common+["--mode",mode],input=raw,capture_output=True,timeout=100)
+              if p.returncode != 0:
+                  # The executor emits fixed messages; never dump its subprocess stderr.
+                  diagnostic=p.stderr.decode("utf-8",errors="replace").strip()
+                  stages=("Projection failed","Projection JSON refused","Signing refused",
+                          "Import unconfirmed; inspect dossier before retry","Economic execution refused; inspect the private dossier.")
+                  stage,sep,detail=diagnostic.partition(" / ")
+                  categories=("compose-option","image-unavailable","network-unavailable","database-unavailable",
+                              "operator-refused","review-not-current","review-changed","review-unavailable",
+                              "intent-refused","authentication-refused","php-parse-error","php-fatal-error","unclassified")
+                  allowed_details=tuple("Local CLI refused ["+c+"]" for c in categories)+("Local CLI unavailable or timed out","Unexpected CLI output")
+                  from intelligence.observed_cost_executor import VALIDATION_CATEGORIES
+                  validation_messages=tuple("Economic execution refused ["+c+"]; inspect the private dossier." for c in set(VALIDATION_CATEGORIES.values())|{"local-io","json","encoding","unclassified"})
+                  safe=stage if stage in stages or stage in validation_messages else "unclassified executor failure"
+                  if sep and detail in allowed_details and stage in stages: safe+=" / "+detail
+                  match=re.fullmatch(r"([A-Za-z]+)@([a-z_]+[.]py|unknown):([0-9]{1,6})",detail)
+                  if sep and stage in validation_messages and match and match[1] in DIAGNOSTIC_TYPES|{"Other"} and match[2] in DIAGNOSTIC_FILES|{"unknown"}:
+                      safe+=" / "+detail
+                  raise AssertionError("executor "+mode+" "+expected+": "+safe)
+              assert json.loads(p.stdout)==dict(status=expected,commercial_authorized=False,dispatch_authorized=False,spend_authorized=False)
+          run("unit","saved")
+          run("campaign","saved")
+          run("unit","existing-result-no-write")
+          run("campaign","existing-result-no-write")
+          print("Local economic executor unit/COD and immutable-result rehearsal PASS")
+          PY
       - uses: ./.github/actions/bci-qa-dependencies
       - name: Browser save and original export
         run: |
