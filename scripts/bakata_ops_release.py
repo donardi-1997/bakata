@@ -14,6 +14,7 @@ from bpr_provenance import (
 )
 
 from bakata_ops_census_artifact import receive_census
+from bakata_ops_release_identity import candidate as identity_candidate, validate as validate_identity_proposal
 
 SCHEMA = "bakata-control-release-plan-v1"
 # Logical names are not physical resource identities. These are reviewed
@@ -99,6 +100,7 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
         "target": target, "component": component, "logical_instance": TARGETS[target],
         "candidate_target_binding": dict(TARGET_BINDINGS[target]),
         "target_binding_verified": False,
+        "candidate_identity": identity_candidate(target),
         "legacy_route": {"role": LEGACY_ROLE, "document": LEGACY_DOCUMENT,
                          "eligible": False, "reason": "retired-dev-route-not-production-adapter"},
         "created_at": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
@@ -158,6 +160,7 @@ def main(argv=None):
             raise ValueError("unexpected-workflow-context")
         if checkout_head(args.repository_root) != os.environ.get("GITHUB_SHA"):
             raise ValueError("builder-checkout-mismatch")
+        validate_identity_proposal(args.repository_root)
         api = GitHubApi(REPOSITORY, os.environ.get("GITHUB_TOKEN",""), "https://api.github.com")
         result = plan(args.repository_root,args.source,args.target,api,
                       publisher_run=args.publisher_run,publisher_attempt=args.publisher_attempt,

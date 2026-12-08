@@ -1,0 +1,95 @@
+{
+  "schema": "bakata-bco-release-identity-v1",
+  "mode": "offline-candidate",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "repository": "donardi-1997/bakata",
+  "session_seconds": 900,
+  "activation": false,
+  "roles": {
+    "production": {
+      "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionPreflight",
+      "environment": "production",
+      "managed_instance": "mi-03c850e1e5e8f0cc5",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:production"
+              }
+            }
+          }
+        ]
+      },
+      "inline_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadManagedInstanceInventory",
+            "Effect": "Allow",
+            "Action": [
+              "ssm:DescribeInstanceInformation"
+            ],
+            "Resource": "*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            }
+          }
+        ]
+      },
+      "execution_authority": false
+    },
+    "qa": {
+      "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseQaPreflight",
+      "environment": "qa",
+      "managed_instance": "mi-0a10430256ad6f22d",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::765761474007:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:qa"
+              }
+            }
+          }
+        ]
+      },
+      "inline_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Sid": "ReadManagedInstanceInventory",
+            "Effect": "Allow",
+            "Action": [
+              "ssm:DescribeInstanceInformation"
+            ],
+            "Resource": "*",
+            "Condition": {
+              "StringEquals": {
+                "aws:RequestedRegion": "us-east-1"
+              }
+            }
+          }
+        ]
+      },
+      "execution_authority": false
+    }
+  }
+}

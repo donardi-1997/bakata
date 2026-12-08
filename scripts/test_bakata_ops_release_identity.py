@@ -1,0 +1,46 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import bakata_ops_release_identity as identity
+
+
+class IdentityTests(unittest.TestCase):
+    def test_reviewed_proposal(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(identity.validate(root), identity.expected_contract())
+
+    def test_roles_are_distinct_and_neither_can_execute(self):
+        prod, qa = [identity.candidate(t) for t in ("production", "qa")]
+        self.assertNotEqual(prod["role_arn"], qa["role_arn"])
+        self.assertEqual(qa["activation"], "paused")
+        for row in (prod, qa):
+            self.assertFalse(row["execution_authority"])
+            self.assertFalse(row["environment_protection_verified"])
+
+    def test_reject_privilege_or_trust_drift(self):
+        for mutation in ("send", "wildcard", "qa-cross", "active", "region"):
+            proposal = copy.deepcopy(identity.expected_contract())
+            prod = proposal["roles"]["production"]
+            if mutation == "send":
+                prod["inline_policy"]["Statement"][0]["Action"].append("ssm:SendCommand")
+            elif mutation == "wildcard":
+                prod["trust_policy"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] = "*"
+            elif mutation == "qa-cross":
+                prod["managed_instance"] = proposal["roles"]["qa"]["managed_instance"]
+            elif mutation == "active":
+                proposal["activation"] = True
+            else:
+                prod["inline_policy"]["Statement"][0]["Condition"]["StringEquals"]["aws:RequestedRegion"] = "*"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / identity.PATH
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(proposal))
+                with self.assertRaisesRegex(ValueError, "scope-drift"):
+                    identity.validate(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -39,6 +39,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(binding["hostname"],"ip-172-26-1-7")
         self.assertEqual(binding["environment"],"production")
         self.assertFalse(result["target_binding_verified"])
+        self.assertFalse(result["candidate_identity"]["execution_authority"])
+        self.assertFalse(result["candidate_identity"]["environment_protection_verified"])
         self.assertFalse(result["legacy_route"]["eligible"])
         self.assertEqual(result["legacy_route"]["document"],"Bakata-DeployDev")
         self.assertTrue(any(c["name"]=="legacy-deployment-route-reconciled" and c["state"]=="pending" for c in result["checks"]))
