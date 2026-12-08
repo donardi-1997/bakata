@@ -219,7 +219,10 @@ class HandoffTests(unittest.TestCase):
             with patch.dict(os.environ, {"COMPOSE_FILE":"bad.yaml", "COMPOSE_PROJECT_NAME":"unrelated", KEY_ENV:"f"*64}):
                 with patch("intelligence.observed_cost_executor.subprocess.run", side_effect=fake_run):
                     self.assertEqual(transport._wp(1, "fixture"), b"{}")
-            self.assertEqual(ComposeTransport(root).project, "bakata")
+            default_transport = ComposeTransport(root)
+            self.assertEqual(default_transport.project_name, "bakata")
+            self.assertTrue(callable(default_transport.project))
+            self.assertTrue(callable(transport.project))
 
     def test_cli_diagnostics_never_return_raw_stderr(self):
         from intelligence.observed_cost_executor import cli_failure_category
@@ -267,6 +270,13 @@ class HandoffTests(unittest.TestCase):
             with patch.dict(os.environ, {"PATH":str(root)+os.pathsep+os.environ.get("PATH",""),KEY_ENV:"f"*64}):
                 transport=ComposeTransport(root,project="bci-123-catalog-panel")
                 self.assertEqual(json.loads(transport._wp(1,"fixture")), {"size":0,"has_key":False})
+                # Exercise the public transport methods, not just the private subprocess helper.
+                self.assertEqual(json.loads(transport.project("a"*64,"b"*64,1,"unit")),
+                                 {"size":0,"has_key":False})
+                self.assertEqual(json.loads(transport.project("a"*64,"b"*64,1,"campaign")),
+                                 {"size":0,"has_key":False})
+                self.assertEqual(json.loads(transport.accept("a"*64,"b"*64,1,"unit",b"fixture",b"x"*32)),
+                                 {"size":7,"has_key":True})
                 self.assertEqual(json.loads(transport._wp(1,"fixture",data=b"fixture",key=b"x"*32)), {"size":7,"has_key":True})
                 with self.assertRaisesRegex(ExecutionRefused, r"Local CLI refused \[compose-option\]") as err:
                     transport._wp(1,"fixture",data=b"fail")

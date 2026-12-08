@@ -168,7 +168,8 @@ class ComposeTransport:
         self.root = Path(root).resolve(strict=True)
         if not (self.root / "compose.yaml").is_file():
             raise ValueError("Checkout missing")
-        self.project = project
+        # Do not shadow the public project() operation with the Compose name.
+        self.project_name = project
 
     def _wp(self, actor, code, *, data=b"", key=None, limit=MAX_PACKET):
         env = os.environ.copy()
@@ -178,7 +179,7 @@ class ComposeTransport:
                      "COMPOSE_PROFILES", "COMPOSE_PATH_SEPARATOR"):
             env.pop(name, None)
         command = ["docker", "compose", "--project-directory", str(self.root),
-                   "-f", str(self.root / "compose.yaml"), "-p", self.project, "run", "--rm",
+                   "-f", str(self.root / "compose.yaml"), "-p", self.project_name, "run", "--rm",
                    "--no-deps", "--pull", "never", "-T"]
         if key is not None:
             env[KEY_ENV] = key.hex()
