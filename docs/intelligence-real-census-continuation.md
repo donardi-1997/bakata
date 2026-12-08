@@ -2,9 +2,109 @@
 
 ## Status
 
-**IN PROGRESS: 40 real unique products / four pages verified; next page 5.**
+**AUTHORIZED RANGE RECONCILED: 130 real unique products / thirteen contiguous
+pages verified; next page 14. Overall goal remains IN PROGRESS.**
 Owner approved deployment and one pages 4–13 window, at most ten new catalog
 calls, conditional on CI/image validation. Recurrence remains unapproved.
+
+### Final result — 2026-12-08 UTC
+
+| Indicator | Verified value |
+|---|---:|
+| Unique real census products | 130 |
+| Contiguous completed pages | 13 |
+| Next page | 14 |
+| Additional calls under this authorization | 10 / 10 |
+| Historical calls, including BIF-01 seed | 13 |
+| New unique census products beyond BIF-01 | 100 |
+| New / changed / unchanged panel identities in those 100 observations | 40 / 60 / 0 |
+| New persisted observations | 100 (page 4: 10; pages 5–13: 90) |
+| Duplicate IDs / provider errors | 0 / 0 |
+| Capture-coordinator errors | 1, diagnosed and reconciled without recapture |
+| Current visible catalog totals | 130 identities / 220 observations |
+| Verified census identities in the actual admin renderer | 130, over three UI pages |
+| Terminal supplier response observed | No |
+| Coverage / supplier total certified | No / no |
+| Recurrence / next update | Disabled / awaiting explicit policy and admitted adapter |
+
+Full CI `47952727733` passed on exact handoff source
+`2a718230882b5437d9f2076a89998d151943079d`, all six lanes plus `checks`.
+Image contents did not change in the handoff-only commit; every worker/proxy
+file hash was compared with the already-validated images before reuse.
+
+SSM `4b8fad59-6004-4b4b-bc27-05752cd59e02` ran the handoff contracts and
+explicitly sealed page 4 only after confirming archived evidence, permanent
+stop, empty timed set, absent pilot resources and removed disposable credentials.
+The successor was scoped to **5–13 / nine calls**, not another ten-call grant.
+BIF-01's v1 ledger was never modified.
+
+SSM `98d511b4-19ca-4726-b93d-bbeb132a70fd` succeeded: systemd invocation
+`8a0fd3c5ee3c4bb1a47189f269e64859`, 142.774 seconds, 89.5 MiB peak,
+zero swap peak. Pages 5 through 13 each archived ten rows before advancing;
+inter-page captures were approximately 12–13 seconds apart. Watchdog
+`reader-cfcf3fdd16374c38` was armed/read back before enablement. Reader finally
+disabled and owned schedules removed after verified closure.
+
+SSM `6ff13e1c-c7ba-4296-a664-33228c231e93` returned
+`REAL_CENSUS_WINDOW_RECONCILED`: SQLite integrity, all three window manifests/
+receipts, exact source chronology and cross-window IDs reconciled; all 130
+MariaDB identities, observation times and digests matched the private source
+projections, and all 130 rendered titles and identity links were present across
+the existing three admin pages. Only the ninety not-yet-published observations
+were inserted in that operation; neither BIF-01 nor page 4 persistence replayed.
+
+Private retained evidence:
+
+- `/var/lib/bakata-research/census-pages-5-13/bridge.sqlite`
+- `verified-windows/window-1` through `window-3` (including explicit partial
+  window closure), `visible-publication-receipt.json`, `census-checkpoint.json`,
+  `window-history-comparison.json`
+- `/var/lib/bakata-research/census-remainder-2a71823`: exact source manifest,
+  source patch/package lineage, immutable image mapping, scoped boot receipt,
+  and executed one-shot composition `capture_pages_5_13.py`, SHA-256
+  `cf1d8a2febfb16803d84b67411d8b79774201d120d03dfefe0032c8a91bc4b15`.
+
+The original BIF-01 archive and seed ledger are unchanged. Both later
+permanent stops (`bk_stop_38f319213db57d5e` and
+`bk_stop_587c92cb4b06beb7`), BIF-01 stop and original three barriers remain.
+Both scoped recovery drop-ins remain on the existing required Docker stop.
+No store/DB/Docker restart occurred: baseline IDs/start times and Docker PID/
+invocation match, commerce healthy. No research containers/networks, DB password
+or per-run PKI remain; timed set empty and ordinary deny restored. Final AWS
+readback: profile false, anchor false, watchdog schedules `[]`.
+
+SSM `7b896758-a9da-498f-94ea-dae0f8b73d52` independently compared all hundred
+new observations with the immediately preceding stored observations: forty
+new identities, sixty changed, zero unchanged. Sixty `display_stock` fields
+changed to **unknown**, and one title differed. This is **not evidence of an
+actual supplier inventory movement**; no stock was invented or aggregated.
+All 130 current census stock values remain unknown. Reported base prices are
+not certified costs. Previous observations remain intact.
+
+CloudTrail readback for `00:12:00–00:28:00Z` independently found exactly ten
+successful `GetSecretValue` events from the dedicated reader, exact pinned
+version and `AWSCURRENT`: one at `00:12:53Z`, nine from `00:25:36Z` through
+`00:27:18Z`. No operator identity substituted for the reader.
+
+Next action is an explicitly approved recurrent authorization envelope and
+admitted live coordinator adapter. The prepared timer is **not operational**
+and must not be enabled merely because the manual range succeeded. There is
+no authorization for page 14 in the consumed one-shot window.
+
+### Page provenance for the additional authorized range
+
+| Page | Rows | SHA-256 |
+|---|---:|---|
+| 4 | 10 | `c8c622a60369a1f4cf822d9f732f1cad7fefa1743925d81a8a964a029b0150fb` |
+| 5 | 10 | `caf8ff8b928eb5c46ac6508b5e1d4929453075aefa238ef9ccec8e9aa81f3f85` |
+| 6 | 10 | `cb5dd099fccc406896b39c990b11df4aaf4519607233cd98bc1866abf8b4dbee` |
+| 7 | 10 | `e90280be19a8d10579092ba15474b25bb351db6494bc93df49a70ac779aeae3f` |
+| 8 | 10 | `e222de81061c304375ab93995c833e6c60e24ebae4fe91620f7e253baf8278b4` |
+| 9 | 10 | `e1ea3bfd6eaa6f219c5695b58769c7f6feeb6a8498e1dc9d95ffc882fc07bff8` |
+| 10 | 10 | `a60425bca296c6a5507bbe6a4f4bbbfc7584c40e962c8cb99eaa68c7b2f00a4c` |
+| 11 | 10 | `1ef6929f5ac00b102c371536eca0f1b9999bd11e02ceb5234f434231d436b335` |
+| 12 | 10 | `55f226900946c111d9258d1c3fa3d91dfae13ebffe41dd00bc8c0091716f6c8b` |
+| 13 | 10 | `fd910c1a33e168e1aab6e5082d72b074e395ad9ce125d5661a87d7f9773a5325` |
 
 ### Executed continuation and bounded recovery
 
@@ -59,8 +159,8 @@ cannot expand the sealed authorization ceiling. `closed.json` lets the existing
 census auditor verify a truncated window and its remaining authorization;
 it cannot conceal a later attempted reservation. The remaining envelope is
 pages **5–13**, at most **nine** supplier calls: one consumed plus nine
-remaining, never a fresh ten-call allowance. Its deployment needs Full CI for
-the updated exact source before execution.
+remaining, never a fresh ten-call allowance. This handoff was subsequently
+deployed after its exact-SHA Full CI gate, as recorded above.
 
 ### Original seed adoption
 
@@ -208,6 +308,7 @@ inferred from BIF-01 or the present continuation work.
   and entry contracts passed locally; changed PHP files linted.
 - Full CI for the proposed commit is a separate required deployment gate.
 
-**Not COMPLETED:** additional capture, reconciliation/publication of that
-window, approved recurring policy and operational recurrent updates remain
-outstanding.
+**Not COMPLETED:** the authorized pages 4–13 are captured, reconciled and
+consultable, but approved recurring policy, admitted recurring live adapter
+and operational recurrent updates remain outstanding. No complete supplier
+coverage or total is claimed.
