@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
-let planningBudget="", selectedRelease=null;
+let planningBudget="", selectedRelease=null, selectedArtifact=null;
 function status(value){$("status").textContent=value;}
 const colombia=new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"medium"});
 function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(ms)?colombia.format(ms)+" (Colombia)":"Sin verificar";}
@@ -34,7 +34,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -232,16 +232,18 @@ function renderReleases(data){
   picker.value=selectedRelease;
   picker.addEventListener("change",()=>{
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
-    selectedRelease=candidates.has(picker.value)?picker.value:"";
+    selectedRelease=candidates.has(picker.value)?picker.value:"";selectedArtifact=null;
     renderReleases(data);
     $("release-version").focus();
   });
   summary.append(label,picker,element("p","Muestra acotada de ejecuciones observadas de main. Un SHA histórico requiere revalidar ancestry y CI exacto en el preparador autenticado.","note"));
+  let pinned=null;
   if(chosen){
     summary.append(element("p","SHA seleccionado: "+chosen,"note"));
     if(selected&&selected!==exact)summary.append(link("CI de la versión seleccionada","https://github.com/donardi-1997/bakata/actions/runs/"+selected.run_id));
     const store=Array.isArray(repo?.store_artifacts)?repo.store_artifacts.filter(r=>r?.scope==="inventory-only"&&r.sha===chosen&&Number.isSafeInteger(r.run_id)&&r.run_id>0&&Number.isSafeInteger(r.attempt)&&r.attempt>0):[];
     const states={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+    const selectable=new Map();
     if(store.length){
       for(const r of store){
         const expiry=Date.parse(r.expires_at);
@@ -249,12 +251,35 @@ function renderReleases(data){
         summary.append(element("p","Artefacto tienda (BPR): "+(states[state]||"Sin verificar")+" · publisher "+r.publisher_state+" · intento "+r.attempt,"note"),
           link("Ejecución BPR #"+r.run_id,"https://github.com/donardi-1997/bakata/actions/runs/"+r.run_id));
         if(state==="listed"&&Number.isSafeInteger(r.artifact_id)&&r.artifact_id>0&&/^sha256:[a-f0-9]{64}$/.test(r.github_digest||"")){
+          if(r.publisher_state==="success"&&selected?.status==="completed"&&selected.conclusion==="success"){
+            const key=[chosen,r.run_id,r.attempt,r.artifact_id,r.github_digest].join(":");
+            selectable.set(key,r);
+          }
           summary.append(element("p","ID "+r.artifact_id+" · SHA-256 contenedor GitHub: "+r.github_digest+" · vence "+localDate(r.expires_at),"note"));
         }
       }
     }else summary.append(element("p","Artefacto tienda (BPR): sin inventario para el SHA seleccionado; no implica ausencia.","note"));
     summary.append(element("p","Inventario únicamente: no verifica bytes internos, procedencia ni autorización de instalación.","note"),
       link("Consultar empaquetado BPR","https://github.com/donardi-1997/bakata/actions/workflows/bpr-release-artifact.yml"));
+    if(selectedArtifact===null&&selectable.size===1)selectedArtifact=selectable.keys().next().value;
+    if(!selectable.has(selectedArtifact))selectedArtifact="";
+    pinned=selectable.get(selectedArtifact)||null;
+    if(selectable.size){
+      const artifactLabel=element("label","Paquete BPR para preparar");artifactLabel.htmlFor="release-artifact";
+      const artifactPicker=element("select");artifactPicker.id="release-artifact";
+      const blank=element("option","Selecciona el paquete exacto");blank.value="";artifactPicker.append(blank);
+      for(const [key,r] of selectable){
+        const option=element("option","Run #"+r.run_id+" · intento "+r.attempt+" · artefacto "+r.artifact_id);
+        option.value=key;artifactPicker.append(option);
+      }
+      artifactPicker.value=selectedArtifact;
+      artifactPicker.addEventListener("change",()=>{
+        if(!access||Date.now()>=expires){expireIfNeeded();return;}
+        selectedArtifact=selectable.has(artifactPicker.value)?artifactPicker.value:"";
+        renderReleases(data);$("release-artifact")?.focus();
+      });
+      summary.append(artifactLabel,artifactPicker);
+    }
     const census=repo?.census_artifact;
     const labels={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
     if(census?.scope==="inventory-only"&&census.sha===chosen&&Object.hasOwn(labels,census.artifact_state)
@@ -263,6 +288,7 @@ function renderReleases(data){
         link("Ejecución del censo","https://github.com/donardi-1997/bakata/actions/runs/"+census.run_id));
     }else summary.append(element("p","Intelligence census: sin inventario para el SHA seleccionado.","note"));
   }
+  if(!chosen)selectedArtifact=null;
   panel.append(summary);
   const destinations=element("div",null,"grid");
   for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
@@ -276,6 +302,14 @@ function renderReleases(data){
     dl.append(element("dt","Comparación"),element("dd",chosen&&observed?(chosen===observed?"SHA coincidente":"SHA distinto; no certifica instalación"):"Sin evidencia suficiente"));
     dl.append(element("dt","Autorización"),element("dd","NO-GO · adaptador y gates pendientes"));
     card.append(dl);
+    if(pinned){
+      const commandLabel=element("label","Preparar plan para "+name+" (manual)");commandLabel.htmlFor="prepare-"+id;
+      const command=element("textarea");command.id="prepare-"+id;command.readOnly=true;command.rows=4;
+      command.value="gh workflow run ops-release-plan.yml --repo donardi-1997/bakata --ref main -f source="+chosen+
+        " -f target="+id+" -f component=store -f publisher_run="+pinned.run_id+" -f publisher_attempt="+pinned.attempt+
+        " -f expected_artifact_id="+pinned.artifact_id+" -f expected_github_digest="+pinned.github_digest;
+      card.append(commandLabel,command,element("p","Solo prepara y revalida el paquete en GitHub Actions. No despliega. El comando requiere sesión GitHub autorizada.","note"));
+    }
     const actions=element("div",null,"actions");
     for(const label of ["Desplegar a "+name,"Rollback "+name]){
       const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
@@ -565,7 +599,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
