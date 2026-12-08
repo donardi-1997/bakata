@@ -220,3 +220,30 @@ credenciales ni ejecutó los módulos instalados, no verificó todavía el
 runtime recurrente sobre el host, no modificó unidades o firewall, no
 consumió consultas ni generó identidad. Aún se requiere Full CI del SHA,
 revisión del paquete y una admisión de instalación separada.
+
+
+## Ensayo de instalación y recuperación inactiva
+
+La suite de paquete de censo verifica ahora el ZIP exacto del commit y
+ensaya el orden de escritura en un TemporaryDirectory propio. Copia
+release versionada, hook de cierre, service, timer, política inicial
+desaprobada y, al final, el drop-in de recuperación. No instala nada en
+rutas reales ni crea enlaces de activación. Conserva marcadores sintéticos
+de checkpoint, archivo, guard existente y comercio. Se rechaza cualquier
+destino preexistente antes de escribir el diario.
+
+El diario liga commit, SHA-256 del paquete, bytes y modos candidatos.
+La recuperación reconstruye el inventario desde el paquete verificado,
+rechaza deriva de cualquier destino o diario corrupto antes de eliminar,
+y solo retira archivos candidatos exactos; conserva evidencia, históricos
+y directorios. Se simulan interrupciones después del diario, en la release,
+en cada frontera de hook/unidades/política/drop-in y durante rollback,
+seguido de recuperación repetida. Recibo
+CENSUS_INSTALL_RECOVERY_REHEARSAL_PASS identifica límites ensayados.
+
+Este ensayo es de filesystem, no una prueba real de systemd, nftables,
+capacidad del host, carga de módulos root ni compatibilidad de arranque.
+No crea identidad/controlador, no ejecuta AWS/Docker, no consulta Dropi
+ni habilita el timer. Antes de instalar se necesita Full CI exacto,
+artefacto de main validado, transacción de instalación aprobada y
+preflight específico del host sin reiniciar el comercio.
