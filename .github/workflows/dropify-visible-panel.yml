@@ -114,14 +114,18 @@ jobs:
           u=consume(json.dumps(packet).encode(),now=now)["unit"]
           # Exercise the real read-only transport independently before any import.
           # This must return the same selected revision, not an archived fixture.
+          phase="construct"
           try:
               transport=ComposeTransport(project=os.environ["COMPOSE_PROJECT_NAME"])
+              phase="project"
               projected=transport.project(u["identity"],packet["revision_id"],selection["actor"],"unit")
+              phase="consume"
               live=consume(projected,now=int(time.time()))
+              phase="binding"
               assert live["revision_id"]==packet["revision_id"] and live["unit"]["identity"]==u["identity"]
               assert live["review_payload_sha256"]==packet["review_payload_sha256"]
           except Exception as exc:
-              raise AssertionError("read-only executor preflight: "+validation_category(exc)+" / "+safe_error_location(exc)) from None
+              raise AssertionError("read-only executor preflight "+phase+": "+validation_category(exc)+" / "+safe_error_location(exc)) from None
           print("Real executor projection and current revision binding PASS")
           now=int(time.time())
           a=selection["assumptions"]

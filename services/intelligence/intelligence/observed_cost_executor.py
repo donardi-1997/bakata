@@ -187,9 +187,15 @@ class ComposeTransport:
         # Fixed trusted CLI, no payload in argv or logs. Output is kept in an
         # anonymous private temporary file and only a bounded prefix is read.
         # A misbehaving local process can still consume disk until timeout.
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        if type(data) is not bytes or len(data) > 32768:
+            raise ValueError("Bounded input required")
+        with tempfile.TemporaryFile(mode="w+b") as stdin_file, \
+                tempfile.TemporaryFile(mode="w+b") as output, \
+                tempfile.TemporaryFile(mode="w+b") as errors:
+            stdin_file.write(data)
+            stdin_file.seek(0)
             try:
-                p = subprocess.run(command, cwd=self.root, env=env, input=data,
+                p = subprocess.run(command, cwd=str(self.root), env=env, stdin=stdin_file,
                                    stdout=output, stderr=errors,
                                    timeout=TIMEOUT, check=False)
             except (OSError, subprocess.TimeoutExpired):

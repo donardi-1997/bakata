@@ -212,6 +212,8 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--pull")+1], "never")
                 for name in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", KEY_ENV):
                     self.assertNotIn(name, kwargs["env"])
+                self.assertNotIn("input", kwargs)
+                self.assertEqual(kwargs["stdin"].read(), b"")
                 kwargs["stdout"].write(b"{}")
                 return type("Receipt", (), {"returncode": 0})()
             with patch.dict(os.environ, {"COMPOSE_FILE":"bad.yaml", "COMPOSE_PROJECT_NAME":"unrelated", KEY_ENV:"f"*64}):
@@ -239,3 +241,35 @@ class HandoffTests(unittest.TestCase):
             raise ValueError("private message /secret/path")
         except ValueError as exc:
             self.assertEqual(safe_error_location(exc), "ValueError@unknown:0")
+
+    def test_compose_transport_real_subprocess_binary_stdio(self):
+        import os
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from intelligence.observed_cost_executor import ComposeTransport, ExecutionRefused, KEY_ENV
+        if os.name != "posix":
+            self.skipTest("POSIX executable fixture")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "compose.yaml").write_text("name: bakata\n", encoding="utf-8")
+            # Local fixture only: no Docker daemon, network or real database.
+            docker = root / "docker"
+            docker.write_text("#!"+sys.executable+"\n"
+                "import json, os, sys\n"
+                "raw=sys.stdin.buffer.read()\n"
+                "if raw == b'fail':\n"
+                "    sys.stderr.write('unknown flag: fixture-private-marker')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write(json.dumps({'size':len(raw),'has_key':bool(os.getenv('BAKATA_COST_RETURN_KEY_HEX'))}))\n", encoding="utf-8")
+            docker.chmod(0o700)
+            with patch.dict(os.environ, {"PATH":str(root)+os.pathsep+os.environ.get("PATH",""),KEY_ENV:"f"*64}):
+                transport=ComposeTransport(root,project="bci-123-catalog-panel")
+                self.assertEqual(json.loads(transport._wp(1,"fixture")), {"size":0,"has_key":False})
+                self.assertEqual(json.loads(transport._wp(1,"fixture",data=b"fixture",key=b"x"*32)), {"size":7,"has_key":True})
+                with self.assertRaisesRegex(ExecutionRefused, r"Local CLI refused \[compose-option\]") as err:
+                    transport._wp(1,"fixture",data=b"fail")
+                self.assertNotIn("fixture-private-marker",str(err.exception))
+                with self.assertRaises(ValueError):
+                    transport._wp(1,"fixture",data=b"x"*32769)
