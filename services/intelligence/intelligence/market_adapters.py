@@ -226,10 +226,10 @@ CATALOG_PAGES = 4
 
 def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchResult]:
     """Whole small public catalogue (≤ CATALOG_PAGES × 250 products), stopping at the first short page."""
-    if source.status != USABLE:
-        raise ValueError("Source is not usable")
+    if source.status != USABLE or source.kind != "shopify-catalog":
+        raise ValueError("Source is not a usable Shopify catalogue")
     results = []
-    for page in range(1, CATALOG_PAGES + 1):
+    for page in range(1, min(CATALOG_PAGES, source.max_queries_per_run) + 1):
         url = f"https://{source.host}/products.json?limit=250&page={page}"
         try:
             response = fetcher.get(url)
@@ -241,13 +241,20 @@ def fetch_catalog(source: MarketSource, fetcher: PoliteFetcher) -> list[SearchRe
             results.append(SearchResult(source.source, f"catalog:{page}", url, "http_error", f"http {response.status}", digest, ()))
             break
         try:
-            listings = parse_shopify_catalog(source, json.loads(response.body.decode("utf-8-sig")))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            data = json.loads(response.body.decode("utf-8-sig"))
+            if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+                raise ValueError("Invalid catalogue response shape")
+            raw_count = len(data["products"])
+            if raw_count > 250:
+                raise ValueError("Catalogue page exceeds requested size")
+            listings = parse_shopify_catalog(source, data)
+        except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as error:
             results.append(SearchResult(source.source, f"catalog:{page}", url, "unparseable", type(error).__name__, digest, ()))
             break
-        results.append(SearchResult(source.source, f"catalog:{page}", url, "ok", f"{len(listings)} listings", digest,
+        results.append(SearchResult(source.source, f"catalog:{page}", url, "ok", f"{len(listings)} listings from {raw_count} records", digest,
                                     tuple(listings)))
-        if len(listings) < 250:
+        # Filtered rows are not evidence of a terminal supplier page.
+        if raw_count < 250:
             break
     return results
 

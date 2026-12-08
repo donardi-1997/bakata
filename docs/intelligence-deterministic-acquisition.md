@@ -82,3 +82,17 @@ Converse request in the new path. Strategy is labeled grounded-deterministic-v1.
 The external search operation remains chargeable independently of inference.
 No real call or cost reduction is claimed. Before enabling in real operations,
 compare query quality on a representative reviewed fixture set and complete CI.
+
+## Phase 3 — shared structured extraction
+Consolidate JSON-LD document parsing and bounded node traversal in extraction.py.
+The legacy ProductCandidate and richer Listing projections remain separate, with
+their original size, per-document node and UTF-8 error policies. No browser,
+model, network or new dependency is introduced in this parsing layer.
+
+Correct the Shopify catalogue stopping condition: the raw response cardinality,
+not the number of valid normalized listings, controls short-page termination.
+Malformed envelopes or pages exceeding the requested 250 rows are unparseable,
+not successful empty catalogues. Require the existing usable shopify-catalog
+kind and respect its configured page budget within the existing four-page cap.
+A terminal response or budget cap still does not certify supplier coverage.
+Tests use only fixtures. No live acquisition, new source admission or publication.

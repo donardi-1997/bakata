@@ -113,6 +113,36 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(first.url, "https://ct.example.co/products/termo-500")
         self.assertIsNone(kit.price_minor)
 
+    def test_filtered_full_page_does_not_stop_catalogue(self):
+        web = Web()
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        web.routes[prefix + "1"] = {"products": [{}] * 250}
+        web.routes[prefix + "2"] = {"products": [
+            {"id": 9, "title": "Termo", "handle": "termo", "variants": []}]}
+        result = fetch_catalog(CAT, fetcher(web))
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0].listings, ())
+        self.assertEqual(result[1].listings[0].external_id, "9")
+
+    def test_invalid_catalogue_shape_not_successful_empty_page(self):
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        for payload in ({}, {"products": {}}, {"products": [{}] * 251}):
+            web = Web()
+            web.routes[prefix + "1"] = payload
+            result = fetch_catalog(CAT, fetcher(web))
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0].status, "unparseable")
+            self.assertEqual(result[0].listings, ())
+
+    def test_catalogue_respects_source_page_budget(self):
+        from dataclasses import replace
+        web = Web()
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        web.routes[prefix + "1"] = {"products": [{}] * 250}
+        self.assertEqual(len(fetch_catalog(replace(CAT, max_queries_per_run=1), fetcher(web))), 1)
+        with self.assertRaises(ValueError):
+            fetch_catalog(VTEX, fetcher(web))
+
     def test_run_matches_catalog_without_per_candidate_requests(self):
         web = Web()
         web.routes["https://ct.example.co/products.json?limit=250&page=1"] = {"products": [
