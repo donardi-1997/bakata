@@ -1,0 +1,58 @@
+# Deterministic acquisition — proposed architecture (phase 1)
+
+Status: offline spike, not admitted for live acquisition.
+
+## Decision proposed
+Use deterministic acquisition and validation before model inference. The existing
+Dropify WooCommerce connector, guarded PHP worker, Python coordinator, archive,
+history and Intelligence projection remain authoritative for Dropi. They already
+perform acquisition without a model. Do not introduce a second Dropi reader,
+change page semantics, bypass the proxy, or infer missing stock/cost.
+
+Order of preference per authorized source:
+1. Existing supported connector or authorized structured response.
+2. Static structured/HTML extraction using versioned selectors and validation.
+3. Playwright for a source that actually requires browser rendering, after
+   separate review of its resource needs, permissions and network boundary.
+4. Model-assisted diagnosis of structural drift only outside the capture path;
+   reviewed selector changes and offline regression tests before use.
+
+No new service, dependency, model or infrastructure is required in this spike.
+The existing pinned Playwright QA dependency is reused only for synthetic tests.
+
+## Evidence and contracts
+PR #289 documents 130 real unique products in 13 pages historically; no global
+coverage or current supplier total is established by that evidence. The live
+catalog reader stays under its current reviewed policy, immutable images,
+budget, ledger, mTLS, scoped identity, watchdog and fail-closed gates.
+No historical call grants are expanded by this proposal.
+
+The synthetic fixture test has a deliberately restricted markup grammar and
+separate fixture schema. It emits a content digest, stable identity, literal
+displayed price and null stock. Missing values remain unknown. It rejects
+invalid/duplicate identities, malformed prices and unexpected markup. It is
+not a live HTML sanitizer, supplier schema or publication adapter. Page-level
+request count is not an OS-level network audit.
+
+## Acceptance plan
+- Inventory existing acquisition paths and identify actual model invocations;
+  measure model requests, latency, bytes, error rates and observation validity
+  per source and stage. No claimed performance gain until measured.
+- Keep existing archives and catalog contracts unchanged; define source-specific
+  normalization/provenance, versioned selectors and drift detection before
+  extending to another source.
+- Run the synthetic DOM spike in the existing QA environment:
+  `node --test qa/intelligence-acquisition.test.mjs` (Chromium installed).
+- Run `python scripts/bci.py fast` and the required exact-SHA Full CI before
+  integration. The spike is not yet wired into the CI manifest.
+- If evidence justifies a browser runtime, review sandbox, egress allowlist,
+  request limits, retention, resources and source authorization. Do not install
+  it in the production reader by default.
+- The existing Intelligence catalog action should use the existing coordinator,
+  not a browser bypass. Complete traversal, incremental refresh, and recurrence
+  must retain their current admission policies and truthful coverage labels.
+- Keep Bedrock downstream for analysis; no autonomous model-generated selector
+  changes or model calls inside the normal capture path.
+
+Non-goals: live provider requests, credentials, timers, production deployment,
+new IAM, catalog publication, and changes to existing authorization scope.
