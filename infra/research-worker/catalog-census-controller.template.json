@@ -1,11 +1,11 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "PROPOSAL ONLY until explicitly approved: x509-bound census controller; disabled reader is separate. No secret or Dropi permission, SSO, IAM mutation or automatic schedule.",
+  "Description": "Disabled autonomous Dropi census controller identity. No activation or schedule creation by stack.",
   "Parameters": {
     "ControllerCaCertificate": {
       "Type": "String",
-      "Description": "Public PEM only of a new controller-only CA. Private CA/key is never a template parameter or Git artifact.",
-      "AllowedPattern": "(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----[\r\n]*"
+      "Description": "Public PEM of dedicated controller-only CA; no private key",
+      "AllowedPattern": "(?s)-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE-----[\\r\\n]*"
     }
   },
   "Resources": {
@@ -13,7 +13,7 @@
       "Type": "AWS::RolesAnywhere::TrustAnchor",
       "Properties": {
         "Name": "bakata-intelligence-catalog-census-controller-ca",
-        "Enabled": true,
+        "Enabled": false,
         "Source": {
           "SourceType": "CERTIFICATE_BUNDLE",
           "SourceData": {
@@ -28,8 +28,12 @@
             "Value": "Bakata"
           },
           {
+            "Key": "Environment",
+            "Value": "prod"
+          },
+          {
             "Key": "Purpose",
-            "Value": "catalog-census-controller-only"
+            "Value": "catalog-census-controller"
           }
         ]
       }
@@ -43,7 +47,7 @@
           "Version": "2012-10-17",
           "Statement": [
             {
-              "Sid": "OnlyDedicatedControllerCertificate",
+              "Sid": "DedicatedControllerCertificate",
               "Effect": "Allow",
               "Principal": {
                 "Service": "rolesanywhere.amazonaws.com"
@@ -55,9 +59,7 @@
               ],
               "Condition": {
                 "StringEquals": {
-                  "aws:SourceAccount": {
-                    "Ref": "AWS::AccountId"
-                  },
+                  "aws:SourceAccount": "765761474007",
                   "aws:PrincipalTag/x509Subject/CN": "bakata-intelligence-catalog-census-controller"
                 },
                 "ArnEquals": {
@@ -74,12 +76,12 @@
         },
         "Policies": [
           {
-            "PolicyName": "OnlyExactReaderWindowControl",
+            "PolicyName": "ExactReaderWindowControl",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
                 {
-                  "Sid": "ExactReaderProfileOnly",
+                  "Sid": "ExactReaderProfile",
                   "Effect": "Allow",
                   "Action": [
                     "rolesanywhere:GetProfile",
@@ -89,7 +91,7 @@
                   "Resource": "arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470"
                 },
                 {
-                  "Sid": "ExactReaderAnchorOnly",
+                  "Sid": "ExactReaderAnchor",
                   "Effect": "Allow",
                   "Action": [
                     "rolesanywhere:GetTrustAnchor",
@@ -99,25 +101,26 @@
                   "Resource": "arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2"
                 },
                 {
-                  "Sid": "ExistingWatchdogGroupInventory",
-                  "Effect": "Allow",
-                  "Action": "scheduler:ListSchedules",
-                  "Resource": "*"
-                },
-                {
-                  "Sid": "OnlyOwnedReaderNamedWatchdog",
+                  "Sid": "ExactWatchdogScheduleNames",
                   "Effect": "Allow",
                   "Action": [
                     "scheduler:CreateSchedule",
                     "scheduler:GetSchedule",
                     "scheduler:DeleteSchedule"
                   ],
-                  "Resource": {
-                    "Fn::Sub": "arn:aws:scheduler:us-east-1:${AWS::AccountId}:schedule/bakata-prod-reader-stop/reader-*"
-                  }
+                  "Resource": [
+                    "arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile",
+                    "arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor"
+                  ]
                 },
                 {
-                  "Sid": "PassOnlyExistingDisableOnlyWatchdogRole",
+                  "Sid": "ListScheduleMetadata",
+                  "Effect": "Allow",
+                  "Action": "scheduler:ListSchedules",
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "PassDisableOnlyWatchdog",
                   "Effect": "Allow",
                   "Action": "iam:PassRole",
                   "Resource": "arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX",
@@ -137,8 +140,12 @@
             "Value": "Bakata"
           },
           {
+            "Key": "Environment",
+            "Value": "prod"
+          },
+          {
             "Key": "Purpose",
-            "Value": "catalog-census-control-only-no-secret-access"
+            "Value": "catalog-census-controller"
           }
         ]
       }
@@ -147,7 +154,7 @@
       "Type": "AWS::RolesAnywhere::Profile",
       "Properties": {
         "Name": "bakata-intelligence-catalog-census-controller",
-        "Enabled": true,
+        "Enabled": false,
         "DurationSeconds": 900,
         "AcceptRoleSessionName": false,
         "RoleArns": [
@@ -156,6 +163,21 @@
               "ControllerRole",
               "Arn"
             ]
+          }
+        ],
+        "SessionPolicy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"ExactReaderProfile\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetProfile\",\"rolesanywhere:EnableProfile\",\"rolesanywhere:DisableProfile\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:profile/e4832a27-3259-44e5-a53d-92bd746fa470\"},{\"Sid\":\"ExactReaderAnchor\",\"Effect\":\"Allow\",\"Action\":[\"rolesanywhere:GetTrustAnchor\",\"rolesanywhere:EnableTrustAnchor\",\"rolesanywhere:DisableTrustAnchor\"],\"Resource\":\"arn:aws:rolesanywhere:us-east-1:765761474007:trust-anchor/bab496f6-d084-4b2b-903a-4766c7f692f2\"},{\"Sid\":\"ExactWatchdogScheduleNames\",\"Effect\":\"Allow\",\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:DeleteSchedule\"],\"Resource\":[\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-profile\",\"arn:aws:scheduler:us-east-1:765761474007:schedule/bakata-prod-reader-stop/reader-????????????????-anchor\"]},{\"Sid\":\"ListScheduleMetadata\",\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"},{\"Sid\":\"PassDisableOnlyWatchdog\",\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}}}]}",
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Environment",
+            "Value": "prod"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "catalog-census-controller"
           }
         ]
       }
@@ -170,19 +192,19 @@
         ]
       }
     },
-    "ControllerProfileArn": {
-      "Value": {
-        "Fn::GetAtt": [
-          "ControllerProfile",
-          "ProfileArn"
-        ]
-      }
-    },
     "ControllerAnchorArn": {
       "Value": {
         "Fn::GetAtt": [
           "ControllerAnchor",
           "TrustAnchorArn"
+        ]
+      }
+    },
+    "ControllerProfileArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ControllerProfile",
+          "ProfileArn"
         ]
       }
     }

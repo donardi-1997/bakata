@@ -20,14 +20,14 @@ deshabilitados entre ventanas.** El perfil de control, carente de acceso a
 secretos/proveedor, no es el perfil del lector.
 
 Permisos identidad propuestos, sin wildcard de recursos excepto el prefijo
-`reader-*` indispensable para crear schedules aún no emitidos:
+`reader-????????????????-profile` y `reader-????????????????-anchor` para schedules aún no emitidos:
 
 | Capacidad | Recurso exacto |
 |---|---|
 | `GetProfile`, `EnableProfile`, `DisableProfile` | Perfil lector existente `e4832a27-3259-44e5-a53d-92bd746fa470` |
 | `GetTrustAnchor`, `EnableTrustAnchor`, `DisableTrustAnchor` | Anchor lector existente `bab496f6-d084-4b2b-903a-4766c7f692f2` |
 | `ListSchedules` | `*` obligatorio: AWS Scheduler no admite autorización IAM por recurso/grupo para esta operación. La petición en SDK sigue pasando `GroupName=bakata-prod-reader-stop`, inspecciona el token de paginación y falla cerrado si existe una página adicional. |
-| `CreateSchedule`, `GetSchedule`, `DeleteSchedule` | `arn:aws:scheduler:us-east-1:${AWS::AccountId}:schedule/bakata-prod-reader-stop/reader-*` |
+| `CreateSchedule`, `GetSchedule`, `DeleteSchedule` | `arn:aws:scheduler:us-east-1:${AWS::AccountId}:schedule/bakata-prod-reader-stop/reader-????????????????-{profile,anchor}` (dos patrones separados) |
 | `iam:PassRole`, condición `iam:PassedToService=scheduler.amazonaws.com` | Sólo rol watchdog instalado `arn:aws:iam::765761474007:role/bakata-prod-reader-stop-watchdog-StopRole-0ypMK9tAkkcX` |
 
 No permite `secretsmanager:*`, `dropi:*`, modificaciones IAM, `UpdateSchedule`,
@@ -56,7 +56,7 @@ Archivo: `infra/research-worker/catalog-census-policy.initial.example.json`.
   "store": "1",
   "interval_seconds": 300,
   "pages_per_window": 10,
-  "max_requests_per_day": 120,
+  "max_requests_per_day": 100,
   "total_request_budget": 100,
   "max_catalog_page": 100,
   "valid_until": null,
@@ -118,3 +118,16 @@ revisado, instalar la política inicial aprobada y activar el timer hasta
 La ejecución consolidada sigue pendiente de la aprobación explícita.
 
 [intelligence-catalog-census-recurring-policy.md]
+
+## Recuperación del código local
+
+El commit recuperado 634097c aún no estaba listo para operar. Se consolidó la
+plantilla de #290 con perfil y anchor deshabilitados y presupuesto 100/100,
+se eliminó el flock anidado, se vinculó la sesión al plazo reservado, se
+materializó el ledger una sola vez, y se corrigió la composición deny/lease/
+shape y el contexto PHP. Se reserva una copia de archivo activa bajo
+catalog-census-archive; las evidencias históricas permanecen intactas.
+Antes de desplegar sigue siendo obligatorio comprobar el arranque de las
+barreras para nuevas ventanas recurrentes, las dependencias del host, la
+adopción de los trece recibos reales y la primera ejecución supervisada.
+No hay autorización nueva ni cambios en producción por este commit.

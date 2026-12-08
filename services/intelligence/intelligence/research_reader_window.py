@@ -53,9 +53,12 @@ def verify_active_window(*, policy_path, expected_policy_digest, roles,
             or not isinstance(watchdog_at, str)):
         raise ValueError("Exact persisted watchdog scope required")
     at = datetime.fromisoformat(watchdog_at)
-    if at.tzinfo != timezone.utc:
-        raise ValueError("Watchdog UTC timestamp required")
+    if at.tzinfo != timezone.utc or not now < at:
+        raise ValueError("Watchdog UTC timestamp expired or invalid")
     expected = requests(watchdog_run, at, STOP_ROLE, now=at-timedelta(minutes=6))
+    inventory = schedules(scheduler)
+    if len(inventory) != 2 or {s.get("Name") for s in inventory} != {p["Name"] for p in expected}:
+        raise ValueError("Window watchdog inventory drift")
     for item in expected:
         observed = scheduler.get_schedule(Name=item["Name"], GroupName=GROUP)
         verify_schedule(observed, item)
@@ -86,7 +89,8 @@ def reader_window(*, root, policy_path, sts, roles, scheduler, close_egress,
 
 @contextmanager
 def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
-                  clock=lambda: datetime.now(timezone.utc)):
+                  clock=lambda: datetime.now(timezone.utc),
+                  reserved_until=None, expected_policy_digest=None):
     """Arm -> verify -> enable -> admission callback -> close -> disable.
 
     No supplier request is made here. Caller must reserve its durable budget
@@ -104,7 +108,14 @@ def _reader_window(*, policy_path, sts, roles, scheduler, close_egress,
     if reader_state(roles) != (False, False) or schedules(scheduler):
         raise ValueError("Previous reader window is not closed")
     run = "reader-"+uuid.uuid4().hex[:16]
-    deadline = now+timedelta(seconds=270)
+    if expected_policy_digest is not None and approved_digest != expected_policy_digest:
+        raise ValueError("Reserved policy changed")
+    if reserved_until is None:
+        reserved_until = min(int(now.timestamp())+270, approved["valid_until"])
+    if (type(reserved_until) is not int or
+            not int(now.timestamp())+30 < reserved_until <= min(int(now.timestamp())+270, approved["valid_until"])):
+        raise ValueError("Reserved window deadline invalid")
+    deadline = datetime.fromtimestamp(reserved_until, timezone.utc)
     at = (now+timedelta(minutes=6)).replace(second=0, microsecond=0)
     planned = requests(run, at, STOP_ROLE, now=now)
     # Partial arming leaves successful disable schedules in place. Never enable.

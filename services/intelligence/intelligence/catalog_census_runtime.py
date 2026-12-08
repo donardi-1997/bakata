@@ -140,7 +140,7 @@ def service_client(credentials, service):
             retries={"total_max_attempts": 1}, proxies={}, ignore_configured_endpoint_urls=True))
 
 
-def production_admission():
+def production_admission(*, require_empty=True):
     """Validate installed barriers and unchanged commerce; never restart either."""
     if INSTALL_ROOT not in [Path(p) for p in sys.path]:
         sys.path.insert(0, str(INSTALL_ROOT))
@@ -152,9 +152,11 @@ def production_admission():
             or transaction.inventory() != journal["candidate"]
             or installed.daemon() != receipt["docker"] or installed.commerce() != receipt["commerce"]):
         raise ValueError("Installed guards or commercial health changed")
-    installed.no_pilot()
+    if require_empty:
+        installed.no_pilot()
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress")).verify()
     EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-4-13")).verify()
+    EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-5-13")).verify()
     historical_stops()
     return True
 
@@ -231,8 +233,8 @@ class HostWindow:
                 errors.append("egress")
         if errors:
             raise ValueError("Uncertain scoped cleanup: "+",".join(errors))
-        self.closed = True
         production_admission()
+        self.closed = True
         return True
 
 
@@ -250,8 +252,11 @@ class LiveCensusRuntime:
                 roles = stack.enter_context(closing(service_client(controller, "rolesanywhere")))
                 scheduler = stack.enter_context(closing(service_client(controller, "scheduler")))
                 with _reader_window(policy_path=policy_path, sts=sts, roles=roles,
-                                    scheduler=scheduler, close_egress=window.close) as (admit, receipt):
+                                    scheduler=scheduler, close_egress=window.close,
+                                    reserved_until=window.until,
+                                    expected_policy_digest=claim["policy_digest"]) as (admit, receipt):
                     admit()
+                    window.egress.grant(verify_runtime=window.verify_runtime)
                     durable(window.directory/"window-admission.json", encode({
                         "schema": "bakata-census-window-admission-v1",
                         "policy_digest": receipt["policy_digest"],
@@ -269,11 +274,11 @@ class LiveCensusRuntime:
                     supervise(DockerRuntime(window.binding), window.child, window.binding.until, egress=window.egress)
             if receipt["state"] != "reader-disabled-verified":
                 raise ValueError("Reader closure not verified")
+            with closing(PilotLedger(window.root/"ledger.sqlite")) as ledger:
+                materialize_window(window.directory, ledger)
             durable(window.directory/"runtime-receipt.json", encode({
                 "pilot_ledger": str(window.root/"ledger.sqlite"),
                 "reader_state": "reader-disabled-verified", "egress_closed": True}).encode())
-            with closing(PilotLedger(window.root/"ledger.sqlite")) as ledger:
-                materialize_window(window.directory, ledger)
         finally:
             window.close()
 
@@ -296,17 +301,27 @@ class LiveCensusRuntime:
                     "display_stock":"" if row["simple_stock"] is None else str(row["simple_stock"]),
                     "category":", ".join(row["categories"]), "warehouse":row["warehouse"], "store":"bakata.store"})
             if rows:
-                result.append({"schema":"bakata-dropify-visible-v1", "captured_at":at.replace("Z", ".000Z"), "rows":rows})
+                result.append({"schema":"bakata-dropify-visible-v1", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
         return result
 
     def _publish(self, directory, hashes, mode):
         info = self.publisher.lstat()
-        if self.publisher.resolve() != self.publisher or info.st_uid != 0 or info.st_mode & 0o022:
+        if (self.publisher.resolve() != self.publisher or not self.publisher.is_file()
+                or info.st_uid != 0 or info.st_mode & 0o022):
             raise ValueError("Publisher must not be replaceable")
-        result = subprocess.run(["/usr/bin/docker", "exec", "--user", "33:33", "-i", "bakata-wordpress-1",
+        # Pass reviewed host source to PHP CLI; payload remains on stdin.
+        source = read_record(self.publisher, 32768).decode("utf-8")
+        if not source.startswith("<?php\n"):
+            raise ValueError("Unexpected publisher source")
+        frames = self._frames(directory, hashes)
+        if not frames:
+            return {"state":"intelligence-verified","page_hashes":hashes,"products":0}
+        nonempty_hashes = [digest for digest, path in zip(hashes, sorted(Path(directory).glob("page-*.json")))
+                           if decode(path.read_bytes(), datetime.now(timezone.utc))[1]["rows"]]
+        result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", "bakata-wordpress-1",
             "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
-            str(self.publisher), mode], input=json.dumps({"pages":self._frames(directory, hashes),
-            "pageHashes":hashes}).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+            "-r", source.removeprefix("<?php\n"), "--", mode],
+            input=json.dumps({"pages":frames, "pageHashes":nonempty_hashes}).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
         if result.returncode or len(result.stdout) > 65536:
             raise ValueError("Publication uncertain; inspect read-only, do not replay write")
         response = json.loads(result.stdout)
@@ -326,12 +341,15 @@ def prepare_window(window):
     production_admission()
     require_capacity(COMPACT_LAB)
     window.directory.mkdir(mode=0o700)
-    window.root.mkdir(mode=0o700, parents=True)
+    durable(window.directory/"run.json", encode(window.claim["plan"]).encode())
+    for path in (window.state, window.state/"runs", window.root):
+        path.mkdir(mode=0o700)
     if not verify_host(window.boundary, window.private):
         raise ValueError("Dedicated subnets collide with host routes")
     (window.state/"egress").mkdir(mode=0o700)
-    window.egress = EgressLifecycle(window.state/"egress", window.root,
-                                    window.boundary, until=window.until)
+    window.egress = EgressLifecycle(window.state, window.root,
+                                    window.boundary, until=window.until,
+                                    intent_state=window.state/"egress")
     window.egress.prepare()
     pki = window.stack.enter_context(packages(window.root, window.run, window.until))
     with closing(PilotLedger(Path(window.claim["predecessor_ledger"]).resolve())) as predecessor:
@@ -350,12 +368,14 @@ def prepare_window(window):
         window.until, window.config["images"]["worker"], window.config["images"]["database"],
         window.config["images"]["proxy"], window.root, pki/"client", guarded_proxy=True)
     docker, deny = ShapeDocker(shape), DenyAdapter(window.boundary)
-    binding = stage_shape(window.state, shape, docker, deny,
+    window.docker = docker
+    binding = stage_shape(window.state, shape, docker, deny, deny_prepared=True,
                           verify_host=lambda:verify_host(window.boundary, window.private))
+    window.binding = binding
     boot_shape(window.state, binding, docker, deny)
     boot_guarded_proxy(window.state, binding, docker, deny, ledger)
     def verify():
-        production_admission()
+        production_admission(require_empty=False)
         preflight(binding, profile=COMPACT_LAB)
         pp, dp = (docker.inspect("container", binding.proxy)["State"]["Pid"],
                   docker.inspect("container", binding.database)["State"]["Pid"])
@@ -366,8 +386,7 @@ def prepare_window(window):
             if pg.listeners() != [shape.proxy_private+":8443"]:
                 raise ValueError("Proxy listener drift")
         return True
-    window.egress.grant(verify_runtime=verify)
-    window.binding, window.docker = binding, docker
+    window.verify_runtime = verify
 
 
 def _close_active(root, config_path):
@@ -381,7 +400,7 @@ def _close_active(root, config_path):
         raise ValueError("Unknown active claim; do not recreate or skip")
     window = HostWindow(root=root, claim=active, config=controller_config(config_path))
     try:
-        window.binding = load_binding(window.state)
+        window.binding = load_binding(window.state) if window.state.is_dir() else None
         if window.binding is not None:
             from .research_live_guarded_recovery import load_shape
             plan, _ = load_shape(window.state)
@@ -435,8 +454,10 @@ def capture_worker():
                     scheduler=scheduler, watchdog_run=admission["watchdog_run"],
                     watchdog_at=admission["watchdog_at"], now=datetime.now(timezone.utc))
                 scope = ledger.start_page(now=int(time.time()))
-                raw = launch(scope, timeout=min(35, scope["until"]-time.time()))
-                durable(directory/("page-"+str(scope["page"])+".json"), raw)
+                remaining = scope["until"]-time.time()
+                if remaining <= 0:
+                    raise ValueError("Reserved page expired")
+                raw = launch(scope, timeout=min(35, remaining))
                 ledger.save(scope, raw, now=int(time.time()))
                 ledger.archive_saved(bridge, now=int(time.time()))
                 count += 1
@@ -444,7 +465,6 @@ def capture_worker():
                     raise ValueError("Archive integrity failure")
             if count == 0:
                 raise ValueError("No complete reserved page; never retry")
-            materialize_window(directory, ledger)
 
 
 def main():
@@ -456,6 +476,7 @@ def main():
     parser.add_argument("--publisher", type=Path, default=PUBLISHER)
     parser.add_argument("--status", action="store_true", help="Read-only checkpoint/closure; never provisions or activates")
     parser.add_argument("--close-active", action="store_true", help="Close existing active window only; never execute its pages")
+    parser.add_argument("--reconcile-active", action="store_true", help="Read-only reconciliation of verified closure and publication")
     parser.add_argument("--seed-ledger", type=Path)
     parser.add_argument("--seed-windows", nargs="+", type=Path)
     args = parser.parse_args()
@@ -465,25 +486,21 @@ def main():
         with (args.root/"autocensus.lock").open("r+") as handle:
             fcntl.flock(handle, fcntl.LOCK_SH)
             result = status(args.root, now=int(time.time()))
-    else:
+    elif args.close_active:
         from .research_local_autocensus import _lock
         with _lock(args.root):
-            if args.close_active:
-                result = _close_active(args.root, args.config)
-            elif args.seed_windows or args.seed_ledger:
-                if not args.seed_windows or not args.seed_ledger:
-                    parser.error("Explicit ordered seed windows AND final ledger required")
-                result = adopt_windows(args.root, args.seed_windows, args.seed_ledger, now=int(time.time()))
-            else:
-                adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
-                now = int(time.time())
-                with coordinator_ledger(args.root) as receipts:
-                    state = receipts._read(KEY)
-                if state["active"] is not None:
-                    # Reader closure and application commits are verified; no automatic replay.
-                    result = reconcile_active(args.root, adapter=adapter, now=now)
-                else:
-                    result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter)
+            result = _close_active(args.root, args.config)
+    elif args.seed_windows or args.seed_ledger:
+        if not args.seed_windows or not args.seed_ledger:
+            parser.error("Explicit ordered seed windows AND final ledger required")
+        result = adopt_windows(args.root, args.seed_windows, args.seed_ledger, now=int(time.time()))
+    else:
+        adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
+        now = int(time.time())
+        if args.reconcile_active:
+            result = reconcile_active(args.root, adapter=adapter, now=now)
+        else:
+            result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time)
     print(encode(result))
 
 

@@ -46,7 +46,7 @@ class HostRuntimeTests(unittest.TestCase):
         }
         self.claim = {
             "directory": "window-0002", "plan": policy("pilot-"+"a"*16, "1", 4, 13, 1795749000, "test", "a"*64),
-            "predecessor_ledger": str(self.root/"seed.sqlite"),
+            "predecessor_ledger": str(self.root/"seed.sqlite"), "policy_digest": "a"*64,
         }
 
     def write_config(self, data=None):
@@ -109,7 +109,8 @@ class HostRuntimeTests(unittest.TestCase):
                 events.append("prepare")
                 window.root.mkdir(parents=True, mode=0o700)
                 window.binding = SimpleNamespace(until=self.claim["plan"]["until"])
-                window.egress = object()
+                window.egress = SimpleNamespace(grant=lambda **kw: events.append("grant"))
+                window.verify_runtime = lambda: True
             prepare.side_effect = prepare_no_provider
             close.side_effect = lambda window: events.append("close") or True
             reader_window.return_value.__enter__.return_value = (
@@ -121,7 +122,7 @@ class HostRuntimeTests(unittest.TestCase):
             supervise.side_effect = lambda binding, got_child, until, egress: events.append("supervise") or {"state": "coordinator-exited-zero"}
             adapter = runtime.LiveCensusRuntime(config_path=self.root/"config.json")
             adapter.execute(root=self.root, claim=self.claim, archive=self.root/"bridge.sqlite", policy_path=self.root/"policy.json")
-        self.assertEqual(events, ["prepare", "supervise", "close"])
+        self.assertEqual(events, ["prepare", "grant", "supervise", "close"])
         materialize.assert_called_once()
         args, kwargs = popen.call_args
         self.assertTrue(kwargs["start_new_session"])
@@ -154,12 +155,18 @@ class HostRuntimeTests(unittest.TestCase):
         import hashlib
         digest = hashlib.sha256(raw).hexdigest()
         adapter = runtime.LiveCensusRuntime(publisher=self.root/"publisher.php")
-        info = SimpleNamespace(st_uid=0, st_mode=0o755)
+        adapter.publisher.write_text("<?php\n// offline fixture\n")
         answers = []
         def invoke(command, **kwargs):
             answers.append((command, kwargs))
             return SimpleNamespace(returncode=0, stdout=json.dumps({"state":"intelligence-verified", "products":10}).encode())
-        with patch.object(Path, "lstat", return_value=info), patch.object(runtime.subprocess, "run", side_effect=invoke):
+        original_lstat = Path.lstat
+        def metadata(path):
+            info = original_lstat(path)
+            if path != adapter.publisher:
+                return info
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=invoke):
             self.assertEqual(adapter.publish(directory, [digest])["products"], 10)
             self.assertEqual(adapter.verify_publication(directory, [digest])["state"], "intelligence-verified")
         self.assertEqual([a[0][-1] for a in answers], ["publish", "verify"])
@@ -185,6 +192,8 @@ class PolicyDocumentsTests(unittest.TestCase):
         self.assertIn("StopRole", pass_role["Resource"])
         self.assertEqual(pass_role["Condition"]["StringEquals"]["iam:PassedToService"], "scheduler.amazonaws.com")
         self.assertEqual(document["Resources"]["ControllerProfile"]["Properties"]["DurationSeconds"], 900)
+        self.assertFalse(document["Resources"]["ControllerProfile"]["Properties"]["Enabled"])
+        self.assertFalse(document["Resources"]["ControllerAnchor"]["Properties"]["Enabled"])
         for mode in ("initial", "maintenance"):
             data = json.loads((base/f"catalog-census-policy.{mode}.example.json").read_text())
             self.assertFalse(data["approved"])

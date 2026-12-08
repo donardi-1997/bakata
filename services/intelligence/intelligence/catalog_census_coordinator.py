@@ -274,7 +274,13 @@ def materialize_window(directory, pilot):
     if (not rows or [r["page"] for r in rows] != list(range(s.get("first", 1), s["next_page"]))
             or any(r["state"] != "archived" or hashlib.sha256(r["raw"]).hexdigest() != r["sha"] for r in rows)):
         raise ValueError("Uncertain or changed page; never skip it")
-    durable(directory/"run.json", encode(_plan_from_ledger(pilot)).encode())
+    plan_raw = encode(_plan_from_ledger(pilot)).encode()
+    plan_path = directory/"run.json"
+    if os.path.lexists(plan_path):
+        if read_record(plan_path, 8192) != plan_raw:
+            raise ValueError("Reserved plan changed")
+    else:
+        durable(plan_path, plan_raw)
     for row in rows:
         durable(directory/f"attempt-{row['page']:03d}.json",
                 encode({"run": s["run"], "page": row["page"], "at": row["reserved_at"]}).encode())
@@ -472,7 +478,7 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None):
         active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
                   "reserved": count, "charged_days": days, "started_at": now,
                   "interval_seconds": approved["interval_seconds"],
-                  "goal_target": goal,
+                  "goal_target": goal, "policy_digest": digest,
                   "predecessor_ledger": previous["pilot_ledger"]}
         charges = dict(state["budget_days"])
         for day in days:
