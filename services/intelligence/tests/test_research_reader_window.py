@@ -79,7 +79,7 @@ class ReaderWindowTests(unittest.TestCase):
         self.control = Control()
         self.now = datetime(2026, 12, 8, 1, 0, 0, tzinfo=timezone.utc)
         self.closed = 0
-        self.policy = {"approved": True}
+        self.policy = {"approved": True, "valid_until": int(self.now.timestamp())+3600}
         self.patch = patch.object(window, "read_policy", side_effect=lambda *a, **k: self.policy)
         self.patch.start()
         self.addCleanup(self.patch.stop)
@@ -172,7 +172,7 @@ class ReaderWindowTests(unittest.TestCase):
             self.policy = None
             with self.assertRaises(ValueError):
                 admit()
-            self.policy = {"approved": True}
+            self.policy = {"approved": True, "valid_until": int(self.now.timestamp())+3600}
             self.now += timedelta(seconds=271)
             with self.assertRaises(ValueError):
                 admit()
