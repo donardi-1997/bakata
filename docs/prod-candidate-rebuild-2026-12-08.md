@@ -81,6 +81,16 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
 1. WP y MariaDB aislados con red interna y **sin egress comercial**, datos y
    configuración restaurados selectivamente; tests de HPOS, plugins, media,
    PHP, persistencia, reinicio y rollback sin órdenes ni webhooks reales.
+   `scripts/bakata_candidate_wp_drill.py` prepara una prueba separada: red
+   Docker `internal`, ningún puerto publicado, límites de memoria, MariaDB
+   con scheduler apagado, usuario WP con privilegio `SELECT` únicamente,
+   secretos y ocho salts nuevos en archivos root-only, WP cron/updaters/
+   HTTP externo desactivados, sin reutilizar `wp-config.php` del respaldo.
+   Verifica mounts absolutos del artefacto y de los tres fonts, copia solo
+   WooCommerce, Mercado Pago, Dropi y uploads a un volumen nuevo, lee estado
+   WP/tema/plugins/HPOS y reinicia servicios. Un fallo preserva volúmenes
+   para diagnóstico y retira contenedores con credenciales; **no confundir
+   ese ensayo con la instalación comercial ni un recibo de despliegue**.
 2. Montar release concreta y los tres assets auxiliares en rutas absolutas
    no mutables; `create_host_path:false`; recrear WordPress/CLI porque Docker
    fija el bind mount en la creación del contenedor. Verificar mounts efectivos
