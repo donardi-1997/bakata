@@ -29,6 +29,65 @@ LEDGER = r"\Bakata\Core\Intelligence\ObservedCostReview"
 class ExecutionRefused(RuntimeError):
     pass
 
+# Exact static validator messages only; no arbitrary exception text crosses
+# the CLI boundary. Preserve ValueError for callers of the offline API.
+VALIDATION_CATEGORIES = {
+    "Explicit identity, revision, operator and mode required": "selection",
+    "Dedicated key unavailable": "key",
+    "Dedicated key required": "key",
+    "Unsupported Compose project": "compose-project",
+    "Checkout missing": "checkout",
+    "Explicit campaign assumptions required": "assumptions",
+    "Unexpected campaign assumptions": "assumptions",
+    "Bounded input required": "input-size",
+    "Handoff size": "handoff-size",
+    "Clock": "clock",
+    "Handoff contract": "handoff-contract",
+    "Scope": "handoff-scope",
+    "Handoff age": "handoff-age",
+    "Handoff digest": "handoff-digest",
+    "Review bytes": "review-digest",
+    "Review identity": "review-identity",
+    "Future relative to export": "review-future",
+    "snapshot": "snapshot-contract",
+    "scope": "snapshot-scope",
+    "digest": "snapshot-digest",
+    "timestamp": "snapshot-timestamp",
+    "stale or future": "snapshot-age",
+    "payload digest": "snapshot-payload-digest",
+    "request binding": "request-binding",
+    "candidate identity": "candidate-identity",
+    "fields": "snapshot-fields",
+    "text": "snapshot-text",
+    "identity": "snapshot-identity",
+    "amount": "snapshot-amount",
+    "held": "snapshot-held",
+    "Cost review contract": "review-contract",
+    "Cost review belongs to a different observation": "review-binding",
+    "Expired, future or unbounded review": "review-age",
+    "Explicit COP minor units required": "review-currency",
+    "Explicit bounded review reference required": "review-reference",
+    "Explicit economic inputs required": "review-inputs",
+    "Input evidence shape": "review-evidence",
+    "Unknown input cannot claim reviewed evidence": "review-evidence",
+    "Invalid economic input": "review-inputs",
+    "Unexpected selected revision": "revision-selection",
+    "Return size": "return-size",
+    "duplicate key": "duplicate-key",
+    "Nonfinite number": "nonfinite",
+}
+
+
+def validation_category(exc):
+    if isinstance(exc, OSError):
+        return "local-io"
+    if isinstance(exc, json.JSONDecodeError):
+        return "json"
+    if isinstance(exc, UnicodeError):
+        return "encoding"
+    return VALIDATION_CATEGORIES.get(str(exc), "unclassified")
+
+
 
 def cli_failure_category(raw):
     """Return a fixed diagnostic only; never expose raw CLI output."""
@@ -217,8 +276,9 @@ def main():
         if not re.fullmatch(r"Local CLI refused \[(?:compose-option|image-unavailable|network-unavailable|database-unavailable|operator-refused|review-not-current|review-changed|review-unavailable|intent-refused|authentication-refused|php-parse-error|php-fatal-error|unclassified)\]|Local CLI unavailable or timed out|Unexpected CLI output", detail):
             detail = ""
         parser.exit(1, str(exc)+(" / "+detail if detail else "")+"\n")
-    except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
-        parser.exit(1, "Economic execution refused; inspect the private dossier.\n")
+    except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError) as exc:
+        cause = exc.__cause__ if str(exc) == "Projection binding or calculation refused" else exc
+        parser.exit(1, "Economic execution refused ["+validation_category(cause)+"]; inspect the private dossier.\n")
     print(json.dumps({"status": status, "commercial_authorized": False,
                       "dispatch_authorized": False, "spend_authorized": False}))
 

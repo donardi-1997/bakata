@@ -128,7 +128,9 @@ jobs:
                               "operator-refused","review-not-current","review-changed","review-unavailable",
                               "intent-refused","authentication-refused","php-parse-error","php-fatal-error","unclassified")
                   allowed_details=tuple("Local CLI refused ["+c+"]" for c in categories)+("Local CLI unavailable or timed out","Unexpected CLI output")
-                  safe=stage if stage in stages else "unclassified executor failure"
+                  from intelligence.observed_cost_executor import VALIDATION_CATEGORIES
+                  validation_messages=tuple("Economic execution refused ["+c+"]; inspect the private dossier." for c in set(VALIDATION_CATEGORIES.values())|{"local-io","json","encoding","unclassified"})
+                  safe=stage if stage in stages or stage in validation_messages else "unclassified executor failure"
                   if sep and detail in allowed_details and stage in stages: safe+=" / "+detail
                   raise AssertionError("executor "+mode+" "+expected+": "+safe)
               assert json.loads(p.stdout)==dict(status=expected,commercial_authorized=False,dispatch_authorized=False,spend_authorized=False)

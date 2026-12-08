@@ -224,3 +224,11 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(cli_failure_category(b"PHP Fatal error: Operator required; private data"), "operator-refused")
         self.assertEqual(cli_failure_category(b"Error: unknown flag: --pull"), "compose-option")
         self.assertEqual(cli_failure_category(b"arbitrary private payload"), "unclassified")
+
+    def test_validation_diagnostic_categories_are_static(self):
+        from intelligence.observed_cost_executor import validation_category
+        self.assertEqual(validation_category(ValueError("Handoff age")), "handoff-age")
+        self.assertEqual(validation_category(ValueError("Review bytes")), "review-digest")
+        self.assertEqual(validation_category(ValueError("Unexpected selected revision")), "revision-selection")
+        self.assertEqual(validation_category(ValueError("private value 123")), "unclassified")
+        self.assertEqual(validation_category(OSError("/private/path")), "local-io")
