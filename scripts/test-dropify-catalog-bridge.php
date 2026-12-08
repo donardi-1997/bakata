@@ -24,6 +24,25 @@ ck(bakata_catalog_project([$variant],'7',1,10,'fixture-approval','')['rows'][0][
 ck(bakata_catalog_project([$variant],'7',1,10,'fixture-approval','')['rows'][0]['base_price']===null);
 $multi=clone $item; $multi->warehouse_product=[];
 ck(bakata_catalog_project([$multi],'7',1,10,'fixture-approval','')['rows'][0]['simple_stock']===null);
+$readStock=static fn($row)=>bakata_catalog_project([$row],'7',1,10,'fixture-approval','')['rows'][0]['simple_stock'];
+$single=clone $item; unset($single->stock);
+$single->warehouse_product=[(object)['stock'=>'18','private'=>'warehouse-private-canary']];
+ck($readStock($single)===18);
+ck(!str_contains(json_encode(bakata_catalog_project([$single],'7',1,10,'fixture-approval','')),'warehouse-private-canary'));
+$single->stock=18; ck($readStock($single)===18);
+$single->stock=19; ck($readStock($single)===null);
+$single->stock='invalid'; ck($readStock($single)===null);
+$single->stock=null; ck($readStock($single)===18);
+$single->warehouse_product=[(object)['stock'=>0]]; ck($readStock($single)===0);
+foreach ([null,[],(object)['stock'=>18],['bad'],[1=>(object)['stock'=>18]],
+    [(object)['stock'=>18],(object)['stock'=>0]],[(object)[]]] as $shape) {
+    $single->warehouse_product=$shape; ck($readStock($single)===null);
+}
+foreach ([-1,1000001,1.5,true,'01','1e2',' 3','',null] as $bad) {
+    $single->warehouse_product=[(object)['stock'=>$bad]]; ck($readStock($single)===null);
+}
+$single->warehouse_product=[(object)['stock'=>18]]; $single->type='VARIABLE';
+ck($readStock($single)===null);
 reject(fn()=>bakata_catalog_project([$item,$item],'7',1,10,'fixture-approval',''));
 reject(fn()=>bakata_catalog_project([$item],'8',1,10,'fixture-approval',''));
 ck(bakata_catalog_project([],'7',1,10,'fixture-approval','')['rows']===[]);
