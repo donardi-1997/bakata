@@ -117,3 +117,14 @@ Amplía el ensayo BCO-05a sobre el mismo orquestador BPR y DurableLeaseStore. El
 ## BCO-07f — observación de release en Control
 
 El colector slow consulta el último run Foundation main y un inventario acotado de su artefacto census exacto. No descarga ZIP, no concede permisos GitHub y no usa PR como evidencia productiva. La vista distingue listado, ausente, caducado y desconocido; si la API no permite la consulta, queda desconocido. El panel muestra el marcador histórico existente cuando hay evidencia fresca y declara explícitamente que instalación y rollback del nuevo controlador siguen sin recibo operativo. El marcador no acredita un lock global. Se actualiza el template generado del colector sin crear nuevos recursos ni modificar los intervalos. No hay ejecución, publicación del portal ni cambio AWS en este PR.
+
+## BCO-08a — auditoría operativa de cutover (2026-12-08)
+
+Lectura directa de GitHub y AWS, sin cambios de configuración:
+
+- Repositorio público activo, ID 1472601840, propietario ID 306037785. Rama principal main protegida; el endpoint de rama devuelve required_status_checks con contexto checks y app 15368, enforcement_level everyone. El endpoint de protección detallada devuelve HTTP 403. No certifica revisores, reglas de environments, aprobación independiente ni todas las excepciones de administración.
+- IAM: el proveedor OIDC token.actions.githubusercontent.com tiene audiencia sts.amazonaws.com. BakataGitHubDeployDevRole mantiene MaxSessionDuration=3600 y LastUsedDate 2026-12-05T16:08:16Z en us-east-1. Bakata-DeployDev sigue Active, versión 1, propietario de la cuenta esperada.
+- SSM ListCommands filtrado por documento, nodo productivo y fecha inicial 2026-12-02T00:00:00Z, sin paginación pendiente: dos comandos Success, 2026-12-02T11:26:36.545Z y 2026-12-05T16:07:59.163Z. Último ID 589971d0-2343-405f-918a-c351312fb7fd. La coincidencia temporal con LastUsedDate es evidencia de actividad reciente, no atribución concluyente a una identidad específica ni prueba de un release vigente. No se inspeccionaron parámetros ni logs privados.
+- Inventario de paths de workflows disponible, pero el escaneo completo de dependencias del rol legado no concluyó por límite de llamadas. No se declara ausencia de consumidores.
+
+Decisión: NO-GO para cutover. El rol legado no puede considerarse abandonado. Antes de habilitar otro escritor se necesita completar el inventario de dependencias, verificar las reglas efectivas de environments, confirmar la autoridad del operador, aprobar la transición del mecanismo anterior y verificar el adaptador y rollback real. No se revoca ni amplía ninguna política IAM. El preflight candidato sigue siendo solo lectura; no es una autorización de despliegue. El CI verde del PR no reemplaza la revisión ni el CI exacto de main. Esta evidencia es una observación puntual, no un recibo de autorización reutilizable.
