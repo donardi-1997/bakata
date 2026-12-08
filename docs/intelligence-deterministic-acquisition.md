@@ -158,3 +158,16 @@ not a provider meter. Token usage and monetary costs remain unknown. No new
 network calls, retained response bodies, URL telemetry, persistence schema or
 publication change. Dropi and AgentCore metrics are outside this scope. Two
 new offline regression tests plus integration assertions.
+
+## Phase 7 — optional admin projection
+Expose only bounded aggregate acquisition/delta counts and elapsed milliseconds
+in the existing private market projection. No URLs, host telemetry, raw
+responses, costs or tokens are added. Validate scope, run binding (delta),
+counter types and arithmetic in Python; PHP validates the optional exact
+key set and arithmetic before rendering a read-only KPI section in Radar de
+mercado. Legacy projections remain valid. The publisher default intentionally
+retains the legacy shape; --include-acquisition is an explicit opt-in only
+after the compatible reader is deployed, because older readers reject extra
+keys. No production flag, file or publication was changed. No authorization
+or AI scheduling is implied. Python projection and PHP contract tests cover
+the optional shape, invalid values, privacy and scope.
