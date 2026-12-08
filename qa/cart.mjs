@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { runCartViewports } from './cart-viewports.mjs';
 const require = createRequire(import.meta.url);
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
 const base = new URL('http://localhost:8080/');
@@ -208,7 +209,30 @@ async function run(width) {
     await page.screenshot({path:out('failure-cart-'+width+'.png'),fullPage:true}).catch(()=>{});
   } finally {await context.close();}
 }
-try {for(const width of [320,768,1440])await run(width);}
-finally {await browser.close();await writeFile(out('summary-cart.json'),JSON.stringify({results,failures},null,2));}
+const isolatedCommerce = process.env.GITHUB_ACTIONS==='true'
+  && Boolean(process.env.GITHUB_RUN_ID)
+  && ['browser_commerce','serial_browser_commerce'].includes(process.env.GITHUB_JOB)
+  && process.env.COMPOSE_PROJECT_NAME===`bci-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_JOB}`;
+const started=performance.now();
+const widths=[320,768,1440];
+try {
+  const outcomes=await runCartViewports(run,isolatedCommerce?2:1);
+  for(const [index,outcome] of outcomes.entries()) {
+    if(outcome.status==='rejected') failures.push({width:widths[index],phase:'context',error:String(outcome.reason)});
+  }
+  results.sort((a,b)=>a.width-b.width);
+  failures.sort((a,b)=>a.width-b.width);
+  // A missing viewport is a failure even if a worker returned normally.
+  for(const width of widths) {
+    if(!results.some(result=>result.width===width&&result.passed===true)
+       && !failures.some(failure=>failure.width===width)) {
+      failures.push({width,phase:'coverage',error:'Missing viewport result'});
+    }
+  }
+} finally {
+  await browser.close();
+  await writeFile(out('summary-cart.json'),JSON.stringify({results,failures},null,2));
+}
+console.log(`BCI_TIMING cart_viewports_seconds=${((performance.now()-started)/1000).toFixed(2)} concurrency=${isolatedCommerce?2:1}`);
 console.log(JSON.stringify({results,failures}));
 if(failures.length)process.exitCode=1;
