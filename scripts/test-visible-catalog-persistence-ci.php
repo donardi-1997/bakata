@@ -194,6 +194,24 @@ $ck(str_contains($markup,'Sin autorización comercial') && str_contains($markup,
 $ck(str_contains($markup,'Moneda sin verificar') && str_contains($markup,'Historial del producto'));
 $ck(str_contains($markup,'#bk-product-research') && str_contains($markup,'#bk-product-references'));
 $ck($market::referenceSummary($new,[])===['current'=>0,'historical'=>0]);
+$q=$market::referenceQuality($new,[$entries[0],$older]);
+$ck($q===['current'=>1,'historical'=>1,'listings'=>1,'hosts'=>1,'price_reported'=>1,'availability_reported'=>0,'conflicting'=>0]);
+$duplicate=$entries[0];$v=json_decode($duplicate['payload'],true,12,JSON_THROW_ON_ERROR);
+$v['notes']='Otra nota para el mismo anuncio';$duplicate['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$ck($market::referenceQuality($new,[$entries[0],$duplicate])['listings']===1);
+$v['price_cop']=49900;$v['availability']='available';$duplicate['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$q=$market::referenceQuality($new,[$entries[0],$duplicate]);
+$ck($q['current']===2 && $q['listings']===1 && $q['price_reported']===0 && $q['availability_reported']===1 && $q['conflicting']===1);
+$another=$duplicate;$v['url']='https://shop.example.com/otro';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$q=$market::referenceQuality($new,[$entries[0],$duplicate,$another,$older]);
+$ck($q['listings']===2 && $q['hosts']===1 && $q['price_reported']===1 && $q['historical']===1);
+$v['url']='https://market.example.com/otro';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$ck($market::referenceQuality($new,[$entries[0],$another])['hosts']===2);
+$ck($market::referenceQuality($new,[])===['current'=>0,'historical'=>0,'listings'=>0,'hosts'=>0,'price_reported'=>0,'availability_reported'=>0,'conflicting'=>0]);
+$v['equivalence']='confirmed';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+try {$market::referenceQuality($new,[$another]);throw new LogicException('Unverified provenance accepted');} catch(RuntimeException) {}
+$ck(str_contains($market::productOverview($new,$c,[$another]),'Calidad de evidencia no disponible'));
+$ck(str_contains($markup,'#bk-product-reference-quality') && str_contains($markup,'Equivalencia, demanda y cobertura de mercado siguen sin verificar'));
 echo "Observed product dossier presentation and evidence binding PASS\n";
 
 /* Bounded current-observation research states; old requests are not carried forward. */

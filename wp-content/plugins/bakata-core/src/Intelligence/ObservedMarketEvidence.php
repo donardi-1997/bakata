@@ -129,6 +129,63 @@ final class ObservedMarketEvidence
         return ['current'=>$current,'historical'=>count($entries)-$current];
     }
 
+    /** Current manual reference quality, not verified market coverage or equivalence.
+     * Group exact stored URLs; multiple versions of the same listing are not independent evidence. */
+    public static function referenceQuality(array $row,array $entries): array
+    {
+        if (count($entries)>self::MAX_PER_ID) throw new \InvalidArgumentException('Reference limit');
+        $listings=[];$hosts=[];$current=0;$historical=0;
+        foreach ($entries as $entry) {
+            if ($entry['observed_at']!==$row['observed_at'] || !hash_equals($row['digest'],$entry['observation_digest'])) {
+                ++$historical;continue;
+            }
+            ++$current;
+            $v=json_decode($entry['payload'],true,12,JSON_THROW_ON_ERROR);
+            if (!is_array($v) || ($v['provenance']??null)!=='operator-entered' || ($v['equivalence']??null)!=='unreviewed'
+                || !is_string($v['url']??null) || !array_key_exists('price_cop',$v)
+                || ($v['price_cop']!==null && (!is_int($v['price_cop']) || $v['price_cop']<1 || $v['price_cop']>1000000000))
+                || !in_array($v['availability']??null,['unknown','available','unavailable'],true))
+                throw new \RuntimeException('Reference quality');
+            // Reuse the write-side URL policy; never fetch or resolve the URL.
+            $normalized=self::normalize(['source'=>$v['source']??null,'title'=>$v['title']??null,
+                'url'=>$v['url'],'price'=>$v['price_cop']===null?'':(string)$v['price_cop'],
+                'availability'=>$v['availability'],'notes'=>$v['notes']??null]);
+            if ($normalized['url']!==$v['url']) throw new \RuntimeException('Reference URL');
+            $url=$v['url'];$host=strtolower((string)parse_url($url,PHP_URL_HOST));
+            $hosts[$host]=true;
+            $listing=$listings[$url]??['prices'=>[],'availability'=>[]];
+            if ($v['price_cop']!==null) $listing['prices'][$v['price_cop']]=true;
+            if ($v['availability']!=='unknown') $listing['availability'][$v['availability']]=true;
+            $listings[$url]=$listing;
+        }
+        $priced=0;$availability=0;$conflicting=0;
+        foreach ($listings as $listing) {
+            if (count($listing['prices'])===1) ++$priced;
+            if (count($listing['availability'])===1) ++$availability;
+            if (count($listing['prices'])>1 || count($listing['availability'])>1) ++$conflicting;
+        }
+        return ['current'=>$current,'historical'=>$historical,'listings'=>count($listings),
+            'hosts'=>count($hosts),'price_reported'=>$priced,'availability_reported'=>$availability,
+            'conflicting'=>$conflicting];
+    }
+
+    private static function qualityMarkup(array $row,array $entries): string
+    {
+        $h='<section class="bk-card" id="bk-product-reference-quality"><h3>Calidad de evidencia de mercado</h3>';
+        try {
+            $q=self::referenceQuality($row,$entries);
+            $h.=AdminCharts::kpis([
+                ['label'=>'Anuncios por URL exacta','value'=>(string)$q['listings'],'hint'=>'Referencias de la observación actual'],
+                ['label'=>'Dominios observados','value'=>(string)$q['hosts'],'hint'=>'No acredita vendedores independientes'],
+                ['label'=>'Precio declarado sin discrepancia','value'=>$q['price_reported'].' / '.$q['listings'],'hint'=>'COP manual, sin verificación'],
+                ['label'=>'Disponibilidad declarada sin discrepancia','value'=>$q['availability_reported'].' / '.$q['listings'],'hint'=>'No confirma stock'],
+                ['label'=>'Anuncios con discrepancias','value'=>(string)$q['conflicting'],'hint'=>'Precio o disponibilidad contradictorios','tone'=>$q['conflicting']?'warning':'muted'],
+            ]);
+            $h.='<p class="bk-muted">Se excluyen '.$q['historical'].' registros históricos; '.$q['current'].' registros actuales agrupados por URL exacta. Las URL alternativas pueden corresponder al mismo anuncio. Equivalencia, demanda y cobertura de mercado siguen sin verificar. No se calculan precios recomendados ni márgenes.</p>';
+        } catch (\Throwable) { $h.='<p role="status">Calidad de evidencia no disponible.</p>'; }
+        return $h.'</section>';
+    }
+
     /** Pure presentation of an observed candidate. Missing facts remain explicitly unknown. */
     public static function productOverview(array $row,array $c,array $entries): string
     {
@@ -162,8 +219,8 @@ final class ObservedMarketEvidence
             $h.='<div><dt>'.esc_html($label).'</dt><dd>Sin verificar</dd></div>';
         }
         $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada.</p></section></div>';
-        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
-        return $h;
+        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
+        return $h.self::qualityMarkup($row,$entries);
     }
 
     public static function render(): void {
