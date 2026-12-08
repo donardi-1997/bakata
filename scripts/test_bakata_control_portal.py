@@ -478,6 +478,8 @@ class PortalTests(unittest.TestCase):
             if "/pulls?" in url: return json.dumps([{"number":254,"draft":True,"updated_at":now.isoformat(),"state":"open","base":{"ref":"main","repo":{"full_name":module.REPO}}}]).encode()
             if url.endswith("/releases/latest"): raise ValueError("unavailable")
             if url.endswith("/commits/main"): return json.dumps({"sha":"a"*40}).encode()
+            if url.endswith("/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=2"):
+                return json.dumps({"workflow_runs":[]}).encode()
             if url.endswith("/actions/workflows/ci.yml/runs?branch=main&per_page=1"):
                 return json.dumps({"workflow_runs":[census_run]}).encode()
             if url.endswith("/actions/runs/42/artifacts?per_page=100"):
@@ -490,7 +492,7 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(repo["main"]["sha"],"a"*40)
             self.assertEqual(repo["census_artifact"],{"run_id":42,"attempt":1,"sha":"a"*40,
                              "ci_state":"success","artifact_state":"listed","artifact_id":17})
-            self.assertEqual(get.call_count,5)
+            self.assertEqual(get.call_count,6)
             census_artifact["expired"]=True
             self.assertEqual(module.repository_activity(now)["census_artifact"]["artifact_state"],"expired")
             census_artifact["expired"]=False
@@ -508,9 +510,42 @@ class PortalTests(unittest.TestCase):
             result=module.repository_activity(now)["census_artifact"]
             self.assertEqual(result["ci_state"],"pending")
             self.assertEqual(result["artifact_state"],"unknown")
-            self.assertEqual(get.call_count,4)
+            self.assertEqual(get.call_count,5)
             census_run["head_branch"]="feature"
             self.assertIsNone(module.repository_activity(now)["census_artifact"])
+        store_run={"id":55,"run_attempt":2,"head_sha":"d"*40,"display_title":"BPR release artifact "+"a"*40,
+                   "path":".github/workflows/bpr-release-artifact.yml","head_branch":"main","event":"workflow_dispatch",
+                   "repository":{"id":1472601840},"head_repository":{"id":1472601840},"status":"completed","conclusion":"success"}
+        store_artifact={"id":56,"name":"bpr-release-"+"a"*40+"-55-2","expired":False,
+                        "digest":"sha256:"+"e"*64,"expires_at":(now+dt.timedelta(days=1)).isoformat(),
+                        "workflow_run":{"id":55,"head_sha":"d"*40,"head_branch":"main","repository_id":1472601840,"head_repository_id":1472601840}}
+        def get_store(url,*args):
+            if "/bpr-release-artifact.yml/runs?" in url: return json.dumps({"workflow_runs":[store_run]}).encode()
+            if "/actions/runs/55/artifacts?" in url: return json.dumps({"total_count":1,"artifacts":[store_artifact]}).encode()
+            return get_repo(url,*args)
+        with patch.object(module,"get",side_effect=get_store):
+            repo=module.repository_activity(now)
+            row=repo["store_artifacts"][0]
+            self.assertEqual(row["sha"],"a"*40)
+            self.assertEqual(row["builder_sha"],"d"*40)
+            self.assertEqual(row["artifact_state"],"listed")
+            row["deployment_authorized"]=True
+            clean=portal.repository_evidence(repo,now,now)["store_artifacts"][0]
+            self.assertEqual(clean["scope"],"inventory-only")
+            self.assertNotIn("deployment_authorized",clean)
+            self.assertEqual(clean["github_digest"],"sha256:"+"e"*64)
+            row["expires_at"]=(now-dt.timedelta(seconds=1)).isoformat()
+            self.assertEqual(portal.repository_evidence(repo,now,now)["store_artifacts"][0]["artifact_state"],"expired")
+            store_artifact["workflow_run"]["head_sha"]="a"*40
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"unknown")
+            store_artifact["workflow_run"]["head_sha"]="d"*40
+            store_artifact["name"]="bpr-release-"+"a"*40+"-55-1"
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"missing")
+            store_artifact["name"]="bpr-release-"+"a"*40+"-55-2"
+            store_artifact["expired"]=True
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"expired")
+            store_run["event"]="pull_request"
+            self.assertEqual(module.repository_activity(now)["store_artifacts"],[])
         bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)

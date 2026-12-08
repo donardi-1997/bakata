@@ -240,7 +240,20 @@ function renderReleases(data){
   if(chosen){
     summary.append(element("p","SHA seleccionado: "+chosen,"note"));
     if(selected&&selected!==exact)summary.append(link("CI de la versión seleccionada","https://github.com/donardi-1997/bakata/actions/runs/"+selected.run_id));
-    summary.append(element("p","Artefacto tienda (BPR): sin inventario verificado en este portal. No se puede inferir su existencia a partir de CI.","note"),
+    const store=Array.isArray(repo?.store_artifacts)?repo.store_artifacts.filter(r=>r?.scope==="inventory-only"&&r.sha===chosen&&Number.isSafeInteger(r.run_id)&&r.run_id>0&&Number.isSafeInteger(r.attempt)&&r.attempt>0):[];
+    const states={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+    if(store.length){
+      for(const r of store){
+        const expiry=Date.parse(r.expires_at);
+        const state=r.artifact_state==="listed"?(!Number.isFinite(expiry)?"unknown":expiry<=Date.now()?"expired":"listed"):r.artifact_state;
+        summary.append(element("p","Artefacto tienda (BPR): "+(states[state]||"Sin verificar")+" · publisher "+r.publisher_state+" · intento "+r.attempt,"note"),
+          link("Ejecución BPR #"+r.run_id,"https://github.com/donardi-1997/bakata/actions/runs/"+r.run_id));
+        if(state==="listed"&&Number.isSafeInteger(r.artifact_id)&&r.artifact_id>0&&/^sha256:[a-f0-9]{64}$/.test(r.github_digest||"")){
+          summary.append(element("p","ID "+r.artifact_id+" · SHA-256 contenedor GitHub: "+r.github_digest+" · vence "+localDate(r.expires_at),"note"));
+        }
+      }
+    }else summary.append(element("p","Artefacto tienda (BPR): sin inventario para el SHA seleccionado; no implica ausencia.","note"));
+    summary.append(element("p","Inventario únicamente: no verifica bytes internos, procedencia ni autorización de instalación.","note"),
       link("Consultar empaquetado BPR","https://github.com/donardi-1997/bakata/actions/workflows/bpr-release-artifact.yml"));
     const census=repo?.census_artifact;
     const labels={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
