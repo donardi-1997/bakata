@@ -8,6 +8,7 @@ import bakata_candidate_rollback_drill as rollback
 import bakata_candidate_admin_drill as admin
 import bakata_candidate_readiness as readiness
 import bakata_candidate_pki_provision as pki
+import bakata_candidate_broker_install as broker_install
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -89,6 +90,20 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertEqual(pki.RECEIPT.parent, drill.STATE)
         self.assertEqual(len(pki.SOURCE_SHA), 64)
         self.assertEqual(pki.NAME, "bakata-credential-broker")
+
+    def test_broker_install_uses_only_pinned_sources_and_inert_units(self):
+        import hashlib
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        for name, digest in broker_install.FILES.items():
+            normalized = (root / name).read_bytes().replace(b"\r\n", b"\n")
+            self.assertEqual(hashlib.sha256(normalized).hexdigest(),
+                             digest)
+        self.assertEqual(broker_install.UNITS,
+                         ("bakata-credential-broker.service",
+                          "bakata-credential-broker.socket"))
+        self.assertEqual(broker_install.RECEIPT.parent, drill.STATE)
 
 
 if __name__ == "__main__":
