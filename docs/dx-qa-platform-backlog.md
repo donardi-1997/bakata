@@ -18,7 +18,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Safe worktree/branch/pending inventory | done | `scripts/dev_inventory.py`, JSON output, 100 toolkit tests |
 | Reclaimable-space inventory | done | Docker `system df` + cache stats; ~11.4 GB reclaimable observed |
 | Cleanup dry-run by default | done | `dev_inventory --clean-cache` plans; `--apply --yes` required |
-| Adoption contract for agents 1/2/3/5 | in-progress | Skills + AGENTS.md; agent-specific examples in `docs/developer-toolkit.md` |
+| Adoption contract for agents 1/2/3/5 | in-progress | `adoption` audit delivered; Bakata-DX is 136 commits behind main and Bakata-WA is 20 behind with an older toolkit |
 
 ## P1 — CI/CD
 
@@ -71,6 +71,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
 | Local E2E `account` / `recovery` | 191.8 s / 86.0 s (both pass) |
 | Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
+| Adoption audit (3 filtered worktrees) | 12.7 s |
 
 ## Conventions
 
