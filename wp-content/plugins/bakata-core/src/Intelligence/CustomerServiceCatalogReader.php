@@ -74,12 +74,28 @@ final class CustomerServiceCatalogReader
      * A published snapshot is not consent; an authorization criterion and
      * its evidence contract must be approved first.
      */
-    public static function recommendations(int $now): array
+    public static function recommendations(int $now,array $recommendations=[],?array $policy=null): array
     {
         self::time($now);
+        if (count($recommendations)>100) throw new \InvalidArgumentException('Recommendations');
+        $policy=$policy ?? RecommendationAuthorization::policy();
+        $approved=$policy!==null && ($policy['approved']??null)===true
+            && $now<($policy['valid_until']??0);
+        $rows=[];
+        $rejected=0;
+        foreach ($recommendations as $row) {
+            if (RecommendationAuthorization::evaluate($row,$policy,$now)['authorized'])
+                $rows[]=$row;
+            else
+                $rejected++;
+        }
+        $rows=array_slice($rows,0,self::MAX_RESULTS);
         return ['schema'=>self::RECOMMENDATION_SCHEMA,'as_of'=>$now,
-            'state'=>'awaiting-authorization-criterion','rows'=>[],
-            'reason'=>'No existe todavía un criterio aprobado que haga autorizada una recomendación para el cliente.',
-            'commercial_authorized'=>false,'published'=>false];
+            'state'=>!$approved?'awaiting-authorization-criterion'
+                :($rows?'authorized-for-read':'no-authorized-recommendations'),
+            'policy_ref'=>$approved?$policy['approval_ref']:null,
+            'rows'=>$rows,'rejected'=>$rejected,
+            'reason'=>$approved?null:'No existe todavía un criterio aprobado que haga autorizada una recomendación para el cliente.',
+            'commercial_authorized'=>$rows!==[],'published'=>$rows!==[]];
     }
 }

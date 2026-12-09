@@ -73,6 +73,8 @@ try {Panel::decodeStatus(str_repeat('x',32769),$now);throw new RuntimeException(
 echo "Catalog capture status validation PASS\n";
 
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCenterSnapshot.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/RecommendationAuthorization.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CustomerServiceCatalogReader.php';
 $reader=\Bakata\Core\Intelligence\CustomerServiceCatalogReader::class;
 $fact=$reader::project($r,$now);
@@ -88,3 +90,31 @@ foreach ([0,-1] as $at) {
 }
 try {$reader::lookup('x',$now,0);throw new RuntimeException('accepted invalid limit');} catch(InvalidArgumentException) {}
 echo "Customer service factual read-only reader PASS\n";
+
+$auth=\Bakata\Core\Intelligence\RecommendationAuthorization::class;
+$clock=1796830000;
+$unapproved=['schema'=>'bakata-recommendation-policy-v1','approved'=>false,'approval_ref'=>null,
+ 'valid_until'=>null,'allowed_actions'=>[],'min_margin_bps'=>null,'allowed_risk_flags'=>[],'max_age_seconds'=>null];
+$policy=['schema'=>'bakata-recommendation-policy-v1','approved'=>true,'approval_ref'=>'owner-policy-1',
+ 'valid_until'=>$clock+3600,'allowed_actions'=>['scale'],'min_margin_bps'=>2000,
+ 'allowed_risk_flags'=>['reviewed'],'max_age_seconds'=>3600];
+$rec=['product_ref'=>'dropi-1-96','action'=>'scale','margin_bps'=>2500,
+ 'risk_flags'=>['reviewed'],'as_of'=>$clock-60,'evidence_refs'=>['review-1']];
+ck($auth::evaluate($rec,$policy,$clock)['authorized']===true);
+foreach ([['action'=>'hold'],['margin_bps'=>100],['risk_flags'=>['unreviewed']],
+          ['as_of'=>$clock-7200],['as_of'=>$clock+60],['evidence_refs'=>[]]] as $bad) {
+ $mut=$rec;foreach($bad as $k=>$value)$mut[$k]=$value;
+ $check=$auth::evaluate($mut,$policy,$clock);
+ ck($check['authorized']===false && $check['reasons']!==[]);
+}
+ck($auth::evaluate($rec,null,$clock)['reasons']===['policy-missing']);
+ck($auth::evaluate($rec,$unapproved,$clock)['reasons']===['policy-unapproved']);
+ck($auth::evaluate($rec,array_merge($policy,['valid_until'=>$clock-1]),$clock)['reasons']===['policy-expired']);
+ck($auth::policy('{}')===null);
+$second=$rec;$second['product_ref']='dropi-1-97';$second['action']='hold';
+$approvedRows=$reader::recommendations($clock,[$rec,$second],$policy);
+ck($approvedRows['state']==='authorized-for-read' && count($approvedRows['rows'])===1
+   && $approvedRows['rejected']===1 && $approvedRows['policy_ref']==='owner-policy-1');
+$none=$reader::recommendations($clock,[$second],$policy);
+ck($none['state']==='no-authorized-recommendations' && $none['rows']===[] && $none['commercial_authorized']===false);
+echo "Recommendation authorization mechanism PASS\n";
