@@ -205,6 +205,14 @@ class InstallationTokenTests(unittest.TestCase):
 
 
 class PortalAuthTests(unittest.TestCase):
+    def test_failure_reason_is_fixed_and_non_secret(self):
+        import urllib.error
+        self.assertEqual(portal.failure_reason(ValueError("invalid-commit")), "github-invalid-commit")
+        self.assertEqual(portal.failure_reason(urllib.error.HTTPError("u", 403, "forbidden", {}, None)),
+                         "github-http-403")
+        self.assertEqual(portal.failure_reason(RuntimeError("secret text")), "github-runtimeerror")
+        self.assertEqual(portal.failure_reason(ValueError("unexpected secret text")), "github-valueerror")
+
     def test_modes_are_explicit(self):
         now = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
         with patch.dict(os.environ, {}, clear=True):
