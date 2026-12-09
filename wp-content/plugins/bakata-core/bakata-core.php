@@ -138,6 +138,7 @@ Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterIngest.php';
+require_once __DIR__ . '/src/Intelligence/CommercialCenterPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterPanel.php';
 Intelligence\CommercialCenterPanel::register();
 Intelligence\CommercialCenterIngest::register();
