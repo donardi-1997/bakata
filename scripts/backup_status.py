@@ -14,6 +14,9 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
+
+from candidate_remote_s3 import FILES, FINAL, parse_json, check_pin
 
 PIN = "remote-publication-attempt-01.pin.json"
 PUBLICATION = "remote-publication-attempt-01.jsonl"
@@ -30,12 +33,15 @@ def _read_evidence(path):
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or not 0 < info.st_size <= MAX_FILE):
             raise ValueError("untrusted evidence")
         if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError("untrusted evidence owner")
         raw = stream.read(MAX_FILE + 1)
-        if len(raw) != info.st_size:
+        after = os.fstat(stream.fileno())
+        if (len(raw) != info.st_size or after.st_size != info.st_size
+                or after.st_mtime_ns != info.st_mtime_ns):
             raise ValueError("evidence changed")
     return raw, dt.datetime.fromtimestamp(info.st_mtime, dt.timezone.utc)
 
@@ -43,7 +49,7 @@ def _read_evidence(path):
 def _rows(raw):
     rows = []
     for line in raw.decode("utf-8").splitlines():
-        value = json.loads(line)
+        value = parse_json(line.encode("utf-8"))
         if type(value) is not dict or not isinstance(value.get("state"), str):
             raise ValueError("invalid journal row")
         rows.append(value)
@@ -63,8 +69,8 @@ def status(root, now=None, max_age_hours=26):
               "remote_receipt_sha256": None, "restore_verified": False,
               "objects": 0, "bytes": 0, "synthetic": False}
     try:
-        pin_raw, published = _read_evidence(root / PIN)
-        pin = json.loads(pin_raw)
+        pin_raw, _ = _read_evidence(root / PIN)
+        pin = parse_json(pin_raw)
         if (type(pin) is not dict or set(pin) != {"version", "sha256", "bytes"}
                 or not isinstance(pin["version"], str) or pin["version"] in ("", "null")
                 or not isinstance(pin["sha256"], str) or not HASH.fullmatch(pin["sha256"])
@@ -76,7 +82,11 @@ def status(root, now=None, max_age_hours=26):
         if rows[-1].get("state") != "pin-persisted" or rows[-1].get("pin_sha256") != pin_hash:
             result["error_code"] = "incomplete-publication"
             return result
-        if not any(row.get("state") == "complete" for row in rows):
+        expected_states = ["started"]
+        for name in (*FILES, FINAL):
+            expected_states.extend(["inflight", "stored"])
+        expected_states.extend(["complete", "pin-persisted"])
+        if [row["state"] for row in rows] != expected_states:
             result["error_code"] = "incomplete-publication"
             return result
         stored = {}
@@ -86,7 +96,19 @@ def status(root, now=None, max_age_hours=26):
                         or type(row.get("bytes")) is not int or row["bytes"] <= 0):
                     result["error_code"] = "invalid-journal-object"
                     return result
-                stored[row["name"]] = row["bytes"]
+                check_pin({key: row.get(key) for key in ("version", "sha256", "bytes")})
+                if row["name"] in stored:
+                    raise ValueError("duplicate stored object")
+                stored[row["name"]] = {key: row[key] for key in ("version", "sha256", "bytes")}
+        if set(stored) != set((*FILES, FINAL)) or stored[FINAL] != pin:
+            raise ValueError("incomplete object set or receipt mismatch")
+        for index, name in enumerate((*FILES, FINAL)):
+            inflight, saved = rows[1 + index * 2:3 + index * 2]
+            if (inflight.get("name") != name or saved.get("name") != name
+                    or inflight.get("sha256") != stored[name]["sha256"]):
+                raise ValueError("publication order mismatch")
+        if rows[-2] != {"state": "complete", "name": FINAL, **pin}:
+            raise ValueError("completion receipt mismatch")
         started = next((row for row in rows if row.get("state") == "started"), {})
         prefix = started.get("prefix")
         if not isinstance(prefix, str):
@@ -96,23 +118,39 @@ def status(root, now=None, max_age_hours=26):
         if not match:
             result["error_code"] = "invalid-backup-id"
             return result
+        published = dt.datetime.strptime(match.group(1), "backup-%Y%m%dT%H%M%SZ").replace(
+            tzinfo=dt.timezone.utc)
+        # The ID is capture time, not publication time or a mutable filesystem mtime.
+        if published > now:
+            raise ValueError("future backup capture")
+        payloads = {name: stored[name] for name in FILES}
         restore_path = root / RESTORE
         restore_verified = False
         if restore_path.exists() or restore_path.is_symlink():
             restore_rows = _rows(_read_evidence(restore_path)[0])
-            if restore_rows[-1].get("state") == "complete":
+            if (len(restore_rows) == 2
+                    and restore_rows[0] == {
+                        "state": "started",
+                        "backup_receipt_sha256": stored["receipt.json"]["sha256"],
+                        "remote_receipt": pin}
+                    and restore_rows[1].get("state") == "complete"
+                    and restore_rows[1].get("status") == "isolated-database-and-files-restored"
+                    and restore_rows[1].get("network") == "none"
+                    and restore_rows[1].get("deployment_authorized") is False
+                    and restore_rows[1].get("external_binds_verified") is False
+                    and type(restore_rows[1].get("restored_table_count")) is int
+                    and restore_rows[1]["restored_table_count"] >= 72
+                    and type(restore_rows[1].get("restored_file_count")) is int
+                    and restore_rows[1]["restored_file_count"] >= 100):
                 restore_verified = True
-            elif restore_rows[-1].get("state") == "started":
-                result.update(backup_id=match.group(1), pin_sha256=pin_hash,
-                              remote_receipt_sha256=pin["sha256"], objects=len(stored),
-                              bytes=sum(stored.values()))
+            else:
                 result["error_code"] = "restore-uncertain"
                 return result
         age = (now - published).total_seconds() / 3600
         result.update(backup_id=match.group(1), last_success_utc=published.replace(microsecond=0).isoformat(),
                       age_hours=round(age, 2), pin_sha256=pin_hash,
                       remote_receipt_sha256=pin["sha256"], restore_verified=restore_verified,
-                      objects=len(stored), bytes=sum(stored.values()))
+                       objects=len(payloads), bytes=sum(item["bytes"] for item in payloads.values()))
         if not restore_verified:
             result["error_code"] = "restore-not-verified"
         elif age > max_age_hours:
@@ -131,14 +169,16 @@ def publish(document, output):
     if output.is_symlink() or directory.is_symlink() or not directory.is_dir():
         raise ValueError("unsafe output")
     raw = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    staging = output.with_name(output.name + ".tmp")
-    descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    descriptor, staging = tempfile.mkstemp(prefix="." + output.name + ".", dir=directory)
     try:
-        os.write(descriptor, raw)
-        os.fsync(descriptor)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staging, output)
     finally:
-        os.close(descriptor)
-    os.replace(staging, output)
+        if os.path.exists(staging):
+            os.unlink(staging)
     if os.name == "posix":
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
