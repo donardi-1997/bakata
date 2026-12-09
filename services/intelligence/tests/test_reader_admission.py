@@ -130,7 +130,8 @@ class ReaderAdmissionTests(unittest.TestCase):
         self.write_manifest(self.manifest_path, self.manifest)
         self.receipt_path.write_bytes(production_host.canonical({
             "schema": "bakata-census-install-v1", "state": "CENSUS_INACTIVE_INSTALL_PASS",
-            "commit": READER_SHA, "package_sha256": READER_PACKAGE}))
+            "commit": READER_SHA, "package_sha256": READER_PACKAGE,
+            "targets": {"padding": "x"*20000}}))
         self.receipt_path.chmod(0o600)
 
     def write_host(self, value):

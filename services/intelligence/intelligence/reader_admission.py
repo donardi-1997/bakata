@@ -28,7 +28,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_VALIDITY = 30*86400
 
 
-def _trusted(path, mode=0o600):
+def _trusted(path, mode=0o600, max_bytes=8192):
     path = Path(path)
     try:
         info = path.lstat()
@@ -36,7 +36,7 @@ def _trusted(path, mode=0o600):
         raise ValueError("Untrusted reader admission") from error
     if (path.is_symlink() or path.resolve() != path or not path.is_file()
             or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1
-            or info.st_mode & 0o777 != mode or not 0 < info.st_size <= 8192):
+            or info.st_mode & 0o777 != mode or not 0 < info.st_size <= max_bytes):
         raise ValueError("Untrusted reader admission")
     return path
 
@@ -81,7 +81,7 @@ def host_digest(record):
 
 
 def _receipt(path):
-    raw = _trusted(path).read_bytes()
+    raw = _trusted(path, max_bytes=1024*1024).read_bytes()
     value = json.loads(raw)
     if (not isinstance(value, dict) or value.get("schema") != "bakata-census-install-v1"
             or value.get("state") != "CENSUS_INACTIVE_INSTALL_PASS"
