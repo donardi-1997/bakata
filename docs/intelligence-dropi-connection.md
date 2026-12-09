@@ -93,6 +93,32 @@ checks fail. Install the reviewed root-owned copy at
 must use this procedure. Never remove the protection overlay during a code
 rollback. QA and CI must not use the overlay.
 
+## Candidate-only IAM Roles Anywhere binding (not activated)
+
+`infra/research-worker/candidate-dropi-identity.json` records the separate
+candidate anchor `76815eb8-033f-4bdc-9fe3-552797737012`, profile
+`0f0408cd-2908-4988-8640-9a0e34379230`, role
+`BakataCandidateDropiCredentialWriter` and candidate public CA fingerprint
+`f2d97e92047ab1b710336a0d53390bd621f6e2885e1a75e2480180d7d67c7d82`.
+Both anchor and profile are disabled. The original anchor/profile/role remain
+unchanged; no AWS credential, key or commercial token is in this manifest.
+
+Its policy and session policy intersect on the fixed secret ARN pattern.
+CreateSecret requires `aws:RequestTag/environment=candidate`; DescribeSecret
+and PutSecretValue require `aws:ResourceTag/environment=candidate`.
+GetSecretValue, DeleteSecret, RestoreSecret, UpdateSecret, tag mutation,
+rotation, ListSecrets, PassRole and AssumeRole are absent. This prevents
+creating or replacing the production-tagged Dropi secret even though its
+name matches the pattern. Before cutover, the writer and broker must use a
+separate candidate-tagged secret; the commercial token is not copied.
+Activation requires a reviewed binding to that separate name and a negative
+test against the real production secret. An IAM simulation is not a real
+STS or Secrets Manager permission test.
+
+The broker defaults to the legacy writer role. The candidate is admitted
+only by explicitly setting `BAKATA_WRITER_ROLE=BakataCandidateDropiCredentialWriter`;
+other role names fail closed. No candidate socket is enabled by this binding.
+
 ## IAM Roles Anywhere identity and lifecycle
 
 Production account `765761474007`, region `us-east-1`. Reuse the existing

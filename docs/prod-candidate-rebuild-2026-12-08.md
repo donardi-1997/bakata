@@ -247,6 +247,20 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   (AWS read-only y SSM original `2b606cc3…`), no con CA candidata
   `f2d97e92…`. No sustituir el anchor compartido: cortaría identidad de
   producción original. Requiere binding independiente para candidata.
+- Binding AWS candidato creado sin copiar identidades originales: anchor
+  `76815eb8-033f-4bdc-9fe3-552797737012` y perfil
+  `0f0408cd-2908-4988-8640-9a0e34379230` deshabilitados; rol
+  `BakataCandidateDropiCredentialWriter`, sesión 900 s, CA `f2d97e92…`.
+  La primera política habría permitido sustituir el secreto Dropi activo
+  del mismo patrón; se corrigió antes de asumir el rol: Create exige
+  RequestTag/environment=candidate; Describe/Put exigen
+  ResourceTag/environment=candidate. Simulación IAM 27/27: sólo esas
+  operaciones con tag candidato permitidas; Get/Delete/Restore/Update/
+  etiquetado/rotación/PassRole/AssumeRole y recursos production denegados.
+  Esto no es prueba real STS ni permiso contra secretos reales; el broker
+  sigue sin abrir. Falta secreto candidato separado y binding explícito.
+  Full CI writer 48203872066 falló por hash fuente obsoleto en instalador;
+  se actualiza pin a `440cf1eb…`, no se elimina verificación.
 - PKI independiente de la candidata: SSM `d5be66e0-1fbd-4838-8767-e2e363fffbec`
   creó CA y cliente nuevos sin copiar claves; el primer certificado CA
   conservó la vigencia histórica incorrecta de 10 años. Se corrigió **solo

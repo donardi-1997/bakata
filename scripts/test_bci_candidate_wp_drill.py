@@ -9,6 +9,7 @@ import bakata_candidate_admin_drill as admin
 import bakata_candidate_readiness as readiness
 import bakata_candidate_pki_provision as pki
 import bakata_candidate_broker_install as broker_install
+import research_dropi_credential_broker as broker
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -104,6 +105,18 @@ class CandidateWpDrillTests(unittest.TestCase):
                          ("bakata-credential-broker.service",
                           "bakata-credential-broker.socket"))
         self.assertEqual(broker_install.RECEIPT.parent, drill.STATE)
+
+    def test_candidate_writer_binding_is_disabled_tag_scoped_and_separate(self):
+        import json
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        data = json.loads((root / "infra/research-worker/candidate-dropi-identity.json").read_text())
+        self.assertEqual(data["writer_role"], broker.CANDIDATE_WRITER_ROLE)
+        self.assertFalse(data["enabled"])
+        self.assertFalse(data["identity_test_performed"])
+        self.assertFalse(data["commercial_secret_write_allowed"])
+        self.assertFalse(data["legacy_anchor_modified"])
+        self.assertEqual(data["required_tag"], {"key": "environment", "value": "candidate"})
 
 
 if __name__ == "__main__":

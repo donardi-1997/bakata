@@ -20,7 +20,7 @@ UNIT_DIRECTORY = Path("/etc/systemd/system")
 RECEIPT = STAGING / "broker-inert-install-receipt.json"
 FILES = {
     "scripts/research_dropi_credential_broker.py":
-        "c1e2c918ba386c088c2ed1cd7d4efc788a4f4bcb382f755dd7bdd1e09a1a0a8f",
+        "440cf1ebd2e214891795ad22f67102317b8dd9ca643e028a176b88d1460e0ce0",
     "infra/research-worker/systemd/bakata-credential-broker.service":
         "10d41c2c17dfdf33ded5fa4b3a5b0b8c102d213bf991678be85fc943c16afa84",
     "infra/research-worker/systemd/bakata-credential-broker.socket":
