@@ -7,11 +7,9 @@ import hashlib
 import json
 from pathlib import Path
 import os
-import subprocess
 
 from .research_live_stop import EmergencyStop, load_intent
 
-HOST="ip-172-26-0-229"
 ENTRIES=(
     (Path("/var/lib/bakata-research/guarded-boot-audit-c8c018e/state/stop"),
      "9fc6f0c7ddbd084172147180d8723db94ff44964fa7df88708a8959861d34a30",
@@ -55,9 +53,10 @@ def reconcile(entries,*,restore=False):
 
 
 def production(*,restore=False):
-    if os.geteuid()!=0 or subprocess.check_output(
-            ["/usr/bin/hostname"],timeout=5).decode().strip()!=HOST:
+    if os.geteuid()!=0:
         raise ValueError("Exact production host required")
+    from .production_host import verify
+    verify()
     return reconcile(ENTRIES,restore=restore)
 
 

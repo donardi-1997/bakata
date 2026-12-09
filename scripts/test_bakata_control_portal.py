@@ -154,6 +154,37 @@ class PortalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 portal.github_fetch(bad)
 
+    def test_exact_ci_source_read_paths_are_authenticated_and_read_only(self):
+        sha = "a" * 40
+        allowed = [f"contents/.github/workflows/ci.yml?ref={sha}",
+                   f"contents/docs/ci/required-step-manifest.json?ref={sha}"]
+        with patch("urllib.request.urlopen") as opener:
+            for path in allowed:
+                with self.assertRaisesRegex(ValueError, "github-source-auth-required"):
+                    portal.github_fetch(path)
+                with self.assertRaises(ValueError):
+                    portal.github_fetch(path, method="POST", authorization="fixture-token")
+                with self.assertRaises(ValueError):
+                    portal.github_fetch(path, body={}, authorization="fixture-token")
+            for path in ("contents/.github/workflows/ci.yml?ref=main",
+                         f"contents/scripts/bci_gate.py?ref={sha}",
+                         allowed[0] + "&extra=true",
+                         f"contents/.github/workflows/ci.yml?ref={'a'*39}"):
+                with self.assertRaises(ValueError):
+                    portal.github_fetch(path, authorization="fixture-token")
+            opener.assert_not_called()
+            response = Mock()
+            response.__enter__ = Mock(return_value=Mock(read=Mock(return_value=b"{}")))
+            response.__exit__ = Mock(return_value=False)
+            opener.return_value = response
+            for path in allowed:
+                self.assertEqual(portal.github_fetch(path, authorization="fixture-token"), {})
+                request = opener.call_args.args[0]
+                self.assertEqual(request.full_url,
+                                 "https://api.github.com/repos/donardi-1997/bakata/" + path)
+                self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(FILES["bci_topology.py"], "scripts/bci_topology.py")
+
     def test_pagination_bounded(self):
         client=Mock()
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}

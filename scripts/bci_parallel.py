@@ -12,23 +12,27 @@ SOURCE = ROOT / ".github/workflows/ci.yml"
 NIGHTLY = ROOT / ".github/workflows/bci-nightly.yml"
 MANIFEST = ROOT / "docs/ci/required-step-manifest.json"
 VALIDATION_JOBS = frozenset({
-    "offline_contracts", "backup_restore", "store_runtime",
-    "browser_admin", "browser_catalog", "browser_commerce",
+    "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
 })
 SERIAL_JOBS = {
     "serial_offline_contracts": "offline_contracts",
     "serial_backup_restore": "backup_restore",
+    "serial_intelligence_runtime": "intelligence_runtime",
     "serial_store_runtime": "store_runtime",
     "serial_browser_admin": "browser_admin",
     "serial_browser_catalog": "browser_catalog",
     "serial_browser_commerce": "browser_commerce",
+    "serial_browser_product_account": "browser_product_account",
 }
 SERIAL_ARTIFACTS = {
     "serial_offline_contracts": ("bba-offline-evidence",),
     "serial_store_runtime": ("store-runtime-evidence",),
+    "serial_intelligence_runtime": ("intelligence-runtime-evidence",),
     "serial_browser_admin": ("browser-admin-qa",),
     "serial_browser_catalog": ("browser-catalog-qa",),
     "serial_browser_commerce": ("browser-commerce-qa",),
+    "serial_browser_product_account": ("browser-product-account-qa",),
 }
 SERIAL_IF = (
     "${{ github.event_name == 'workflow_dispatch' "
@@ -39,7 +43,11 @@ SERIAL_GATE_IF = (
     "&& startsWith(inputs.bci_request_id, 'serial-control-') }}"
 )
 CONSUMER_FIXTURE_STEPS = {
+    "intelligence_runtime": {
+        "Intelligence jobs — persistent offline scheduler smoke": "scheduler result ci-fixture > /tmp/bakata-job-result.json",
+    },
     "store_runtime": {
+        "Intelligence jobs — persistent offline scheduler smoke": "scheduler result ci-fixture > /tmp/bakata-job-result.json",
         "Intelligence approved draft — ledger to inert WooCommerce fixture": (
             "scripts/fixture-bif-experiment.py --review-roundtrip"
         ),
@@ -51,6 +59,14 @@ CONSUMER_FIXTURE_STEPS = {
         "Prepare public storefront configuration": "woocommerce_coming_soon no",
         "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
         "Browser QA — cart quantities, coupon and removal": "scripts/cart-fixtures-ci.php",
+        "Browser QA — full funnel sale with simulated payment": "scripts/funnel-order-verify.php",
+    },
+    "browser_product_account": {
+        "Prepare public storefront configuration": "woocommerce_coming_soon no",
+        "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
+        "Browser QA — shop filters and pagination": "scripts/shop-fixtures-ci.php",
+        "Browser QA — product detail and variants": "scripts/product-fixtures-ci.php",
+        "Browser QA — customer account and order isolation": "scripts/account-fixtures-ci.php",
     },
 }
 PR_GROUP = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
@@ -166,7 +182,7 @@ def validate_serial_control(ci_text):
     """Keep the opt-in serial control identical to parallel Full CI and non-bypassable."""
     jobs = job_blocks(ci_text)
     if set(SERIAL_JOBS) - set(jobs) or "serial_control_gate" not in jobs:
-        raise ValueError("serial control must contain all six lanes and its separate gate")
+        raise ValueError("serial control must contain all eight lanes and its separate gate")
 
     order = list(SERIAL_JOBS)
     for index, (serial_name, parallel_name) in enumerate(SERIAL_JOBS.items()):
@@ -192,7 +208,7 @@ def validate_serial_control(ci_text):
     if _job_setting(gate_prefix, "if") != SERIAL_GATE_IF:
         raise ValueError("serial control gate must always evaluate only for the manual serial request")
     if _needs(gate) != set(SERIAL_JOBS):
-        raise ValueError("serial control gate must evaluate all six serial lane results")
+        raise ValueError("serial control gate must evaluate all eight serial lane results")
     if (
         _job_setting(gate_prefix, "runs-on") != "ubuntu-24.04"
         or _job_setting(gate_prefix, "timeout-minutes") != "2"

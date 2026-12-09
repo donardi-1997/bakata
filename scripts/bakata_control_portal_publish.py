@@ -27,7 +27,8 @@ def source_artifact(api, source):
     if not SHA.fullmatch(source):
         raise ValueError("invalid-source")
     runs=api.pages(f"actions/runs?head_sha={source}","workflow_runs")
-    ci=validate_ci_run(runs,lambda rid,attempt:api.pages(f"actions/runs/{rid}/attempts/{attempt}/jobs","jobs"),source)
+    ci=validate_ci_run(runs,lambda rid,attempt:api.pages(f"actions/runs/{rid}/attempts/{attempt}/jobs","jobs"),
+                       source,fetch_source=api.json)
     candidates=[r for r in runs if r.get("path","").split("@",1)[0]==WORKFLOW and
                 r.get("head_sha")==source and r.get("head_branch")=="main" and r.get("event")=="push"]
     if not candidates or any(not all(positive(r.get(k)) for k in ("id","run_number","run_attempt")) for r in candidates):

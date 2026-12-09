@@ -30,6 +30,12 @@ JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
 RELEASES = Path("/srv/bakata/releases")
 CURRENT = Path("/srv/bakata/current")
 MAX_BACKUP_AGE = dt.timedelta(hours=24)
+# Root-only marker created only after the runtime activation contract is agreed.
+ACTIVATION = Path("/etc/bakata/runtime-consumes-current")
+LEDGER = Path("/var/lib/bakata/production/release-ledger.jsonl")
+CLI_SCHEMA = "bakata-prod-release-cli-v1"
+SHA_TEXT = re.compile(r"[a-f0-9]{40}")
+CID_TEXT = re.compile(r"[a-f0-9]{64}")
 RECEIPT_SCHEMA = "bakata-prod-release-receipt-v1"
 RELEASE_SCHEMA = "bakata-release-manifest-v1"
 BACKUP_FILES = ("database.sql.gz", "wordpress.tar.gz")
@@ -162,6 +168,10 @@ def _point(current, target):
 
 def write_journal(path, row):
     path = Path(path)
+    parent = path.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        raise ValueError("unsafe-journal-directory")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
     staging = path.with_name(path.name + ".tmp")
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -240,6 +250,7 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
     target, previous = row.get("target"), row.get("previous")
     pointer = str(Path(os.readlink(current))) if Path(current).is_symlink() else None
     if state not in ("switching", "verifying") or not isinstance(target, str):
+        write_journal(journal, dict(row, state="reconciliation-required"))
         return {"state": "reconciliation-required"}
     if pointer == target and isinstance(previous, str):
         _point(current, Path(previous))
@@ -248,4 +259,101 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
     if pointer == previous or pointer is None:
         write_journal(journal, dict(row, state="rolled-back", recovered=True))
         return {"state": "rolled-back", "previous": previous}
+    # Ambiguity is latched durably: later operations stay blocked after reboot.
+    write_journal(journal, dict(row, state="reconciliation-required"))
     return {"state": "reconciliation-required", "observed": pointer}
+
+
+BLOCKING_JOURNAL_STATES = ("switching", "verifying", "reconciliation-required")
+
+
+def journal_block(journal):
+    row = read_journal(journal)
+    if row is not None and row.get("state") in BLOCKING_JOURNAL_STATES:
+        return "reconciliation-required"
+    return None
+
+def activation_state(path=ACTIVATION):
+    path = Path(path)
+    return "active" if path.is_file() and not path.is_symlink() else "pending"
+
+
+def default_smoke(url="http://127.0.0.1:8080/"):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=5) as response:
+        if response.status not in (200, 301, 302):
+            raise ValueError("smoke-http")
+
+
+def _append_ledger(path, row):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None):
+    """One fixed-path transaction; refuses until the runtime activation contract exists."""
+    if not isinstance(sha, str) or not SHA_TEXT.fullmatch(sha):
+        raise ValueError("invalid-sha")
+    if not isinstance(correlation_id, str) or not CID_TEXT.fullmatch(correlation_id):
+        raise ValueError("invalid-correlation")
+    now = now or dt.datetime.now(dt.timezone.utc)
+    root = Path(base) if base else None
+    releases = root / "releases" if root else RELEASES
+    backups = root / "backups" if root else BACKUP_ROOT
+    current = root / "current" if root else CURRENT
+    journal = root / "journal.json" if root else JOURNAL
+    marker = root / "installation-in-progress" if root else MARKER
+    ledger = root / "ledger.jsonl" if root else LEDGER
+    activation = root / "runtime-consumes-current" if root else ACTIVATION
+    receipt = {"schema": CLI_SCHEMA, "sha": sha, "correlation_id": correlation_id,
+               "activation": activation_state(activation), "created": now.isoformat()}
+    blocked = journal_block(journal)
+    if blocked:
+        return dict(receipt, state="blocked", reason=blocked)
+    if activation_state(activation) != "active":
+        return dict(receipt, state="blocked", reason="runtime-activation-pending")
+    matches = sorted(p for p in releases.glob(sha + "-*") if p.is_dir() and not p.is_symlink())
+    if len(matches) != 1:
+        return dict(receipt, state="blocked", reason="release-selection-ambiguous")
+    candidates = sorted((p for p in backups.glob("backup-*") if p.is_dir() and not p.is_symlink()),
+                        reverse=True)
+    if not candidates:
+        return dict(receipt, state="blocked", reason="no-backup")
+    try:
+        result = install(release=matches[0], backup=candidates[0], current=current,
+                         journal=journal, marker=marker, smoke=smoke or default_smoke, now=now)
+    except ValueError as exc:
+        _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
+        raise
+    row = dict(receipt, state=result["state"], verified=result["verified"],
+               release=str(matches[0]))
+    _append_ledger(ledger, row)
+    return row
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description="Fixed production release executor; no arbitrary commands.")
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--correlation-id", required=True)
+    parser.add_argument("--base")
+    args = parser.parse_args(argv)
+    try:
+        row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base)
+    except (ValueError, OSError) as exc:
+        reason = str(exc)[:60] if isinstance(exc, ValueError) else "io-error"
+        print(json.dumps({"schema": CLI_SCHEMA, "state": "blocked", "reason": reason}, sort_keys=True))
+        return 2
+    print(json.dumps(row, sort_keys=True))
+    return 0 if row["state"] == "succeeded" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

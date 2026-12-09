@@ -22,8 +22,8 @@ await context.route('**/*', route =>
   new URL(route.request().url()).origin === base.origin ? route.continue() : route.abort());
 const page = await context.newPage();
 const report = { schema: 'bakata-funnel-e2e-v1', passed: false, orderId: null,
-  currency: null, totalMinor: null, shippingMinor: null, emailSent: false,
-  externalRequests: 0, providerQueries: 0 };
+  currency: null, totalMinor: null, shippingMinor: null,
+  externalRequests: 0 };
 page.on('request', request => {
   if (new URL(request.url()).origin !== base.origin) report.externalRequests += 1;
 });
@@ -140,6 +140,7 @@ try {
   assert(Number.isInteger(report.orderId) && report.orderId > 0, 'Order id from confirmation');
   assert(text.includes('CI Funnel Product'), 'Confirmation names the purchased product');
   assert.equal((await storeCart()).items.length, 0, 'Cart emptied after order');
+  assert.equal(report.externalRequests, 0, 'No external origin was requested');
   report.passed = true;
 } catch (error) {
   report.phase = phase;

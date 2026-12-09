@@ -212,6 +212,7 @@ class PortalAuthTests(unittest.TestCase):
                          "github-http-403")
         self.assertEqual(portal.failure_reason(RuntimeError("secret text")), "github-runtimeerror")
         self.assertEqual(portal.failure_reason(ValueError("unexpected secret text")), "github-valueerror")
+        self.assertEqual(portal.failure_reason(ValueError("github-response-too-large")), "github-response-too-large")
 
     def test_modes_are_explicit(self):
         now = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)

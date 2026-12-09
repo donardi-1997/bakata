@@ -11,6 +11,8 @@ import hashlib
 import json
 import re
 
+from bci_topology import resolve_source
+
 REPO = "donardi-1997/bakata"
 MAIN = "main"
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -20,6 +22,7 @@ MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 30
 MAX_RUNS = 3
 MAX_ARTIFACT_RUNS = 3
+BULK_RUNS = 50
 
 CI_WORKFLOW = "ci.yml"
 ARTIFACT_WORKFLOW = "bpr-release-artifact.yml"
@@ -159,8 +162,10 @@ def main_ci(github):
     """One bounded listing of main CI runs, grouped by SHA.
 
     Avoids one GitHub call per commit. Only push/manual main runs of ci.yml.
+    Fifty runs keep the response inside the 1 MiB backend limit; older runs
+    are simply absent and reported as unknown.
     """
-    payload = github(f"actions/workflows/{CI_WORKFLOW}/runs?branch={MAIN}&per_page=100")
+    payload = github(f"actions/workflows/{CI_WORKFLOW}/runs?branch={MAIN}&per_page={BULK_RUNS}")
     if type(payload) is not dict or type(payload.get("workflow_runs")) is not list:
         raise ValueError("invalid-ci-runs")
     grouped = {}
@@ -204,6 +209,16 @@ def full_ci(github, sha):
     if newest["status"] != "completed" or newest["conclusion"] != "success":
         return {"state": RUN_STATES.get((newest["status"], newest["conclusion"]), "unknown"),
                 "verified": False, "run_id": newest["run_id"], "attempt": newest["attempt"]}
+    # Read the exact immutable source before looking at the selected attempt.
+    # Listing CI status is not equivalent to verifying an eligible release.
+    try:
+        if not ancestry(github, sha)["on_main"]:
+            return {"state": "incomplete", "verified": False, "run_id": newest["run_id"],
+                    "attempt": newest["attempt"], "reason": "source-not-on-main"}
+        topology = resolve_source(github, sha)
+    except (ValueError, OSError, RuntimeError):
+        return {"state": "unknown", "verified": False, "run_id": newest["run_id"],
+                "attempt": newest["attempt"], "reason": "ci-source-topology-unverified"}
     payload = github(f"actions/runs/{newest['run_id']}/attempts/{newest['attempt']}/jobs?per_page=100")
     jobs = payload.get("jobs") if type(payload) is dict else None
     if type(jobs) is not list or payload.get("total_count") != len(jobs):
@@ -215,19 +230,20 @@ def full_ci(github, sha):
         name = job.get("name")
         if not isinstance(name, str):
             raise ValueError("invalid-ci-job")
-        if name not in REQUIRED_CI_JOBS and name not in OPTIONAL_CI_JOBS:
+        if name not in topology.required_jobs and name not in topology.optional_jobs:
             return {"state": "incomplete", "verified": False, "run_id": newest["run_id"],
                     "attempt": newest["attempt"], "reason": "ci-job-topology-unsupported"}
         if name in seen:
             return {"state": "incomplete", "verified": False, "run_id": newest["run_id"],
                     "attempt": newest["attempt"], "reason": "duplicate-ci-job"}
         seen.add(name)
-        if name in REQUIRED_CI_JOBS:
+        if name in topology.required_jobs:
             observed[name] = job.get("conclusion") if job.get("status") == "completed" else None
-    verified = set(observed) == REQUIRED_CI_JOBS and all(v == "success" for v in observed.values())
+    verified = set(observed) == topology.required_jobs and all(v == "success" for v in observed.values())
     return {"state": "success" if verified else "incomplete", "verified": verified,
             "run_id": newest["run_id"], "attempt": newest["attempt"],
-            "missing_jobs": sorted(REQUIRED_CI_JOBS - set(observed))}
+            "ci_topology": topology.version, "workflow_sha256": topology.workflow_sha256,
+            "missing_jobs": sorted(topology.required_jobs - set(observed))}
 
 
 def store_artifact(github, sha):
@@ -326,7 +342,7 @@ def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=Non
     """Display payload: bounded commits, CI per SHA, observed deployments.
 
     full_ci_verified is always False here: the list only knows the run
-    conclusion, not the seven required jobs. A deploy request must verify
+    conclusion, not the source-specific required jobs. A deploy request must verify
     Full CI and ancestry again for the exact SHA.
     """
     listing = commits(github, page, per_page)
