@@ -57,6 +57,8 @@ def production(*,restore=False):
         raise ValueError("Exact production host required")
     from .production_host import verify
     verify()
+    from .reader_admission import verify as verify_reader
+    verify_reader()
     return reconcile(ENTRIES,restore=restore)
 
 
