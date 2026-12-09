@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse catalog-only replacement and rollback in a private temporary tree.
+"""Rehearse reviewed catalog-only or commercial replacement and rollback in a private temporary tree.
 Never starts WordPress, mounts a live volume, deploys or contacts a provider.
 """
 import argparse
@@ -89,7 +89,9 @@ def verify(directory, expected):
     return tree_digest(found)
 
 
-def rehearse(original, candidate, expected_sha):
+def rehearse(original, candidate, expected_sha, *, variant="catalog-only"):
+    if variant not in ("catalog-only", "commercial"):
+        raise ValueError("Unexpected rehearsal variant")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
         raise ValueError("Explicit candidate SHA-256 required")
     if original.stat().st_size > 1048576 or sha(original.read_bytes()) != SHA:
@@ -102,12 +104,12 @@ def rehearse(original, candidate, expected_sha):
         raise ValueError("Unexpected source or candidate tree")
     with tempfile.TemporaryDirectory(prefix="bakata-dropify-rehearsal-") as temp:
         root = Path(temp)
-        # Rebuild with the checked-out catalog-only patch. Compare file bytes rather
+        # Rebuild with the checked-out selected patch. Compare file bytes rather
         # than ZIP metadata so release tooling differences cannot mask a changed file.
         rebuilt = root / "rebuilt.zip"
-        build(original, rebuilt, catalog_only=True)
+        build(original, rebuilt, catalog_only=(variant == "catalog-only"))
         if archive_files(rebuilt) != new:
-            raise ValueError("Candidate differs from catalog-only build at this revision")
+            raise ValueError("Candidate differs from selected build at this revision")
         plugins = root / "plugins"
         plugins.mkdir()
         active = plugins / "wc-dropi-integration"
@@ -146,6 +148,9 @@ def rehearse(original, candidate, expected_sha):
                   "files":len(old), "changed_files":sum(old[n]!=new[n] for n in old),
                   "interruption_recovered":True, "rollback_verified":True,
                   "live_installation_modified":False, "provider_queries":0}
+    if variant == "commercial":
+        report["variant"] = "commercial"
+        report["commercial_activation_authorized"] = False
     return report
 
 
@@ -154,5 +159,6 @@ if __name__ == "__main__":
     parser.add_argument("original", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--variant", choices=("catalog-only", "commercial"), default="catalog-only")
     args = parser.parse_args()
-    print(json.dumps(rehearse(args.original, args.candidate, args.candidate_sha256), sort_keys=True))
+    print(json.dumps(rehearse(args.original, args.candidate, args.candidate_sha256, variant=args.variant), sort_keys=True))
