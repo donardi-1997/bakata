@@ -213,7 +213,7 @@ class ReleaseCenterTests(unittest.TestCase):
                 ci_run(5, sha="c" * 40, branch="feature")]
         github = Mock(return_value={"workflow_runs": runs})
         grouped = rc.main_ci(github)
-        github.assert_called_once_with("actions/workflows/ci.yml/runs?branch=main&per_page=100")
+        github.assert_called_once_with("actions/workflows/ci.yml/runs?branch=main&per_page=50")
         self.assertEqual(set(grouped), {SHA, OTHER})
         self.assertEqual(grouped[SHA]["run_id"], 2)
         with self.assertRaises(ValueError):

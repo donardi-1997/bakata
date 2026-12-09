@@ -639,7 +639,8 @@ def failure_reason(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return "github-http-" + str(exc.code)
     if isinstance(exc, ValueError) and re.fullmatch(r"[a-z0-9-]{3,40}", str(exc)):
-        return "github-" + str(exc)
+        code = str(exc)
+        return code if code.startswith("github-") else "github-" + code
     name = "".join(ch for ch in type(exc).__name__.lower() if ch.isalnum())[:30]
     return "github-" + (name or "unavailable")
 

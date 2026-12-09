@@ -20,6 +20,7 @@ MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 30
 MAX_RUNS = 3
 MAX_ARTIFACT_RUNS = 3
+BULK_RUNS = 50
 
 CI_WORKFLOW = "ci.yml"
 ARTIFACT_WORKFLOW = "bpr-release-artifact.yml"
@@ -159,8 +160,10 @@ def main_ci(github):
     """One bounded listing of main CI runs, grouped by SHA.
 
     Avoids one GitHub call per commit. Only push/manual main runs of ci.yml.
+    Fifty runs keep the response inside the 1 MiB backend limit; older runs
+    are simply absent and reported as unknown.
     """
-    payload = github(f"actions/workflows/{CI_WORKFLOW}/runs?branch={MAIN}&per_page=100")
+    payload = github(f"actions/workflows/{CI_WORKFLOW}/runs?branch={MAIN}&per_page={BULK_RUNS}")
     if type(payload) is not dict or type(payload.get("workflow_runs")) is not list:
         raise ValueError("invalid-ci-runs")
     grouped = {}
