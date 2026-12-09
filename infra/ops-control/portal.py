@@ -632,6 +632,18 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
     return overview
 
 
+def failure_reason(exc):
+    """Fixed, non-secret classification of a backend failure."""
+    import re
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return "github-http-" + str(exc.code)
+    if isinstance(exc, ValueError) and re.fullmatch(r"[a-z0-9-]{3,40}", str(exc)):
+        return "github-" + str(exc)
+    name = "".join(ch for ch in type(exc).__name__.lower() if ch.isalnum())[:30]
+    return "github-" + (name or "unavailable")
+
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
@@ -660,13 +672,7 @@ def overview(event, context):
             data["github"] = release_center_evidence(page=page, artifacts=artifacts)
         except Exception as exc:
             # Never leak exception text, tokens or raw responses.
-            import urllib.error
-            if isinstance(exc, urllib.error.HTTPError):
-                reason = "github-http-" + str(exc.code)
-            else:
-                name = "".join(ch for ch in type(exc).__name__.lower() if ch.isalnum())[:30]
-                reason = "github-" + (name or "unavailable")
-            data["github"] = {"state": "unavailable", "reason": reason}
+            data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
