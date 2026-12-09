@@ -21,9 +21,10 @@ import dev_common as common
 import dev_sandbox
 import dev_slot
 
-SCENARIOS = ("catalog", "analytics", "commerce", "account", "intelligence", "customer-service")
+SCENARIOS = ("catalog", "analytics", "commerce", "account", "control-portal",
+             "intelligence", "customer-service")
 SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account"})
-OFFLINE_SCENARIOS = frozenset({"intelligence", "customer-service"})
+OFFLINE_SCENARIOS = frozenset({"control-portal", "intelligence", "customer-service"})
 
 
 @dataclass
@@ -58,6 +59,10 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("intelligence acquisition", "node", ["--test", "qa/intelligence-acquisition.test.mjs"]),
             Step("dropify visible export", "node", ["qa/dropify-visible-export.mjs"]),
+        ]
+    if name == "control-portal":
+        return [
+            Step("Control portal inventory UI", "node", ["qa/ops-control-portal.mjs"]),
         ]
     if name == "customer-service":
         return [

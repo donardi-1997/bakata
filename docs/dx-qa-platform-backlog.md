@@ -37,7 +37,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 
 | Item | Status | Evidence / next action |
 |---|---|---|
-| Control E2E | next | Storefront/WooCommerce covered; Control portal suite still to wire |
+| Control E2E | done | `e2e run control-portal`: read-only inventory UI with a simulated backend |
 | Intelligence E2E | done | `e2e run intelligence`: acquisition + visible Dropify export |
 | WooCommerce E2E | done | `e2e run catalog|commerce|account` pass against sandbox |
 | Customer Service E2E | done | `e2e run customer-service`: WhatsApp foundation contract |
@@ -69,6 +69,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Sandbox `control` memory | 151.7 MiB (cap 1408 MiB) |
 | Local E2E `catalog` / `commerce` / `account` | 94.2 s / 145.2 s / 191.8 s (all pass) |
 | Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
+| Local E2E `control-portal` | 5.4 s (pass) |
 
 ## Conventions
 

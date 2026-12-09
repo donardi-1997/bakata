@@ -13,6 +13,8 @@ class PlanTest(unittest.TestCase):
         customer = dev_e2e.plan_scenario("customer-service")
         self.assertEqual(customer[0].args, ["scripts/test-whatsapp-foundation.php"])
         self.assertEqual(customer[0].kind, "php")
+        control = dev_e2e.plan_scenario("control-portal")
+        self.assertEqual(control[0].args, ["qa/ops-control-portal.mjs"])
 
     def test_sandbox_scenarios_require_a_sandbox(self):
         for name in ("catalog", "analytics", "commerce", "account"):
