@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import sys
@@ -23,10 +24,11 @@ import dev_sandbox
 import dev_slot
 
 SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "release-recovery",
-             "control-portal", "intelligence", "customer-service", "provider-failures")
+             "runtime-rehearsal", "control-portal", "intelligence", "customer-service",
+             "provider-failures")
 SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery"})
-OFFLINE_SCENARIOS = frozenset({"release-recovery", "control-portal", "intelligence",
-                              "customer-service", "provider-failures"})
+OFFLINE_SCENARIOS = frozenset({"release-recovery", "runtime-rehearsal", "control-portal",
+                              "intelligence", "customer-service", "provider-failures"})
 
 
 @dataclass
@@ -81,6 +83,12 @@ def plan_scenario(name, sandbox=None, root=None):
                  ["scripts/test_bakata_prod_release_executor.py"]),
             Step("composite runtime startup contract", "tool-python",
                  ["scripts/test_bci_composite_runtime.py"]),
+        ]
+    if name == "runtime-rehearsal":
+        return [
+            Step("WP/MariaDB migration and recovery rehearsal", "wsl-python",
+                 ["scripts/test_runtime_wp_db_rehearsal.py"],
+                 env={"BAKATA_WP_DB_REHEARSAL": "1"}),
         ]
     _require_sandbox(sandbox, root)
     if name == "catalog":
@@ -140,6 +148,10 @@ def qa_environment(values, run_id, base=None):
         environment["BAKATA_CI_FIXTURES"] = "1"
         environment["BAKATA_QA_BASE_URL"] = values["WP_URL"] + "/"
     return environment
+
+
+def safe_step_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "").strip("-") or "step"
 
 
 def parse_account_output(output):
@@ -264,9 +276,13 @@ def step_command(step, sandbox, values, context, root=None):
         return argv, {}, common.ROOT
     if step.kind in {"tool-python", "wsl-python"}:
         if step.kind == "wsl-python" and os.name == "nt" and common.which("wsl"):
+            assignments = " ".join(
+                f"{key}={shlex.quote(str(value))}"
+                for key, value in {"PYTHONPATH": "services/intelligence", **step.env}.items()
+            )
             inner = (
                 "cd " + shlex.quote(to_wsl_path(common.ROOT))
-                + " && PYTHONPATH=services/intelligence python3 "
+                + f" && {assignments} python3 "
                 + " ".join(shlex.quote(str(argument)) for argument in step.args)
             )
             return ["wsl", "-e", "bash", "-lc", inner], {}, common.ROOT
@@ -335,7 +351,8 @@ def run_scenario(name, sandbox=None, root=None, fresh=False, slot_timeout=900,
             step_started = time.perf_counter()
             result = common.run_capture(command, cwd=cwd, timeout=900, env=environment)
             seconds = round(time.perf_counter() - step_started, 2)
-            log = evidence_dir / f"{index:02d}-{step.name.replace(' ', '-')}.log"
+            safe_name = safe_step_name(step.name)
+            log = evidence_dir / f"{index:02d}-{safe_name}.log"
             rendered = " ".join(command)
             secret = context.get("BAKATA_CI_ACCOUNT_PASSWORD")
             if secret:
