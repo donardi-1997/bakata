@@ -49,7 +49,8 @@ from .research_live_census_boot import (stops as recurring_stops, verify_install
                                         protected_file)
 
 CONFIG = Path("/etc/bakata/research/catalog-census-controller.json")
-PUBLISHER = Path("/opt/bakata/research/infra/research-worker/catalog-census-publication.php")
+RELEASE_ROOT = Path(__file__).resolve().parents[3]
+PUBLISHER = RELEASE_ROOT/"infra/research-worker/catalog-census-publication.php"
 CONTROL_PKI = Path("/etc/bakata/research/catalog-controller-identity/client")
 INSTALL_ROOT = Path("/var/lib/bakata-research/boot-install-b8324bc3")
 # Exact accepted host records observed in the read-only 2026-12-08 audit.

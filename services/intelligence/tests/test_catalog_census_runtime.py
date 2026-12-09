@@ -236,6 +236,13 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(runtime.executions, 0)
         self.assertEqual(result["budget_charged"], 3)
 
+    def test_default_publisher_is_release_relative(self):
+        from intelligence import catalog_census_runtime as runtime
+        root = Path(runtime.__file__).resolve().parents[3]
+        self.assertEqual(runtime.PUBLISHER,
+                         root/"infra/research-worker/catalog-census-publication.php")
+        self.assertTrue(runtime.PUBLISHER.is_file())
+
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
         tick(self.root, policy_path=self.policy, now=1795748600,
