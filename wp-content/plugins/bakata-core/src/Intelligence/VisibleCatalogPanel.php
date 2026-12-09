@@ -553,8 +553,14 @@ final class VisibleCatalogPanel
         $decoded=self::decodeStatus(json_encode($status,JSON_THROW_ON_ERROR),$now);
         $existing=get_option(self::STATUS_OPTION,false);
         if ($existing!==false) {
-            $old=self::decodeStatus(json_encode($existing,JSON_THROW_ON_ERROR),$now);
-            if ($old['published_at']>$decoded['published_at']) throw new \InvalidArgumentException('Stale status');
+            try {
+                $old=self::decodeStatus(json_encode($existing,JSON_THROW_ON_ERROR),$now);
+            } catch (\Throwable) {
+                // An expired or corrupt old snapshot cannot block a fresh validated one.
+                $old=null;
+            }
+            if ($old!==null && $old['published_at']>$decoded['published_at'])
+                throw new \InvalidArgumentException('Stale status');
         }
         update_option(self::STATUS_OPTION,$decoded,false);
         if (get_option(self::STATUS_OPTION) !== $decoded) throw new \RuntimeException('Status readback');
@@ -631,7 +637,7 @@ final class VisibleCatalogPanel
             $actions['pause']=['Pausar','button'];
         if ($request!==null && $state['paused'] && !$state['cancelled'])
             $actions['resume']=['Reanudar','button button-primary'];
-        if ($raw!==false && !$state['cancelled'])
+        if ($request!==null && !$state['cancelled'])
             $actions['cancel']=['Cancelar de forma segura','button'];
         if ($actions) {
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
