@@ -6,6 +6,8 @@ import unittest
 
 import candidate_remote_s3 as remote
 
+CREDENTIALS = object()
+
 
 def fixture():
     files = {"database.sql.gz": b"synthetic database", "wordpress.tar.gz": b"synthetic wordpress"}
@@ -30,6 +32,7 @@ class STS:
         self.meta = SimpleNamespace(config=SimpleNamespace(region_name="us-east-1"),
                                     endpoint_url="https://sts.us-east-1.amazonaws.com")
         self._endpoint = SimpleNamespace(http_session=SimpleNamespace(_verify=True))
+        self._request_signer = SimpleNamespace(_credentials=CREDENTIALS)
 
     def get_caller_identity(self):
         return {"Account": remote.ACCOUNT,
@@ -48,6 +51,7 @@ class S3:
                                                            retries={"total_max_attempts": 1}),
                                     service_model=Model(), endpoint_url="https://s3.amazonaws.com")
         self._endpoint = SimpleNamespace(http_session=SimpleNamespace(_verify=True))
+        self._request_signer = SimpleNamespace(_credentials=CREDENTIALS)
         self.objects = {}
         self.calls = []
         self.fail_name = None
@@ -100,6 +104,10 @@ class RemoteS3Tests(unittest.TestCase):
     def test_identity_sdk_and_bad_local_receipt_denied_before_writes(self):
         with self.assertRaises(PermissionError):
             remote.publish(self.client, self.reader, fixture(), self.journal)
+        self.client._request_signer._credentials = object()
+        with self.assertRaises(PermissionError):
+            remote.publish(self.client, self.publisher, fixture(), self.journal)
+        self.client._request_signer._credentials = CREDENTIALS
         self.client.meta.config.retries = {"total_max_attempts": 2}
         with self.assertRaises(ValueError):
             remote.publish(self.client, self.publisher, fixture(), self.journal)
@@ -152,9 +160,15 @@ class RemoteS3Tests(unittest.TestCase):
         from botocore.config import Config
         from botocore.stub import Stubber
 
-        client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="fixture-key",
-                              aws_secret_access_key="fixture-secret",
-                              config=Config(retries={"total_max_attempts": 1}))
+        session = boto3.session.Session(region_name="us-east-1", aws_access_key_id="fixture-key",
+                                        aws_secret_access_key="fixture-secret")
+        client = session.client("s3", config=Config(retries={"total_max_attempts": 1}))
+        sts = session.client("sts", config=Config(retries={"total_max_attempts": 1}))
+        remote.client_pair(client, sts)
+        other = boto3.session.Session(region_name="us-east-1", aws_access_key_id="other-key",
+                                      aws_secret_access_key="other-secret").client("sts")
+        with self.assertRaises(PermissionError):
+            remote.client_pair(client, other)
         members = client.meta.service_model.operation_model("PutObject").input_shape.members
         if not {"IfNoneMatch", "ChecksumSHA256"} <= set(members):
             with self.assertRaisesRegex(ValueError, "SDK lacks conditional checksum support"):

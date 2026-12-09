@@ -111,6 +111,14 @@ def sdk_contract(client):
         raise ValueError("SDK lacks conditional checksum support")
 
 
+def client_pair(client, sts):
+    """The STS caller and S3 signer must use the same credential provider."""
+    s3_credentials = client._request_signer._credentials
+    sts_credentials = sts._request_signer._credentials
+    if s3_credentials is None or s3_credentials is not sts_credentials:
+        raise PermissionError("STS and S3 credentials do not share a session")
+
+
 def version(value):
     return isinstance(value, str) and value not in ("", "null") and len(value) <= 1024
 
@@ -216,6 +224,7 @@ def put(client, name, data):
 
 def publish(client, sts, files, journal):
     """Publish once; journal must durably record each transition, never auto-resume."""
+    client_pair(client, sts)
     identity(sts, "BakataCandidateBackupPublisher")
     sdk_contract(client)
     commit, runtime = validate_local(files)
@@ -258,6 +267,8 @@ def publish_from_local(client, sts):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("installation unreconciled")
         files = {}
         for name in FILES:
             fd = os.open(base / name, os.O_RDONLY | os.O_NOFOLLOW)
@@ -277,6 +288,7 @@ def publish_from_local(client, sts):
         if sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA:
             raise ValueError("unexpected local restore receipt")
         validate_local(files)
+        client_pair(client, sts)
         identity(sts, "BakataCandidateBackupPublisher")
         sdk_contract(client)
         if (ROOT / PIN_NAME).exists() or (ROOT / PIN_NAME).is_symlink():
@@ -315,6 +327,7 @@ def download(client, name, entry):
 
 def fetch_verified(client, sts, pin):
     """Download only pinned versions; returned bytes are confidential."""
+    client_pair(client, sts)
     identity(sts, "BakataCandidateBackupRestore")
     sdk_contract(client)
     check_pin(pin)
@@ -334,6 +347,7 @@ def fetch_verified(client, sts, pin):
 
 def reconcile_version(client, sts, name, pin):
     """Inspect an independently identified version, never retry or publish."""
+    client_pair(client, sts)
     identity(sts, "BakataCandidateBackupRestore")
     sdk_contract(client)
     data = download(client, name, pin)
@@ -364,6 +378,9 @@ def restore_isolated(files, remote_pin):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        marker = Path("/var/lib/bakata/production/installation-in-progress")
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("installation unreconciled")
         journal = ExclusiveJournal(ROOT, "remote-restore-attempt-01.jsonl")
         try:
             journal("started", {"backup_receipt_sha256": sha(files["receipt.json"]),
