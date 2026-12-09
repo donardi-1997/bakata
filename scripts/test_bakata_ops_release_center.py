@@ -1,0 +1,193 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "infra/ops-control"))
+import release_center as rc  # noqa: E402
+
+SHA = "a" * 40
+OTHER = "b" * 40
+
+
+def commit(sha=SHA, **overrides):
+    row = {"sha": sha, "commit": {"message": "feat: example\n\nbody",
+                                 "author": {"name": "Owner", "date": "2026-12-09T10:00:00Z"}},
+           "author": {"login": "donardi-1997"}}
+    row.update(overrides)
+    return row
+
+
+def ci_run(rid=1, attempt=1, sha=SHA, status="completed", conclusion="success",
+           event="push", branch="main", path=".github/workflows/ci.yml"):
+    return {"id": rid, "run_attempt": attempt, "head_sha": sha, "head_branch": branch,
+            "event": event, "status": status, "conclusion": conclusion, "path": path,
+            "created_at": f"2026-12-09T10:0{rid % 10}:00Z",
+            "repository": {"full_name": rc.REPO}}
+
+
+def jobs(conclusions=None):
+    values = dict.fromkeys(sorted(rc.REQUIRED_CI_JOBS), "success")
+    values.update(conclusions or {})
+    return {"total_count": len(values),
+            "jobs": [{"run_id": 1, "run_attempt": 1, "name": name, "conclusion": value}
+                     for name, value in values.items()]}
+
+
+class ReleaseCenterTests(unittest.TestCase):
+    def test_commits_bounded_and_sanitized(self):
+        rows = [commit(), commit(OTHER, author=None,
+                                 commit={"message": "fix: x", "author": {"name": "Otro", "date": "2026-12-08T00:00:00Z"}})]
+        github = Mock(return_value=rows)
+        result = rc.commits(github, page=2, per_page=2)
+        github.assert_called_once_with("commits?sha=main&per_page=2&page=2")
+        self.assertEqual(result["commits"][0]["short"], "a" * 12)
+        self.assertEqual(result["commits"][0]["author"], "donardi-1997")
+        self.assertEqual(result["commits"][1]["author"], "Otro")
+        self.assertEqual(result["next_page_estimate"], 3)
+        self.assertIsNone(rc.commits(Mock(return_value=[commit()]), per_page=2)["next_page_estimate"])
+        for bad in ({"page": 0}, {"per_page": 101}, {"page": True}):
+            with self.assertRaises(ValueError):
+                rc.commits(github, **bad)
+        with self.assertRaises(ValueError):
+            rc.commits(Mock(return_value=[commit(sha="not-a-sha")]))
+        with self.assertRaises(ValueError):
+            rc.commits(Mock(return_value={"message": "api error"}))
+
+    def test_ci_newest_failure_wins_and_pr_runs_are_excluded(self):
+        runs = [ci_run(2, conclusion="failure"), ci_run(1),
+                ci_run(3, event="pull_request"), ci_run(4, branch="feature"),
+                ci_run(5, path=".github/workflows/other.yml"), ci_run(2, attempt=2)]
+        result = rc.ci_state(Mock(return_value={"workflow_runs": runs}), SHA)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["runs"][0]["run_id"], 2)
+        self.assertEqual(len(result["runs"]), 2)
+        self.assertEqual(rc.ci_state(Mock(return_value={"workflow_runs": []}), SHA)["state"], "none")
+        self.assertEqual(rc.ci_state(Mock(return_value={"workflow_runs": [dict(ci_run(), head_sha=OTHER)]}), SHA)["state"], "none")
+        with self.assertRaises(ValueError):
+            rc.ci_state(Mock(return_value={"workflow_runs": [dict(ci_run(), id="x")]}), SHA)
+
+    def test_full_ci_requires_every_job(self):
+        github = Mock(side_effect=[{"workflow_runs": [ci_run()]}, jobs()])
+        self.assertTrue(rc.full_ci(github, SHA)["verified"])
+        github = Mock(side_effect=[{"workflow_runs": [ci_run()]}, jobs({"checks": "failure"})])
+        result = rc.full_ci(github, SHA)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["state"], "incomplete")
+        github = Mock(side_effect=[{"workflow_runs": [ci_run(conclusion="failure")]}])
+        self.assertFalse(rc.full_ci(github, SHA)["verified"])
+        self.assertFalse(rc.full_ci(Mock(return_value={"workflow_runs": []}), SHA)["verified"])
+
+    def test_store_artifact_exact_sha_and_expiry(self):
+        run = {"id": 7, "run_attempt": 2, "head_branch": "main",
+               "path": ".github/workflows/bpr-release-artifact.yml",
+               "display_title": f"BPR release artifact {SHA}",
+               "repository": {"full_name": rc.REPO}, "created_at": "2026-12-09T00:00:00Z"}
+        artifact = {"id": 11, "name": f"bpr-release-{SHA}-7-2", "expired": False}
+        github = Mock(side_effect=[{"workflow_runs": [run]},
+                                   {"total_count": 1, "artifacts": [artifact]}])
+        result = rc.store_artifact(github, SHA)
+        self.assertEqual((result["state"], result["artifact_id"]), ("listed", 11))
+        github = Mock(side_effect=[{"workflow_runs": [run]},
+                                   {"total_count": 1, "artifacts": [dict(artifact, expired=True)]}])
+        self.assertEqual(rc.store_artifact(github, SHA)["state"], "expired")
+        github = Mock(return_value={"workflow_runs": [dict(run, display_title=f"BPR release artifact {OTHER}")]})
+        self.assertEqual(rc.store_artifact(github, SHA)["state"], "missing")
+
+    def test_ancestry_never_inferred(self):
+        github = Mock(return_value={"status": "ahead", "merge_base_commit": {"sha": SHA}})
+        self.assertTrue(rc.ancestry(github, SHA)["on_main"])
+        github = Mock(return_value={"status": "ahead", "merge_base_commit": {"sha": OTHER}})
+        self.assertFalse(rc.ancestry(github, SHA)["on_main"])
+        self.assertFalse(rc.ancestry(Mock(return_value={"status": "diverged"}), SHA)["on_main"])
+
+    def test_eligibility_is_explicit_and_never_optimistic(self):
+        ci = {"verified": True, "state": "success"}
+        artifact = {"state": "listed"}
+        base = dict(on_main=True, ci=ci, artifact=artifact, deployed_sha=OTHER)
+        self.assertEqual(rc.eligibility(SHA, "production", **base)["reasons"],
+                         ["deploy-adapter-not-configured"])
+        self.assertEqual(rc.eligibility(SHA, "qa", **base)["reasons"], ["environment-paused"])
+        self.assertIn("already-deployed", rc.eligibility(SHA, "qa", **dict(base, deployed_sha=SHA))["reasons"])
+        self.assertIn("not-on-main", rc.eligibility(SHA, "qa", **dict(base, on_main=False))["reasons"])
+        self.assertIn("full-ci-failed", rc.eligibility(SHA, "qa", **dict(base, ci={"verified": False, "state": "failed"}))["reasons"])
+        self.assertIn("artifact-missing", rc.eligibility(SHA, "qa", **dict(base, artifact={"state": "missing"}))["reasons"])
+        self.assertEqual(rc.eligibility("short", "qa", **base)["reasons"], ["invalid-sha"])
+        self.assertFalse(rc.eligibility(SHA, "dev", **base)["eligible"])
+
+    def test_plan_is_immutable_and_gated(self):
+        ci = {"verified": True, "run_id": 5, "attempt": 2, "state": "success"}
+        artifact = {"state": "listed", "artifact_id": 9}
+        request = rc.plan(SHA, "production", ci, artifact, now=__import__("datetime").datetime(2026, 12, 9, tzinfo=__import__("datetime").timezone.utc))
+        self.assertEqual(request["sha"], SHA)
+        self.assertTrue(request["immutable"])
+        self.assertFalse(request["deployment_authorized"])
+        self.assertEqual(len(request["correlation_id"]), 64)
+        self.assertEqual(request["correlation_id"],
+                         rc.correlation_id(SHA, "production", 5, 2, 9))
+        with self.assertRaises(ValueError):
+            rc.plan(SHA, "production", dict(ci, verified=False), artifact)
+        with self.assertRaises(ValueError):
+            rc.plan(SHA, "production", ci, {"state": "expired"})
+        with self.assertRaises(ValueError):
+            rc.plan("nope", "production", ci, artifact)
+
+    def test_idempotency_key(self):
+        base = {"sha": SHA, "target": "qa", "ci_run": 5, "ci_attempt": 2, "artifact_id": 9}
+        self.assertTrue(rc.same_request(base, dict(base)))
+        self.assertFalse(rc.same_request(base, dict(base, artifact_id=10)))
+        self.assertFalse(rc.same_request(base, dict(base, sha=OTHER)))
+        self.assertFalse(rc.same_request(base, None))
+
+    def test_state_machine_never_skips_verification(self):
+        request = {"schema": rc.SCHEMA, "state": "requested"}
+        request = rc.transition(request, "validating")
+        request = rc.transition(request, "queued")
+        with self.assertRaises(ValueError):
+            rc.transition(request, "succeeded")
+        request = rc.transition(request, "running")
+        request = rc.transition(request, "verifying")
+        self.assertEqual(rc.transition(request, "succeeded")["state"], "succeeded")
+        with self.assertRaises(ValueError):
+            rc.transition({"schema": rc.SCHEMA, "state": "succeeded"}, "running")
+
+    def test_dispatch_is_closed_and_never_called(self):
+        github = Mock(side_effect=AssertionError("no GitHub write allowed"))
+        request = {"schema": rc.SCHEMA, "state": "queued", "target": "production", "sha": SHA}
+        self.assertEqual(rc.dispatch(github, request)["reason"], "deploy-adapter-not-configured")
+        request["target"] = "qa"
+        self.assertEqual(rc.dispatch(github, request)["reason"], "environment-paused")
+        self.assertEqual(rc.dispatch(github, dict(request, target="dev"))["reason"], "unsupported-target")
+        github.assert_not_called()
+
+    def test_track_maps_exact_run(self):
+        run = {"id": 3, "status": "completed", "conclusion": "failure", "head_sha": SHA, "run_attempt": 1}
+        self.assertEqual(rc.track(Mock(return_value=run), 3)["state"], "failed")
+        self.assertEqual(rc.track(Mock(return_value=dict(run, conclusion=None, status="in_progress")), 3)["state"], "running")
+        with self.assertRaises(ValueError):
+            rc.track(Mock(return_value=dict(run, id=4)), 3)
+
+    def test_rollback_only_to_verified_success(self):
+        history = [{"target": "production", "state": "succeeded", "verified": True, "sha": OTHER},
+                   {"target": "production", "state": "succeeded", "verified": False, "sha": "c" * 40},
+                   {"target": "qa", "state": "succeeded", "verified": True, "sha": "d" * 40}]
+        self.assertEqual(rc.rollback_target(history, "production", SHA), OTHER)
+        self.assertIsNone(rc.rollback_target(history, "production", OTHER))
+        self.assertIsNone(rc.rollback_target([], "production", SHA))
+
+    def test_deployed_state_is_sanitized(self):
+        github = Mock(side_effect=[[{"environment": "production", "id": 4, "sha": SHA, "created_at": "2026-12-09T00:00:00Z"}],
+                                   [{"state": "success"}]])
+        self.assertEqual(rc.deployed(github, "production")["sha"], SHA)
+        github = Mock(side_effect=[[{"environment": "production", "id": 4, "sha": "secret"}],
+                                   [{"state": "success"}]])
+        result = rc.deployed(github, "production")
+        self.assertIsNone(result["sha"])
+        self.assertEqual(result["state"], "success")
+        with self.assertRaises(ValueError):
+            rc.deployed(Mock(return_value=[]), "dev")
+
+
+if __name__ == "__main__":
+    unittest.main()

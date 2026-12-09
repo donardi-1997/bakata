@@ -49,7 +49,34 @@ recurso no identifica al host.
   es producción y los collectors deben coincidir con el registro.
 
 Evidencia local: `python scripts/test_bakata_control_portal.py` 21/21 OK;
-`python scripts/test_bakata_ops_dashboard.py` 15/15 OK.
+`python scripts/test_bakata_ops_dashboard.py` 15/15 OK;
+`python scripts/test_bci_release_targets.py` 17/17 OK (lectura UTF-8).
+
+## Bloque completado: núcleo de Release Management
+
+`infra/ops-control/release_center.py` (backend puro, sin AWS SDK ni shell):
+
+- Inventario acotado de commits de main con paginación (`commits`).
+- Estado de CI por SHA exacto; un fallo reciente nunca queda oculto por un
+  éxito anterior (`ci_state`).
+- Full CI estricto: run más reciente de main para el SHA, concluido con éxito
+  y los siete jobs requeridos en success (`full_ci`).
+- Artefacto BPR de tienda ligado al SHA exacto por título, run/attempt y
+  nombre; distingue listado, caducado y ausente (`store_artifact`).
+- Pertenencia a main por compare con merge-base exacto (`ancestry`).
+- Versión desplegada por ambiente desde deployments, saneada (`deployed`).
+- Elegibilidad explícita con todos los motivos; nunca sustituye el SHA
+  (`eligibility`).
+- Petición inmutable con correlation ID determinista e idempotencia
+  (`plan`, `same_request`), máquina de estados cerrada (`transition`),
+  seguimiento de run exacto (`track`) y rollback solo a una versión
+  verificada (`rollback_target`).
+- `dispatch` solo acepta el adaptador fijo revisado. Hoy PROD no tiene
+  workflow de despliegue y TEST está pausado, por lo que ambos quedan
+  bloqueados con motivo explícito; no existe dispatch arbitrario.
+
+Evidencia local: `python scripts/test_bakata_ops_release_center.py` 13/13 OK;
+el test se ejecuta en `ops-control-validation.yml`.
 
 ## Decisiones
 
