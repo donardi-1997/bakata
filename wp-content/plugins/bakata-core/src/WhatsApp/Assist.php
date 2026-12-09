@@ -1,0 +1,194 @@
+<?php
+declare(strict_types=1);
+namespace Bakata\Core\WhatsApp;
+
+/**
+ * Deterministic intent and complaint classifier. No AI, no network, no side
+ * effects: it returns labels only. Commercial facts are never produced here.
+ */
+final class IntentEngine
+{
+    public const INTENTS=['greeting','catalog','price','stock','order_status','shipping','payment','returns',
+        'complaint','human_handoff','opt_out','unknown'];
+    public const COMPLAINT_CATEGORIES=['delivery','product','payment','service'];
+
+    private const RULES=[
+        'opt_out'=>['baja','stop','cancelar suscripcion','no quiero recibir','desuscribir'],
+        'human_handoff'=>['hablar con persona','hablar con una persona','hablar con humano','persona real','asesor','agente humano','atencion humana','operador'],
+        'complaint'=>['reclamo','queja','no llego','nunca llego','defectuoso','danado','roto','mal estado','cobro',
+            'cobre','error en','demora','retraso','pesimo','terrible','no funciona'],
+        'order_status'=>['pedido','orden','guia','rastreo','seguimiento','donde esta mi','envio de mi'],
+        'shipping'=>['envio','entrega','domicilio','cuanto tarda','tiempo de entrega','transportadora'],
+        'returns'=>['devolucion','garantia','cambio','reembolso','retracto'],
+        'payment'=>['pago','pagar','contra entrega','tarjeta','transferencia','factura'],
+        'price'=>['precio','cuanto cuesta','cuanto vale','valor','descuento','promocion'],
+        'stock'=>['stock','disponible','disponibilidad','hay unidades','talla','color'],
+        'catalog'=>['catalogo','producto','productos','busco','quiero ver','modelo'],
+        'greeting'=>['hola','buenas','buenos dias','buenas tardes','buenas noches','hey'],
+    ];
+
+    /** @return array{intent:string,category:?string,priority:string,order_ref:?string,text_length:int} */
+    public function classify(string $text): array
+    {
+        $clean=mb_substr(trim(strip_tags($text)),0,4096);
+        $fold=$this->fold($clean);
+        if($fold==='')return ['intent'=>'unknown','category'=>null,'priority'=>'normal','order_ref'=>null,'text_length'=>0];
+        // Score every rule, then break ties by business priority. "Quiero pagar
+        // contra entrega" matches both payment and shipping; payment must win.
+        $priority=['complaint'=>10,'human_handoff'=>9,'opt_out'=>8,'order_status'=>7,'payment'=>6,
+            'shipping'=>5,'returns'=>4,'price'=>3,'stock'=>2,'catalog'=>1,'greeting'=>0];
+        $intent='unknown';$best=-1;$bestPriority=-1;
+        foreach(self::RULES as $candidate=>$phrases){
+            $score=0;foreach($phrases as $phrase)if(str_contains($fold,$phrase))$score++;
+            if($score>0&&($score>$best||($score===$best&&$priority[$candidate]>$bestPriority))){
+                $intent=$candidate;$best=$score;$bestPriority=$priority[$candidate];
+            }
+        }
+        $category=null;$priority='normal';
+        if($intent==='complaint'){
+            $category=$this->complaintCategory($fold);
+            $priority=$this->containsAny($fold,['fraude','no autorizado','cobro doble','cobro indebido','estafa'])?'urgent':'high';
+        }
+        if($intent==='human_handoff')$priority='high';
+        return ['intent'=>$intent,'category'=>$category,'priority'=>$priority,
+            'order_ref'=>$this->orderReference($clean),'text_length'=>mb_strlen($clean)];
+    }
+
+    private function complaintCategory(string $fold): string
+    {
+        if($this->containsAny($fold,['no llego','nunca llego','demora','retraso','transportadora','entrega']))return 'delivery';
+        if($this->containsAny($fold,['cobro','cobre','pago','tarjeta','factura','reembolso']))return 'payment';
+        if($this->containsAny($fold,['defectuoso','danado','roto','mal estado','no funciona','producto']))return 'product';
+        return 'service';
+    }
+
+    /** Order number is a reference, never identity proof. */
+    private function orderReference(string $text): ?string
+    {
+        return preg_match('/\b(?:pedido|orden)\s*#?\s*(\d{1,12})\b/iu',$text,$m)===1?$m[1]:null;
+    }
+
+    private function containsAny(string $fold,array $phrases): bool
+    {
+        foreach($phrases as $phrase)if(str_contains($fold,$phrase))return true;
+        return false;
+    }
+
+    private function fold(string $text): string
+    {
+        $text=strtr($text,['á'=>'a','é'=>'e','í'=>'i','ó'=>'o','ú'=>'u','ü'=>'u','ñ'=>'n',
+            'Á'=>'a','É'=>'e','Í'=>'i','Ó'=>'o','Ú'=>'u','Ü'=>'u','Ñ'=>'n']);
+        return mb_strtolower(preg_replace('/\s+/u',' ',trim($text))??'', 'UTF-8');
+    }
+}
+
+/** Answers only from explicitly configured text; an empty catalog yields null (escalate). */
+final class FaqResponder
+{
+    /** @var list<array{id:string,keywords:list<string>,answer:string}> */
+    private array $entries=[];
+
+    /** @param list<array{id?:mixed,keywords?:mixed,answer?:mixed}> $entries */
+    public function __construct(array $entries=[])
+    {
+        foreach($entries as $entry){
+            if(!is_array($entry))continue;
+            $id=preg_replace('/[^a-z0-9_-]/','',mb_strtolower((string)($entry['id']??'')))??'';
+            $answer=trim(strip_tags((string)($entry['answer']??'')));
+            $keywords=[];
+            foreach((array)($entry['keywords']??[]) as $keyword){
+                $keyword=mb_strtolower(trim(strip_tags((string)$keyword)));
+                if($keyword!==''&&mb_strlen($keyword)<=60)$keywords[]=$keyword;
+            }
+            if($id===''||$answer===''||$keywords===[]||mb_strlen($answer)>1000)continue;
+            $this->entries[]=['id'=>$id,'keywords'=>array_values(array_unique($keywords)),'answer'=>$answer];
+        }
+    }
+
+    public function answer(string $text): ?array
+    {
+        $fold=mb_strtolower(trim(strip_tags($text)));
+        $best=null;$bestScore=0;
+        foreach($this->entries as $entry){
+            $score=0;foreach($entry['keywords'] as $keyword)if(str_contains($fold,$keyword))$score++;
+            if($score>$bestScore){$best=$entry;$bestScore=$score;}
+        }
+        return $best===null?null:['id'=>$best['id'],'text'=>$best['answer']];
+    }
+
+    public function count(): int { return count($this->entries); }
+}
+
+/**
+ * Recommends only from authorized catalog facts. Missing stock, price, name
+ * or a non-approved link means the candidate is dropped, never invented.
+ */
+final class GroundedRecommender
+{
+    public function __construct(private Config $config) {}
+
+    /** @param list<array<string,mixed>> $candidates @return list<array<string,mixed>> */
+    public function recommend(array $candidates,array $purchasedSkus=[],int $limit=3): array
+    {
+        $limit=max(1,min(3,$limit));$base=$this->baseHost();$out=[];
+        foreach($candidates as $item){
+            $sku=mb_substr(trim((string)($item['sku']??'')),0,80);
+            $name=mb_substr(trim(strip_tags((string)($item['name']??''))),0,120);
+            $price=(int)($item['price_minor']??0);
+            $url=(string)($item['url']??'');
+            if($sku===''||in_array($sku,$purchasedSkus,true)||($item['in_stock']??false)!==true||$price<=0||$name==='')continue;
+            // A supplied link must be https on the approved host; otherwise the
+            // candidate is untrusted and dropped. Missing links are allowed.
+            if($url!==''){
+                if($base===null||preg_match('#\Ahttps://#',$url)!==1||parse_url($url,PHP_URL_HOST)!==$base)continue;
+                $link=$url;
+            } else {
+                $link=null;
+            }
+            $out[]=['sku'=>$sku,'name'=>$name,'price_minor'=>$price,'in_stock'=>true,'url'=>$link];
+            if(count($out)===$limit)break;
+        }
+        return $out;
+    }
+
+    private function baseHost(): ?string
+    {
+        $base=(string)$this->config->get('catalog_base_url');
+        return $base===''?null:(parse_url($base,PHP_URL_HOST)?:null);
+    }
+}
+
+/** Turns a classification into an explicit, auditable handoff decision. */
+final class EscalationPolicy
+{
+    public function __construct(private Config $config) {}
+
+    /** @return array{handoff:bool,priority:string,queue:string,reason:string} */
+    public function decide(array $classification,int $unknownTurns=0,bool $insideAttentionWindow=true): array
+    {
+        $intent=(string)($classification['intent']??'unknown');
+        $priority=(string)($classification['priority']??'normal');
+        if($intent==='opt_out')return ['handoff'=>false,'priority'=>'normal','queue'=>'none','reason'=>'opt_out'];
+        if($intent==='human_handoff')return ['handoff'=>true,'priority'=>'high','queue'=>'support','reason'=>'customer_requested'];
+        if($intent==='complaint'){
+            $category=(string)($classification['category']??'service');
+            return ['handoff'=>true,'priority'=>$priority,'queue'=>$category==='payment'?'billing':($category==='delivery'?'logistics':'support'),
+                'reason'=>'complaint_'.$category];
+        }
+        if($unknownTurns>=(int)$this->config->get('faq_auto_handoff_after'))return ['handoff'=>true,'priority'=>'normal','queue'=>'support','reason'=>'unknown_turns'];
+        if(!$insideAttentionWindow)return ['handoff'=>false,'priority'=>'normal','queue'=>'deferred','reason'=>'outside_attention_window'];
+        return ['handoff'=>false,'priority'=>'normal','queue'=>'automation','reason'=>'automation'];
+    }
+
+    /** Applies a handoff to the conversation and audits a reason code only. */
+    public function apply(Store $store,int $conversationId,array $decision,string $actor): bool
+    {
+        if(($decision['handoff']??false)!==true)return false;
+        $conversation=$store->conversationById($conversationId);
+        if($conversation===null)return false;
+        $store->setMode($conversationId,'human',null,$actor);
+        $store->audit($actor,'handoff.'.((string)($decision['queue']??'support')),'conversation',(string)$conversationId,
+            ['reason'=>(string)($decision['reason']??'unknown'),'priority'=>(string)($decision['priority']??'normal')]);
+        return true;
+    }
+}
