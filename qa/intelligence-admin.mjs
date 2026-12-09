@@ -3,7 +3,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
-const base = 'http://localhost:8080';
+const base = (process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080').replace(/\/$/, '');
 const url = base+'/wp-admin/admin.php?page=bakata-intelligence';
 const env = Object.fromEntries((await readFile('.env','utf8')).split(/\r?\n/).filter(l=>/^[A-Z_]+=/.test(l)).map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));
 const password = process.env.BAKATA_CI_INTELLIGENCE_PASSWORD;

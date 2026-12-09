@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1', 'Use only disposable local QA data');
-const base = new URL('http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const browser = await chromium.launch();
 const context = await browser.newContext({ locale: 'es-CO' });
 const providers = [];

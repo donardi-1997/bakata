@@ -75,6 +75,7 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
 | `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
 | `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
+| `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `intelligence`, `customer-service`) |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
@@ -227,6 +228,47 @@ docker volume ls --filter "label=com.docker.compose.project=bakata-sbx-55319b-co
 Reglas: no detener proyectos ajenos, no reiniciar Docker/WSL, no usar el
 sandbox `prod` para datos comerciales y no reutilizar sus credenciales fuera de
 localhost.
+
+## E2E local por escenario
+
+`scripts/dev_e2e.py` reutiliza las suites de navegador que ya exige Full CI,
+pero contra un sandbox local aislado y con evidencia propia. Todos los runners
+resuelven `BAKATA_QA_BASE_URL` (con fallback a `BAKATA_QA_URL` y 8080), así que
+una prueba local nunca golpea el store de otro agente por accidente.
+
+```powershell
+python scripts\bci.py e2e list
+python scripts\bci.py e2e plan commerce --sandbox control
+python scripts\bci.py e2e run catalog --sandbox control
+python scripts\bci.py e2e run commerce --sandbox control --keep-going
+python scripts\bci.py e2e run customer-service
+```
+
+| Escenario | Sandbox | Cobertura |
+|---|---|---|
+| `catalog` | sí | home vacío, catálogo poblado, footer, presentación, performance/SEO |
+| `analytics` | sí | consentimiento y providers de analytics |
+| `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
+| `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
+| `intelligence` | no | adquisición determinista y export visible de Dropify |
+| `customer-service` | no | contrato WhatsApp de Customer Service |
+
+Cada escenario limpia productos y términos sintéticos antes de correr, aprovisiona
+las fuentes locales del tema si faltan, adquiere un cupo de Dev Slot y escribe
+`result.json` + logs en `.sandbox/<entorno>/e2e/<run>/` (sandbox) o
+`qa/reports/dev-toolkit/e2e/` (offline). `--fresh` recrea únicamente el sandbox
+propio antes de provisionar.
+
+Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
+
+| Escenario | Tiempo |
+|---|---:|
+| `catalog` | 94.2 s (7/7 pasos) |
+| `commerce` | 145.2 s (10/10) |
+| `account` | 191.8 s (11/11) |
+| `analytics` | 14.1 s (2/2) |
+| `intelligence` | 3.2 s (2/2) |
+| `customer-service` | 0.2 s (1/1) |
 
 ## Cachés centralizadas
 
