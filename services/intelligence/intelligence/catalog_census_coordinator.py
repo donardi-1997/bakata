@@ -30,6 +30,10 @@ ROOT = Path("/var/lib/bakata-research/catalog-census")
 POLICY = Path("/etc/bakata/research/catalog-census-policy.json")
 KEY = {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": "CENSUS"}}
 MAX_WINDOW = 10
+REFERENCE_TOTAL = 9999
+STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
+MAX_HISTORY = 20
+STATUS_AWS_SERVICES = ("sts", "rolesanywhere", "scheduler", "secretsmanager")
 
 
 def private_root(root):
@@ -65,7 +69,10 @@ def initialize(root, *, name, archive, now):
                   "errors": 0, "duplicates": 0, "initialized_at": now,
                   "budget_charged": 0, "budget_days": {}, "policy_digest": None,
                  "next_due": None, "recurrence_authorized": False,
-                  "goal_reached": False}
+                  "goal_reached": False, "history_new": 0, "history_updated": 0,
+                  "history_unchanged": 0, "last_checkpoint_at": None,
+                  "authorized_total": None, "authorized_max_page": None,
+                  "authorized_goal": None}
         r._txn(r._put(KEY, None, state))
     return status(root, now=now)
 
@@ -91,16 +98,23 @@ def verified(root, r, state, *, now):
             raise ValueError("Window outside coordinator root")
         windows.append(directory)
     if not windows:
-        return None
+        return None, None
     with closing(sqlite3.connect(archive.as_uri()+"?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Archive integrity failure")
         result = audit(db, windows, now=datetime.fromtimestamp(now, timezone.utc))
+        archive_counts = {
+            "pages": db.execute("SELECT COUNT(*) FROM pages").fetchone()[0],
+            "observations": db.execute("SELECT COUNT(*) FROM observations").fetchone()[0],
+            "identities": db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0],
+            "first_at": db.execute("SELECT MIN(at) FROM pages").fetchone()[0],
+            "last_at": db.execute("SELECT MAX(at) FROM pages").fetchone()[0],
+        }
     if (result["pages_archived"] != state["pages_completed"]
             or result["unique_products_observed"] != state["unique_products"]
             or result["next_page"] != state["next_page"]):
         raise ValueError("Checkpoint differs from reverified census")
-    return result
+    return result, archive_counts
 
 
 def status(root, *, now):
@@ -109,10 +123,109 @@ def status(root, *, now):
         state = r._read(KEY)
         if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
             raise ValueError("Missing real census checkpoint")
-        result = verified(root, r, state, now=now)
-        return {**state, "audit": result, "coverage_verified": False,
-                "provider_total_verified": False, "global_snapshot": False,
-                "provider_calls_this_execution": 0}
+        result, archive = verified(root, r, state, now=now)
+        return {**state, "audit": result, "archive": archive,
+                "coverage_verified": False, "provider_total_verified": False,
+                "global_snapshot": False, "provider_calls_this_execution": 0}
+
+
+def window_history(root, r, state, limit=MAX_HISTORY):
+    """Bounded adopted-window receipts; missing fields remain unknown."""
+    rows = []
+    for n in range(max(1, state["windows"]-limit+1), state["windows"]+1):
+        receipt = r._read(window_key(n))
+        if receipt is None or receipt.get("state") != "adopted":
+            raise ValueError("Window receipt missing or unresolved")
+        rows.append({"window": n, "run": receipt.get("run"), "kind": receipt.get("kind"),
+                     "pages": receipt.get("pages"), "products": receipt.get("products"),
+                     "captured_at": receipt.get("captured_at"),
+                     "reader_state": receipt.get("reader_state"),
+                     "aws_services": receipt.get("aws_services")})
+    return rows
+
+
+def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
+    """Derived progress from durable records only; never a provider total."""
+    archive = archive or {}
+    def count(name):
+        value = state.get(name)
+        return value if type(value) is int and value >= 0 else None
+    discovered = count("unique_products")
+    observations = archive.get("observations") if type(archive.get("observations")) is int else None
+    identities = archive.get("identities") if type(archive.get("identities")) is int else None
+    repeated = (observations-identities if observations is not None and identities is not None
+                and observations >= identities else None)
+    pending = max(reference-discovered, 0) if discovered is not None else None
+    speed = eta = basis = None
+    first_at, last_at = archive.get("first_at"), archive.get("last_at")
+    if observations and isinstance(first_at, str) and isinstance(last_at, str):
+        try:
+            elapsed = (datetime.fromisoformat(last_at.replace("Z", "+00:00"))
+                       - datetime.fromisoformat(first_at.replace("Z", "+00:00"))).total_seconds()
+        except (ValueError, TypeError):
+            elapsed = 0
+        if elapsed >= 60:
+            rate = observations/elapsed
+            speed = round(rate*3600, 2)
+            goal = state.get("authorized_goal")
+            if type(goal) is int and discovered is not None and goal > discovered:
+                target, basis = goal, "goal"
+            else:
+                target, basis = reference, "reference"
+            if discovered is not None and target > discovered:
+                estimate = int(round((target-discovered)/rate))
+                eta = estimate if estimate <= 100*366*86400 else None
+    audit = state.get("audit") if isinstance(state.get("audit"), dict) else {}
+    stock_unknown = audit.get("stock_unknown") if type(audit.get("stock_unknown")) is int else None
+    state_name = state.get("state")
+    return {
+        "discovered": discovered,
+        "captured_pages": count("pages_completed"),
+        "captured_observations": observations,
+        "new": count("history_new"),
+        "updated": count("history_updated"),
+        "unchanged": count("history_unchanged"),
+        "pending_reference": pending,
+        "failed_windows": count("errors"),
+        "uncertain_windows": 1 if state.get("active") is not None else 0,
+        "duplicates": count("duplicates"),
+        "repeated_observations": repeated,
+        "stock_unknown": stock_unknown,
+        "speed_products_per_hour": speed,
+        "last_checkpoint_at": (last_at if isinstance(last_at, str) else state.get("last_checkpoint_at")),
+        "eta_seconds": eta,
+        "eta_basis": basis,
+        "next_page": state.get("next_page") if type(state.get("next_page")) is int else None,
+        "state": state_name if isinstance(state_name, str) else "unknown",
+        "reference_total": reference,
+        "coverage_verified": False,
+        "provider_total_verified": False,
+        "global_snapshot": False,
+    }
+
+
+def snapshot(root, *, now, reference=REFERENCE_TOTAL):
+    """Read-only operator status contract; no provider or commerce access."""
+    root = private_root(root)
+    with ledger(root) as r:
+        state = r._read(KEY)
+        if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
+            raise ValueError("Missing real census checkpoint")
+        result, archive = verified(root, r, state, now=now)
+        history = window_history(root, r, state)
+        capture = metrics({**state, "audit": result}, archive, history, reference=reference)
+        reader = "unknown"
+        services = {name: "unknown" for name in STATUS_AWS_SERVICES}
+        for item in reversed(history):
+            if item["reader_state"] == "reader-disabled-verified":
+                reader = "disabled-verified"
+            for name in item["aws_services"] or []:
+                if name in services:
+                    services[name] = "verified"
+        return {"schema": STATUS_SCHEMA, "published_at": now,
+                "source_sha": state.get("source_sha"),
+                "capture": capture, "history": history,
+                "components": {"reader": reader, "aws": services}}
 
 
 def adopt_pilot(root, pilot_path, *, now):
@@ -395,7 +508,9 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
         charges[day] = charges.get(day, 0)+count
     adopted = {"state": "adopted", "kind": "runtime", "directory": directory.name,
                "run": plan["run"], "pages": len(rows), "page_hashes": hashes,
-               "products": len(current),
+               "products": len(current), "captured_at": at,
+               "reader_state": receipt["reader_state"],
+               "aws_services": ["sts", "rolesanywhere", "scheduler"],
                "pilot_ledger": str(path), "publication": publication, "history": history}
     target = active.get("goal_target")
     reached = target is not None and result["unique_products_observed"] >= target
@@ -409,7 +524,12 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                    budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
                    budget_days=charges,
                    next_due=None if reached or result["next_page"] is None else now+active["interval_seconds"],
-                   last_history=history)
+                   last_history=history,
+                   history_new=claim.get("history_new", 0)+history["new"],
+                   history_updated=claim.get("history_updated", 0)+history["updated"],
+                   history_unchanged=claim.get("history_unchanged", 0)+history["unchanged"],
+                   duplicates=claim.get("duplicates", 0)+history["duplicates"],
+                   last_checkpoint_at=at)
     r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
 
 
@@ -424,7 +544,8 @@ def reconcile_active(root, *, adapter, now):
     return status(root, now=now)
 
 
-def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None):
+def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None,
+         control_check=None):
     """One durable bounded tick; no implicit deployment/identity/transport."""
     root = private_root(root)
     clock = (lambda: now) if clock is None else clock
@@ -437,6 +558,12 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         approved = read_policy(policy_path, now=now)
         if approved is None:
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+        control = control_check(now) if control_check is not None else "run"
+        if control not in ("run", "pause", "cancel"):
+            raise ValueError("Unexpected capture control")
+        if control != "run":
+            return {**result, "tick_state": "paused" if control == "pause" else "cancelled",
+                    "next_update": None, "reader_activated": False}
         if adapter is None:
             return {**result, "tick_state": "blocked-runtime-admission", "next_update": None,
                     "recurrence_authorized": True, "reader_activated": False}
@@ -486,7 +613,11 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         for day in days:
             charges[day] = charges.get(day, 0)+count
         claim = dict(state, active=active, policy_digest=digest,
-                     budget_charged=state["budget_charged"]+count, budget_days=charges)
+                     budget_charged=state["budget_charged"]+count, budget_days=charges,
+                     recurrence_authorized=True,
+                     authorized_total=approved["total_request_budget"],
+                     authorized_max_page=approved["max_catalog_page"],
+                     authorized_goal=goal)
         r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)

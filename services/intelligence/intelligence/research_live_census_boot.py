@@ -88,7 +88,7 @@ def stops(root=ROOT, *, restore=False, active_run=None):
 
 
 if __name__ == "__main__":
-    if os.geteuid() != 0 or os.uname().nodename != "ip-172-26-1-7":
+    if os.geteuid() != 0 or os.uname().nodename != "ip-172-26-0-229":
         raise SystemExit("Exact production host required")
     print(json.dumps({"state":"recurrent-emergency-stops-restored",
                       "tables":stops(restore=True)},sort_keys=True))
