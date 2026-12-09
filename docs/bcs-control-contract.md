@@ -11,6 +11,10 @@ coordina con el Agente 1. No se crea un segundo sistema de administración.
 - Consumidor: Control Bakatá. La lectura usa el adaptador existente hacia
   WordPress; **no se agrega un endpoint público nuevo**. Cualquier endpoint
   autenticado futuro requiere contrato y revisión de seguridad conjunta.
+- Lector de referencia del consumidor: `scripts/bcs_control_ingest.py`
+  (valida esquema, rechaza PII, detecta proyección obsoleta y resume estado).
+  Control puede adoptarlo sin redefinir la lectura. Pruebas:
+  `scripts/test_bcs_control_ingest.py`.
 
 ## Garantías
 
