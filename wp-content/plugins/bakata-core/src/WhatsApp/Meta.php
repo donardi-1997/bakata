@@ -79,8 +79,15 @@ final readonly class SendResult
     public function __construct(public string $wamid, public ?string $userId, public ?string $waId) {}
 }
 
+/** Minimal media transport implemented by the official Cloud API client. */
+interface MediaSource
+{
+    public function media(string $mediaId): array;
+    public function download(array $media): string;
+}
+
 /** Official WhatsApp Cloud API client (graph.facebook.com). No other connector is supported. */
-final class CloudApi
+final class CloudApi implements MediaSource
 {
     public function __construct(private readonly Config $config, private readonly HttpTransport $http) {}
 
