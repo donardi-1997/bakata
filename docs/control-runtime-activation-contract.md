@@ -82,11 +82,15 @@ modifica nada. `deploy_enabled` permanece `false`.
    (manifiesto, checksums, dump con esquema, WordPress con `wp-config.php`,
    antigüedad máxima) **y** copia remota disponible con la misma integridad
    comprobada. Sin copia remota no hay GO.
-3. **Migraciones de base de datos.** Se registra el estado de migraciones antes
-   y después. Si la release ejecuta migraciones, el rollback incluye la
-   restauración de la base de datos desde el respaldo verificado. Si solo se
-   restaura el puntero, el recibo se declara `partial-recovery`, nunca
-   recuperación completa.
+3. **Migraciones de base de datos.** Se registra el estado antes y después.
+   Una migración NO autoriza restaurar automáticamente el respaldo. Debe
+   demostrarse compatibilidad del código previo con el estado nuevo para
+   rollback de código; si no, mantener contención y reconciliar. Escrituras
+   posteriores al respaldo o historia incierta bloquean la restauración
+   productiva. Restaurar primero en clon aislado, preservando la fuente y sus
+   transacciones. Ver procedimiento actualizado en
+   `commercial-recovery-safety-2026-12-09.md`. Recuperar puntero/runtime no
+   acredita recuperación de datos ni recuperación comercial.
 4. **`reconciliation-required` es un latch durable.** Se persiste en el journal
    y bloquea toda operación nueva, incluso tras reinicio del host o pérdida del
    proceso que tenía el lock. Solo una reconciliación verificada lo libera.
@@ -105,3 +109,22 @@ modifica nada. `deploy_enabled` permanece `false`.
 
 `deploy_enabled=false`, `activation=false` para Intelligence y TEST intacto
 hasta la aprobación explícita de la ventana.
+
+## Revisión de seguridad de recuperación — propuesta para Agentes 1 y 2
+
+El único manifiesto de release sigue siendo `runtime-manifest.json`,
+`bakata-composite-runtime-v1`. El objeto de infraestructura propuesto tiene
+discriminador `bakata-composite-runtime-contract-v1`; no es otro manifiesto de
+código ni debe instalarse como identidad de release.
+
+El ejecutor requiere política `no-data-change` o `backward-compatible` antes de
+invocar un adaptador de runtime. `unknown` e incompatibilidad bloquean antes
+del switch. Esa declaración necesita evidencia de compatibilidad revisada:
+no es por sí misma autorización. Recovery de journal antiguo sin política
+también bloquea. El ejecutor no restaura bases productivas.
+
+`rolled-back` se limita a `recovery_scope=pointer-only` o `runtime-only` y
+`commercial_recovery_verified=false`; no cambia el estado comercial a GO.
+La confirmación conjunta de esta revisión y del adaptador concreto sigue
+pendiente. Los comentarios de coordinación no equivalen a aceptación de los
+otros agentes ni a aprobación del operador.
