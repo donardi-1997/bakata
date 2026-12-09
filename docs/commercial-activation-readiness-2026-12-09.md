@@ -100,8 +100,11 @@ Contrato propuesto, solo agregados y sin secretos: `backup-status.json` con
 `schema`, `last_success_utc`, `backup_id`, `remote_receipt_sha256`,
 `pin_sha256`, `restore_verified`, `objects`, `bytes`, `error_code` y
 `synthetic`. Control puede leerlo desde el host observer y mostrarlo en el
-portal. No se modificó código de Control ni se creó el archivo en PROD; la
-integración corresponde a su propietario.
+portal. Implementación preparada: `scripts/backup_status.py` (lectura
+estricta de pin/journal, escritura atómica 0600, sin VersionId ni
+credenciales) con `scripts/test_bci_backup_status.py`. No se modificó código
+de Control ni se creó el archivo en PROD; la integración corresponde a su
+propietario.
 
 ## 2. Clasificación de cron (PROD, solo lectura)
 
