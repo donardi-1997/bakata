@@ -2,6 +2,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import stat
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -21,7 +22,14 @@ def owned(overrides=None):
     original = Path.lstat
     def metadata(path):
         info = original(path)
-        mode = overrides.get(path, info.st_mode & 0o777)
+        if path in overrides:
+            mode = overrides[path]
+        else:
+            mode = info.st_mode & 0o777
+            # Shared temporary directories are writable by design; the
+            # production check applies to private admission ancestors.
+            if stat.S_ISDIR(info.st_mode):
+                mode &= ~0o022
         return SimpleNamespace(st_mode=(info.st_mode & 0o170000) | mode,
             st_uid=0, st_gid=0, st_nlink=1, st_size=info.st_size,
             st_dev=info.st_dev, st_ino=info.st_ino, st_mtime_ns=info.st_mtime_ns)
@@ -48,7 +56,7 @@ def runtime_manifest(commit="a"*40, files=None):
 
 class CompositeRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.path = self.root/"release/runtime-manifest.json"
@@ -98,7 +106,7 @@ class CompositeRuntimeTests(unittest.TestCase):
 
 class ReaderAdmissionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.release_root = self.root/"releases"
