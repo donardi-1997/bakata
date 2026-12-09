@@ -55,7 +55,15 @@ def evidence_root():
 
 
 def lock_root():
-    return Path(os.environ.get(LOCK_ENV, cache_root() / "slots"))
+    """Machine-wide heavy-suite slots so all worktrees coordinate RAM use."""
+    override = os.environ.get(LOCK_ENV)
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "Bakata" / "slots"
+    base = os.environ.get("XDG_RUNTIME_DIR") or str(Path.home() / ".cache")
+    return Path(base) / "bakata-slots"
 
 
 def which(name):

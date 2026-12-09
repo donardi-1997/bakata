@@ -31,3 +31,10 @@ vendor/
 /qa/reports/
 /services/bba/dist/
 __pycache__/
+
+# Developer toolkit: shared caches, isolated sandboxes and downloaded tools
+.cache/
+.sandbox/
+/tools/bin/
+.phpunit.result.cache
+.phpstan.cache/
