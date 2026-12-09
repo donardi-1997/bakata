@@ -1,0 +1,76 @@
+# Bakatá DX & QA platform backlog
+
+Persistent backlog for the five-agent developer platform. Status is updated in
+each delivery PR; evidence lives in `docs/developer-toolkit.md`, `qa/` and the
+local JSON bundles written by `scripts/dev_domains.py evidence`.
+
+Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
+
+## P0 — Consolidación
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| Developer Toolkit merged in `main` | done | PR #372, merge `e6c4b16`; Full CI success on `94cf98c` |
+| Skills discoverable by OpenCode | done | `.opencode/skills/bakata-dev-toolkit`, `.opencode/skills/bakata-sandbox`; `test_dev_skills` |
+| Commands available from `bci.py` | done | `doctor`, `preflight`, `quick`, `domain`, `evidence`, `bench`, `sandbox`, `slots`, `inventory` |
+| Git Windows/WSL `core.worktree` guard | done | `dev_doctor.core_worktree_check`, `dotgit_check` |
+| Session recovery (git locks, slot leases) | done | `dev_inventory` lock scan; `dev_slot prune`; stale-PID and TTL tests |
+| Safe worktree/branch/pending inventory | done | `scripts/dev_inventory.py`, JSON output, 100 toolkit tests |
+| Reclaimable-space inventory | done | Docker `system df` + cache stats; ~11.4 GB reclaimable observed |
+| Cleanup dry-run by default | done | `dev_inventory --clean-cache` plans; `--apply --yes` required |
+| Adoption contract for agents 1/2/3/5 | in-progress | Skills + AGENTS.md; agent-specific examples in `docs/developer-toolkit.md` |
+
+## P1 — CI/CD
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| CI timing and cache audit | next | Collect per-job times from recent `ci.yml` runs; compare lanes |
+| Foundation checks optimization | next | Identify duplicated setup in `offline_contracts` |
+| Full CI optimization | next | Parallel lanes already exist; look for artifact reuse |
+| Dropify catalog validation | next | Audit workflow steps and caches |
+| Playwright runtime reuse | next | Centralized browser cache exists; check CI download step |
+| Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
+| Parallelization / failure diagnostics | in-progress | `bci.py resume`, `dev_domains` domain output, evidence bundles |
+| Reproducible benchmarks | done | `dev_bench.py --repeat/--baseline/--compare` |
+
+## P1 — Calidad integral
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| Control E2E | next | Reuse sandbox `control` + existing portal QA |
+| Intelligence E2E | next | Reuse sandbox `intelligence` + intelligence tests |
+| WooCommerce E2E | next | Cart/checkout suites against a sandbox
+| Customer Service E2E | next | Coordinate with the `Bakata-WA` agent and its sandbox |
+| Migrations / HPOS / rollback / recovery | next | Extend domain suites with existing backup drills |
+| Provider failure fixtures | next | Moto is available in `.cache/bakata/pyenv` |
+| Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
+| Security/performance/contract/UX regression | in-progress | `domain security`, axe/Playwright suites, design system checks |
+
+## P2 — Productividad
+
+| Item | Status | Evidence / next action |
+|---|---|---|
+| RAM limits for heavy work | done | `dev_slot` (2 slots on 16 GB), sandbox memory caps |
+| CPU/Docker disk optimization | in-progress | Inventory reports 8.54 GB reclaimable images + 2.4 GB build cache |
+| Tool evaluation | done | Composer, WP-CLI, Mailpit, Moto, DuckDB, Playwright, Trivy, zizmor, actionlint |
+| Reduce manual diagnosis | done | `dev_doctor` 3.4 s, `preflight` 3.7 s |
+| Operational documentation | in-progress | `docs/developer-toolkit.md` kept with measurements |
+
+## Current measurements (2026-12-09)
+
+| Operation | Result |
+|---|---|
+| `bci.py fast` | pass, ~10-12 s on Windows |
+| `dev_doctor` | ~3.4 s |
+| `bci.py preflight` | ~3.7 s (-75 % from 14.7 s) |
+| Toolkit unit tests | 100 tests OK |
+| `dev_inventory` (74 worktrees) | ~4.4 s (-71 % from 15.2 s serial) |
+| Sandbox `control` memory | 151.7 MiB (cap 1408 MiB) |
+
+## Conventions
+
+- Never delete branches, worktrees or historical files without explicit
+  authorization; inventory is read-only.
+- Cleanup only targets the Bakatá cache, dry-run first.
+- Full CI remains the required gate before merging to `main`.
+- One worktree per agent; one Compose project per `(worktree, environment)`.

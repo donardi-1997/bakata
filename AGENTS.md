@@ -27,6 +27,7 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py domain <scripts\|php\|compose\|security\|docs\|qa>` | Suite local por dominio; `--strict` hace bloqueante el análisis estático advisory (zizmor). |
 | `python scripts/bci.py evidence` / `bench` | Evidencia JSON del entorno o mediciones reproducibles de rendimiento. |
 | `python scripts/bci.py sandbox …` / `slots …` | Sandboxes aislados Control/Intelligence/PROD local y cupos de concurrencia. |
+| `python scripts/bci.py inventory [--json]` | Inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable; limpieza en dry-run. |
 
 OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
 checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar
