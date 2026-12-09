@@ -13,7 +13,7 @@ o IDs de contenedores transitorios:
    (`bakata-production-host-v1`).
 2. Runtime comercial: manifiesto `bakata-composite-runtime-v1` en
    `/srv/bakata/releases/.../runtime-manifest.json`, identificado por el
-   SHA-256 de su JSON canónico.
+   SHA-256 de sus bytes exactos (el mismo que usa el nombre del release).
 3. Release del lector: recibo inactivo
    `/var/lib/bakata-research/census-install-transaction/installed.json`
    (`bakata-census-install-v1`, `CENSUS_INACTIVE_INSTALL_PASS`).

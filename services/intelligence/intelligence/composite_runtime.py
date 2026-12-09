@@ -71,21 +71,23 @@ def _valid(value):
 
 def read(path):
     raw = _trusted(path).read_bytes()
-    value = json.loads(raw)
-    if canonical(value) != raw:
-        raise ValueError("Non-canonical composite runtime manifest")
-    return _valid(value)
+    return _valid(json.loads(raw))
+
+
+def digest(path):
+    """Identity used by the release directory: SHA-256 of exact bytes."""
+    return hashlib.sha256(_trusted(path).read_bytes()).hexdigest()
 
 
 def identity(manifest):
+    """Canonical digest for newly produced manifests, not a file readback."""
     return hashlib.sha256(canonical(_valid(manifest))).hexdigest()
 
 
 def verify(path, expected):
-    """Return the manifest only when its canonical identity is exact."""
+    """Return the manifest only when its exact byte identity is pinned."""
     if not isinstance(expected, str) or DIGEST.fullmatch(expected) is None:
         raise ValueError("Exact composite runtime digest required")
-    manifest = read(path)
-    if identity(manifest) != expected:
+    if digest(path) != expected:
         raise ValueError("Composite runtime identity drift")
-    return manifest
+    return read(path)

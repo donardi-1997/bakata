@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,12 +93,19 @@ class CompositeRuntimeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     composite_runtime.read(self.path)
 
-    def test_noncanonical_and_public_manifest_rejected(self):
-        self.path.write_text(json.dumps(runtime_manifest(), indent=2))
+    def test_exact_bytes_identity_accepts_producer_format(self):
+        raw = json.dumps(runtime_manifest(), indent=2).encode()
+        self.path.write_bytes(raw)
         self.path.chmod(0o444)
+        expected = hashlib.sha256(raw).hexdigest()
         with owned({self.path: 0o444}):
-            with self.assertRaisesRegex(ValueError, "Non-canonical"):
-                composite_runtime.read(self.path)
+            self.assertEqual(composite_runtime.digest(self.path), expected)
+            self.assertEqual(composite_runtime.verify(self.path, expected)["source_commit"],
+                             "a"*40)
+            self.assertNotEqual(composite_runtime.identity(
+                composite_runtime.read(self.path)), expected)
+
+    def test_public_manifest_rejected(self):
         self.write(runtime_manifest(), mode=0o644)
         with owned({self.path: 0o644}):
             with self.assertRaisesRegex(ValueError, "Untrusted"):
@@ -137,13 +145,13 @@ class ReaderAdmissionTests(unittest.TestCase):
         path.chmod(mode)
         self.overrides[path] = mode
 
-    def admission(self, manifest=None, commit=None, **changes):
-        manifest = manifest or self.manifest
+    def admission(self, manifest_path=None, commit=None, **changes):
+        manifest_path = manifest_path or self.manifest_path
         data = {"schema": reader_admission.SCHEMA, "state": reader_admission.STATE,
                 "host_sha256": reader_admission.host_digest(self.host),
-                "composite_runtime": {"manifest": str(self.manifest_path),
-                    "sha256": composite_runtime.identity(manifest),
-                    "source_commit": commit or manifest["source_commit"]},
+                "composite_runtime": {"manifest": str(manifest_path),
+                    "sha256": composite_runtime.digest(manifest_path),
+                    "source_commit": commit or composite_runtime.read(manifest_path)["source_commit"]},
                 "reader_release_sha": READER_SHA,
                 "reader_package_sha256": READER_PACKAGE,
                 "approval_ref": "census-reader-admission-2026-12-09",
@@ -185,10 +193,7 @@ class ReaderAdmissionTests(unittest.TestCase):
             outside = self.root/"other/runtime-manifest.json"
             self.write_manifest(outside, self.manifest)
             with self.assertRaisesRegex(ValueError, "outside the release root"):
-                self.verify(self.admission(manifest=self.manifest).copy() | {
-                    "composite_runtime": {"manifest": str(outside),
-                    "sha256": composite_runtime.identity(self.manifest),
-                    "source_commit": self.manifest["source_commit"]}})
+                self.verify(self.admission(manifest_path=outside))
 
     def test_reader_release_package_and_expiry_rejected(self):
         with owned(self.overrides):
@@ -211,8 +216,7 @@ class ReaderAdmissionTests(unittest.TestCase):
             second_path = self.release_root/"release-b/runtime-manifest.json"
             second = runtime_manifest(commit="b"*40)
             self.write_manifest(second_path, second)
-            changed = self.admission(manifest=second)
-            changed["composite_runtime"]["manifest"] = str(second_path)
+            changed = self.admission(manifest_path=second_path)
             with self.assertRaisesRegex(ValueError, "explicit migration"):
                 reader_admission.install(changed, path=self.record_path, **options)
             self.assertEqual(reader_admission.install(changed, path=self.record_path,
