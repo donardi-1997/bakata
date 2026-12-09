@@ -252,6 +252,7 @@ python scripts\bci.py e2e run customer-service
 | `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
 | `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
 | `recovery` | sí | migración HPOS, rollback a posts storage y restauración de base de datos |
+| `release-recovery` | no | identidad de release, install/rollback/recuperación desde `/srv/bakata/current` (WSL) y contrato de arranque del runtime compuesto |
 | `control-portal` | no | inventario read-only del portal Control con backend simulado |
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
@@ -266,7 +267,10 @@ propio antes de provisionar.
 `recovery` alterna HPOS con `wp wc hpos enable/disable --with-sync`, muta una
 orden sintética y restaura un snapshot con `wp db export/import` dentro del
 sandbox desechable. `provider-failures` ejecuta pruebas Moto con el venv
-compartido: nunca usa credenciales AWS reales.
+compartido: nunca usa credenciales AWS reales. `release-recovery` valida
+identidad, install/rollback/recuperación del ejecutor de releases con directorios
+temporales (18/18 tests bajo WSL) y el contrato de arranque del runtime
+compuesto; nunca toca `/srv/bakata/current` real ni PROD.
 
 Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 
@@ -276,6 +280,7 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `commerce` | 145.2 s (10/10) |
 | `account` | 191.8 s (11/11) |
 | `recovery` | 86.0 s (1/1) |
+| `release-recovery` | 1.3 s (2/2) |
 | `analytics` | 14.1 s (2/2) |
 | `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
