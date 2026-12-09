@@ -132,6 +132,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await config.innerText(),/Activación: no configurada/);
   assert.match(await config.innerText(),/Activación: pausada/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
+  assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
   const bcs=page.locator("#bcs");
   assert.match(await bcs.innerText(),/Customer Service \(BCS\)/i);
   assert.match(await bcs.innerText(),/Conversaciones abiertas/i);
