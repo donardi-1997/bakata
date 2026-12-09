@@ -54,7 +54,23 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertEqual(binding["data_prefix"], "rehearsals/")
         self.assertEqual(binding["synthetic_storage_test"]["key"], "validation/storage-contract-v1.json")
         self.assertNotEqual(binding["synthetic_storage_test"]["version_id"], "null")
-        for key in ("publisher_role_provisioned", "restore_role_provisioned",
+        self.assertTrue(binding["publisher_role_provisioned"])
+        self.assertTrue(binding["restore_role_provisioned"])
+        self.assertTrue(binding["enforce_conditional_write"])
+        self.assertTrue(binding["enforce_explicit_aes256"])
+        self.assertFalse(binding["multipart_supported"])
+        self.assertEqual(binding["source_managed_node"], "mi-071156ed6317fad48")
+        self.assertEqual(binding["publisher"]["action"], "s3:PutObject")
+        self.assertEqual(binding["publisher"]["key"], "validation/publisher-contract-v1.json")
+        self.assertEqual(binding["publisher"]["if_none_match"], "*")
+        self.assertEqual(binding["publisher"]["encryption"], "AES256")
+        self.assertEqual(binding["restore"]["action"], "s3:GetObjectVersion")
+        self.assertEqual(binding["restore"]["key"], binding["synthetic_storage_test"]["key"])
+        self.assertEqual(binding["restore"]["version_id"], binding["synthetic_storage_test"]["version_id"])
+        self.assertRegex(binding["restore"]["expires_utc"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        for role in ("publisher", "restore"):
+            self.assertFalse(binding[role]["application_scope_enabled"])
+        for key in ("role_identity_test_verified", "candidate_sdk_conditional_put_supported",
                     "remote_application_backup_verified", "commercial_activation_authorized"):
             self.assertFalse(binding[key])
 

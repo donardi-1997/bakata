@@ -44,5 +44,32 @@ publicador del host ni la recuperación remota de un respaldo real.
 - Definir retención, RPO/RTO y presupuesto antes de habilitar recurrencia;
   no eliminar puntos de recuperación existentes por esta tarea.
 
-No se han creado roles de publicación/restauración ni habilitado timers.
-La recuperación remota permanece pendiente y el cutover sigue NO-GO.
+## Reconciliación IAM y protección de escritura
+
+Se creó el rol `BakataCandidateBackupPublisher`, limitado a PutObject de
+`validation/publisher-contract-v1.json` con If-None-Match * y AES256
+explícitos. El rol `BakataCandidateBackupRestore` solo permite
+GetObjectVersion de la prueba sintética original, con versión exacta
+`pm0oeCaUdVmOCGttjZ5Jmy6.wqBk9OS_` y expiración de autorización
+2026-12-09T03:33:03Z. Ambos trusts se limitaron al rol SSM y sesión del
+nodo candidato exacto, sin modificar la política del rol SSM.
+Readback de trust y políticas inline coincide con los documentos aplicados.
+No tienen alcance para respaldos de aplicación.
+
+La política del bucket conserva la denegación de transporte no TLS y
+deniega PutObject sin If-None-Match * o SSE AES256 explícito bajo
+rehearsals/ y en la clave de prueba del publicador. Se verificó readback.
+Se admite inicialmente solo PutObject individual, no multipart; no se
+exime la iniciación multipart de las condiciones.
+
+SSM `908e3667-3f3d-4569-8895-83444c911748` Success/0 verificó
+boto3/botocore 1.34.46 y ausencia de IfNoneMatch en PutObject del SDK
+instalado. Requiere dependencia compatible revisada, sin retirar la
+protección S3. La posterior prueba remota de identidad y lectura
+sintética fue bloqueada por controles de seguridad de la herramienta.
+No se declara probada la asunción de roles ni la escritura/lectura con
+ellos. No se buscará una vía alternativa al bloqueo.
+
+No se ha implementado el publicador de aplicación ni habilitado timers.
+No se han transferido archivos reales. La recuperación remota permanece
+pendiente y el cutover sigue NO-GO.
