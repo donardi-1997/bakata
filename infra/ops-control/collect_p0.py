@@ -57,9 +57,12 @@ def parse_host(raw):
         if not sep or k not in keys or k in rows:
             raise ValueError("invalid-host-evidence")
         rows[k]=v
-    if set(rows)!=keys or not re.fullmatch(r"[a-f0-9]{40}",rows["commit"]):
+    if set(rows)!=keys:
         raise ValueError("invalid-host-evidence")
-    return {"commit":rows["commit"],"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
+    commit=rows["commit"]
+    if commit!="unknown" and not re.fullmatch(r"[a-f0-9]{40}",commit):
+        raise ValueError("invalid-host-evidence")
+    return {"commit":commit if commit!="unknown" else None,"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
             "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",

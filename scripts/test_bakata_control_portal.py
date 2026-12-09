@@ -274,6 +274,10 @@ class PortalTests(unittest.TestCase):
     def test_p0_host_parser_and_iam(self):
         text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
+        unknown=collect_p0.parse_host(text.replace("commit="+"a"*40,"commit=unknown"))
+        self.assertIsNone(unknown["commit"])
+        with self.assertRaises(ValueError):
+            collect_p0.parse_host(text.replace("commit="+"a"*40,"commit=short"))
         with self.assertRaises(ValueError):
             collect_p0.parse_host(text+"secret=bad")
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
@@ -424,6 +428,20 @@ class PortalTests(unittest.TestCase):
             text = (root/name).read_text()
             self.assertNotIn("mi-03c850e1e5e8f0cc5", text)
             self.assertNotIn("ip-172-26-1-7", text)
+
+    def test_host_observer_matches_recovery_runtime(self):
+        root = ROOT / "infra/ops-control"
+        observer = (root / "host_observer.py").read_text()
+        self.assertIn("/run/lock/bakata-candidate-ops.lock", observer)
+        self.assertIn("/var/lib/bakata/production/installation-in-progress", observer)
+        self.assertIn("bakata.purpose=isolated-wp-recovery", observer)
+        self.assertNotIn("/var/lib/bakata-production-release", observer)
+        self.assertNotIn("bakata-wordpress-1", observer)
+        self.assertNotIn("bakata-db-1", observer)
+        self.assertNotIn("/home/ubuntu/bakata", observer)
+        unit = (root / "bakata-control-host.service").read_text()
+        self.assertNotIn("/root/.aws", unit)
+        self.assertIn("ProtectSystem=strict", unit)
 
     def test_packaged_collectors_execute_only_their_mode(self):
         import types

@@ -23,43 +23,71 @@ HOSTNAME="ip-172-26-0-229"
 CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
 HOST_COMMAND=r'''set -eu
 test "$(hostname -s)" = @HOST@
-repo=/home/ubuntu/bakata
-wp=bakata-wordpress-1
-db=bakata-db-1
-test -f /run/lock/bakata-deploy.lock
-test ! -L /run/lock/bakata-deploy.lock
-test "$(stat -c %u /run/lock/bakata-deploy.lock)" = 0
-exec 9</run/lock/bakata-deploy.lock
-flock -s -n 9
-printf 'commit=%s\n' "$(runuser -u ubuntu -- git -C "$repo" rev-parse HEAD)"
-if runuser -u ubuntu -- git -C "$repo" diff --quiet && runuser -u ubuntu -- git -C "$repo" diff --cached --quiet; then echo tracked=clean; else echo tracked=dirty_or_unknown; fi
+lock=/run/lock/bakata-candidate-ops.lock
+test -f "$lock"
+test ! -L "$lock"
+test "$(stat -c %u "$lock")" = 0
+exec 9<"$lock"
+if flock -s -n 9; then
+  if [ -e /var/lib/bakata/production/installation-in-progress ] || [ -L /var/lib/bakata/production/installation-in-progress ]; then echo release_marker=present; else echo release_marker=clear; fi
+else
+  echo release_marker=present
+fi
+wp=
+db=
+for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; else db=$container; fi
+done
+test -n "$wp"
+test -n "$db"
+if [ -L /srv/bakata/current ]; then
+  target=$(readlink -f /srv/bakata/current)
+  case "$target" in
+    /srv/bakata/releases/*)
+      sha=$(basename "$target" | cut -d- -f1)
+      if printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then printf 'commit=%s\n' "$sha"; else echo commit=unknown; fi
+      ;;
+    *) echo commit=unknown ;;
+  esac
+else
+  echo commit=unknown
+fi
+echo tracked=dirty_or_unknown
 printf 'wp=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$wp" 2>/dev/null || true)"
 printf 'db=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$db" 2>/dev/null || true)"
-if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/plugins/bakata-core"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/plugins/bakata-core:false" ] && [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/themes/bakata"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/themes/bakata:false" ]; then echo mounts=verified; else echo mounts=unknown; fi
-if [ ! -e /var/lib/bakata-production-release/in-progress ] && [ ! -L /var/lib/bakata-production-release/in-progress ]; then echo release_marker=clear; else echo release_marker=present; fi
+if docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -q '^/srv/bakata/releases/'; then echo mounts=verified; else echo mounts=unknown; fi
 '''.replace("@HOST@", HOSTNAME)
 
 # Fixed aggregate only; no WordPress bootstrap, product payloads or credential output.
 # Recognize the default configured table prefix; unsupported configurations fail closed.
 CATALOG_COMMAND=r'''set -eu
 test "$(hostname -s)" = @HOST@
-test -f /run/lock/bakata-deploy.lock
-test ! -L /run/lock/bakata-deploy.lock
-test "$(stat -c %u /run/lock/bakata-deploy.lock)" = 0
-exec 9</run/lock/bakata-deploy.lock
+lock=/run/lock/bakata-candidate-ops.lock
+test -f "$lock"
+test ! -L "$lock"
+test "$(stat -c %u "$lock")" = 0
+exec 9<"$lock"
 flock -s -n 9
-test ! -e /var/lib/bakata-production-release/in-progress
-test ! -L /var/lib/bakata-production-release/in-progress
-docker exec bakata-wordpress-1 sh -ec '
-    test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_
-    q=$(printf "\\047")
-    grep -Fxq "\$table_prefix = getenv_docker(${q}WORDPRESS_TABLE_PREFIX${q}, ${q}wp_${q});" /var/www/html/wp-config.php ||
-    grep -Fxq "\$table_prefix = ${q}wp_${q};" /var/www/html/wp-config.php
-'
-docker exec bakata-db-1 sh -ec '
-    test -n "$MARIADB_USER" && test -n "$MARIADB_PASSWORD" && test -n "$MARIADB_DATABASE"
-    export MYSQL_PWD="$MARIADB_PASSWORD"
-    exec mariadb --protocol=socket --connect-timeout=2 --user="$MARIADB_USER" --database="$MARIADB_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
+test ! -e /var/lib/bakata/production/installation-in-progress
+test ! -L /var/lib/bakata/production/installation-in-progress
+wp=
+db=
+for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; else db=$container; fi
+done
+test -n "$wp"
+test -n "$db"
+docker exec "$wp" sh -ec 'test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_'
+user=$(docker exec "$wp" printenv WORDPRESS_DB_USER)
+name=$(docker exec "$wp" printenv WORDPRESS_DB_NAME)
+password=$(docker exec "$wp" printenv WORDPRESS_DB_PASSWORD)
+test -n "$user"
+test -n "$name"
+test -n "$password"
+printf '%s\n' "$password" | docker exec -i -e MYSQL_USER="$user" -e MYSQL_DATABASE="$name" "$db" sh -ec '
+    read -r p
+    export MYSQL_PWD="$p"
+    exec mariadb --protocol=socket --connect-timeout=2 --user="$MYSQL_USER" --database="$MYSQL_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
 '
 '''.replace("@HOST@", HOSTNAME)
 
@@ -99,9 +127,12 @@ def parse_host(raw):
         if not sep or k not in keys or k in rows:
             raise ValueError("invalid-host-evidence")
         rows[k]=v
-    if set(rows)!=keys or not re.fullmatch(r"[a-f0-9]{40}",rows["commit"]):
+    if set(rows)!=keys:
         raise ValueError("invalid-host-evidence")
-    return {"commit":rows["commit"],"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
+    commit=rows["commit"]
+    if commit!="unknown" and not re.fullmatch(r"[a-f0-9]{40}",commit):
+        raise ValueError("invalid-host-evidence")
+    return {"commit":commit if commit!="unknown" else None,"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
             "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",
