@@ -34,3 +34,17 @@ diagnosticar primero. `nightly` es diagnóstico extendido, no reemplaza el gate
 de Full CI. `control` es un modo de medición explícito que necesita minutos
 adicionales: primero exige Full CI paralelo y su `checks` exitoso, y después
 ejecuta la misma cobertura serial en el SHA fijado.
+
+## Developer Toolkit local
+
+- Diagnóstico: `python scripts/dev_doctor.py` (`--json`, `--strict`, `--fix-path`, `--fix-eol`).
+- Sesión: `. .\scripts\dev_env.ps1` (PowerShell) o `source scripts/dev_env.sh`.
+- Cupos de pruebas pesadas: `python scripts/dev_slot.py status` y
+  `python scripts/dev_slot.py run --timeout 900 -- <comando>`. Son comunes a
+  todos los worktrees del usuario; por defecto 2 en este equipo.
+- Sandboxes aislados Control/Intelligence/PROD local:
+  `python scripts/dev_sandbox.py list|init|up|bootstrap|status|down`.
+- No detener contenedores de otros agentes ni reiniciar Docker/WSL. Usar solo
+  el proyecto `bakata-sbx-<instancia>-<entorno>` propio.
+- El toolkit acelera la iteración; Full CI sigue siendo la validación oficial.
+- Referencia completa: `docs/developer-toolkit.md`. Skills: `.opencode/skills/`.
