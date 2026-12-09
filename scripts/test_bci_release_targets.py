@@ -7,6 +7,8 @@ import bakata_ops_release as plan
 import bakata_ops_direct_release as direct
 import bakata_ops_release_identity as identity
 import bakata_prod_upstream as upstream
+import bakata_prod_boot as boot
+from unittest.mock import patch
 
 
 def inventory():
@@ -165,6 +167,59 @@ class PrivateUpstreamTests(unittest.TestCase):
         self.assertIn("RuntimeDirectory=bakata-wordpress-upstream", prep)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", sock)
         self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", proxy)
+
+
+class OrderedBootTests(unittest.TestCase):
+    def fixture(self):
+        net, wp, db = upstream_fixture()
+        net["Containers"] = {}
+        for row, ident in ((wp, boot.WP_ID), (db, boot.DB_ID)):
+            row.update(id=ident, running=False, restart="no")
+        return net, wp, db
+
+    def test_stopped_pinned_containers_can_boot(self):
+        self.assertEqual(boot.validate_pinned(*self.fixture()), (False, False))
+
+    def test_boot_rejects_recreated_or_public_container(self):
+        for key, value in (("id", "replacement"), ("restart", "always"),
+                           ("ports", {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]})):
+            net, wp, db = self.fixture()
+            wp[key] = value
+            with self.assertRaises(ValueError):
+                boot.validate_pinned(net, wp, db)
+
+    def test_ordered_boot_and_rollback(self):
+        calls = []
+        def record(*args, **kwargs):
+            calls.append(args)
+        def ready(check):
+            if check == boot.wordpress_ready:
+                raise RuntimeError("injected")
+        with patch.object(boot, "inventory", return_value=(False, False)), \
+             patch.object(boot, "command", side_effect=record), \
+             patch.object(boot, "retry", side_effect=ready):
+            with self.assertRaises(RuntimeError):
+                boot.start()
+        self.assertEqual(calls, [(boot.DOCKER, "start", boot.DB_ID),
+                                 (boot.DOCKER, "start", boot.WP_ID),
+                                 (boot.DOCKER, "stop", "--time", "20", boot.WP_ID),
+                                 (boot.DOCKER, "stop", "--time", "20", boot.DB_ID)])
+
+    def test_ordering_and_renewal_hook(self):
+        root = Path(__file__).resolve().parents[1]
+        units = root / "infra/nginx/systemd"
+        runtime = (units / "bakata-prod-runtime.service").read_text()
+        prep = (units / "bakata-wordpress-upstream-prepare.service").read_text()
+        sock = (units / "bakata-wordpress-upstream.socket").read_text()
+        nginx = (units / "nginx.service.d/bakata-runtime.conf").read_text()
+        self.assertIn("After=docker.service", runtime)
+        self.assertIn("After=docker.service bakata-prod-runtime.service", prep)
+        self.assertIn("DefaultDependencies=no", sock)
+        self.assertNotIn("WantedBy=sockets.target", sock)
+        self.assertIn("After=bakata-wordpress-upstream.socket", nginx)
+        hook = (root / "infra/letsencrypt/reload-bakata-prod.sh").read_text()
+        self.assertIn("/etc/letsencrypt/live/bakata.store", hook)
+        self.assertLess(hook.index("nginx -t"), hook.index("systemctl reload nginx"))
 
 
 if __name__=="__main__":

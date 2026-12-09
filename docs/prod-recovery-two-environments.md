@@ -91,3 +91,28 @@ runtime DISABLE_WP_CRON, WP_HTTP_BLOCK_EXTERNAL, DISALLOW_FILE_MODS,
 AUTOMATIC_UPDATER_DISABLED verdaderas y environment staging; broker/socket
 inactivo, censo inactivo; no sustituye revisión de gateways, endpoints,
 colas, datos ni autorización de publicación. Firewall solo SSH22.
+
+## Renovación ACME y arranque ordenado
+
+SSM 9afa7cba-861e-4b66-a4fb-576b259b60a4 Success/0: fixture webroot
+servido por ambos dominios y redirección HTTP verificada. Certbot 2.9.0
+reconfigure --webroot realizó renovación de prueba y persistió configuración
+(SSM 359d956b-8694-44c4-80d7-08ebe826a2b2 Success/0); fingerprint del
+certificado vigente idéntico. TCP80 abierto solo para la prueba y cerrado
+(readback solo SSH22; operaciones 2ddea233-7f04-42e9-8d55-623482e8350d y
+7e24eb36-98ae-45ea-96c3-50a25910c929 Succeeded). El timer permanece disabled:
+necesita puerto 80 accesible y Nginx persistente. Hook específico para la
+lineage bakata.store preparado, todavía no instalado ni probado.
+
+Diseño de arranque: docker → runtime → resolver → socket → nginx. El runtime
+fija los IDs exactos observados, imágenes, volúmenes, red interna y política
+restart=no; no crea contenedores ni habilita egress. Comprueba MariaDB con
+healthcheck.sh --connect --innodb_initialized antes de iniciar WP. Espera
+HTTP 200 privado y validación del resolver. Si falla, para en orden inverso
+solo los contenedores que inició. La parada planificada baja WP antes que DB.
+No habilitar socket en sockets.target (evita ciclo con servicios Docker);
+Nginx arrastra la cadena desde multi-user. Antes de instalar: Full CI exacto,
+validación de unidades en host, ensayo stop/start y reboot con firewall web
+cerrado. No afirmar recuperación automática hasta observar un reboot real.
+La recreación individual requiere parar Nginx y la cadena, revisar IDs y
+contrato; no se permite reconstrucción automática ni actualización comercial.

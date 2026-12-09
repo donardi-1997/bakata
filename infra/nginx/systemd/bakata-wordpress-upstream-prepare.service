@@ -1,7 +1,7 @@
 [Unit]
 Description=Resolve reviewed Bakatá WordPress upstream
-BindsTo=docker.service
-After=docker.service
+BindsTo=docker.service bakata-prod-runtime.service
+After=docker.service bakata-prod-runtime.service
 
 [Service]
 Type=oneshot
