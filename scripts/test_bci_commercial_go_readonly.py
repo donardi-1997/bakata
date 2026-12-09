@@ -39,6 +39,20 @@ class GoReadOnlyTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["status"], "blocked")
         self.assertNotIn("synthetic-private-canary", output.getvalue())
 
+    def test_database_uses_existing_application_binding(self):
+        with patch.object(probe.subprocess, "check_output", return_value=b"fixture_database") as command:
+            self.assertEqual(probe.database_binding(), "fixture_database")
+            self.assertEqual(command.call_args.args[0][:3], ["docker", "exec", probe.WP])
+            self.assertNotIn("SHOW DATABASES", str(command.call_args))
+
+    def test_missing_or_unsafe_database_binding_fails_without_discovery(self):
+        for raw in (b"", b"other; SELECT secret", b"--defaults-file=other", b"x" * 65):
+            with self.subTest(binding=raw):
+                with patch.object(probe.subprocess, "check_output", return_value=raw) as command:
+                    with self.assertRaises(ValueError):
+                        probe.database_binding()
+                    command.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

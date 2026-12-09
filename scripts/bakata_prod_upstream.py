@@ -4,12 +4,14 @@
 The resolver is a root oneshot, not a Docker API for the network-facing
 process. It never reads container environments or credential files.
 """
+import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 import subprocess
+import re
 import tempfile
 
 HOST = "ip-172-26-0-229"
@@ -19,7 +21,13 @@ NETWORK = "bakata-recovery-internal-v3-20261208"
 SUBNET = ipaddress.ip_network("172.20.0.0/16")
 WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
-RELEASE = "/srv/bakata/releases/ee6bccce3425ece18f3a9e4f3415e0e05377e47c-80a3c10a5b5dcb4a9a83b55a69d8d766e05e41496e70a923a7ee9e1d92ab73bc"
+RELEASES = Path("/srv/bakata/releases")
+CURRENT = Path("/srv/bakata/current")
+MANIFEST = "runtime-manifest.json"
+MAX_MANIFEST = 16 * 1024 * 1024
+RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
+CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
+OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
 STATE = Path("/run/bakata-wordpress-upstream")
 PURPOSE = "isolated-wp-recovery"
 FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
@@ -37,8 +45,47 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def resolve(net, wp, db):
+def resolve_release(current=CURRENT, releases=RELEASES, owner=0):
+    """Resolve the sole release pointer and bind its exact manifest identity.
+
+    Read-only and fail closed; no container state or credentials are consulted.
+    """
+    current, releases = Path(current), Path(releases)
+    require(current.is_symlink(), "unexpected-release-pointer")
+    target = Path(os.readlink(current))
+    require(target.is_absolute() and not target.is_symlink() and target.is_dir(),
+            "unexpected-release-target")
+    require(target.parent == releases.resolve() and RELEASE_NAME.fullmatch(target.name),
+            "unexpected-release-custody")
+    pointer, release, parent = current.lstat(), target.lstat(), releases.lstat()
+    # A symlink's own mode is meaningless (0777); its owner and the writable
+    # custody directory are the controls. The target itself must be root-owned.
+    require(pointer.st_uid == owner and release.st_uid == owner and parent.st_uid == owner
+            and not parent.st_mode & 0o022, "untrusted-release-custody")
+    path = target / MANIFEST
+    require(path.is_file() and not path.is_symlink(), "missing-runtime-manifest")
+    raw = path.read_bytes()
+    require(0 < len(raw) <= MAX_MANIFEST, "invalid-runtime-manifest")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate-runtime-manifest-key")
+            result[key] = value
+        return result
+    manifest = json.loads(raw, object_pairs_hook=unique)
+    commit, identity = target.name.split("-")
+    require(type(manifest) is dict and manifest.get("schema") == "bakata-composite-runtime-v1"
+            and manifest.get("source_commit") == commit
+            and hashlib.sha256(raw).hexdigest() == identity,
+            "runtime-manifest-identity-mismatch")
+    return target
+
+
+def resolve(net, wp, db, release):
     """Pure validator: inventory is not an authorization or live attestation."""
+    release = PurePosixPath(str(release))
+    require(release.is_absolute() and RELEASE_NAME.fullmatch(release.name),
+            "invalid-release-identity")
     require(net["Name"] == NETWORK and net["Internal"] is True
             and net["Driver"] == "bridge", "unexpected-network")
     require(len(net["IPAM"]["Config"]) == 1
@@ -68,12 +115,19 @@ def resolve(net, wp, db):
         require(len(mounts) == len(row["mounts"]), "duplicate-mount")
         expected = {dest}
         if name == WP:
-            for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core"):
+            for relative in CODE_MOUNTS:
                 path = dest + "/" + relative
                 expected.add(path)
                 m = mounts[path]
-                require(m["Type"] == "bind" and m["Source"] == RELEASE + "/" + relative
+                require(m["Type"] == "bind" and m["Source"] == str(release / relative)
                         and m["RW"] is False, "immutable-mount-drift")
+            for relative in OPTIONAL_MOUNTS:
+                path = dest + "/" + relative
+                if path in mounts:
+                    expected.add(path)
+                    m = mounts[path]
+                    require(m["Type"] == "bind" and m["Source"] == str(release / relative)
+                            and m["RW"] is False, "immutable-mount-drift")
         require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                 and mounts[dest]["Name"] == volume, "volume-drift")
     require(addresses[0] != addresses[1], "duplicate-ip")
@@ -81,6 +135,7 @@ def resolve(net, wp, db):
 
 
 def inspect():
+    release = resolve_release()
     raw = subprocess.check_output(
         ["/usr/bin/docker", "network", "inspect", NETWORK], timeout=10)
     nets = json.loads(raw)
@@ -90,7 +145,7 @@ def inspect():
         rows.append(json.loads(subprocess.check_output(
             ["/usr/bin/docker", "inspect", "--type=container", "--format", FORMAT, name],
             timeout=10)))
-    return resolve(nets[0], *rows)
+    return resolve(nets[0], *rows, release)
 
 
 def main():
