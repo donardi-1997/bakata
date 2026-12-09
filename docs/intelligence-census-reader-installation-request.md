@@ -11,6 +11,45 @@ Las identidades históricas del host anterior (`mi-03c850e1e5e8f0cc5` /
 captura y pruebas de binding retirado; no son destinos válidos y no se
 reescriben.
 
+## 0. Estado verificado del host y del paquete (2026-12-09)
+
+- PROD confirmado por SSM y Lightsail: `bakata-prod-2gb` running,
+  `ip-172-26-0-229`, `172.26.0.229`, `mi-071156ed6317fad48` Online,
+  50 GiB libres.
+- No existe `/etc/bakata/research`, `/var/lib/bakata-research`,
+  `/opt/bakata/research` ni las unidades `bakata-catalog-census.*`.
+- Falta `/opt/bakata/credential-broker/aws_signing_helper`; el contrato PKI
+  exige SHA-256 `3553fdc515e5682541a9ebdd37031ec7f461169aa13ccbb6fbd5b7259644113d`.
+- Falta `/etc/systemd/system/bakata-live-egress-stop.service`; la unidad
+  versionada se marca cleanup-only hasta revisar el boot ordering.
+- No hay checkout root del SHA en el host; el instalador lo exige.
+- Paquete de censo de `main` `a30a1c5`: `CENSUS_RELEASE_PACKAGE_VERIFIED`,
+  65 archivos, 480.934 bytes, SHA-256
+  `8de9eea1614218f01207d9672fe177f5121f4ff9a47de0ff48a52a13304d2fec`,
+  `activation=false`.
+
+Consecuencia: A y C fallan cerrado en sus gates actuales; B depende de A.
+
+## 0.1 Recuperación propuesta desde snapshot
+
+Lightsail conserva `bakata-prod-migration-20261208-baseline`, snapshot de
+`bakata-dev-2gb` (el host de producción anterior), 60 GB, `available`,
+creado `2026-12-08T21:32Z`, posterior a la captura de páginas 5-13 y a su
+reconciliación. Propuesta:
+
+1. Crear una instancia o volumen temporal sin IP pública ni DNS, en una
+   ventana exclusiva.
+2. Leer solo lo necesario: `/var/lib/bakata-research` (ledger, archivo puente
+   y ventanas), el helper con su hash fijado y las unidades de boot/egress.
+3. Verificar hashes y copiar por el canal autorizado; no ejecutar nada del
+   snapshot.
+4. Eliminar la instancia/volumen temporal y conservar la evidencia.
+
+Requiere autorización explícita: crea recursos AWS temporales y costo.
+Alternativa si se rechaza: iniciar un censo nuevo desde página 1 con el
+catálogo existente como historial, sin reconstruir presupuesto desde
+WordPress.
+
 ## 1. Independencia de Dropify comercial
 
 El lector aislado de Bakatá Intelligence no depende de la activación comercial
@@ -208,9 +247,10 @@ Decisión de recuperación (bloque D):
 2. Si no aparecen, **no** reconstruir checkpoint ni presupuesto desde
    WordPress: iniciar una identidad de censo nueva desde página 1 con archivo
    nuevo, conservando el catálogo observado como historial separado.
-3. Evidencia parcial o mezclada se bloquea para revisión. El PR #310 (abierto)
-   endurece la adopción histórica y debe integrarse o reconciliarse antes de
-   usarla.
+3. Evidencia parcial o mezclada se bloquea para revisión. El PR #310, ya
+   integrado en `main` `a30a1c5`, endurece la adopción histórica: exige las
+   ventanas originales, un ledger piloto final cerrado y re-auditoría de las
+   copias durables antes de avanzar el checkpoint.
 
 Reobservaciones históricas:
 
