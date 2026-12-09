@@ -6,9 +6,13 @@ Missing data produces uncertainty or a blocker, never an invented value.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
+import secrets
 
 from .bif_filter import BLOCK_FLAGS, KNOWN_FLAGS
 from .economics_contract import break_even_price
@@ -16,6 +20,11 @@ from .scoring import MAX_MINOR, UnitEconomics
 
 SCHEMA = "bakata-recommendation-policy-v1"
 RESULT_SCHEMA = "bakata-commercial-candidate-v1"
+REPORT_SCHEMA = "bakata-recommendation-report-v1"
+REPORT_NAME = "recommendation-report.json"
+REPORT_MAX_BYTES = 256*1024
+MAX_REPORT_CANDIDATES = 20
+STATES = ("ranked", "uncertain", "blocked")
 DIMENSIONS = ("profitability", "demand", "competition", "supplier", "logistics", "advertising")
 DEFAULT_WEIGHTS = {"profitability": 3000, "demand": 2500, "competition": 1500,
                    "supplier": 1500, "logistics": 1000, "advertising": 500}
@@ -304,3 +313,108 @@ def evaluate(evidence, policy_value=DEFAULT_POLICY, *, now):
             "sensitivity": sensitivity,
             "authorized_recommendation": False, "approved_for_publication": False,
             "commercial_authorized": False, "coverage_verified": False}
+
+
+RESULT_FIELDS = ("schema", "kind", "policy_version", "policy_sha256", "product_ref",
+                 "observed_at", "as_of", "state", "band", "total", "dimensions",
+                 "blockers", "missing", "economics", "sensitivity",
+                 "authorized_recommendation", "approved_for_publication",
+                 "commercial_authorized", "coverage_verified")
+
+
+def _valid_result(result, reviewed, now):
+    """Reject fabricated authorization or results from another snapshot."""
+    if not isinstance(result, dict) or set(result) != set(RESULT_FIELDS):
+        raise ValueError("Unexpected candidate result")
+    if (result["schema"] != RESULT_SCHEMA or result["kind"] != "commercial-candidate"
+            or result["policy_sha256"] != digest(reviewed) or result["as_of"] != now
+            or result["policy_version"] != reviewed["version"]):
+        raise ValueError("Candidate does not belong to this policy snapshot")
+    if (result["state"] not in STATES
+            or (result["state"] == "ranked") != (result["total"] is not None)
+            or (result["total"] is not None
+                and (type(result["total"]) is not int or not 0 <= result["total"] <= 100))
+            or (result["band"] is None) != (result["total"] is None)
+            or (result["band"] is not None
+                and result["band"] not in {band["label"] for band in reviewed["bands"]})
+            or any(result[name] is not False for name in
+                   ("authorized_recommendation", "approved_for_publication",
+                    "commercial_authorized", "coverage_verified"))
+            or not isinstance(result["economics"], dict)
+            or result["economics"].get("currency") != "COP"
+            or not isinstance(result["dimensions"], list)
+            or [item.get("dimension") for item in result["dimensions"]] != list(DIMENSIONS)
+            or not isinstance(result["blockers"], list) or not isinstance(result["missing"], list)):
+        raise ValueError("Inconsistent or authorizing candidate result")
+    return result
+
+
+def report(results, policy_value=DEFAULT_POLICY, *, now):
+    """Immutable bounded report; every row is revalidated before publication."""
+    reviewed = policy(policy_value)
+    if (not isinstance(results, (list, tuple)) or not 1 <= len(results) <= MAX_REPORT_CANDIDATES):
+        raise ValueError("Bounded candidate results required")
+    rows = [_valid_result(result, reviewed, now) for result in results]
+    states = {name: sum(1 for row in rows if row["state"] == name) for name in STATES}
+    bands = {band["label"]: sum(1 for row in rows if row["band"] == band["label"])
+             for band in reviewed["bands"]}
+    bands["unclassified"] = sum(1 for row in rows if row["band"] is None)
+    return {"schema": REPORT_SCHEMA, "as_of": now, "policy_version": reviewed["version"],
+            "policy_sha256": digest(reviewed), "candidates": rows,
+            "counts": {"states": states, "bands": bands},
+            "coverage_verified": False, "commercial_authorized": False}
+
+
+def publish(value, directory, *, now):
+    """Atomic private publication; never rolls back or swaps policy scope."""
+    if (not isinstance(value, dict) or value.get("schema") != REPORT_SCHEMA
+            or type(now) is not int or value.get("as_of") != now):
+        raise ValueError("Exact report snapshot required")
+    raw = canonical(value)
+    if not 0 < len(raw) <= REPORT_MAX_BYTES:
+        raise ValueError("Report size exceeded")
+    directory = Path(directory)
+    if not directory.is_absolute():
+        raise ValueError("Absolute private view directory required")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    lock = tmp = None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o027:
+            raise ValueError("Unsafe report directory")
+        lock = os.open(".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       0o600, dir_fd=fd)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            prior = os.open(REPORT_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            prior = None
+        if prior is not None:
+            with os.fdopen(prior, "rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                if not 0 < size <= REPORT_MAX_BYTES:
+                    raise ValueError("Invalid previous report")
+                old = json.loads(stream.read(REPORT_MAX_BYTES+1))
+            if (old.get("schema") != REPORT_SCHEMA or old["as_of"] > now
+                    or (old["as_of"] == now and old["policy_sha256"] != value["policy_sha256"])):
+                raise ValueError("Report would roll back or change policy scope")
+        tmp = ".report-" + secrets.token_hex(16)
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(out, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o640)
+            os.fsync(stream.fileno())
+        os.replace(tmp, REPORT_NAME, src_dir_fd=fd, dst_dir_fd=fd)
+        tmp = None
+        os.fsync(fd)
+        return {"status": "published", "as_of": now, "policy_sha256": value["policy_sha256"]}
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+        if lock is not None:
+            os.close(lock)
+        os.close(fd)

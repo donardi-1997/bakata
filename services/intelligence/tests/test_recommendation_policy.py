@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 
 from intelligence import recommendation_policy as rp
@@ -144,6 +146,46 @@ class EvaluationTests(unittest.TestCase):
                 evidence(**bad)
         with self.assertRaises(ValueError):
             rp.evaluate(evidence(), now=0)
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)/"view"
+        self.directory.mkdir(mode=0o700)
+        self.uncertain = rp.evaluate(evidence(demand_score=None), now=NOW)
+        self.blocked = rp.evaluate(evidence(stock_reported=None), now=NOW)
+
+    def test_report_counts_and_revalidates(self):
+        value = rp.report([self.blocked, self.uncertain], now=NOW)
+        self.assertEqual(value["schema"], "bakata-recommendation-report-v1")
+        self.assertEqual(value["counts"]["states"], {"ranked": 0, "uncertain": 1, "blocked": 1})
+        self.assertEqual(value["counts"]["bands"]["unclassified"], 2)
+        self.assertFalse(value["coverage_verified"])
+        self.assertFalse(value["commercial_authorized"])
+        for bad in ([dict(self.blocked, commercial_authorized=True)],
+                    [dict(self.blocked, approved_for_publication=True)],
+                    [dict(self.blocked, policy_sha256="f"*64)],
+                    [dict(self.blocked, as_of=NOW-1)],
+                    []):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rp.report(bad, now=NOW)
+
+    def test_publish_atomic_monotonic_and_private(self):
+        value = rp.report([self.blocked], now=NOW)
+        self.assertEqual(rp.publish(value, self.directory, now=NOW)["status"], "published")
+        target = self.directory/rp.REPORT_NAME
+        self.assertEqual(target.read_bytes(), rp.canonical(value))
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        rp.publish(value, self.directory, now=NOW)
+        with self.assertRaisesRegex(ValueError, "roll back"):
+            rp.publish(dict(value, as_of=NOW-1), self.directory, now=NOW-1)
+        other_policy = {**rp.DEFAULT_POLICY, "version": "other"}
+        other = rp.report([rp.evaluate(evidence(stock_reported=None), other_policy, now=NOW)],
+                          other_policy, now=NOW)
+        with self.assertRaisesRegex(ValueError, "roll back"):
+            rp.publish(other, self.directory, now=NOW)
 
 
 if __name__ == "__main__":
