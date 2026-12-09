@@ -47,6 +47,14 @@ son necesarios. No se pretende demostrar una transacción real con este PR.
    ignoradas (RC3 documenta tres fonts); no copiar overlays arbitrarios
    ni incluirlos silenciosamente en el digest BPR. Registrar y validar un
    contrato explícito de assets auxiliares, o bloquear.
+   En la candidata se comprobó que un bind de un archivo auxiliar dentro
+   del tema ya montado read-only falla al crear el contenedor (`docker:125`,
+   `read-only file system`). Mantener el artefacto BPR original sin cambios:
+   construir otra release **compuesta** con los bytes BPR verificados y
+   los tres assets bajo manifest separado, más un digest canónico del
+   conjunto. Montar solo el tema y Core de esa release compuesta con sources
+   concretos; verificar ambos digests, permisos, mounts y bytes. Nunca
+   omitir los fonts ni hacer writable el tema para sortear el error.
 3. Preparar release candidata autenticada y baseline recuperable,
    backup consistente de datos/configuración y restore probado.
    Ensayar aislamiento de red, permisos, Compose merge efectivo,

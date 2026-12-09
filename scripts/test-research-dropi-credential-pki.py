@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import datetime as dt
 from pathlib import Path
 import shutil
 import stat
@@ -69,6 +70,17 @@ class CredentialPkiTests(unittest.TestCase):
         result = self.execute("bootstrap")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PRIVATE_CA_CREATED", result.stdout)
+        for certificate, expected_days in (
+            (self.pki / "authority" / "ca.crt", 365),
+            (self.pki / "client.crt", 90),
+        ):
+            raw = self.certificate_field(certificate, "-enddate")
+            expires = dt.datetime.strptime(
+                raw.removeprefix("notAfter="), "%b %d %H:%M:%S %Y %Z"
+            ).replace(tzinfo=dt.timezone.utc)
+            remaining = expires - dt.datetime.now(dt.timezone.utc)
+            self.assertGreater(remaining, dt.timedelta(days=expected_days - 1))
+            self.assertLessEqual(remaining, dt.timedelta(days=expected_days))
         self.assertNotIn(key_before.decode("ascii"), result.stdout + result.stderr)
         authority = self.pki / "authority"
         if os.name != "nt":

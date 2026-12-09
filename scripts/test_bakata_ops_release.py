@@ -50,8 +50,8 @@ class ReleaseTests(unittest.TestCase):
     def test_production_binding_is_explicit_but_not_attested(self):
         result,_=assess()
         binding=result["candidate_target_binding"]
-        self.assertEqual(binding["managed_instance"],"mi-03c850e1e5e8f0cc5")
-        self.assertEqual(binding["hostname"],"ip-172-26-1-7")
+        self.assertEqual(binding["managed_instance"],"mi-071156ed6317fad48")
+        self.assertEqual(binding["hostname"],"ip-172-26-0-229")
         self.assertEqual(binding["environment"],"production")
         self.assertFalse(result["target_binding_verified"])
         self.assertFalse(result["candidate_identity"]["execution_authority"])

@@ -1,0 +1,38 @@
+{
+  "schema": "bakata-candidate-host-evidence-binding-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "candidate": "bakata-prod-2gb",
+  "managed_node": "mi-071156ed6317fad48",
+  "source_commit": "9e136c7b6fe036e5a8c4f95313836883c6692193",
+  "source_path": "infra/ops-control/candidate_host_observer.py",
+  "source_full_ci_run": 48205409306,
+  "document": {
+    "name": "Bakata-CandidateHostEvidence",
+    "version": "1",
+    "sha256": "fbf6918c35a66f7092f893d3ed50316aecc337d42c6e0db2eb3d5d5b3b69e1e3"
+  },
+  "association": {
+    "id": "bb7c1adc-7e52-4b66-a0aa-3cfba52cb16d",
+    "name": "bakata-candidate-host-evidence-30m",
+    "schedule": "rate(30 minutes)",
+    "targets": [
+      {
+        "Key": "InstanceIds",
+        "Values": [
+          "mi-071156ed6317fad48"
+        ]
+      }
+    ],
+    "max_concurrency": "1",
+    "max_errors": "0"
+  },
+  "publication": {
+    "role": "arn:aws:iam::765761474007:role/bakata-candidate-control-host-evidence",
+    "bucket": "bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+    "key": "observability/host/candidate.json"
+  },
+  "local_timer_required": false,
+  "remove_before_cutover": true,
+  "commercial_activation_authorized": false
+}
