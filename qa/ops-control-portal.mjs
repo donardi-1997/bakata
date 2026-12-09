@@ -116,13 +116,19 @@ try{
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),8);
+  assert.equal(await nav.getByRole("link").count(),9);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
     assert.equal(await page.locator(target).count(),1);
   }
   const releases=page.locator("#releases");
+  const config=page.locator("#config");
+  assert.match(await config.innerText(),/Configuración del portal/);
+  assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
+  assert.match(await config.innerText(),/Activación: no configurada/);
+  assert.match(await config.innerText(),/Activación: pausada/);
+  assert.match(await config.innerText(),/Público \(sin credencial\)/);
   assert.equal(await releases.locator("[data-target]").count(),2);
   assert.match(await releases.innerText(),/Versiones y commits de main/);
   assert.match(await releases.innerText(),/acceso público sin credencial/);

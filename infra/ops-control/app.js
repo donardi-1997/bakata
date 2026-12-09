@@ -34,7 +34,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -625,6 +625,35 @@ function renderP2(data){
   const center=element("section");center.id="alert-center";container.append(center);renderAlerts(data);
 }
 
+// BCO-12f: configuration module. Only observed or contract values; no secrets.
+function renderConfig(data){
+  const container=$("config");container.replaceChildren();
+  container.append(element("h2","Configuración del portal"));
+  const dl=element("dl");
+  dl.append(element("dt","Modo"),element("dd","Solo lectura"+(data.deploy_enabled===false?" · despliegues deshabilitados":"")));
+  dl.append(element("dt","Alcance del inventario"),element("dd",typeof data.scope==="string"?data.scope:"Sin verificar"));
+  dl.append(element("dt","Captura"),element("dd",localDate(data.captured)));
+  container.append(dl,heading("Ambientes observados","config-environments"));
+  const env=element("div",null,"grid");
+  for(const item of Array.isArray(data.environments)?data.environments:[]){
+    const card=element("article",null,"card");card.append(element("h3",item.label||item.environment));
+    const rows=element("dl");
+    for(const [k,v] of [["Instancia deseada",item.desired],["Instancia observada",item.actual],["Etiqueta",item.tag],["Estado",item.state],["Red",item.network],["Snapshots",item.snapshots]]) rows.append(element("dt",k),element("dd",v??"Sin verificar"));
+    card.append(rows);env.append(card);
+  }
+  container.append(env,heading("Destinos de despliegue","config-targets"));
+  const targets=element("dl"),gh=data.github;
+  if(gh?.state==="available"&&gh.targets){
+    for(const id of ["production","qa"]){
+      const t=gh.targets[id]||{};
+      const activation={active:"activa",paused:"pausada","not-configured":"no configurada"}[t.activation]||"sin verificar";
+      targets.append(element("dt",t.label||id),element("dd","Activación: "+activation+(t.workflow?" · "+t.workflow:" · sin workflow")));
+    }
+    targets.append(element("dt","Autenticación GitHub"),element("dd",{app:"App (token temporal)",public:"Público (sin credencial)",failed:"Fallo de autenticación"}[gh.auth]||"Sin verificar"));
+  }else targets.append(element("dt","Destinos"),element("dd","Inventario GitHub no disponible"));
+  container.append(targets,element("p","Solo valores observados o contractuales; este módulo no edita configuración ni contiene credenciales.","note"));
+}
+
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
@@ -639,7 +668,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderConfig(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -657,7 +686,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
