@@ -6,6 +6,38 @@ esos gates no son dependencias de esta ventana. TEST queda fuera. Mantener
 `deploy_enabled=false` e Intelligence `activation=false` hasta superar los
 controles.
 
+## 0. Consolidación verificada (2026-12-09)
+
+Esta es la solicitud única vigente para la ventana técnica. `main` en la última
+revisión: `f7836c27a816442ec1b76bad948b01a20718da8f`.
+
+| Artefacto | Estado verificado |
+|---|---|
+| Adaptador de runtime, consumo de `current`, boot/upstream | #427 integrado `35e42554a2624edc05c79a6f28adef4367f900c5` |
+| Runner de Action Scheduler con política default-deny | #430 integrado `f1c87b271a18899648f2a4b64ab87054ff3b5eeb` |
+| Insumos reproducibles y daemon compartido | #434 integrado `f7836c27a816442ec1b76bad948b01a20718da8f` |
+
+Evidencia local reciente: ensayo real WP/Woo/DB con el adaptador aprobado
+1/1 en 86.690 s (tres contenedores canónicos distintos, MP oficial → candidato
+→ oficial, WooCommerce activo antes/después, marcador comercial preservado,
+MariaDB no reemplazada, interrupción recuperada). Fast del manifiesto:
+38 pass, 3 skip, 0 fail. No es RTO de PROD ni certifica pagos reales.
+
+**Nada de esto está instalado en PROD.** La última lectura autorizada
+(SSM `cf5be4cf-10e4-4778-895c-275b194f422d`, Success/0) muestra el ejecutor
+antiguo `e40a35e455f237120a574909115248ec5bbdda2140fcd7259615e043dd5e687a`,
+sin `runtime_apply`, latch ni política de migraciones; `/srv/bakata/current`,
+`/etc/bakata/runtime-consumes-current` y el journal ausentes; WordPress con
+binds directos a `ee6bccce…-80a3c10a…`. El wrapper existe. No se afirma
+consumo efectivo de `current` en PROD.
+
+Aceptación de los propietarios: **0 reviews** en #427, #430 y #434; A1/A2 no
+han aceptado el conjunto. El runner del scheduler está integrado como código
+pero no instalado ni ejecutado, y su política mantiene en revisión los hooks que
+mutan pedidos o precios. Se requiere autorización explícita del operador para
+instalar el paquete, crear el puntero, probar la transición/rollback y, después,
+crear el marcador.
+
 ## 1. Objetivo y límites
 
 Conseguir que WordPress consuma la release seleccionada por
