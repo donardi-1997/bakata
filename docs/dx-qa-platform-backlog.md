@@ -37,14 +37,15 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 
 | Item | Status | Evidence / next action |
 |---|---|---|
-| Control E2E | next | Reuse sandbox `control` + existing portal QA |
-| Intelligence E2E | next | Reuse sandbox `intelligence` + intelligence tests |
-| WooCommerce E2E | next | Cart/checkout suites against a sandbox
-| Customer Service E2E | next | Coordinate with the `Bakata-WA` agent and its sandbox |
+| Control E2E | next | Storefront/WooCommerce covered; Control portal suite still to wire |
+| Intelligence E2E | done | `e2e run intelligence`: acquisition + visible Dropify export |
+| WooCommerce E2E | done | `e2e run catalog|commerce|account` pass against sandbox |
+| Customer Service E2E | done | `e2e run customer-service`: WhatsApp foundation contract |
+| Reusable E2E runner + isolated base URL | done | `dev_e2e.py`; all browser scripts honor `BAKATA_QA_BASE_URL` |
 | Migrations / HPOS / rollback / recovery | next | Extend domain suites with existing backup drills |
 | Provider failure fixtures | next | Moto is available in `.cache/bakata/pyenv` |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
-| Security/performance/contract/UX regression | in-progress | `domain security`, axe/Playwright suites, design system checks |
+| Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
 ## P2 — Productividad
 
@@ -66,6 +67,8 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Toolkit unit tests | 100 tests OK |
 | `dev_inventory` (74 worktrees) | ~4.4 s (-71 % from 15.2 s serial) |
 | Sandbox `control` memory | 151.7 MiB (cap 1408 MiB) |
+| Local E2E `catalog` / `commerce` / `account` | 94.2 s / 145.2 s / 191.8 s (all pass) |
+| Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
 
 ## Conventions
 

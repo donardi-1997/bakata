@@ -11,7 +11,7 @@ const invalidPassword='invalid-'+password;
 const own=Number(process.env.BAKATA_CI_OWN_ORDER);
 const other=Number(process.env.BAKATA_CI_OTHER_ORDER);
 assert(Number.isInteger(own)&&own>0&&Number.isInteger(other)&&other>0&&own!==other);
-const base=new URL('http://localhost:8080/');
+const base=new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const reports=new URL('./reports/',import.meta.url);
 await mkdir(reports,{recursive:true});
 const out=name=>fileURLToPath(new URL(name,reports));
