@@ -176,7 +176,46 @@ def repository_activity(now):
                 elif a.get("expired") is False and isinstance(a.get("digest"),str) and re.fullmatch("sha256:[a-f0-9]{64}",a["digest"]):
                     result.update(artifact_state="listed",artifact_id=a["id"])
         return result
-    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head),"census_artifact":optional(census_artifact)}
+    def store_artifacts():
+        rows=json.loads(get(root+"/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=2",262144,accept))["workflow_runs"]
+        if type(rows) is not list or len(rows)>2: raise ValueError("store-runs")
+        out=[]
+        for r in rows:
+            if type(r) is not dict: continue
+            match=re.fullmatch(r"BPR release artifact ([a-f0-9]{40})",r.get("display_title",""))
+            rid,attempt,builder=r.get("id"),r.get("run_attempt"),r.get("head_sha")
+            if (not match or r.get("path","").split("@",1)[0]!=".github/workflows/bpr-release-artifact.yml"
+                or r.get("repository",{}).get("id")!=1472601840 or r.get("head_repository",{}).get("id")!=1472601840
+                or r.get("head_branch")!="main" or r.get("event")!="workflow_dispatch"
+                or not all(type(v) is int and 0<v<10**16 for v in (rid,attempt))
+                or not isinstance(builder,str) or not re.fullmatch("[a-f0-9]{40}",builder)): continue
+            sha=match[1]
+            state=r.get("conclusion") if r.get("status")=="completed" else "pending"
+            if state not in ("success","failure","cancelled","timed_out","pending"): state="unknown"
+            row={"sha":sha,"builder_sha":builder,"run_id":rid,"attempt":attempt,"publisher_state":state,
+                 "artifact_state":"unknown","artifact_id":None,"github_digest":None,"expires_at":None}
+            out.append(row)
+            if state!="success": continue
+            def inventory():
+                listing=json.loads(get(root+f"/actions/runs/{rid}/artifacts?per_page=100",524288,accept))
+                items=listing["artifacts"]
+                if type(items) is not list or listing.get("total_count")!=len(items) or len(items)>100: return
+                matches=[a for a in items if type(a) is dict and a.get("name")==f"bpr-release-{sha}-{rid}-{attempt}"]
+                if not matches: row["artifact_state"]="missing"; return
+                if len(matches)!=1: return
+                a=matches[0]; binding=a.get("workflow_run")
+                if (type(a.get("id")) is not int or not 0<a["id"]<10**16 or type(binding) is not dict
+                    or binding.get("id")!=rid or binding.get("head_sha")!=builder or binding.get("head_branch")!="main"
+                    or binding.get("repository_id")!=1472601840 or binding.get("head_repository_id")!=1472601840): return
+                expiry=dt.datetime.fromisoformat(a["expires_at"])
+                if expiry.tzinfo is None: return
+                if a.get("expired") is True or expiry<=now: row["artifact_state"]="expired"; return
+                d=a.get("digest")
+                if a.get("expired") is False and isinstance(d,str) and re.fullmatch("sha256:[a-f0-9]{64}",d):
+                    row.update(artifact_state="listed",artifact_id=a["id"],github_digest=d,expires_at=expiry.isoformat())
+            optional(inventory)
+        return out
+    return {"captured":now.isoformat(),"pulls":optional(pull_requests),"release":optional(release),"main":optional(main_head),"census_artifact":optional(census_artifact),"store_artifacts":optional(store_artifacts)}
 
 def agents():
     a={"scope":"qa","schedule":"unknown","executions":None,"alarms":{}}

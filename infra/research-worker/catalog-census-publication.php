@@ -9,18 +9,32 @@ $_SERVER['HTTPS'] = 'on';
 $_SERVER['REQUEST_METHOD'] = 'GET';
 require '/var/www/html/wp-load.php';
 require_once ABSPATH.'wp-admin/includes/template.php';
-if ($argc !== 2 || ($argv[1] !== 'publish' && $argv[1] !== 'verify')) {
+$mode = $argc === 2 ? $argv[1] : '';
+if (!in_array($mode, ['publish', 'verify', 'status'], true)) {
     throw new RuntimeException('Explicit publication mode required.');
 }
 wp_set_current_user(1);
 if (!current_user_can('manage_options')) {
     throw new RuntimeException('Application capability denied.');
 }
-$input = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+$class = 'Bakata\\Core\\Intelligence\\VisibleCatalogPanel';
+$raw = $mode === 'status' ? stream_get_contents(STDIN, 65537) : stream_get_contents(STDIN);
+if (!is_string($raw) || $raw === '') {
+    throw new RuntimeException('Bounded input required.');
+}
+if ($mode === 'status' && strlen($raw) > 65536) {
+    throw new RuntimeException('Bounded input required.');
+}
+if ($mode === 'status') {
+    $now = time();
+    $status = $class::decodeStatus($raw, $now);
+    echo json_encode($class::storeStatus($status, $now), JSON_THROW_ON_ERROR);
+    exit(0);
+}
+$input = json_decode($raw, true, 8, JSON_THROW_ON_ERROR);
 if (!is_array($input) || array_keys($input) !== ['pages', 'pageHashes']) {
     throw new RuntimeException('Exact publication input required.');
 }
-$class = 'Bakata\\Core\\Intelligence\\VisibleCatalogPanel';
 $decoded = [];
 $seen = [];
 foreach ($input['pages'] as $frame) {
@@ -40,7 +54,7 @@ if (!$decoded || count($input['pageHashes']) !== count($input['pages'])
 }
 $total = count($decoded);
 $allLatest = [];
-if ($argv[1] !== 'verify') {
+if ($mode !== 'verify') {
     foreach ($decoded as $row) {
         $latest = $class::observedLatest($row['identity']);
         if ($latest !== null && $latest['observed_at'] >= $row['observed_at']) {

@@ -7,21 +7,26 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from bakata_ops_targets import destination  # noqa: E402  single reviewed inventory
+
 ACCOUNT="765761474007"
 REGION="us-east-1"
 REPO="donardi-1997/bakata"
-NODE="mi-03c850e1e5e8f0cc5"
-HOST="ip-172-26-1-7"
+PRODUCTION=destination("production")
+NODE=PRODUCTION.managed_instance
+HOST=PRODUCTION.hostname
 BUCKET="bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 KEY="observability/p0/current.json"
 WORKFLOWS={"foundation":431132324,"portal":443480569,"preflight":443563102}
 HOST_COMMAND=r'''set -eu
-test "$(hostname -s)" = ip-172-26-1-7
+test "$(hostname -s)" = @HOST@
 repo=/home/ubuntu/bakata
 wp=bakata-wordpress-1
 db=bakata-db-1
@@ -36,7 +41,7 @@ printf 'wp=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$wp" 2>/
 printf 'db=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$db" 2>/dev/null || true)"
 if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/plugins/bakata-core"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/plugins/bakata-core:false" ] && [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/themes/bakata"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/themes/bakata:false" ]; then echo mounts=verified; else echo mounts=unknown; fi
 if [ ! -e /var/lib/bakata-production-release/in-progress ] && [ ! -L /var/lib/bakata-production-release/in-progress ]; then echo release_marker=clear; else echo release_marker=present; fi
-'''
+'''.replace("@HOST@", HOST)
 
 def run_json(*args):
     return json.loads(subprocess.run(args,check=True,capture_output=True,timeout=35).stdout)
@@ -52,9 +57,12 @@ def parse_host(raw):
         if not sep or k not in keys or k in rows:
             raise ValueError("invalid-host-evidence")
         rows[k]=v
-    if set(rows)!=keys or not re.fullmatch(r"[a-f0-9]{40}",rows["commit"]):
+    if set(rows)!=keys:
         raise ValueError("invalid-host-evidence")
-    return {"commit":rows["commit"],"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
+    commit=rows["commit"]
+    if commit!="unknown" and not re.fullmatch(r"[a-f0-9]{40}",commit):
+        raise ValueError("invalid-host-evidence")
+    return {"commit":commit if commit!="unknown" else None,"tracked":"clean" if rows["tracked"]=="clean" else "unknown",
             "mounts":"verified" if rows["mounts"]=="verified" else "unknown",
             "release_marker":"clear" if rows["release_marker"]=="clear" else "unknown",
             "wordpress":rows["wp"] if rows["wp"] in ("healthy","unhealthy") else "unknown",

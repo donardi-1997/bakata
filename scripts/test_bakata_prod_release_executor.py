@@ -1,0 +1,231 @@
+import contextlib
+import datetime as dt
+import gzip
+import io
+import json
+import os
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+import bakata_prod_release_executor as ex
+
+NOW = dt.datetime(2026, 12, 9, 12, 30, tzinfo=dt.timezone.utc)
+
+
+def backup_fixture(root, stamp="20261209T120000Z"):
+    folder = Path(root) / f"backup-{stamp}"
+    folder.mkdir(parents=True)
+    with gzip.open(folder / "database.sql.gz", "wb") as stream:
+        stream.write(b"CREATE TABLE t (id int);\n")
+    with tarfile.open(folder / "wordpress.tar.gz", "w:gz") as archive:
+        data = b"<?php // wp-config"
+        info = tarfile.TarInfo("wordpress/wp-config.php")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    (folder / "SHA256SUMS").write_text(
+        "".join(f"{ex.digest(folder / name)}  {name}\n" for name in ex.BACKUP_FILES),
+        encoding="ascii")
+    return folder
+
+
+def release_fixture(root, name="release-1", content="<?php echo 1;"):
+    release = Path(root) / name
+    release.mkdir(parents=True)
+    (release / "index.php").write_text(content, encoding="utf-8")
+    manifest = {"schema": ex.RELEASE_SCHEMA,
+                "files": {"index.php": ex.digest(release / "index.php")}}
+    (release / "release-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return release
+
+
+class BackupTests(unittest.TestCase):
+    def test_valid_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = ex.verify_backup(backup_fixture(tmp), NOW)
+            self.assertEqual(receipt["captured"], "2026-12-09T12:00:00+00:00")
+            self.assertEqual(len(receipt["database_sha256"]), 64)
+
+    def test_backup_tampering_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = backup_fixture(tmp)
+            with gzip.open(folder / "database.sql.gz", "ab") as stream:
+                stream.write(b"tampered")
+            with self.assertRaisesRegex(ValueError, "backup-checksum-mismatch"):
+                ex.verify_backup(folder, NOW)
+            folder = backup_fixture(tmp, "20261209T121500Z")
+            (folder / "SHA256SUMS").write_text("", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "incomplete-backup"):
+                ex.verify_backup(folder, NOW)
+
+    def test_backup_must_be_fresh_and_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = backup_fixture(tmp, "20261208T000000Z")
+            with self.assertRaisesRegex(ValueError, "backup-too-old"):
+                ex.verify_backup(old, NOW)
+            folder = backup_fixture(tmp, "20261209T140000Z")
+            with self.assertRaisesRegex(ValueError, "backup-too-old"):
+                ex.verify_backup(folder, NOW)  # future beyond tolerance
+            folder = backup_fixture(tmp, "20261209T120500Z")
+            (folder / "database.sql.gz").write_bytes(b"not gzip")
+            (folder / "SHA256SUMS").write_text(
+                "".join(f"{ex.digest(folder / n)}  {n}\n" for n in ex.BACKUP_FILES), encoding="ascii")
+            with self.assertRaises((ValueError, OSError)):
+                ex.verify_backup(folder, NOW)
+
+    @unittest.skipUnless(os.name == "posix", "symlink rejection is verified on Linux")
+    def test_backup_directory_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "invalid-backup"):
+                ex.verify_backup(Path(tmp) / "backup-20261209T120000Z", NOW)
+            folder = backup_fixture(tmp)
+            link = Path(tmp) / "backup-link"
+            link.symlink_to(folder, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "invalid-backup"):
+                ex.verify_backup(link, NOW)
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_valid_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ex.verify_release(release_fixture(tmp))["files"], 1)
+
+    def test_release_traversal_and_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = release_fixture(tmp)
+            manifest = json.loads((release / "release-manifest.json").read_text())
+            for files in ({"../escape": "a" * 64}, {"/abs": "a" * 64},
+                          {"index.php": "b" * 64}, {"missing": "a" * 64}):
+                (release / "release-manifest.json").write_text(
+                    json.dumps(dict(manifest, files=files)), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    ex.verify_release(release)
+
+    @unittest.skipUnless(os.name == "posix", "symlink rejection is verified on Linux")
+    def test_release_must_be_real_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = release_fixture(tmp)
+            link = Path(tmp) / "link"
+            link.symlink_to(release, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "invalid-release"):
+                ex.verify_release(link)
+
+
+@unittest.skipUnless(os.name == "posix", "atomic pointer switch requires symlinks")
+class PointerTests(unittest.TestCase):
+    def test_atomic_switch_returns_previous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = release_fixture(tmp, "r1"), release_fixture(tmp, "r2")
+            current = Path(tmp) / "current"
+            self.assertIsNone(ex._point(current, first))
+            self.assertEqual(ex._point(current, second), first)
+            self.assertEqual(Path(os.readlink(current)), second)
+            self.assertFalse((Path(tmp) / "current.next").exists())
+
+    def test_unsafe_pointer_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = release_fixture(tmp)
+            current = Path(tmp) / "current"
+            current.write_text("not a link")
+            with self.assertRaisesRegex(ValueError, "current-not-symlink"):
+                ex._point(current, release)
+            current.unlink()
+            (Path(tmp) / "current.next").symlink_to(release)
+            with self.assertRaisesRegex(ValueError, "staging-pointer-exists"):
+                ex._point(current, release)
+            with self.assertRaisesRegex(ValueError, "invalid-release-target"):
+                ex._point(current, Path(tmp) / "missing")
+
+
+@unittest.skipUnless(os.name == "posix", "atomic pointer switch requires symlinks")
+class InstallTests(unittest.TestCase):
+    def run_install(self, root, release, backup, smoke):
+        return ex.install(release=release, backup=backup, current=root / "current",
+                          journal=root / "state/journal.json",
+                          marker=root / "state/installation-in-progress",
+                          lock_factory=contextlib.nullcontext, smoke=smoke, now=NOW)
+
+    def test_success_and_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup, first, second = backup_fixture(root), release_fixture(root, "r1"), release_fixture(root, "r2")
+            ex._point(root / "current", first)
+            receipt = self.run_install(root, second, backup, lambda: None)
+            self.assertTrue(receipt["verified"])
+            self.assertEqual(Path(os.readlink(root / "current")), second)
+            self.assertEqual(ex.read_journal(root / "state/journal.json")["state"], "succeeded")
+            self.assertFalse((root / "state/installation-in-progress").exists())
+
+    def test_smoke_failure_rolls_back_exactly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup, first, second = backup_fixture(root), release_fixture(root, "r1"), release_fixture(root, "r2")
+            ex._point(root / "current", first)
+            with self.assertRaisesRegex(ValueError, "smoke-failed-rolled-back"):
+                self.run_install(root, second, backup, lambda: (_ for _ in ()).throw(RuntimeError()))
+            self.assertEqual(Path(os.readlink(root / "current")), first)
+            self.assertEqual(ex.read_journal(root / "state/journal.json")["state"], "rolled-back")
+            self.assertFalse((root / "state/installation-in-progress").exists())
+
+    def test_no_switch_without_backup_or_with_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup, release = backup_fixture(root), release_fixture(root)
+            ex._point(root / "current", release)
+            bad = backup_fixture(root, "20261201T000000Z")
+            with self.assertRaisesRegex(ValueError, "backup-too-old"):
+                self.run_install(root, release, bad, lambda: None)
+            self.assertEqual(Path(os.readlink(root / "current")), release)
+            (root / "state").mkdir(exist_ok=True)
+            (root / "state/installation-in-progress").write_text("x")
+            with self.assertRaisesRegex(ValueError, "installation-marker-present"):
+                self.run_install(root, release, backup, lambda: None)
+
+
+@unittest.skipUnless(os.name == "posix", "atomic pointer switch requires symlinks")
+class RecoveryTests(unittest.TestCase):
+    def test_interrupted_switch_rolls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = release_fixture(root, "r1"), release_fixture(root, "r2")
+            journal, current = root / "journal.json", root / "current"
+            ex._point(current, first)
+            ex.write_journal(journal, {"schema": ex.RECEIPT_SCHEMA, "state": "verifying",
+                                       "target": str(second), "previous": str(first)})
+            ex._point(current, second)
+            result = ex.recover(current=current, journal=journal)
+            self.assertEqual(result["state"], "rolled-back")
+            self.assertEqual(Path(os.readlink(current)), first)
+            self.assertEqual(ex.read_journal(journal)["state"], "rolled-back")
+            self.assertEqual(ex.recover(current=current, journal=journal)["state"], "rolled-back")
+
+    def test_ambiguous_pointer_requires_reconciliation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = release_fixture(root, "r1"), release_fixture(root, "r2")
+            journal, current = root / "journal.json", root / "current"
+            ex._point(current, first)
+            ex.write_journal(journal, {"schema": ex.RECEIPT_SCHEMA, "state": "switching",
+                                       "target": str(second), "previous": "c" * 40})
+            self.assertEqual(ex.recover(current=current, journal=journal)["state"], "reconciliation-required")
+            self.assertEqual(ex.recover(current=current, journal=root / "absent.json")["state"], "nothing-to-recover")
+
+
+@unittest.skipUnless(os.name == "posix", "flock semantics are POSIX")
+class LockTests(unittest.TestCase):
+    def test_lock_excludes_and_checks_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "ops.lock"
+            with ex.operations_lock(lock):
+                with self.assertRaisesRegex(ValueError, "operations-lock-busy"):
+                    with ex.operations_lock(lock):
+                        pass
+            lock.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "unsafe-lock"):
+                with ex.operations_lock(lock):
+                    pass
+
+
+if __name__ == "__main__":
+    unittest.main()

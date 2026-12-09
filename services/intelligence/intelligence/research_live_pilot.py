@@ -125,16 +125,25 @@ class PilotLedger:
             os.close(fd)
         return cls(path)
 
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         path = _path(path)
+        if read_only and (path.resolve() != path or any(os.path.lexists(str(path)+suffix)
+                for suffix in ('-journal', '-wal', '-shm'))):
+            raise ValueError("Closed canonical historical ledger required")
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o027 or info.st_nlink != 1:
             raise ValueError("Private pilot ledger required")
         self.path = path
-        self.db = sqlite3.connect(path.as_uri()+"?mode=rw", uri=True, isolation_level=None, timeout=5)
+        self.db = sqlite3.connect(path.as_uri()+("?mode=ro" if read_only else "?mode=rw"),
+                                  uri=True, isolation_level=None, timeout=5)
         self.db.row_factory = sqlite3.Row
         try:
-            self.db.execute("PRAGMA synchronous=FULL")
+            if read_only:
+                self.db.execute("PRAGMA query_only=ON")
+                if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("Historical ledger integrity failure")
+            else:
+                self.db.execute("PRAGMA synchronous=FULL")
             if self.db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 raise ValueError("Unexpected journal mode")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]

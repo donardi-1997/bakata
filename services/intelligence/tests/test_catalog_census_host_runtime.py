@@ -264,6 +264,32 @@ class HostRuntimeTests(unittest.TestCase):
         self.assertEqual(len(payload["pages"]), 1)
         self.assertTrue(all(row["store"] == "bakata.store" for row in payload["pages"][0]["rows"]))
 
+    def test_status_publication_requires_exact_readback(self):
+        adapter = runtime.LiveCensusRuntime(publisher=self.root/"publisher.php")
+        adapter.publisher.write_text("<?php\n// offline fixture\n")
+        status = {"schema": "bakata-catalog-capture-status-v1", "published_at": 1795748600}
+        answers = []
+        def invoke(command, **kwargs):
+            answers.append((command, kwargs))
+            return SimpleNamespace(returncode=0,
+                stdout=json.dumps({"state":"status-recorded","published_at":1795748600}).encode())
+        original_lstat = Path.lstat
+        def metadata(path):
+            info = original_lstat(path)
+            if path != adapter.publisher:
+                return info
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=invoke):
+            self.assertEqual(adapter.publish_status(status)["state"], "status-recorded")
+        self.assertEqual(answers[0][0][-1], "status")
+        self.assertEqual(json.loads(answers[0][1]["input"]), status)
+        def stale(command, **kwargs):
+            return SimpleNamespace(returncode=0,
+                stdout=json.dumps({"state":"status-recorded","published_at":1}).encode())
+        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=stale):
+            with self.assertRaisesRegex(ValueError, "readback"):
+                adapter.publish_status(status)
+
 
 if __name__ == "__main__":
     unittest.main()

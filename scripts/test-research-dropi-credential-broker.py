@@ -45,6 +45,12 @@ class Tests(unittest.TestCase):
                          {**good,"Arn":good["Arn"].replace("BakataIntelligenceDropiCredentialWriter","Admin")},
                          {**good,"Arn":"arn:aws:iam::"+ACCOUNT+":user/writer"},{}):
             with self.assertRaises(ValueError):m.validate_writer_identity(identity,ACCOUNT)
+        candidate = dict(good, Arn="arn:aws:sts::"+ACCOUNT+":assumed-role/BakataCandidateDropiCredentialWriter/broker-session")
+        with self.assertRaises(ValueError):
+            m.validate_writer_identity(candidate, ACCOUNT)
+        m.validate_writer_identity(candidate, ACCOUNT, m.CANDIDATE_WRITER_ROLE)
+        with self.assertRaises(ValueError):
+            m.validate_writer_identity(candidate, ACCOUNT, "UnapprovedRole")
 
     def test_create_status_replace(self):
         self.assertEqual(self.b.execute(req("status")),"missing")
@@ -76,5 +82,48 @@ class Tests(unittest.TestCase):
         def fail(**kw):raise RuntimeError("synthetic-token")
         self.client.create_secret=fail
         self.assertEqual(self.b.execute(req()),"uncertain")
+
+class CandidateTests(unittest.TestCase):
+    def setUp(self):
+        self.arn="arn:aws:secretsmanager:us-east-1:"+ACCOUNT+":secret:"+m.CANDIDATE_NAME+"-AbCd12"
+        self.client=Fake()
+        self.client.meta={"ARN":self.arn,"Name":m.CANDIDATE_NAME,
+                          "Description":"Bakata Intelligence store 1 name bakata.store",
+                          "Tags":[{"Key":"environment","Value":"candidate"}],
+                          "VersionIdsToStages":{}}
+        self.b=m.Broker(self.client,ACCOUNT,m.CANDIDATE_WRITER_ROLE)
+
+    def test_preprovisioned_empty_resource_and_first_version(self):
+        self.assertEqual(self.b.execute(req("status")),"missing")
+        self.assertEqual(self.b.execute(req(replace=True)),"missing")
+        def put(**kw):
+            self.client.calls.append(("put",kw))
+            self.client.meta["VersionIdsToStages"]={kw["ClientRequestToken"]:["AWSCURRENT"]}
+            return {"ARN":self.arn,"Name":m.CANDIDATE_NAME,"VersionId":kw["ClientRequestToken"]}
+        self.client.put_secret_value=put
+        self.assertEqual(self.b.execute(req()),"saved")
+        self.assertEqual(self.b.execute(req("status")),"configured")
+        self.assertEqual(self.b.execute(req()),"exists")
+        self.assertEqual(self.b.execute(req(replace=True,request_id="b"*32)),"saved")
+        self.assertEqual([kw["SecretId"] for op,kw in self.client.calls if op=="put"],[self.arn,self.arn])
+        self.assertTrue(all(kw["SecretId"]==m.CANDIDATE_NAME for op,kw in self.client.calls if op=="describe"))
+        self.assertFalse(any(op=="create" for op,kw in self.client.calls))
+
+    def test_absent_resource_never_created(self):
+        self.client.meta=None
+        self.assertEqual(self.b.execute(req("status")),"uncertain")
+        self.assertEqual(self.b.execute(req()),"uncertain")
+        self.assertTrue(all(op=="describe" for op,kw in self.client.calls))
+
+    def test_production_resource_and_wrong_tags_fail_closed(self):
+        base=dict(self.client.meta)
+        for meta in ({**base,"ARN":ARN,"Name":m.NAME},
+                     {**base,"Tags":[]},
+                     {**base,"Tags":[{"Key":"environment","Value":"production"}]},
+                     {**base,"VersionIdsToStages":{"a"*32:["AWSPENDING"]}}):
+            self.client.meta=meta
+            self.assertEqual(self.b.execute(req()),"uncertain")
+        self.assertTrue(all(op=="describe" for op,kw in self.client.calls))
+
 
 if __name__=="__main__":unittest.main()

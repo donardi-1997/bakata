@@ -8,6 +8,9 @@ on:
       - 'infra/ops-control/**'
       - 'scripts/package_bakata_control_portal.py'
       - 'scripts/test_bakata_control_portal.py'
+      - 'scripts/test_bakata_github_app.py'
+      - 'scripts/verify_control_portal_publication.py'
+      - 'scripts/test_verify_control_portal_publication.py'
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
@@ -21,6 +24,9 @@ on:
       - 'infra/ops-control/**'
       - 'scripts/package_bakata_control_portal.py'
       - 'scripts/test_bakata_control_portal.py'
+      - 'scripts/test_bakata_github_app.py'
+      - 'scripts/verify_control_portal_publication.py'
+      - 'scripts/test_verify_control_portal_publication.py'
       - 'qa/ops-control-portal.mjs'
       - 'qa/package.json'
       - 'qa/package-lock.json'
@@ -40,6 +46,8 @@ jobs:
           persist-credentials: false
       - run: |
           python3 scripts/test_bakata_control_portal.py
+          python3 scripts/test_bakata_github_app.py
+          python3 scripts/test_verify_control_portal_publication.py
           node --check infra/ops-control/app.js
           python3 scripts/package_bakata_control_portal.py --output "$RUNNER_TEMP/portal.zip"
   browser:
