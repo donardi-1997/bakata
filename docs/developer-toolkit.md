@@ -250,6 +250,7 @@ python scripts\bci.py e2e run customer-service
 | `analytics` | sí | consentimiento y providers de analytics |
 | `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
 | `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
+| `control-portal` | no | inventario read-only del portal Control con backend simulado |
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
 
@@ -267,6 +268,7 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `commerce` | 145.2 s (10/10) |
 | `account` | 191.8 s (11/11) |
 | `analytics` | 14.1 s (2/2) |
+| `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
 | `customer-service` | 0.2 s (1/1) |
 
