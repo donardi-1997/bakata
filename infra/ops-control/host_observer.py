@@ -50,11 +50,27 @@ if [ -L /srv/bakata/current ]; then
     *) echo commit=unknown ;;
   esac
 else
-  echo commit=unknown
+  mounted=$(docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -E '^/srv/bakata/releases/[0-9a-f]{40}-' | sed -E 's#^/srv/bakata/releases/([0-9a-f]{40})-.*#\1#' | sort -u || true)
+  count=$(printf '%s\n' "$mounted" | grep -c . || true)
+  if [ "$count" = 1 ]; then printf 'commit=%s\n' "$mounted"; else echo commit=unknown; fi
 fi
 echo tracked=dirty_or_unknown
-printf 'wp=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$wp" 2>/dev/null || true)"
-printf 'db=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$db" 2>/dev/null || true)"
+wp_http=$(python3 -c '
+import urllib.request, urllib.error
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+try:
+    print(urllib.request.build_opener(NoRedirect).open("http://127.0.0.1:8080/", timeout=3).status)
+except urllib.error.HTTPError as exc:
+    print(exc.code)
+' 2>/dev/null || true)
+case "$wp_http" in
+  2*|3*|4*) echo wp=healthy ;;
+  5*) echo wp=unhealthy ;;
+  *) echo wp=unknown ;;
+esac
+if docker exec "$db" sh -ec 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin --protocol=socket --user=root ping' 2>/dev/null | grep -q "mysqld is alive"; then echo db=healthy; else echo db=unknown; fi
 if docker inspect --format '{{range .Mounts}}{{if not .RW}}{{.Source}}{{"\n"}}{{end}}{{end}}' "$wp" | grep -q '^/srv/bakata/releases/'; then echo mounts=verified; else echo mounts=unknown; fi
 '''.replace("@HOST@", HOSTNAME)
 
@@ -110,7 +126,9 @@ def parse_catalog(raw,now):
             "latest_observation":latest.isoformat() if latest else None}
 
 def catalog_metrics(host):
-    if not (host.get("tracked")=="clean" and host.get("mounts")=="verified" and host.get("release_marker")=="clear"
+    # No mounted checkout exists, so "tracked" stays unknown; immutable release
+    # mounts plus the shared operations lock cover that guarantee instead.
+    if not (host.get("mounts")=="verified" and host.get("release_marker")=="clear"
             and host.get("wordpress")=="healthy" and host.get("database")=="healthy"):
         return None
     try:

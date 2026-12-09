@@ -251,7 +251,8 @@ class PortalTests(unittest.TestCase):
                 module.parse_catalog(raw,now)
         host={"tracked":"clean","mounts":"verified","release_marker":"clear","wordpress":"healthy","database":"healthy"}
         with patch.object(module.subprocess,"run") as run:
-            self.assertIsNone(module.catalog_metrics(dict(host,tracked="dirty")))
+            for blocked in ({"mounts":"unknown"},{"wordpress":"unknown"},{"database":"unknown"},{"release_marker":"present"}):
+                self.assertIsNone(module.catalog_metrics(dict(host,**blocked)))
             run.assert_not_called()
             run.side_effect=module.subprocess.TimeoutExpired("catalog",5)
             self.assertIsNone(module.catalog_metrics(host))
@@ -435,12 +436,15 @@ class PortalTests(unittest.TestCase):
         self.assertIn("/run/lock/bakata-candidate-ops.lock", observer)
         self.assertIn("/var/lib/bakata/production/installation-in-progress", observer)
         self.assertIn("bakata.purpose=isolated-wp-recovery", observer)
+        self.assertIn("/srv/bakata/releases/", observer)
+        self.assertIn("mariadb-admin", observer)
         self.assertNotIn("/var/lib/bakata-production-release", observer)
         self.assertNotIn("bakata-wordpress-1", observer)
         self.assertNotIn("bakata-db-1", observer)
         self.assertNotIn("/home/ubuntu/bakata", observer)
         unit = (root / "bakata-control-host.service").read_text()
         self.assertNotIn("/root/.aws", unit)
+        self.assertIn("HOME=/root", unit)
         self.assertIn("ProtectSystem=strict", unit)
 
     def test_packaged_collectors_execute_only_their_mode(self):
