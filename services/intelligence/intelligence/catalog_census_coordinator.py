@@ -174,6 +174,8 @@ def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
                 target, basis = reference, "reference"
             if discovered is not None and target > discovered:
                 eta = int(round((target-discovered)/rate))
+    audit = state.get("audit") if isinstance(state.get("audit"), dict) else {}
+    stock_unknown = audit.get("stock_unknown") if type(audit.get("stock_unknown")) is int else None
     state_name = state.get("state")
     return {
         "discovered": discovered,
@@ -187,6 +189,7 @@ def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
         "uncertain_windows": 1 if state.get("active") is not None else 0,
         "duplicates": count("duplicates"),
         "repeated_observations": repeated,
+        "stock_unknown": stock_unknown,
         "speed_products_per_hour": speed,
         "last_checkpoint_at": (last_at if isinstance(last_at, str) else state.get("last_checkpoint_at")),
         "eta_seconds": eta,
@@ -207,9 +210,9 @@ def snapshot(root, *, now, reference=REFERENCE_TOTAL):
         state = r._read(KEY)
         if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
             raise ValueError("Missing real census checkpoint")
-        _, archive = verified(root, r, state, now=now)
+        result, archive = verified(root, r, state, now=now)
         history = window_history(root, r, state)
-        capture = metrics(state, archive, history, reference=reference)
+        capture = metrics({**state, "audit": result}, archive, history, reference=reference)
         reader = "unknown"
         services = {name: "unknown" for name in STATUS_AWS_SERVICES}
         for item in reversed(history):

@@ -48,7 +48,7 @@ reconstruye progreso desde WordPress ni desde la referencia 9.999.
 Campos agregados (`capture`): `discovered`, `captured_pages`,
 `captured_observations`, `new`, `updated`, `unchanged`, `pending_reference`,
 `failed_windows`, `uncertain_windows`, `duplicates`, `repeated_observations`,
-`speed_products_per_hour`, `last_checkpoint_at`, `eta_seconds`, `eta_basis`,
+`stock_unknown`, `speed_products_per_hour`, `last_checkpoint_at`, `eta_seconds`, `eta_basis`,
 `next_page`, `state`, `reference_total`, `coverage_verified`,
 `provider_total_verified`, `global_snapshot`. Los tres últimos son siempre
 `false`: la referencia no certifica cobertura ni total del proveedor.
@@ -97,8 +97,11 @@ sistema y el checkpoint durable son los responsables, no la sesión web.
   de activar, pausa durable, recuperación de ventana incierta sin reintento.
 - Concurrencia: lock local exclusivo, una ventana a la vez, pausa mínima de
   10 s entre páginas.
-- Sin reintento automático de una página incierta ni de errores 429/5xx del
-  proveedor. La reconciliación es explícita y conserva el cargo.
+- Reintentos y backoff: no hay reintento automático de una página incierta ni
+  de errores 429/5xx del proveedor; la reconciliación es explícita y conserva
+  el cargo. El backoff es la cadencia de la política (300 s inicial, 6-24 h en
+  mantenimiento) y el bloqueo por reclamo activo, no una tormenta de reintentos.
+  Un fallo de publicación o de cierre deja la ventana bloqueada para revisión.
 - Captura incremental en modo mantenimiento con una política separada; no se
   activa como continuación implícita de la fase inicial.
 - Errores: ventanas fallidas e inciertas quedan contadas; la evidencia vive en

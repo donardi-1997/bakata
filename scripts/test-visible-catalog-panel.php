@@ -37,7 +37,7 @@ $at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
 $status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
  'capture'=>['discovered'=>130,'captured_pages'=>13,'captured_observations'=>130,'new'=>100,
   'updated'=>0,'unchanged'=>0,'pending_reference'=>9999-130,'failed_windows'=>0,
-  'uncertain_windows'=>0,'duplicates'=>0,'repeated_observations'=>0,
+  'uncertain_windows'=>0,'duplicates'=>0,'repeated_observations'=>0,'stock_unknown'=>5,
   'speed_products_per_hour'=>4254.55,'last_checkpoint_at'=>$at,'eta_seconds'=>8354,
   'eta_basis'=>'reference','next_page'=>14,'state'=>'incomplete','reference_total'=>9999,
   'coverage_verified'=>false,'provider_total_verified'=>false,'global_snapshot'=>false],

@@ -482,11 +482,12 @@ final class VisibleCatalogPanel
         $c=$d['capture'];
         $fields=['discovered','captured_pages','captured_observations','new','updated','unchanged',
             'pending_reference','failed_windows','uncertain_windows','duplicates','repeated_observations',
-            'speed_products_per_hour','last_checkpoint_at','eta_seconds','eta_basis','next_page','state',
+            'stock_unknown','speed_products_per_hour','last_checkpoint_at','eta_seconds','eta_basis','next_page','state',
             'reference_total','coverage_verified','provider_total_verified','global_snapshot'];
         if (!is_array($c) || !self::keys($c,$fields)) throw new \InvalidArgumentException('Capture');
         foreach (['discovered','captured_pages','captured_observations','new','updated','unchanged',
-                  'pending_reference','failed_windows','duplicates','repeated_observations'] as $key)
+                  'pending_reference','failed_windows','duplicates','repeated_observations',
+                  'stock_unknown'] as $key)
             if (!self::count($c[$key],100000000)) throw new \InvalidArgumentException('Capture count');
         if ($c['uncertain_windows']!==0 && $c['uncertain_windows']!==1) throw new \InvalidArgumentException('Uncertain');
         if ($c['reference_total']!==self::CATALOG_REFERENCE || $c['coverage_verified']!==false

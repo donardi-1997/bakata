@@ -18,8 +18,11 @@ if (!current_user_can('manage_options')) {
     throw new RuntimeException('Application capability denied.');
 }
 $class = 'Bakata\\Core\\Intelligence\\VisibleCatalogPanel';
-$raw = stream_get_contents(STDIN);
-if (!is_string($raw) || $raw === '' || strlen($raw) > 65536) {
+$raw = $mode === 'status' ? stream_get_contents(STDIN, 65537) : stream_get_contents(STDIN);
+if (!is_string($raw) || $raw === '') {
+    throw new RuntimeException('Bounded input required.');
+}
+if ($mode === 'status' && strlen($raw) > 65536) {
     throw new RuntimeException('Bounded input required.');
 }
 if ($mode === 'status') {

@@ -249,6 +249,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
                          (130, 13, 130, 100))
         self.assertEqual((capture["updated"], capture["unchanged"], capture["duplicates"],
                           capture["repeated_observations"]), (0, 0, 0, 0))
+        self.assertIsInstance(capture["stock_unknown"], int)
         self.assertEqual(capture["pending_reference"], 9999-130)
         self.assertEqual((capture["failed_windows"], capture["uncertain_windows"]), (0, 0))
         self.assertEqual(capture["next_page"], 14)
