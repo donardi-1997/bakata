@@ -27,6 +27,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | CI timing and cache audit | done | `docs/ci/timing-audit-2026-12-09.md` + `dev_ci_audit.py` (`bci.py ci-audit`) |
 | Foundation checks optimization | done | actionlint binary cache: `offline_contracts` 69 s -> 59 s (-10 s) |
 | Full CI optimization | done | Playwright shell cache: browser setup 48 s -> 34 s (-29 %); critical-path headroom is now ~20 s |
+| Topology V3 decision | blocked | Brief `docs/ci/topology-v3-decision-brief.md`: option B -20 s wall, option C -47 s wall; needs topology owners |
 | Dropify catalog validation | deferred | Audited: critical path is real install/activate coverage; pre-baking or sharing the store would reduce what is validated |
 | Playwright runtime reuse | done | Shell-only CI cache: restore 14.5 s -> 8.0 s (-45 %), browser setup 48 s -> 34 s (-29 %) |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
