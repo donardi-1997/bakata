@@ -48,6 +48,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-01 | Análisis de conversaciones y multimedia opcional | Los adaptadores existen apagados; evaluar costo/privacidad antes de activar |
 | BCS-P2-02 | Contexto acotado por tokens y redacción | `ContextWindow`: mensajes recientes primero, resumen por conteos, correo/teléfono redactados, sin llamadas de red |
 | BCS-P2-03 | Selección de modelo justificada | `docs/bcs-ai-model-decision.md`: Nova Lite por defecto, alternativas con precios oficiales |
+| BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
+| BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
 
 ## Decisiones arquitectónicas
 
@@ -86,6 +88,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P1-02/04 asistencia comercial | Hecho | `Assist.php` + `test-bcc-assist.php`: intenciones, reclamaciones, escalamiento, FAQ y recomendaciones fundamentadas |
 | 2026-12-09 | BCS-P1-05 borrador de respuesta | Hecho | `Inbound.php` + `test-bcc-autoreply.php`: borrador idempotente, `auto_reply=false` por defecto, sin respuesta a STOP ni en modo humano |
 | 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
+| 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
+| 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
