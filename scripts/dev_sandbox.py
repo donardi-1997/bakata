@@ -337,12 +337,64 @@ def list_sandboxes(root=None):
     return rows
 
 
+def parse_worktrees(text):
+    entries = []
+    current = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            if current:
+                entries.append(current)
+                current = None
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            if current:
+                entries.append(current)
+            current = {"path": value}
+        elif current is not None:
+            if key == "HEAD":
+                current["head"] = value
+            elif key == "branch":
+                current["branch"] = value.removeprefix("refs/heads/")
+            elif key == "detached":
+                current["detached"] = True
+    if current:
+        entries.append(current)
+    return entries
+
+
+def instances():
+    """Read-only inventory of every worktree on this checkout and its sandboxes."""
+    result = common.run_capture(["git", "worktree", "list", "--porcelain"], timeout=60)
+    if result["returncode"] != 0:
+        raise OSError(result["stderr"] or "git worktree list failed")
+    rows = []
+    for entry in parse_worktrees(result["stdout"]):
+        path = Path(entry["path"])
+        sandbox_root = path / ".sandbox"
+        rows.append({
+            "path": str(path),
+            "branch": entry.get("branch") or "detached",
+            "head": entry.get("head"),
+            "instance": instance_id(path),
+            "sandboxes": sorted(
+                directory.name for directory in sandbox_root.iterdir()
+                if directory.is_dir() and (directory / ".env").exists()
+            ) if sandbox_root.is_dir() else [],
+        })
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, help="sandbox root (default: .sandbox)")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("list", help="list initialized sandboxes")
+    instances_parser = subparsers.add_parser(
+        "instances", help="read-only inventory of worktrees and their sandboxes")
+    instances_parser.add_argument("--json", action="store_true")
     init_parser = subparsers.add_parser("init", help="generate isolated credentials and metadata")
     init_parser.add_argument("name", choices=sorted(ENVIRONMENTS))
     init_parser.add_argument("--force", action="store_true", help="regenerate credentials")
@@ -379,6 +431,15 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     try:
+        if args.command == "instances":
+            rows = instances()
+            if args.json:
+                print(json.dumps(rows, indent=2, sort_keys=True))
+            else:
+                for row in rows:
+                    owned = ",".join(row["sandboxes"]) or "-"
+                    print(f"{row['instance']}  {row['branch']:<42} {owned:<24} {row['path']}")
+            return 0
         if args.command == "list":
             print(json.dumps(list_sandboxes(args.root), indent=2, sort_keys=True))
             return 0

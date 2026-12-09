@@ -145,6 +145,17 @@ class ComposePsTest(unittest.TestCase):
         "Publishers": [{"URL": "127.0.0.1", "PublishedPort": 18180, "TargetPort": 80}],
     }
 
+    def test_parses_worktree_inventory(self):
+        text = (
+            "worktree C:/repo/main\nHEAD " + "a" * 40 + "\nbranch refs/heads/main\n\n"
+            "worktree C:/repo/agent\nHEAD " + "b" * 40 + "\ndetached\n\n"
+        )
+        entries = dev_sandbox.parse_worktrees(text)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["branch"], "main")
+        self.assertTrue(entries[1]["detached"])
+        self.assertEqual(entries[1]["path"], "C:/repo/agent")
+
     def test_parses_array_dict_and_json_lines(self):
         for payload in (json.dumps([self.ROW]), json.dumps(self.ROW),
                         json.dumps(self.ROW) + "\n" + json.dumps(self.ROW)):

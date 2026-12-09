@@ -59,15 +59,23 @@ def directory_stats(path):
     path = Path(path)
     if not path.exists():
         return {"files": 0, "bytes": 0}
-    for root, _directories, names in os.walk(path):
-        for name in names:
-            candidate = Path(root) / name
-            try:
-                stat = candidate.stat()
-            except OSError:
-                continue
-            files += 1
-            size += stat.st_size
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = os.scandir(current)
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        files += 1
+                        size += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
     return {"files": files, "bytes": size}
 
 
