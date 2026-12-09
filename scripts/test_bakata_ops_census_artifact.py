@@ -8,6 +8,7 @@ import zipfile
 
 import bakata_ops_census_artifact as census
 from test_bakata_ops_release import SHA, run, jobs
+from test_bci_topology import fixture_source
 
 
 def fixture(**changes):
@@ -45,7 +46,8 @@ class CensusAdmissionTests(unittest.TestCase):
     def receive_fixture(self, **binding_changes):
         raw,digest=fixture()
         api=Mock()
-        api.json.return_value=run()
+        api.json.side_effect=lambda endpoint: (run() if endpoint=="actions/runs/31"
+                                               else fixture_source(endpoint, SHA))
         binding={"id":31,"repository_id":census.REPO_ID,"head_repository_id":census.REPO_ID,
                  "head_branch":"main","head_sha":SHA}
         binding.update(binding_changes)

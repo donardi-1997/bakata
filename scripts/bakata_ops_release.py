@@ -89,6 +89,7 @@ def receive_bpr(root, source, api, ci, run_id, attempt, *, pin=None):
         jobs_by_run=lambda rid, att: api.pages(
             f"actions/runs/{rid}/attempts/{att}/jobs", "jobs"),
         source_is_main_ancestor=is_main_ancestor(root, source),
+        fetch_source=api.json,
     )
     if (receipt["source_commit"] != source
             or receipt["ci_run_id"] != ci["run_id"]
@@ -138,7 +139,7 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
             result["ci"] = validate_ci_run(
                 runs,
                 lambda run_id, attempt: api.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"),
-                source,
+                source, fetch_source=api.json,
             )
             checks.append({"name":"exact-main-foundation","state":"verified"})
         except ProvenanceError as exc:

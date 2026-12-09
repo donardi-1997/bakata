@@ -42,6 +42,16 @@ def blob(path, raw):
             "content": base64.encodebytes(raw).decode()}
 
 
+def fixture_source(endpoint, source, lanes=SIX, marker=None):
+    """Synthetic exact-ref Contents API response; never reads live GitHub."""
+    raw = workflow(lanes)
+    if endpoint == f"contents/{WORKFLOW}?ref={source}":
+        return blob(WORKFLOW, raw)
+    if endpoint == f"contents/{MANIFEST}?ref={source}":
+        return blob(MANIFEST, manifest(raw, marker))
+    raise AssertionError(f"unexpected source endpoint: {endpoint}")
+
+
 class SourceTopologyTests(unittest.TestCase):
     def test_current_checked_out_workflow(self):
         result = inspect_source(SHA, (ROOT / WORKFLOW).read_bytes(),
