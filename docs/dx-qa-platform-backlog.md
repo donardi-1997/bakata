@@ -43,6 +43,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Customer Service E2E | done | `e2e run customer-service`: WhatsApp foundation contract |
 | Reusable E2E runner + isolated base URL | done | `dev_e2e.py`; all browser scripts honor `BAKATA_QA_BASE_URL` |
 | Migrations / HPOS / rollback / recovery | done | `e2e run recovery`: HPOS enable/sync/mutate/disable + DB export/import restore |
+| Release identity / dynamic startup / rollback recovery | done | `e2e run release-recovery`: 18/18 release-executor tests under WSL + composite-runtime startup contract; coordinated with Agent 3's runtime docs |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
