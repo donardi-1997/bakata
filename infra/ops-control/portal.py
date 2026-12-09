@@ -15,6 +15,12 @@ GITHUB_CACHE = Path("/tmp/bakata-release-center.json")
 GITHUB_TTL_SECONDS = 600
 GITHUB_MAX_BYTES = 1048576
 GITHUB_TOKEN_CACHE = {}
+GITHUB_AUTH_REASON = None
+GITHUB_AUTH_REASONS = frozenset({
+    "invalid-key", "unsupported-key", "invalid-installation-token",
+    "expired-installation-token", "installation-permissions-not-read-only",
+    "installation-repository-mismatch", "invalid-repository-selection",
+    "invalid-app-id", "invalid-time", "invalid-installation", "invalid-token-expiry"})
 
 def response(status, body, content_type="application/json", auth_origin=None):
     csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"
@@ -525,26 +531,41 @@ def github_auth(now):
     Modes are explicit: ``app`` (validated temporary token), ``public``
     (no App configured, anonymous reads only) and ``failed`` (App configured
     but authentication failed; callers must not present public data as
-    authenticated).
+    authenticated). GITHUB_AUTH_REASON carries a fixed, non-secret code.
     """
+    global GITHUB_AUTH_REASON
+    GITHUB_AUTH_REASON = None
     arn = os.environ.get("GITHUB_APP_SECRET_ARN")
     if not arn:
         return None, "public"
     if arn != github_app.SECRET_ARN:
+        GITHUB_AUTH_REASON = "secret-arn-mismatch"
+        GITHUB_TOKEN_CACHE.clear()
         return None, "failed"
     try:
         import boto3
         secret = boto3.client("secretsmanager", region_name=REGION).get_secret_value(
             SecretId=arn)["SecretString"]
+    except Exception:
+        GITHUB_AUTH_REASON = "secret-read-failed"
+        GITHUB_TOKEN_CACHE.clear()
+        return None, "failed"
+    try:
         result = github_app.installation_token(
             github_fetch, app_id=os.environ["GITHUB_APP_ID"],
             installation_id=int(os.environ["GITHUB_INSTALLATION_ID"]), pem=secret,
             now=int(now.timestamp()), cache=GITHUB_TOKEN_CACHE)
         return result["token"], "app"
-    except Exception:
-        # Never log the PEM, token or exception text.
-        GITHUB_TOKEN_CACHE.clear()
-        return None, "failed"
+    except ValueError as exc:
+        code = str(exc)
+        GITHUB_AUTH_REASON = code if code in GITHUB_AUTH_REASONS else "token-validation-failed"
+    except Exception as exc:
+        import urllib.error
+        GITHUB_AUTH_REASON = ("token-request-http-" + str(exc.code)
+                              if isinstance(exc, urllib.error.HTTPError) else "token-request-failed")
+    # Never log the PEM, token or exception text.
+    GITHUB_TOKEN_CACHE.clear()
+    return None, "failed"
 
 
 def _cache_read(cache_path, now):
@@ -583,7 +604,8 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
     if fetch is None:
         authorization, auth = github_auth(now_dt)
         if auth == "failed":
-            return {"state": "unavailable", "reason": "github-auth-failed", "auth": "failed"}
+            return {"state": "unavailable", "reason": "github-auth-failed",
+                    "auth": "failed", "auth_error": GITHUB_AUTH_REASON}
         fetch = lambda path, method="GET", body=None: github_fetch(path, method, body, authorization)
     else:
         auth = "injected"

@@ -213,6 +213,29 @@ class BprProvenanceTests(unittest.TestCase):
                 self.source_commit,
             )
 
+    def test_six_lane_topology_rejects_unknown_and_duplicate_jobs(self):
+        optional = [
+            {"name": "serial_store_runtime", "status": "completed", "conclusion": "skipped"},
+            {"name": "serial_control_gate", "status": "completed", "conclusion": "skipped"},
+        ]
+        self.assertEqual(validate_ci_run(
+            [self.ci_run], lambda *_: self.ci_jobs + optional, self.source_commit,
+        )["run_id"], self.ci_run["id"])
+        for name in ("intelligence_runtime", "browser_product_account", "unexpected"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ProvenanceError, "ci-job-topology-unsupported"
+            ):
+                validate_ci_run([self.ci_run], lambda *_: self.ci_jobs + [
+                    {"name": name, "status": "completed", "conclusion": "success"},
+                ], self.source_commit)
+        for duplicate in (self.ci_jobs[0], optional[0]):
+            with self.subTest(duplicate=duplicate["name"]), self.assertRaisesRegex(
+                ProvenanceError, "required-ci-job-not-successful"
+            ):
+                validate_ci_run([self.ci_run], lambda *_: self.ci_jobs + optional + [
+                    dict(duplicate),
+                ], self.source_commit)
+
     def test_newer_failed_ci_run_blocks_older_success(self):
         failed = dict(
             self.ci_run,

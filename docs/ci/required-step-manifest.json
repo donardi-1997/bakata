@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "a7414c8bd5c277d41b5dc2f010e8d1f008184e8e36442b366cc744f28e5a1747",
+  "ci_workflow_sha256": "fd4bced70df4b69bc0f80c608ef2688cbd1f3918c997d8f9a95ab7fdc9446b94",
   "required_steps": [
     "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",
@@ -65,6 +65,7 @@
     "Browser QA — cart quantities, coupon and removal",
     "Browser QA — Colombian checkout before submission",
     "Browser QA — customer account and order isolation",
+    "Browser QA — full funnel sale with simulated payment",
     "Draft import — isolated WooCommerce CRUD and safety tests",
     "Intelligence draft bridge — isolated WooCommerce approval and import",
     "Intelligence approved draft — ledger to inert WooCommerce fixture",

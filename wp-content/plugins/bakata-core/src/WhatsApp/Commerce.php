@@ -15,7 +15,7 @@ final class WooOrderGateway implements OrderGateway
     public function get(int $orderId): ?array
     {
         if(!function_exists('wc_get_order')) return null; $o=wc_get_order($orderId); if(!$o) return null;
-        return ['id'=>$o->get_id(),'status'=>$o->get_status(),'total_minor'=>(int)round((float)$o->get_total()*100),
+        return ['id'=>$o->get_id(),'status'=>$o->get_status(),'paid'=>$o->is_paid(),'total_minor'=>(int)round((float)$o->get_total()*100),
             'currency'=>$o->get_currency(),'payment_method'=>$o->get_payment_method(),
             'billing_phone'=>Phone::normalize((string)$o->get_billing_phone()),'billing_email'=>$o->get_billing_email(),
             'shipping'=>['first_name'=>$o->get_shipping_first_name(),'last_name'=>$o->get_shipping_last_name(),'address_1'=>$o->get_shipping_address_1(),'city'=>$o->get_shipping_city(),'state'=>$o->get_shipping_state(),'postcode'=>$o->get_shipping_postcode()],
@@ -82,13 +82,50 @@ final class OrderActions
         }
         return ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
     }
+    private function existingCancellationEventResult(array $event,array $order,int $orderId,int $contactId): array
+    {
+        if((int)($event['order_id']??0)!==$orderId
+            ||($event['kind']??null)!=='cancellation_requested'
+            ||(int)($event['contact_id']??0)!==$contactId) {
+            return ['ok'=>false,'reason'=>'dedupe_conflict'];
+        }
+        $state=$event['detail']['state']??null;
+        if($state==='completed') {
+            return ($order['status']??null)==='cancelled'
+                ? ['ok'=>true,'duplicate'=>true,'simulated'=>false]
+                : ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
+        }
+        if($state==='in_progress')return ['ok'=>false,'reason'=>'cancellation_in_progress','retryable'=>false,'simulated'=>false];
+        return ['ok'=>false,'reason'=>'legacy_event_uncertain','simulated'=>false];
+    }
+
     public function requestCancellation(int $orderId,int $contactId,string $dedupe): array
     {
         $o=$this->orders->get($orderId);if(!$o)return ['ok'=>false,'reason'=>'order_not_found'];
-        if(!in_array($o['status'],['pending','on-hold','processing'],true))return ['ok'=>false,'reason'=>'not_cancellable'];
-        if(!$this->store->orderEvent($dedupe,$orderId,'cancellation_requested',$contactId))return ['ok'=>true,'duplicate'=>true];
+        $event=$this->store->orderEventByDedupeKey($dedupe);
+        if($event!==null)return $this->existingCancellationEventResult($event,$o,$orderId,$contactId);
+        // A paid order requires refund and inventory review; never cancel it silently.
+        if(($o['paid']??false)===true)return ['ok'=>false,'reason'=>'refund_review_required'];
+        if(!in_array($o['status'],['pending','on-hold'],true))return ['ok'=>false,'reason'=>'not_cancellable'];
         if(!$this->config->orderWritesAllowed()){ $this->store->audit('customer','order.cancel.preview','order',(string)$orderId);return ['ok'=>true,'simulated'=>true]; }
-        return ['ok'=>$this->orders->requestStatus($orderId,'cancelled'),'simulated'=>false];
+        if(!$this->store->orderEvent($dedupe,$orderId,'cancellation_requested',$contactId,['state'=>'in_progress'])) {
+            $event=$this->store->orderEventByDedupeKey($dedupe);
+            return $event!==null
+                ? $this->existingCancellationEventResult($event,$o,$orderId,$contactId)
+                : ['ok'=>false,'reason'=>'dedupe_conflict'];
+        }
+        $this->orders->requestStatus($orderId,'cancelled');
+        $after=$this->orders->get($orderId);
+        if($after&&($after['status']??null)==='cancelled') {
+            return $this->store->completeOrderEvent($dedupe,$orderId,'cancellation_requested',$contactId)
+                ? ['ok'=>true,'simulated'=>false]
+                : ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
+        }
+        if($after&&($after['status']??null)===$o['status']
+            &&$this->store->forgetOrderEvent($dedupe,$orderId,'cancellation_requested',$contactId,['state'=>'in_progress'])) {
+            return ['ok'=>false,'reason'=>'status_update_failed','retryable'=>true,'simulated'=>false];
+        }
+        return ['ok'=>false,'reason'=>'status_update_uncertain','simulated'=>false];
     }
 }
 
@@ -184,6 +221,17 @@ final class Privacy
             $subjects=array_values(array_filter([(string)($c['phone_hash']??''),(string)($c['bsuid']??'')]));$n=$this->store->db->exec('DELETE FROM '.$this->store->db->table('messages').' WHERE contact_id=?',[$id]);
             foreach($subjects as $subject)$this->store->db->exec('DELETE FROM '.$this->store->db->table('suppression').' WHERE subject=?',[$subject]);
             foreach(['conversations','consents','outbox','attributions','order_events'] as $table)$this->store->db->exec('DELETE FROM '.$this->store->db->table($table).' WHERE contact_id=?',[$id]);
+            // Inbox payloads carry no contact_id: match the exact stored BSUID, never a substring.
+            $bsuid=(string)($c['bsuid']??'');
+            if($bsuid!==''){
+                $inbox=$this->store->db->table('inbox');
+                $rows=preg_match('/^[A-Za-z0-9._@-]+$/',$bsuid)
+                    ? $this->store->db->all('SELECT id,payload FROM '.$inbox.' WHERE payload LIKE ?',['%"bsuid":"'.$bsuid.'"%'])
+                    : $this->store->db->all('SELECT id,payload FROM '.$inbox);
+                foreach($rows as $row){
+                    if((Store::decode((string)$row['payload'])['bsuid']??null)===$bsuid)$this->store->db->exec('DELETE FROM '.$inbox.' WHERE id=?',[(int)$row['id']]);
+                }
+            }
             $this->store->db->exec('UPDATE '.$this->store->db->table('carts').' SET contact_id=NULL,wp_user_id=NULL,updated_at=? WHERE contact_id=?',[time(),$id]);
             $this->store->db->update('contacts',['bsuid'=>null,'phone_hash'=>null,'phone_enc'=>null,'phone_last4'=>null,'name'=>null,'username'=>null,'wp_user_id'=>null,'updated_at'=>time()],['id'=>$id]);
             $this->store->audit($actor,'contact.erase','contact',(string)$id,['records_redacted'=>true]);return $n;

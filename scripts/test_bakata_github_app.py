@@ -44,6 +44,36 @@ FavFiUhon/QPay0SFA9gspHp1s1iz+dDUWtvmJNkb+UOjoDrODvcHTzp5eqtqzUd
 -----END PRIVATE KEY-----
 """
 TEST_MESSAGE = b"bakata-test-message"
+# Same synthetic key in PKCS#1 form (openssl rsa -traditional): the format
+# GitHub App keys commonly use. Never a real secret.
+TEST_PEM_PKCS1 = """-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEAqLM9xerr4vNew+wrSM0BtOhJLoX2UA/FNoah5gY1WDpckvwA
+8X8XiygtpszGt9YBuwgQKgsd5vtX7MdZ+yk/XMZ9c3nl9UnbZlltldNlGAN+1Ldm
+BdDRD4IJ4VDEXGIRUC6b8rr1WoBqib/tvnJyXgxg+srInORGgM/zhCljbuFSfLqt
+PScEqxPc0sxw0NyJWyRNurw0lYZ+gK5ga/vwFjFUmZnSG55+2dSBN1Lxu8/vBpKq
+XqYzPjLE63UXOlA4CUEUKiOMglBvoSvLgKkOVa9gFNGvRMICHjhYlATrJKhmrozg
+aVMWUCUBt+jg6+5NFA+RAKmG38XPLWGmCmyTVwIDAQABAoIBADQMeTajMHwpEkfo
+icJAXhJuyIVuF3zEINid2T2bFMJP31gKIFBiIeVxVARukbEOeiI2bqZKH8OwMISB
+TSXMqBv7saD7LxPq4aJGXSUov7wU+ACxROzubFIYkOvPe4X1S9otRzgwrpppnHU7
+niJwNREHSLSX9CVT2NzNTBiunFsM8RZesmI/1I3To9Fy/LK5rOIO7XXuYIa/K1Nu
+FAUWfYp+32HyAg5zQPxGr/a4BaKhHAcgrNhBEg2rmpgPNS5eSnU+nhxW5CFiXp43
+CRilZ4KxShz8cQLRFu3blIdw0zidINSKqyOX2FjV0fgQEBTMPUMA5pQcX1H0Vkjw
+KRMK1CECgYEA5C4FKv0ImxIGyCGk5b28sPewO7sIK0BBqvSrPErVUsjQhVeW/gm/
+Z9IwmwQkLhLAFjooGAz9jhwszSGNK0aqNOFEPHjxbTOCleG+0JYbjV1+LPdJXSYL
+txRpy3rcugd6/Hy/gMLjH+1QqgfyZXdb+7HArDNQ5m5Ioj6gG9KofqMCgYEAvUS8
+LyIpKfgn847IdZSWm57PLtq8aX1hxJMIqw2FLqKN6J6eji1Ar594zI6K7hDLZQaY
+mzhqEmK5V4ISS0rcvzMDowlnMKzEBpwoRDNYeolgFbax7IomWAQnWUCXN9TN4kxl
+aGH7IUWhtvk3qGpWbpBdqVWjvMYeHZ9RI0VW570CgYEAm8q4CJPe7lGug7JE7f9P
+99wFXaLjfvROYbTPvUiyweUOShx1oVlycCZYvV5kfXib4hEvEsy7ye1+wUfpJOUI
+jTZI6qkA3bhPrpoFOFFk2m49GeJ1Gr5BPW0Ylq96SSGWXRGnhviJLmFPs+fdHl4S
+VZUVof0ffVVLDkuH8bcxB9UCgYEAqVpkjEQj0yLyFJPROKyA6rR6LDGa30VKgwsR
+eYT6g5T+J4Qu2YcSV1L5UwfEtmoepMH3MQSUnOjrcKq5VdehmA+8lFiolbwxFr0J
+pqTO6a4cZLF5mO6wipcE4m7SICnxIyk6n+D0RXw5zDBJJhAoUHwq4ob3oMUhU14n
+ysiTj30CgYAlJnMO3bAsb/bcTUF22V6qeypybClWUXN2D9fS3kbLcRCTzMZTNFyB
++t4C+Tbkpl59AF9pH+gN1jCuRnGmDxWrxYlIaJ/0D2stEhQPYLKR6dbNYs/nQ1Fr
+b5iTZG/lDo6A6zg73B086eXqras1Hf6hmQc+kk+y6UZgjbExbjlWJw==
+-----END RSA PRIVATE KEY-----
+"""
 # openssl dgst -sha256 -sign (OpenSSL 3.0.13), deterministic PKCS#1 v1.5.
 TEST_SIGNATURE = ("lfvTpdQYZ/93X2MtCVenx2JZ3PEg2x0d/XGpN/1udPo6LBkjcXB3jbYoTTukrk4uhmVN0bn9nmXecDtBVDmt41"
                   "nigRNJ/zKdMCyb6y4zFNVL9NfaK8AGzcphhROyAFlEHz4CneBAN6RAY2zd8nggIXRFG9h52xsXp2kXbXqTj4y"
@@ -58,7 +88,7 @@ def key():
 
 
 def token_payload(**overrides):
-    row = {"token": "ghs_" + "a" * 30,
+    row = {"token": "ghs_" + "a" * 36,
            "expires_at": "2030-01-01T00:00:00Z",
            "permissions": {"actions": "read", "contents": "read", "deployments": "read", "metadata": "read"},
            "repository_selection": "selected",
@@ -71,6 +101,13 @@ class SigningTests(unittest.TestCase):
     def test_known_answer_pkcs1_sha256(self):
         signature = github_app.sign_rs256(key(), TEST_MESSAGE)
         self.assertEqual(base64.b64encode(signature).decode(), TEST_SIGNATURE)
+
+    def test_pkcs1_and_pkcs8_are_the_same_key(self):
+        self.assertEqual(github_app.parse_private_key(TEST_PEM_PKCS1), key())
+        self.assertEqual(
+            base64.b64encode(github_app.sign_rs256(github_app.parse_private_key(TEST_PEM_PKCS1),
+                                                   TEST_MESSAGE)).decode(),
+            TEST_SIGNATURE)
 
     def test_invalid_keys_are_rejected(self):
         for pem in ("", "not a pem", TEST_PEM.split("-----END")[0],
@@ -119,8 +156,18 @@ class InstallationTokenTests(unittest.TestCase):
         self.assertEqual(again["source"], "cache")
         self.assertEqual(len(calls), 0)  # no second network call
 
+    def test_opaque_token_formats(self):
+        # GitHub's stateless installation tokens are long ghs_ JWTs; treat as opaque.
+        modern = "ghs_6122381_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiI2MTIyMzgxIn0.c2lnbmF0dXJl"
+        result, _ = self.mint(payload=token_payload(token=modern))
+        self.assertEqual(result["source"], "minted")
+        for bad in ("ghs_short", "ghp_" + "a" * 40, "ghs_" + "a" * 36 + "\n",
+                    "ghs_" + "a" * 2049):
+            with self.assertRaisesRegex(ValueError, "invalid-installation-token"):
+                self.mint(payload=token_payload(token=bad))
+
     def test_renewal_before_expiry(self):
-        cache = {"token": "ghs_" + "a" * 30, "expires": NOW + 200}
+        cache = {"token": "ghs_" + "a" * 36, "expires": NOW + 200}
         _, calls = self.mint(cache=cache, now=NOW)
         self.assertEqual(len(calls), 1)  # 200 s left is inside the 300 s renewal window
 
@@ -137,7 +184,7 @@ class InstallationTokenTests(unittest.TestCase):
                                 (token_payload(expires_at="2020-01-01T00:00:00Z"),
                                  "expired-installation-token"),
                                 (token_payload(token="short"), "invalid-installation-token"),
-                                (token_payload(token="ghs_" + "a" * 30 + "\n"), "invalid-installation-token")):
+                                (token_payload(token="ghs_" + "a" * 36 + "\n"), "invalid-installation-token")):
             with self.assertRaisesRegex(ValueError, reason):
                 self.mint(payload=payload)
 
@@ -188,7 +235,26 @@ class PortalAuthTests(unittest.TestCase):
             self.assertEqual(portal.github_auth(now), (None, "failed"))
             self.assertEqual(portal.GITHUB_TOKEN_CACHE, {})
             result = portal.release_center_evidence(now=now, cache=False)
-            self.assertEqual(result, {"state": "unavailable", "reason": "github-auth-failed", "auth": "failed"})
+            self.assertEqual(result, {"state": "unavailable", "reason": "github-auth-failed",
+                                      "auth": "failed", "auth_error": "secret-read-failed"})
+
+    def test_auth_failure_reason_is_fixed_and_non_secret(self):
+        import urllib.error
+        now = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
+        env = {"GITHUB_APP_SECRET_ARN": github_app.SECRET_ARN, "GITHUB_APP_ID": "6122381",
+               "GITHUB_INSTALLATION_ID": "190603086"}
+        client = Mock()
+        client.get_secret_value.return_value = {"SecretString": TEST_PEM}
+        cases = ((ValueError("installation-permissions-not-read-only"), "installation-permissions-not-read-only"),
+                 (ValueError("some internal text"), "token-validation-failed"),
+                 (urllib.error.HTTPError("https://api.github.com", 401, "no", {}, None), "token-request-http-401"),
+                 (RuntimeError("socket details"), "token-request-failed"))
+        for error, expected in cases:
+            with patch.dict(os.environ, env, clear=True), patch("boto3.client", return_value=client), \
+                 patch.object(portal.github_app, "installation_token", side_effect=error), \
+                 patch.dict(portal.GITHUB_TOKEN_CACHE, {}, clear=True):
+                self.assertEqual(portal.github_auth(now), (None, "failed"))
+                self.assertEqual(portal.GITHUB_AUTH_REASON, expected)
 
     def test_fetch_sets_bearer_only_in_backend(self):
         response = Mock()

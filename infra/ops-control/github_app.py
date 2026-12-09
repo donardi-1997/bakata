@@ -20,7 +20,7 @@ READ_PERMISSIONS = frozenset({"actions", "contents", "deployments", "metadata"})
 RENEW_BEFORE_SECONDS = 300
 JWT_LIFETIME_SECONDS = 540
 JWT_CLOCK_SKEW_SECONDS = 60
-TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")
+TOKEN = re.compile(r"ghs_[A-Za-z0-9._-]{36,2048}")
 DIGEST_INFO_SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")
 RSA_OID = bytes.fromhex("06092a864886f70d010101")
 
@@ -80,18 +80,19 @@ def parse_private_key(pem):
     tag, start, end = _tlv(der, 0)
     if tag != 0x30 or end != len(der):
         raise ValueError("invalid-key")
+    if label == "RSA PRIVATE KEY":
+        return _rsa_fields(der)
+    # PKCS#8 PrivateKeyInfo: version, AlgorithmIdentifier, OCTET STRING.
     tag, version_start, version_end = _tlv(der, start)
-    if tag == 0x02 and der[version_start:version_end] == b"\x00":
-        _, algorithm_start, algorithm_end = _tlv(der, version_end)
-        if der[algorithm_start:algorithm_end] != RSA_OID + b"\x05\x00":
-            raise ValueError("invalid-key")
-        tag, octet_start, octet_end = _tlv(der, algorithm_end)
-        if tag != 0x04 or octet_end != len(der):
-            raise ValueError("invalid-key")
-        return _rsa_fields(der[octet_start:octet_end])
-    if tag != 0x02:
+    if tag != 0x02 or der[version_start:version_end] != b"\x00":
         raise ValueError("invalid-key")
-    return _rsa_fields(der)
+    _, algorithm_start, algorithm_end = _tlv(der, version_end)
+    if der[algorithm_start:algorithm_end] != RSA_OID + b"\x05\x00":
+        raise ValueError("invalid-key")
+    tag, octet_start, octet_end = _tlv(der, algorithm_end)
+    if tag != 0x04 or octet_end != len(der):
+        raise ValueError("invalid-key")
+    return _rsa_fields(der[octet_start:octet_end])
 
 
 def sign_rs256(key, message):
