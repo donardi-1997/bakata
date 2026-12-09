@@ -32,3 +32,14 @@ setup, duplicate image pulls/builds and emulator installation may increase
 aggregate runner minutes (and Actions cost depending on plan) despite lower
 elapsed time. No new AWS costs, no provider calls. Keep full matrix; don't
 trade correctness for duration.
+
+## Commercial candidate lane
+
+The commercial lane uses the same audited original ZIP and existing cumulative
+patches without the experimental zero-based offset or catalog-only changes.
+It adds one parallel WordPress job (four variants total), seals its own ZIP
+and rollback rehearsal in INPUTS.sha256, and publishes the separately named
+commercial candidate only after the existing all-success aggregate gate.
+The original catalog-only validated artifact contract remains unchanged.
+This verifies boot and synthetic draft CRUD with zero provider calls; it does
+not verify actual import, real credentials, real orders, stock or payments.
