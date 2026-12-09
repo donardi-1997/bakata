@@ -61,7 +61,11 @@ add_action('rest_api_init', static function (): void {
         $store,
         new \Bakata\Core\WhatsApp\RuleBasedAgent()
     );
-    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent)))->register();
+    $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
+        new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
+        new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
+    );
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent, $mediaIngestor)))->register();
 });
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
