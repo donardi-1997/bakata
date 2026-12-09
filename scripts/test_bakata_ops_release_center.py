@@ -176,6 +176,39 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertIsNone(rc.rollback_target(history, "production", OTHER))
         self.assertIsNone(rc.rollback_target([], "production", SHA))
 
+    def test_main_ci_groups_by_sha_without_per_commit_calls(self):
+        runs = [ci_run(2, sha=SHA, conclusion="failure"), ci_run(1, sha=SHA),
+                ci_run(3, sha=OTHER), ci_run(4, sha=OTHER, event="pull_request"),
+                ci_run(5, sha="c" * 40, branch="feature")]
+        github = Mock(return_value={"workflow_runs": runs})
+        grouped = rc.main_ci(github)
+        github.assert_called_once_with("actions/workflows/ci.yml/runs?branch=main&per_page=100")
+        self.assertEqual(set(grouped), {SHA, OTHER})
+        self.assertEqual(grouped[SHA]["run_id"], 2)
+        with self.assertRaises(ValueError):
+            rc.main_ci(Mock(return_value={"workflow_runs": [dict(ci_run(), id=None)]}))
+
+    def test_release_overview_never_claims_verified(self):
+        commit_rows = [commit(), commit(OTHER)]
+        runs = {"workflow_runs": [ci_run(2, sha=SHA, conclusion="failure"), ci_run(3, sha=OTHER)]}
+        github = Mock(side_effect=[commit_rows, runs])
+        deployed = {"production": {"target": "production", "sha": OTHER, "state": "success"},
+                    "qa": {"target": "qa", "sha": None, "state": "none"}}
+        artifacts = [{"sha": SHA, "artifact_state": "missing"}]
+        result = rc.release_overview(github, page=1, per_page=2, deployed=deployed,
+                                     artifacts=artifacts)
+        self.assertFalse(result["deploy_enabled"])
+        self.assertEqual(result["deployed"]["production"]["sha"], OTHER)
+        first, second = result["commits"]
+        self.assertEqual(first["ci"]["state"], "failed")
+        self.assertEqual(first["artifact"], "missing")
+        self.assertFalse(first["full_ci_verified"])
+        self.assertEqual(second["deployed_to"], ["production"])
+        self.assertEqual(second["artifact"], "unknown")
+        self.assertEqual(result["targets"]["production"]["activation"], "not-configured")
+        self.assertEqual(result["targets"]["qa"]["activation"], "paused")
+        self.assertEqual(result["next_page_estimate"], 2)  # per_page rows: more may exist
+
     def test_deployed_state_is_sanitized(self):
         github = Mock(side_effect=[[{"environment": "production", "id": 4, "sha": SHA, "created_at": "2026-12-09T00:00:00Z"}],
                                    [{"state": "success"}]])

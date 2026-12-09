@@ -116,6 +116,44 @@ class PortalTests(unittest.TestCase):
             self.assertNotIn(sensitive,json.dumps(result))
         client.get_instances.return_value={"instances":[row,row]}
         self.assertIsNone(portal.collect(client)["environments"][0]["actual"])
+    def test_release_center_evidence_cached_and_bounded(self):
+        calls=[]
+        def fetch(path, method="GET", body=None):
+            calls.append(path)
+            if path.startswith("commits?"):
+                return [{"sha":"a"*40,"commit":{"message":"feat: x","author":{"name":"Owner","date":"2026-12-09T00:00:00Z"}},"author":{"login":"donardi-1997"}}]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs":[]}
+            if path.startswith("deployments?"):
+                return []
+            raise AssertionError(path)
+        now=dt.datetime(2026,12,9,12,0,tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            cache=Path(folder)/"release-center.json"
+            first=portal.release_center_evidence(fetch=fetch,now=now,page=1,cache_path=cache)
+            self.assertEqual(first["state"],"available")
+            self.assertFalse(first["deploy_enabled"])
+            self.assertEqual(first["commits"][0]["ci"]["state"],"none")
+            self.assertFalse(first["commits"][0]["full_ci_verified"])
+            count=len(calls)
+            again=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=5),page=1,cache_path=cache)
+            self.assertEqual(again,first)
+            self.assertEqual(len(calls),count)
+            portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=11),page=1,cache_path=cache)
+            self.assertGreater(len(calls),count)
+            cache.write_text('{"fetched":0,"pages":{"1":{"sha":"'+"b"*40+'"}}}')
+            fresh=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=30),page=1,cache_path=cache)
+            self.assertEqual(fresh["commits"][0]["sha"],"a"*40)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=0,cache=False)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=21,cache=False)
+
+    def test_github_fetch_rejects_foreign_paths(self):
+        for bad in ("https://evil.example/x","../secret","a\nb","","repos/x"):
+            with self.assertRaises(ValueError):
+                portal.github_fetch(bad)
+
     def test_pagination_bounded(self):
         client=Mock()
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}

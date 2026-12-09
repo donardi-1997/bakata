@@ -78,7 +78,69 @@ Evidencia local: `python scripts/test_bakata_control_portal.py` 21/21 OK;
 Evidencia local: `python scripts/test_bakata_ops_release_center.py` 13/13 OK;
 el test se ejecuta en `ops-control-validation.yml`.
 
-## Decisiones
+## Bloque completado: Release Center en el portal
+
+- `infra/ops-control/release_center.py` ampliado: `main_ci` (una sola consulta
+  agrupada por SHA, sin una llamada por commit) y `release_overview` (commits,
+  CI por SHA, artefacto, ambientes desplegados, adaptadores y
+  `deploy_enabled` derivado; `full_ci_verified` siempre false en la lista).
+- `infra/ops-control/portal.py`: lector GitHub con origen fijo
+  `api.github.com/repos/donardi-1997/bakata`, rutas permitidas, límite de 1 MiB,
+  token opcional solo en backend (`GITHUB_TOKEN`), caché en `/tmp` de 10 minutos
+  por página y saneo estricto. `GET /api/overview?page=N` valida 1..20 y añade
+  `github`; cualquier fallo devuelve `github-unavailable` sin texto de excepción.
+- `infra/ops-control/app.js` + `index.html`: subsección de versiones y commits de
+  main con PROD/TEST, estado de CI, artefacto, despliegues observados y
+  paginación; indica explícitamente que CI no certifica el artefacto.
+- `scripts/package_bakata_control_portal.py` incluye `release_center.py`.
+
+## Bloque completado: contrato de despliegue
+
+- `scripts/bakata_ops_deploy.py`: consume el plan autenticado existente
+  (`bakata-control-release-plan-v1`), exige SHA exacto de main, CI estricto y
+  binding BPR fijado, frase de autorización exacta por destino, petición
+  inmutable con correlation ID, idempotencia, máquina de estados y rollback solo
+  a versiones verificadas. Nunca ejecuta: el adaptador por destino es una
+  allowlist cerrada. PROD: `host-adapter-not-provisioned`; TEST:
+  `qa-paused-until-owner-alignment`.
+- `.github/workflows/ops-deploy.yml`: preparación autenticada + petición
+  inmutable + ensayo de aprobación protegido (`environment: production`),
+  concurrencia `ops-deploy-<target>` sin cancelación. No contiene paso de
+  ejecución mientras el adaptador no exista.
+
+Evidencia local: `test_bakata_control_portal.py` 23/23, `test_bakata_ops_deploy.py`
+9/9, `test_bakata_ops_release_center.py` 15/15, `test_bakata_ops_release.py` 18/18,
+`test_bakata_ops_dashboard.py` 15/15, `test_bci_release_targets.py` 17/17;
+`bci_security.py` y `bci_parallel.py --check` conformes.
+
+## Operaciones AWS preparadas (no ejecutadas)
+
+1. Actualización del stack `bakata-control-collectors` con
+   `infra/ops-control/collectors-template.json` (trust de `HostWriter` de
+   `BakataDevSSMRole/mi-03c850e1e5e8f0cc5` a
+   `BakataProdSSMRole/mi-071156ed6317fad48`; `HostAssume` sobre el rol vigente).
+   Es un cambio IAM sobre un componente compartido: requiere coordinación con
+   el Agente 3/operador, `EnableCollection=true` conservado y Full CI del SHA
+   exacto. No ejecutarlo durante una operación de recuperación de PROD.
+2. Despliegue del portal: empaquetar con `package_bakata_control_portal.py`,
+   publicar con `bakata_control_portal_publish.py --publish`, y actualizar el
+   stack `bakata-control-portal` (PackageKey/PackageVersion). Sin cambios de
+   rutas ni IAM. Coordinar con el operador.
+
+## GitHub App: permisos necesarios para completar
+
+- App ID `6122381`, installation ID `190603086`; secreto
+  `bakata/github-control/app-private-key` sin versión AWSCURRENT.
+- Para el Release Center de solo lectura: `Actions: read`, `Contents: read`,
+  `Deployments: read`, `Metadata: read` (implícito).
+- Para despachar workflows: `Actions: write` sobre el repositorio exacto.
+- El propietario debe cargar la clave PEM directamente en Secrets Manager
+  (nunca por chat, PR, log ni historial de shell) y el backend debe recibirla
+  por referencia; el portal nunca la expone al navegador.
+- Mientras no exista la clave, las lecturas públicas funcionan sin credencial y
+  las escrituras quedan bloqueadas.
+
+
 
 - Dos ambientes funcionales: PROD y TEST (= `qa` en contratos). Sin tercer DEV.
 - No se renombra Lightsail ni la IP estática; se identifican por ARN/ID SSM.

@@ -147,6 +147,36 @@ def _ci_runs(github, sha):
     return rows[:MAX_RUNS]
 
 
+def main_ci(github):
+    """One bounded listing of main CI runs, grouped by SHA.
+
+    Avoids one GitHub call per commit. Only push/manual main runs of ci.yml.
+    """
+    payload = github(f"actions/workflows/{CI_WORKFLOW}/runs?branch={MAIN}&per_page=100")
+    if type(payload) is not dict or type(payload.get("workflow_runs")) is not list:
+        raise ValueError("invalid-ci-runs")
+    grouped = {}
+    for run in payload["workflow_runs"]:
+        if type(run) is not dict:
+            raise ValueError("invalid-ci-run")
+        sha = run.get("head_sha")
+        if (not isinstance(sha, str) or not SHA.fullmatch(sha) or run.get("head_branch") != MAIN
+                or run.get("path", "").split("@", 1)[0].rsplit("/", 1)[-1] != CI_WORKFLOW
+                or run.get("event") not in ("push", "workflow_dispatch")
+                or (run.get("repository") or {}).get("full_name") != REPO):
+            continue
+        rid, attempt = run.get("id"), run.get("run_attempt")
+        if type(rid) is not int or rid <= 0 or type(attempt) is not int or attempt <= 0:
+            raise ValueError("invalid-ci-run")
+        row = {"run_id": rid, "attempt": attempt, "event": run["event"],
+               "status": str(run.get("status") or "unknown")[:20],
+               "conclusion": run.get("conclusion") if isinstance(run.get("conclusion"), str) else None,
+               "created_at": _stamp(run.get("created_at"))}
+        if sha not in grouped or (row["created_at"] or "") > (grouped[sha]["created_at"] or ""):
+            grouped[sha] = row
+    return grouped
+
+
 def ci_state(github, sha):
     """Newest CI run state for the SHA; an older success never hides a newer failure."""
     runs = _ci_runs(github, sha)
@@ -272,6 +302,46 @@ def eligibility(sha, target, *, on_main, ci, artifact, deployed_sha):
     if deployed_sha == sha:
         reasons.append("already-deployed")
     return {"eligible": not reasons, "reasons": reasons}
+
+
+def release_overview(github, *, page=1, per_page=DEFAULT_PAGE_SIZE, deployed=None,
+                     artifacts=None, now=None):
+    """Display payload: bounded commits, CI per SHA, observed deployments.
+
+    full_ci_verified is always False here: the list only knows the run
+    conclusion, not the seven required jobs. A deploy request must verify
+    Full CI and ancestry again for the exact SHA.
+    """
+    listing = commits(github, page, per_page)
+    runs = main_ci(github)
+    artifact_rows = artifacts if type(artifacts) is list else []
+    deployed = deployed if type(deployed) is dict else {}
+    rows = []
+    for item in listing["commits"]:
+        run = runs.get(item["sha"])
+        state = RUN_STATES.get((run["status"], run["conclusion"]), "unknown") if run else "none"
+        artifact = "unknown"
+        for row in artifact_rows[:25]:
+            if type(row) is dict and row.get("sha") == item["sha"] and row.get("artifact_state") in ("listed", "missing", "expired"):
+                artifact = row["artifact_state"]
+                break
+        rows.append(dict(item,
+                         ci={"state": state, "run_id": run["run_id"] if run else None,
+                             "attempt": run["attempt"] if run else None},
+                         artifact=artifact,
+                         deployed_to=[target for target in TARGETS
+                                      if (deployed.get(target) or {}).get("sha") == item["sha"]],
+                         full_ci_verified=False))
+    stamp = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    return {"captured": stamp.isoformat(), "page": listing["page"], "per_page": listing["per_page"],
+            "next_page_estimate": listing["next_page_estimate"], "commits": rows,
+            "deployed": {target: deployed[target] for target in TARGETS
+                         if type(deployed.get(target)) is dict},
+            "targets": {target: {"label": TARGET_LABELS[target],
+                                 "activation": ADAPTERS[target]["activation"],
+                                 "workflow": ADAPTERS[target]["workflow"]} for target in TARGETS},
+            "scope": "read-only-inventory",
+            "deploy_enabled": any(ADAPTERS[target]["activation"] == "active" for target in TARGETS)}
 
 
 def correlation_id(sha, target, ci_run, ci_attempt, artifact_id):

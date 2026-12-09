@@ -21,7 +21,16 @@ try{
     environments:[
       {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
       {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
-    ]
+    ],
+    github:{state:"available",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
+      commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
+        date:"2026-12-09T11:00:00Z",ci:{state:"success",run_id:70,attempt:1},artifact:"listed",
+        deployed_to:["production"],full_ci_verified:false}],
+      deployed:{production:{target:"production",deployment_id:4,sha:"c".repeat(40),state:"success",created_at:"2026-12-09T10:00:00Z"},
+        qa:{target:"qa",deployment_id:null,sha:null,state:"none",created_at:null}},
+      targets:{production:{label:"Producción",activation:"not-configured",workflow:null},
+        qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
+      scope:"read-only-inventory",deploy_enabled:false}
   };
   const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
@@ -114,6 +123,13 @@ try{
   }
   const releases=page.locator("#releases");
   assert.equal(await releases.locator("[data-target]").count(),2);
+  assert.match(await releases.innerText(),/Versiones y commits de main/);
+  assert.match(await releases.innerText(),/feat: fixture commit/);
+  assert.match(await releases.innerText(),/CI exitoso/);
+  assert.match(await releases.innerText(),/Desplegado en: PROD/);
+  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: no configurada/);
+  assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: pausada/);
+  assert.equal(await releases.locator("#release-commits .commit").count(),1);
   assert.match(await releases.innerText(),/CI exacto observado: success/);
   assert.match(await releases.innerText(),/destino futuro/i);
   assert.match(await releases.locator('[data-target="qa"]').innerText(),/QA sigue en pausa/);

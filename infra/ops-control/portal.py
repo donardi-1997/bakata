@@ -4,11 +4,15 @@ import json
 import os
 from pathlib import Path
 
+import release_center
 from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
 
 ROOT = Path(__file__).resolve().parent
 GROUP = "bakata-control-readers"
 SCOPE = "bakata-control/read"
+GITHUB_CACHE = Path("/tmp/bakata-release-center.json")
+GITHUB_TTL_SECONDS = 600
+GITHUB_MAX_BYTES = 1048576
 
 def response(status, body, content_type="application/json", auth_origin=None):
     csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"
@@ -486,9 +490,89 @@ def read_p2(client,bucket,now):
     except Exception:
         return unknown
 
+def github_fetch(path, method="GET", body=None):
+    """Fixed api.github.com origin, bounded response, optional backend token."""
+    import urllib.request
+    if not isinstance(path, str) or not path or any(x in path for x in ("://", "..", "\n", "\r")):
+        raise ValueError("invalid-github-path")
+    if not path.startswith(("commits?", "actions/", "deployments", "compare/")):
+        raise ValueError("invalid-github-path")
+    if method not in ("GET", "POST"):
+        raise ValueError("invalid-github-method")
+    url = "https://api.github.com/repos/" + release_center.REPO + "/" + path
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "bakata-control-portal"})
+    token = os.environ.get("GITHUB_TOKEN")
+    if isinstance(token, str) and token:
+        request.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(request, timeout=8) as stream:  # no redirects to other origins
+        raw = stream.read(GITHUB_MAX_BYTES + 1)
+    if len(raw) > GITHUB_MAX_BYTES:
+        raise ValueError("github-response-too-large")
+    return json.loads(raw)
+
+
+def _cache_read(cache_path, now):
+    try:
+        data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+        if (type(data) is dict and type(data.get("fetched")) is int
+                and 0 <= now - data["fetched"] <= GITHUB_TTL_SECONDS
+                and type(data.get("pages")) is dict):
+            return data["pages"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _cache_write(cache_path, now, pages):
+    try:
+        Path(cache_path).write_text(json.dumps({"fetched": now, "pages": pages},
+                                               sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
+                            cache_path=GITHUB_CACHE, cache=True):
+    """Sanitized GitHub inventory for the Despliegues view; cached for ten minutes.
+
+    Read-only: no dispatch, no artifact download, no token in the payload.
+    """
+    now_dt = now or dt.datetime.now(dt.timezone.utc)
+    stamp = int(now_dt.timestamp())
+    if type(page) is not int or not 1 <= page <= 20:
+        raise ValueError("invalid-page")
+    pages = _cache_read(cache_path, stamp) if cache else None
+    if pages and str(page) in pages:
+        return pages[str(page)]
+    fetch = fetch or github_fetch
+    deployed = {}
+    for target in release_center.TARGETS:
+        try:
+            deployed[target] = release_center.deployed(fetch, target)
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
+            deployed[target] = {"target": target, "deployment_id": None, "sha": None,
+                                "state": "unknown", "created_at": None}
+    overview = release_center.release_overview(fetch, page=page, deployed=deployed,
+                                               artifacts=artifacts, now=now_dt)
+    overview["state"] = "available"
+    if cache:
+        pages = dict(pages or {})
+        pages[str(page)] = overview
+        _cache_write(cache_path, stamp, pages)
+    return overview
+
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
+    params = event.get("queryStringParameters") or {}
+    page = params.get("page", "1") if isinstance(params, dict) else "1"
+    if not isinstance(page, str) or not page.isdigit() or not 1 <= int(page) <= 20:
+        return response(400, {"error": "invalid_page"})
+    page = int(page)
     try:
         import boto3
         data=collect(boto3.client("lightsail",region_name=REGION))
@@ -504,6 +588,12 @@ def overview(event, context):
             data["p2"]=read_p2(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["p2"]=p2_evidence(None,dt.datetime.now(dt.timezone.utc))
+        try:
+            artifacts=(data["p1"].get("repository") or {}).get("store_artifacts")
+            data["github"] = release_center_evidence(page=page, artifacts=artifacts)
+        except Exception:
+            # Never leak exception text, tokens or raw responses.
+            data["github"] = {"state": "unavailable", "reason": "github-unavailable"}
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
