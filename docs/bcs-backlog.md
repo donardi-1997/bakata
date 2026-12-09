@@ -94,6 +94,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 | 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
+| 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.

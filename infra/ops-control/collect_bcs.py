@@ -1,8 +1,10 @@
 """Read-only BCS projection transport for Control.
 
 Runs exactly one fixed SSM read on the production node and validates the
-result with the BCS reference reader (via bcs_projection). No caller input
-reaches the shell command; the projection is never written back.
+result with the BCS reference reader (via bcs_projection). The read uses the
+WordPress container's PHP binary, not wp-cli, which is not guaranteed to be
+installed in production. No caller input reaches the shell command; the
+projection is never written back and no database is queried directly.
 """
 import json
 import time
@@ -18,7 +20,7 @@ for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recove
   if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; fi
 done
 test -n "$wp"
-exec docker exec "$wp" wp option get bakata_bcs_control_projection --format=json
+exec docker exec "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
 '''
 
 
