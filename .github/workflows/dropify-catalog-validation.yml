@@ -82,17 +82,20 @@ jobs:
           python3 scripts/verify-dropify.py /tmp/dropify-validation/original.zip --zero-based-offset
           python3 scripts/harden-dropify.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip --catalog-only
           python3 scripts/harden-dropify.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-normal-offset.zip --zero-based-offset
-          (cd /tmp/dropify-validation && sha256sum dropify-catalog-validation.zip > SHA256SUMS)
+          python3 scripts/harden-dropify.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-commercial-candidate.zip
+          (cd /tmp/dropify-validation && sha256sum dropify-catalog-validation.zip > SHA256SUMS && sha256sum dropify-commercial-candidate.zip > COMMERCIAL.sha256)
       - name: Rehearse verified directory replacement and rollback
         run: |
           python3 scripts/test-dropify-rollout-rehearsal.py
           candidate_sha=$(cut -d ' ' -f 1 /tmp/dropify-validation/SHA256SUMS)
           python3 scripts/dropify-rollout-rehearsal.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-catalog-validation.zip --candidate-sha256 "$candidate_sha" | tee /tmp/dropify-validation/rollback-rehearsal.json
+          commercial_sha=$(cut -d ' ' -f 1 /tmp/dropify-validation/COMMERCIAL.sha256)
+          python3 scripts/dropify-rollout-rehearsal.py /tmp/dropify-validation/original.zip /tmp/dropify-validation/dropify-commercial-candidate.zip --variant commercial --candidate-sha256 "$commercial_sha" | tee /tmp/dropify-validation/commercial-rollback-rehearsal.json
       - name: Obtain WooCommerce once and seal exact test inputs
         working-directory: /tmp/dropify-validation
         run: |
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o woocommerce.zip
-          sha256sum original.zip dropify-catalog-validation.zip dropify-normal-offset.zip woocommerce.zip SHA256SUMS rollback-rehearsal.json > INPUTS.sha256
+          sha256sum original.zip dropify-catalog-validation.zip dropify-normal-offset.zip dropify-commercial-candidate.zip woocommerce.zip SHA256SUMS COMMERCIAL.sha256 rollback-rehearsal.json commercial-rollback-rehearsal.json > INPUTS.sha256
       # These are test inputs, not a validated release artifact.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -109,7 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [catalog-only, normal-offset, live-reader]
+        variant: [catalog-only, normal-offset, commercial, live-reader]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -150,6 +153,10 @@ jobs:
       - name: Install and activate normal offset candidate with synthetic WooCommerce draft CRUD
         if: matrix.variant == 'normal-offset'
         run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-normal-offset.zip /tmp/dropify-validation/woocommerce.zip normal-offset
+
+      - name: Validate commercial candidate with original pagination in isolated WordPress
+        if: matrix.variant == 'commercial'
+        run: bash scripts/test-dropify-wordpress-sandbox.sh /tmp/dropify-validation/dropify-commercial-candidate.zip /tmp/dropify-validation/woocommerce.zip commercial
 
   catalog-receipts:
     runs-on: ubuntu-24.04
@@ -249,6 +256,17 @@ jobs:
             /tmp/dropify-validation/dropify-catalog-validation.zip
             /tmp/dropify-validation/SHA256SUMS
             /tmp/dropify-validation/rollback-rehearsal.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+      - name: Publish tested commercial candidate and its rollback evidence (not deployable approval)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dropify-commercial-validation
+          path: |
+            /tmp/dropify-validation/dropify-commercial-candidate.zip
+            /tmp/dropify-validation/COMMERCIAL.sha256
+            /tmp/dropify-validation/commercial-rollback-rehearsal.json
           retention-days: 7
           if-no-files-found: error
           overwrite: true
