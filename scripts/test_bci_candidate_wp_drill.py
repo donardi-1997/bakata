@@ -5,6 +5,7 @@ import unittest
 import bakata_candidate_wp_drill as drill
 import bakata_candidate_runtime_layer as runtime
 import bakata_candidate_rollback_drill as rollback
+import bakata_candidate_admin_drill as admin
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -56,6 +57,14 @@ class CandidateWpDrillTests(unittest.TestCase):
             rollback.expected_mounts(tampered, drill.RELEASE)
         self.assertEqual(rollback.STANDBY, drill.WP + "-rollback-standby")
         self.assertEqual(rollback.TRIAL, drill.WP + "-rollback-trial")
+
+    def test_admin_probe_is_private_temporary_and_https_proxy_aware(self):
+        self.assertTrue(admin.EMAIL.endswith("@example.invalid"))
+        self.assertEqual(admin.SECRET.parent, drill.STATE)
+        self.assertIn("X-Forwarded-Proto: https", admin.PROBE)
+        self.assertIn("wp_delete_user", admin.REMOVE)
+        self.assertIn("get_user_by('login'", admin.REMOVE)
+        self.assertIn("wp_insert_user", admin.CREATE)
 
 
 if __name__ == "__main__":

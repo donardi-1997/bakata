@@ -150,10 +150,28 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   sin puertos, identidad original y ausencia de standby/trial. Esto
   demuestra rollback mecánico de un switch fallido, **no** compatibilidad
   de versiones históricas, rollback de DB, DNS/IP ni activación comercial.
+- Full CI del SHA `76537837d1319f7cfe7d4ccedf0c7267b9d85037`:
+  `ci.yml` [48196372128](https://github.com/donardi-1997/bakata/actions/runs/48196372128)
+  y despacho BCI
+  [48196372362](https://github.com/donardi-1997/bakata/actions/runs/48196372362)
+  ambos `success`, seis lanes y `checks`. No aprueban cambios posteriores.
+- Administración autenticada **solo en clon Docker interno**:
+  `scripts/bakata_candidate_admin_drill.py`, SSM
+  `c189b93a-5426-4686-9152-f87599a86b98` Success/0. Usuario
+  administrador sintético con email `.invalid` y contraseña aleatoria
+  root-only, sin notificaciones ni credenciales del respaldo: GET login
+  200, POST login 302, cookie autenticada y GET admin 200 no vacío.
+  WordPress redirige HTTP a HTTPS; se simuló exclusivamente la cabecera
+  `X-Forwarded-Proto: https` que entiende `wp-config.php` para la ruta
+  interna. **No acredita terminación TLS/Nginx ni sesión operadora real.**
+  SSM independiente `98079faf-46de-4f50-b6c3-148fe1df95a0` Success/0:
+  usuario sintético ausente, archivo de contraseña ausente y recibo root-only
+  0600 `admin-probe-receipt.json` SHA-256
+  `7bed8bf0f6dcc1d3c865da6aa340495917905c7015ae9633fdce8ae367fcac1c`.
 
 ## Gates pendientes
 
-1. Completar ensayos de administración autenticada, cero egress de todos los
+1. Completar verificación de admin sobre TLS real, cero egress de todos los
    procesos comerciales y rollback transaccional de código+datos+infra.
    Los siete medios imagen fueron validados por HTTP interno (`10ce0bb7-...`,
    7/7 códigos 200 y longitudes exactas). El rollback aislado de mounts
