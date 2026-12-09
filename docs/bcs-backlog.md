@@ -43,6 +43,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | ID | Brecha | Plan |
 |---|---|---|
 | BCS-P2-01 | Análisis de conversaciones y multimedia opcional | Los adaptadores existen apagados; evaluar costo/privacidad antes de activar |
+| BCS-P2-02 | Contexto acotado por tokens y redacción | `ContextWindow`: mensajes recientes primero, resumen por conteos, correo/teléfono redactados, sin llamadas de red |
+| BCS-P2-03 | Selección de modelo justificada | `docs/bcs-ai-model-decision.md`: Nova Lite por defecto, alternativas con precios oficiales |
 
 ## Decisiones arquitectónicas
 
