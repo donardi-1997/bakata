@@ -261,6 +261,26 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   sigue sin abrir. Falta secreto candidato separado y binding explícito.
   Full CI writer 48203872066 falló por hash fuente obsoleto en instalador;
   se actualiza pin a `440cf1eb…`, no se elimina verificación.
+- Backup candidato **real y restaurado** tras Full CI 48204672790 success
+  para `137c831091d4f9bf933aa51c4a436d84764de501`: SSM
+  `8d18d7af-e75c-4175-9ef6-8fb69d22fc4e` Success/0 creó
+  `backup-20261209T012828Z`, recibo root-only
+  `7ce698a7318fa4faaa08fee71e12048a8a5807fc13b48356186b5604482178db`;
+  el escritor WP aislado se detuvo y reinició. SSM
+  `d7392e68-e620-41f8-9cfb-d8f1c37012dd` Success/0 importó el dump en
+  MariaDB desechable `--network none` y extrajo WP: 72 tablas y 10099
+  archivos, contenedor/volumen temporal eliminados antes del recibo
+  `35c97418bab742c52ace84eb0a25727ea9fb278204c46dfabf91f9363713617b`.
+  Es recuperación verificada en recursos desechables, NO una tienda
+  servida ni activación comercial; no se usó script ni bucket de Dev.
+- Control Host candidato tiene rol separado
+  `bakata-candidate-control-host-evidence`, trust solo
+  `BakataProdSSMRole/mi-071156ed6317fad48` y PutObject únicamente en
+  `observability/host/candidate.json`. El rol original sigue confiando
+  solo en `BakataDevSSMRole/mi-03c850e1e5e8f0cc5`; no se cambió. El
+  observer específico evita checkout legacy, Dev, secretos de clientes,
+  `/root/.aws/credentials` y metadata. Falta instalarlo con gate y probar
+  publicación/versionado real; timer sigue ausente.
 - PKI independiente de la candidata: SSM `d5be66e0-1fbd-4838-8767-e2e363fffbec`
   creó CA y cliente nuevos sin copiar claves; el primer certificado CA
   conservó la vigencia histórica incorrecta de 10 años. Se corrigió **solo

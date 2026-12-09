@@ -82,8 +82,10 @@ def main():
             os.chmod(TARGET.parent, 0o755)
         if not TARGET.parent.is_dir():
             raise ValueError("runtime-parent-invalid")
-        with tempfile.TemporaryDirectory(prefix=".broker-", dir=TARGET.parent) as temporary:
-            stage = Path(temporary)
+        temporary = tempfile.mkdtemp(prefix=".broker-", dir=TARGET.parent)
+        stage = Path(temporary)
+        installed = False
+        try:
             checked("python3", "-m", "venv", "--without-pip", "--system-site-packages",
                     str(stage / "venv"))
             os.chmod(stage, 0o755)
@@ -98,6 +100,12 @@ def main():
             os.chmod(program, 0o444)
             compile(program.read_bytes(), str(program), "exec")
             os.replace(stage, TARGET)
+            installed = True
+        finally:
+            # Once atomically moved, the runtime is not a temporary directory.
+            if not installed:
+                import shutil
+                shutil.rmtree(stage, ignore_errors=True)
         for name in UNITS:
             source = SOURCE / "infra/research-worker/systemd" / name
             fd = os.open(UNIT_DIRECTORY / name,
