@@ -409,7 +409,20 @@ python scripts\dev_inventory.py --clean-cache --days 30
 python scripts\dev_inventory.py --clean-cache --days 30 --apply --yes
 ```
 
-Nunca elimina ramas, worktrees, volúmenes ni archivos históricos.
+Limpieza Docker acotada a un proyecto de sandbox nombrado explícitamente:
+
+```powershell
+python scripts\dev_inventory.py --docker-apply bakata-sbx-<instancia>-control
+python scripts\dev_inventory.py --docker-apply bakata-sbx-<instancia>-control --yes
+```
+
+Sin `--yes` solo imprime el comando. Se rechaza un proyecto desconocido, con
+contenedores en ejecución o perteneciente a un worktree existente (salvo
+`--allow-owned`). La ejecución es exactamente
+`docker compose -p <proyecto> down --volumes`: nunca `docker prune`, ni borrado
+de imágenes o build cache compartidas.
+
+Nunca elimina ramas, worktrees, volúmenes ni archivos históricos por sí solo.
 
 ## Uso desde OpenCode
 
