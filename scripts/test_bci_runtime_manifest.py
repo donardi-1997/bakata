@@ -9,11 +9,11 @@ from bakata_candidate_runtime_layer import verify_runtime_release
 from bakata_prod_release_executor import verify_release
 
 
-def build_release(parent, files=None):
+def build_release(parent, files=None, *, source_commit="a" * 40, bpr_sha="b" * 64, aux_sha="c" * 64):
     files = files or {"wp-content/plugins/bakata-core/bakata-core.php": b"<?php // fixture\n"}
     manifest = {
-        "schema": "bakata-composite-runtime-v1", "source_commit": "a" * 40,
-        "bpr_artifact_sha256": "b" * 64, "auxiliary_manifest_sha256": "c" * 64,
+        "schema": "bakata-composite-runtime-v1", "source_commit": source_commit,
+        "bpr_artifact_sha256": bpr_sha, "auxiliary_manifest_sha256": aux_sha,
         "files": [{"path": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
                   for name, raw in sorted(files.items())]}
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
