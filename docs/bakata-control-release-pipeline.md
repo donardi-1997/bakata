@@ -288,3 +288,11 @@ aprovisionar, producción not-configured, QA paused, NO-GO para despliegue.
 El nombre de recurso de la IP bakata-dev-ip se conserva deliberadamente.
 No se revive el destino eliminado ni se reaprovecha el documento legado.
 El nuevo procedimiento se describe en docs/prod-recovery-two-environments.md.
+
+## BCO-10c — política de solicitud explícita única (aclaración independiente del inventario) (decisión del propietario, 2026-12-08)
+
+Sustituye la política organizativa de BCO-08g únicamente como contrato candidato de planificación BCO. El propietario acepta eliminar Required reviewers para el futuro CD bajo demanda: la solicitud explícita de un release concreto sustituye la segunda aprobación humana. La decisión de integrar código no equivale por sí misma a esa solicitud. El contrato identifica al propietario, exige evento manual workflow_dispatch y main, prohíbe bypass administrativo y conserva live_protection_verified=false. No autoriza ejecución; el plan continúa NO-GO, incluso con CI y artefacto válidos. No se ha verificado la configuración efectiva posterior al cambio del propietario.
+
+Se conservan CI exacto, procedencia, artefacto inmutable, destino, permisos mínimos, respaldo/restauración, lock, validaciones de salud, recuperación y trazabilidad. QA sigue pausado. Los requisitos BCI/BPR para otros workflows privilegiados o promociones existentes no se modifican ni se declaran satisfechos; cualquier incompatibilidad debe resolverse mediante revisión separada antes de activar un nuevo canal. El ensayo anterior 48056323752 verificó una aprobación manual con la política anterior, no la configuración actual; el job opcional existente solo prueba que llegó al entorno, no que hubo aprobación ni autoridad de despliegue. No se añaden permisos, workflows ejecutores, recursos IAM ni rutas alternativas para operaciones restringidas.
+
+Reconciliación posterior con BCO-10a/10d y BCO-11a/12: el modo candidato describe el canal manual de GitHub Actions, no acredita que una sesión Cognito o un botón del portal sea una solicitud autenticada equivalente. El gate human_approval del contrato directo sigue vigente; debe vincularse al acto explícito del propietario, SHA, artefacto y destino, mediante revisión separada del ejecutor. No se cambia el estado de deploy_enabled, las protecciones activas ni los gates existentes.

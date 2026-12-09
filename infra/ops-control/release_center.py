@@ -28,6 +28,14 @@ REQUIRED_CI_JOBS = frozenset({
     "browser_admin", "browser_catalog", "browser_commerce", "checks",
 })
 
+# The currently reviewed six-lane topology. Serial controls are optional
+# diagnostics, not substitutes for required parallel jobs. New topologies
+# must be explicitly bound to the source commit before admission.
+CI_TOPOLOGY = "foundation-six-v1"
+OPTIONAL_CI_JOBS = frozenset(
+    "serial_" + name for name in REQUIRED_CI_JOBS if name != "checks"
+) | {"serial_control_gate"}
+
 # Fixed per-target adapters. None means no reviewed deploy pipeline exists.
 # A future adapter must name an existing workflow and an explicit input map;
 # arbitrary workflow names or inputs are rejected by dispatch().
@@ -200,13 +208,22 @@ def full_ci(github, sha):
     jobs = payload.get("jobs") if type(payload) is dict else None
     if type(jobs) is not list or payload.get("total_count") != len(jobs):
         return {"state": "unknown", "verified": False, "run_id": newest["run_id"], "attempt": newest["attempt"]}
-    observed = {}
+    observed, seen = {}, set()
     for job in jobs:
         if type(job) is not dict or job.get("run_id") != newest["run_id"] or job.get("run_attempt") != newest["attempt"]:
             raise ValueError("invalid-ci-job")
         name = job.get("name")
+        if not isinstance(name, str):
+            raise ValueError("invalid-ci-job")
+        if name not in REQUIRED_CI_JOBS and name not in OPTIONAL_CI_JOBS:
+            return {"state": "incomplete", "verified": False, "run_id": newest["run_id"],
+                    "attempt": newest["attempt"], "reason": "ci-job-topology-unsupported"}
+        if name in seen:
+            return {"state": "incomplete", "verified": False, "run_id": newest["run_id"],
+                    "attempt": newest["attempt"], "reason": "duplicate-ci-job"}
+        seen.add(name)
         if name in REQUIRED_CI_JOBS:
-            observed[name] = job.get("conclusion")
+            observed[name] = job.get("conclusion") if job.get("status") == "completed" else None
     verified = set(observed) == REQUIRED_CI_JOBS and all(v == "success" for v in observed.values())
     return {"state": "success" if verified else "incomplete", "verified": verified,
             "run_id": newest["run_id"], "attempt": newest["attempt"],

@@ -97,10 +97,12 @@
     }
   },
   "production_approval": {
-    "mode": "single-owner",
-    "reviewer": "donardi-1997",
-    "reviewer_id": 306037785,
-    "manual_approval_required": true,
+    "mode": "single-owner-explicit-dispatch",
+    "requester": "donardi-1997",
+    "requester_id": 306037785,
+    "explicit_request_required": true,
+    "required_event": "workflow_dispatch",
+    "manual_approval_required": false,
     "prevent_self_review": false,
     "administrator_bypass": false,
     "allowed_ref": "refs/heads/main",

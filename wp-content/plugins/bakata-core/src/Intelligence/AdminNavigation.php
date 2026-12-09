@@ -13,6 +13,8 @@ final class AdminNavigation
         'bakata-intelligence'=>['nav_group'=>'Resumen y catálogo','nav_label'=>'Inicio','workspace'=>null],
         'bakata-visible-catalog'=>['nav_group'=>'Resumen y catálogo','nav_label'=>'Catálogo Dropi','workspace'=>'Catálogo',
             'title'=>'Catálogo Dropi','description'=>'Observaciones e historial.','reader'=>null,'direct'=>true],
+        'bakata-catalog-capture'=>['nav_group'=>'Resumen y catálogo','nav_label'=>'Captura de productos','workspace'=>'Catálogo',
+            'title'=>'Captura de productos','description'=>'Controlar la captura y consultar su progreso real.','reader'=>null,'direct'=>true],
         'bakata-funnel'=>['nav_group'=>'Resumen y catálogo','nav_label'=>'Embudo','workspace'=>'Embudo',
             'title'=>'Embudo de inteligencia','description'=>'Candidatos y expedientes reales.','reader'=>null,'direct'=>true],
         'bakata-market'=>['nav_group'=>'Mercado y rentabilidad','nav_label'=>'Mercado','workspace'=>'Mercado',

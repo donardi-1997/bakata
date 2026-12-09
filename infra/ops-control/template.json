@@ -33,6 +33,12 @@
         "false"
       ],
       "Description": "Opt in to Cognito managed login v2 after reviewing domain-wide impact and MFA acceptance"
+    },
+    "GitHubAppSecretArn": {
+      "Type": "String",
+      "Default": "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/github-control/app-private-key-rdG5hE",
+      "AllowedPattern": "arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:bakata/github-control/app-private-key-[A-Za-z0-9]{6}",
+      "Description": "Existing GitHub App private key secret reference only; its value never enters CloudFormation"
     }
   },
   "Resources": {
@@ -441,6 +447,15 @@
                       }
                     }
                   }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:GetSecretValue"
+                  ],
+                  "Resource": {
+                    "Ref": "GitHubAppSecretArn"
+                  }
                 }
               ]
             }
@@ -497,7 +512,12 @@
             },
             "AWS_ACCOUNT_ID": {
               "Ref": "AWS::AccountId"
-            }
+            },
+            "GITHUB_APP_SECRET_ARN": {
+              "Ref": "GitHubAppSecretArn"
+            },
+            "GITHUB_APP_ID": "6122381",
+            "GITHUB_INSTALLATION_ID": "190603086"
           }
         }
       },

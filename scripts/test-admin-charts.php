@@ -51,7 +51,7 @@ check(C::money(4590000)==='$45,9 mil' && C::money(120000000)==='$1,2 M' && C::mo
 // The registry is the shared source for header, home and stylesheet membership.
 // Pin the supported page set independently, so accidental route loss fails CI.
 $registry=\Bakata\Core\Intelligence\AdminNavigation::class;
-$expected=['bakata-intelligence','bakata-visible-catalog','bakata-funnel','bakata-market',
+$expected=['bakata-intelligence','bakata-visible-catalog','bakata-catalog-capture','bakata-funnel','bakata-market',
     'bakata-alert-dashboard','bakata-catalog-review','bakata-commercial-center','bakata-operational-center',
     'bakata-marketing-center','bakata-marketing-portfolio','bakata-analytics','bakata-dropi-connection'];
 check($registry::pages()===$expected,'registry preserves all routes and order');
@@ -88,7 +88,7 @@ foreach (['','unknown','bakata-bcc-inbox','bakata-intelligence-extra','BAKATA-IN
 // Navigation uses fixed slugs, one current page and escaped URL attributes.
 $nav=C::navigation('bakata-funnel',static fn(string $slug):string=>'/wp-admin/admin.php?page='.$slug.'&x="test"');
 check(substr_count($nav,'aria-current="page"')===1,'one active workspace link');
-check(substr_count($nav,'<a ')===12,'all registered workspace pages');
+check(substr_count($nav,'<a ')===13,'all registered workspace pages');
 check(str_contains($nav,'Mercado y rentabilidad') && str_contains($nav,'Experimentos') && str_contains($nav,'Configuración'),'commercial navigation groups');
 check(substr_count($nav,'page=bakata-dropi-connection')===1,'configuration link preserved');
 check(str_contains($nav,'page=bakata-funnel&amp;x=&quot;test&quot;'),'navigation URL escaping');

@@ -23,7 +23,7 @@ try{
       {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
       {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
     ],
-    github:{state:"available",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
+    github:{state:"available",auth:"public",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
       commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
         date:"2026-12-09T11:00:00Z",ci:{state:"success",run_id:70,attempt:1},artifact:"listed",
         deployed_to:["production"],full_ci_verified:false}],
@@ -116,15 +116,22 @@ try{
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),8);
+  assert.equal(await nav.getByRole("link").count(),9);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
     assert.equal(await page.locator(target).count(),1);
   }
   const releases=page.locator("#releases");
+  const config=page.locator("#config");
+  assert.match(await config.innerText(),/Configuración del portal/);
+  assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
+  assert.match(await config.innerText(),/Activación: no configurada/);
+  assert.match(await config.innerText(),/Activación: pausada/);
+  assert.match(await config.innerText(),/Público \(sin credencial\)/);
   assert.equal(await releases.locator("[data-target]").count(),2);
   assert.match(await releases.innerText(),/Versiones y commits de main/);
+  assert.match(await releases.innerText(),/acceso público sin credencial/);
   assert.match(await releases.innerText(),/feat: fixture commit/);
   assert.match(await releases.innerText(),/CI exitoso/);
   assert.match(await releases.innerText(),/Desplegado en: PROD/);
@@ -197,15 +204,15 @@ try{
   assert.match(await page.locator("#p1").innerText(),/Despliegue bloqueado/);
   assert.match(await page.locator("#p1").innerText(),/6 \/ 6/);
   assert.match(await page.locator("#p1").innerText(),/Integridad y restauración/);
-  assert.match(await page.locator("#p1").innerText(),/Lightsail/);
-  const forecastCard=page.locator("#p1 .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
+  assert.match(await page.locator("#finops").innerText(),/Lightsail/);
+  const forecastCard=page.locator("#finops .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
   assert.equal(await forecastCard.count(),1);
   assert.equal(await forecastCard.locator(".label").textContent(),"Proyección de cierre");
   assert.match(await forecastCard.locator("strong").innerText(),/USD\s+10,3333/);
-  assert.equal(await page.locator("#p1 progress").count(),7);
+  assert.equal(await page.locator("#finops progress").count(),7);
   await page.locator("#planning-budget").fill("5");
-  assert.match(await page.locator("#p1").innerText(),/40\.0 %/);
-  assert.match(await page.locator("#p1").innerText(),/Proyección supera la referencia/);
+  assert.match(await page.locator("#finops").innerText(),/40\.0 %/);
+  assert.match(await page.locator("#finops").innerText(),/Proyección supera la referencia/);
   await page.locator("#planning-budget").fill("");
 
   assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
@@ -221,7 +228,7 @@ try{
   assert.match(await page.locator("#p2").innerText(),/Intelligence es el propietario del embudo/);
   assert.doesNotMatch(await page.locator("#p2").innerText(),/Productos filtrados|Rentabilidad evaluada/);
   assert.equal(await page.locator('#p2 a[href="https://bakata.store/wp-admin/admin.php?page=bakata-funnel"]').count(),1);
-  assert.match(await page.locator("#p2").innerText(),/Errores de runtime: Alarma activa/);
+  assert.match(await page.locator("#alerts").innerText(),/Errores de runtime: Alarma activa/);
   const alerts=page.locator("#alert-center");
   assert.equal(await alerts.locator('[data-level="critical"]').count(),0);
   assert.match(await alerts.locator('[data-level="warning"]').filter({hasText:"Errores de runtime"}).innerText(),/BBA QA/);
@@ -264,8 +271,8 @@ try{
   assert.equal(await version.isDisabled(),true);
   mode="stale-billing";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
-  assert.match(await page.locator("#p1").innerText(),/Facturación vencida/);
-  assert.equal(await page.locator("#p1 progress").count(),0);
+  assert.match(await page.locator("#finops").innerText(),/Facturación vencida/);
+  assert.equal(await page.locator("#finops progress").count(),0);
   for(const state of ["stale-catalog","missing-catalog","empty-catalog"]){
     mode=state;
     await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");

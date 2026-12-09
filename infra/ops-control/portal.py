@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 
+import github_app
 import release_center
 from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
 
@@ -13,6 +14,13 @@ SCOPE = "bakata-control/read"
 GITHUB_CACHE = Path("/tmp/bakata-release-center.json")
 GITHUB_TTL_SECONDS = 600
 GITHUB_MAX_BYTES = 1048576
+GITHUB_TOKEN_CACHE = {}
+GITHUB_AUTH_REASON = None
+GITHUB_AUTH_REASONS = frozenset({
+    "invalid-key", "unsupported-key", "invalid-installation-token",
+    "expired-installation-token", "installation-permissions-not-read-only",
+    "installation-repository-mismatch", "invalid-repository-selection",
+    "invalid-app-id", "invalid-time", "invalid-installation", "invalid-token-expiry"})
 
 def response(status, body, content_type="application/json", auth_origin=None):
     csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"
@@ -490,28 +498,74 @@ def read_p2(client,bucket,now):
     except Exception:
         return unknown
 
-def github_fetch(path, method="GET", body=None):
-    """Fixed api.github.com origin, bounded response, optional backend token."""
+def github_fetch(path, method="GET", body=None, authorization=None):
+    """Fixed api.github.com origin, bounded response, backend-only credential."""
     import urllib.request
     if not isinstance(path, str) or not path or any(x in path for x in ("://", "..", "\n", "\r")):
         raise ValueError("invalid-github-path")
-    if not path.startswith(("commits?", "actions/", "deployments", "compare/")):
+    if not path.startswith(("commits?", "actions/", "deployments", "compare/", "app/installations/")):
         raise ValueError("invalid-github-path")
     if method not in ("GET", "POST"):
         raise ValueError("invalid-github-method")
     url = "https://api.github.com/repos/" + release_center.REPO + "/" + path
+    if path.startswith("app/installations/"):
+        url = "https://api.github.com/" + path
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, method=method, headers={
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "bakata-control-portal"})
-    token = os.environ.get("GITHUB_TOKEN")
-    if isinstance(token, str) and token:
-        request.add_header("Authorization", "Bearer " + token)
+    if authorization is not None:
+        if not isinstance(authorization, str) or not authorization:
+            raise ValueError("invalid-github-authorization")
+        request.add_header("Authorization", "Bearer " + authorization)
     with urllib.request.urlopen(request, timeout=8) as stream:  # no redirects to other origins
         raw = stream.read(GITHUB_MAX_BYTES + 1)
     if len(raw) > GITHUB_MAX_BYTES:
         raise ValueError("github-response-too-large")
     return json.loads(raw)
+
+
+def github_auth(now):
+    """Return (installation token or None, mode).
+
+    Modes are explicit: ``app`` (validated temporary token), ``public``
+    (no App configured, anonymous reads only) and ``failed`` (App configured
+    but authentication failed; callers must not present public data as
+    authenticated). GITHUB_AUTH_REASON carries a fixed, non-secret code.
+    """
+    global GITHUB_AUTH_REASON
+    GITHUB_AUTH_REASON = None
+    arn = os.environ.get("GITHUB_APP_SECRET_ARN")
+    if not arn:
+        return None, "public"
+    if arn != github_app.SECRET_ARN:
+        GITHUB_AUTH_REASON = "secret-arn-mismatch"
+        GITHUB_TOKEN_CACHE.clear()
+        return None, "failed"
+    try:
+        import boto3
+        secret = boto3.client("secretsmanager", region_name=REGION).get_secret_value(
+            SecretId=arn)["SecretString"]
+    except Exception:
+        GITHUB_AUTH_REASON = "secret-read-failed"
+        GITHUB_TOKEN_CACHE.clear()
+        return None, "failed"
+    try:
+        result = github_app.installation_token(
+            github_fetch, app_id=os.environ["GITHUB_APP_ID"],
+            installation_id=int(os.environ["GITHUB_INSTALLATION_ID"]), pem=secret,
+            now=int(now.timestamp()), cache=GITHUB_TOKEN_CACHE)
+        return result["token"], "app"
+    except ValueError as exc:
+        code = str(exc)
+        GITHUB_AUTH_REASON = code if code in GITHUB_AUTH_REASONS else "token-validation-failed"
+    except Exception as exc:
+        import urllib.error
+        GITHUB_AUTH_REASON = ("token-request-http-" + str(exc.code)
+                              if isinstance(exc, urllib.error.HTTPError) else "token-request-failed")
+    # Never log the PEM, token or exception text.
+    GITHUB_TOKEN_CACHE.clear()
+    return None, "failed"
 
 
 def _cache_read(cache_path, now):
@@ -547,7 +601,14 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
     pages = _cache_read(cache_path, stamp) if cache else None
     if pages and str(page) in pages:
         return pages[str(page)]
-    fetch = fetch or github_fetch
+    if fetch is None:
+        authorization, auth = github_auth(now_dt)
+        if auth == "failed":
+            return {"state": "unavailable", "reason": "github-auth-failed",
+                    "auth": "failed", "auth_error": GITHUB_AUTH_REASON}
+        fetch = lambda path, method="GET", body=None: github_fetch(path, method, body, authorization)
+    else:
+        auth = "injected"
     deployed = {}
     for target in release_center.TARGETS:
         try:
@@ -558,6 +619,7 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
     overview = release_center.release_overview(fetch, page=page, deployed=deployed,
                                                artifacts=artifacts, now=now_dt)
     overview["state"] = "available"
+    overview["auth"] = auth
     if cache:
         pages = dict(pages or {})
         pages[str(page)] = overview

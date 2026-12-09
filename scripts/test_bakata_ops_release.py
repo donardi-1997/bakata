@@ -32,6 +32,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result["decision"],"NO-GO")
         self.assertFalse(result["deployment_authorized"])
         self.assertFalse(result["deployment_performed"])
+        policy = result["candidate_identity"]["approval_policy"]
+        self.assertTrue(policy["explicit_request_required"])
+        self.assertFalse(policy["manual_approval_required"])
+        self.assertFalse(policy["live_protection_verified"])
         self.assertEqual(api.pages.call_args_list[1].args,("actions/runs/31/attempts/1/jobs","jobs"))
     def test_independent_direct_route_metadata(self):
         prod,_=assess()

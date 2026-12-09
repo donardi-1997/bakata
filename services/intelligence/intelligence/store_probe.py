@@ -2,7 +2,8 @@
 
 Per host it makes at most ``MAX_REQUESTS`` HTTPS requests: robots.txt plus a few
 well-known public catalogue endpoints. It honours robots.txt (and a larger
-Crawl-delay), never follows cross-host redirects, caps response size and never
+Crawl-delay), refuses redirects and stops blocked hosts for the fetcher lifetime,
+caps response size and never
 stores page bodies. The output is a recommendation, not an authorization:
 terms of service still need human review before recurring collection.
 """
@@ -44,16 +45,14 @@ class Response:
     body: bytes
 
 
-class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        old, new = urlsplit(req.full_url), urlsplit(newurl)
-        if new.scheme != "https" or new.hostname != old.hostname:
-            raise urllib.error.HTTPError(req.full_url, code, "Cross-host redirect refused", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        # A redirect is another request: it must not bypass robots, pacing or budget.
+        return None
 
 
 def _default_open(url: str, timeout: float) -> Response:
-    opener = urllib.request.build_opener(_SameHostRedirect())
+    opener = urllib.request.build_opener(_NoRedirect())
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
                                                    "Accept": "application/json, text/html;q=0.9, */*;q=0.5"})
     try:
@@ -75,9 +74,10 @@ class PoliteFetcher:
     _robots: dict = field(default_factory=dict)
     _last: dict = field(default_factory=dict)
     _count: dict = field(default_factory=dict)
+    _stopped: dict = field(default_factory=dict)
 
     def request_counts(self) -> dict[str, int]:
-        """Snapshot of budgeted opener attempts (including robots, excluding redirects)."""
+        """Snapshot of budgeted opener attempts (including robots; redirects are refused by the default opener)."""
         return dict(self._count)
 
     def _wait(self, host: str, delay: float) -> None:
@@ -93,11 +93,18 @@ class PoliteFetcher:
 
     def _raw(self, url: str, delay: float, truncate: bool = False) -> Response:
         host = urlsplit(url).hostname
+        if host in self._stopped:
+            raise Blocked(f"host stopped for this fetcher: {self._stopped[host]}")
         self._wait(host, delay)
         try:
             response = self.open(url, self.timeout)
         except (OSError, ValueError) as error:
             raise Blocked(f"network error: {type(error).__name__}") from None
+        # Return the first response for a receipt, but never send another request
+        # to this host after an access denial, rate limit, challenge-like 202,
+        # or redirect. No retries, alternate path or browser fallback.
+        if response.status in (202, 401, 403, 429) or 300 <= response.status < 400:
+            self._stopped[host] = f"http {response.status}"
         if len(response.body) > MAX_BYTES:
             if not truncate:
                 raise Blocked("response exceeds size cap")
@@ -106,7 +113,9 @@ class PoliteFetcher:
         return response
 
     def robots(self, host: str) -> dict:
-        """RFC 9309: 4xx means no rules; 5xx or network failure means disallow all."""
+        """Conservative pilot policy: only 404/410 indicate missing rules.
+        Authentication, throttling, redirects, and other failures deny access.
+        """
         if host in self._robots:
             return self._robots[host]
         parser = urllib.robotparser.RobotFileParser()
@@ -115,13 +124,17 @@ class PoliteFetcher:
         except Blocked as error:
             state = {"status": "error", "detail": str(error), "parser": None, "delay": self.min_interval, "sitemaps": []}
         else:
-            if 200 <= response.status < 300:
+            if 200 <= response.status < 300 and response.status != 202:
                 parser.parse(response.body.decode("utf-8", "replace").splitlines())
                 crawl = parser.crawl_delay(AGENT_TOKEN)
                 delay = max(self.min_interval, float(crawl) if crawl else 0.0)
-                state = {"status": "ok", "parser": parser, "delay": min(delay, 60.0),
-                         "sitemaps": list(parser.site_maps() or [])[:20]}
-            elif 400 <= response.status < 500:
+                if delay > 60.0:
+                    state = {"status": "error", "detail": "crawl delay exceeds run policy",
+                             "parser": None, "delay": delay, "sitemaps": []}
+                else:
+                    state = {"status": "ok", "parser": parser, "delay": delay,
+                             "sitemaps": list(parser.site_maps() or [])[:20]}
+            elif response.status in (404, 410):
                 state = {"status": "missing", "parser": None, "delay": self.min_interval, "sitemaps": []}
             else:
                 state = {"status": "error", "detail": f"http {response.status}", "parser": None,
@@ -141,6 +154,8 @@ class PoliteFetcher:
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or not HOST_RE.fullmatch(parts.hostname):
             raise Blocked("https URL with a public hostname required")
+        if parts.hostname in self._stopped:
+            raise Blocked(f"host stopped for this fetcher: {self._stopped[parts.hostname]}")
         if not self.allowed(url):
             raise Blocked("disallowed by robots.txt")
         return self._raw(url, self.robots(parts.hostname)["delay"], truncate)
@@ -230,7 +245,7 @@ def probe(host: str, fetcher: PoliteFetcher) -> dict:
               "sitemaps": len(robots["sitemaps"]), "checks": {}}
     if robots["status"] == "error":
         result["recommended"] = "blocked"
-        result["note"] = "robots.txt unavailable; RFC 9309 requires assuming full disallow"
+        result["note"] = "robots.txt unavailable or crawl delay outside run policy; access denied"
         return result
 
     def woo(r):

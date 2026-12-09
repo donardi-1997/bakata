@@ -31,7 +31,7 @@ def jobs(conclusions=None):
     values = dict.fromkeys(sorted(rc.REQUIRED_CI_JOBS), "success")
     values.update(conclusions or {})
     return {"total_count": len(values),
-            "jobs": [{"run_id": 1, "run_attempt": 1, "name": name, "conclusion": value}
+            "jobs": [{"run_id": 1, "run_attempt": 1, "name": name, "status": "completed", "conclusion": value}
                      for name, value in values.items()]}
 
 
@@ -78,6 +78,37 @@ class ReleaseCenterTests(unittest.TestCase):
         github = Mock(side_effect=[{"workflow_runs": [ci_run(conclusion="failure")]}])
         self.assertFalse(rc.full_ci(github, SHA)["verified"])
         self.assertFalse(rc.full_ci(Mock(return_value={"workflow_runs": []}), SHA)["verified"])
+
+    def test_ci_topology_matches_foundation_and_provenance(self):
+        from bci_gate import EXPECTED, SERIAL_EXPECTED
+        from bci_parallel import VALIDATION_JOBS
+        from bpr_provenance import CI_TOPOLOGY, REQUIRED_CI_JOBS, OPTIONAL_CI_JOBS
+        self.assertEqual(rc.CI_TOPOLOGY, CI_TOPOLOGY)
+        self.assertEqual(EXPECTED, VALIDATION_JOBS)
+        self.assertEqual(rc.REQUIRED_CI_JOBS, REQUIRED_CI_JOBS)
+        self.assertEqual(REQUIRED_CI_JOBS, EXPECTED | {"checks"})
+        self.assertEqual(rc.OPTIONAL_CI_JOBS, OPTIONAL_CI_JOBS)
+        self.assertEqual(OPTIONAL_CI_JOBS, SERIAL_EXPECTED | {"serial_control_gate"})
+
+    def test_full_ci_rejects_unknown_duplicate_and_incomplete_jobs(self):
+        def verify(rows):
+            return rc.full_ci(Mock(side_effect=[
+                {"workflow_runs": [ci_run()]},
+                {"jobs": rows, "total_count": len(rows)},
+            ]), SHA)
+        good = jobs()["jobs"]
+        optional = {"run_id": 1, "run_attempt": 1, "name": "serial_store_runtime",
+                    "status": "completed", "conclusion": "skipped"}
+        self.assertTrue(verify(good + [optional])["verified"])
+        for name in ("intelligence_runtime", "browser_product_account", "unknown"):
+            with self.subTest(name=name):
+                self.assertFalse(verify(good + [dict(optional, name=name,
+                                                       conclusion="success")])["verified"])
+        for duplicate in (good[0], optional):
+            with self.subTest(duplicate=duplicate["name"]):
+                self.assertFalse(verify(good + [optional, dict(duplicate)])["verified"])
+        self.assertFalse(verify([dict(good[0], status="in_progress")] + good[1:])["verified"])
+        self.assertFalse(verify(good[1:])["verified"])
 
     def test_store_artifact_exact_sha_and_expiry(self):
         run = {"id": 7, "run_attempt": 2, "head_branch": "main",

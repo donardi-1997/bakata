@@ -289,3 +289,34 @@ conflictos, deriva, corrupción del diario y preservación de historial.
 No ejecutar CLI productiva hasta Full CI del SHA de main, transferencia
 verificada, revisión de custodia del checkout, preflight y aprobación
 separada. No crear identidad ni copiar historial dentro de esta transacción.
+
+
+## Integridad de la adopción histórica (candidato)
+
+El inventario real observado contiene tres ventanas 1–3, 4 (cierre sellado
+del alcance original 4–13) y 5–13; el ledger final histórico es un archivo
+regular root:33 0640, permitido por el contrato de PilotLedger. No se cambia
+su propietario ni modo. Los ensayos operativos de producción permanecen
+pendientes: la validación inicial de metadatos exigía 0600 y la ejecución
+ajustada fue bloqueada por el canal. Este cambio no ejecuta ese procedimiento.
+
+Las adopciones históricas abren el ledger existente en modo SQLite read-only
+y query_only, comprueban integridad, esquema, ruta canónica y ausencia de
+sidecars. No se recupera un journal ni se modifican filas de origen.
+La adopción de varias ventanas valida el inode del archivo registrado,
+ausencia de destinos, auditoría completa, secuencia exacta del ledger final,
+hashes, reservas, recuentos y frontera final antes de registrar el claim.
+Retiene un snapshot acotado de los registros (32 MiB en total; un seed mayor
+requiere un procedimiento revisado por separado) y reaudita los bytes copiados
+y la evidencia original antes de avanzar el checkpoint. Si falla tras el
+claim, conserva el estado adopting y no permite reejecución automática ni
+saltos de página. La recuperación de una adopción parcial sigue siendo
+manual; no borrar ni reconstruir el checkpoint para sortear el bloqueo.
+
+Las pruebas sintéticas reproducen 13 páginas, 130 IDs, siguiente 14, el
+cierre sellado, el ledger 0640, ausencia de solicitudes nuevas y la política
+no aprobada. También verifican conflictos, diferencias de reserva/frontera,
+sidecars, deriva de copias, preservación de bytes y modos originales y
+bloqueo de adopción repetida. No prueban datos productivos ni crean identidad,
+ejecutan proveedores o modifican el runtime instalado. Se requiere Full CI
+y una admisión independiente de cualquier cambio de release productiva.
