@@ -51,7 +51,10 @@ add_action('rest_api_init', static function (): void {
         new \Bakata\Core\WhatsApp\CommerceAgent(
             new \Bakata\Core\WhatsApp\IntentEngine(),
             new \Bakata\Core\WhatsApp\CatalogResponder(
-                new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                new \Bakata\Core\WhatsApp\CompositeCatalogGateway(
+                    new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                    new \Bakata\Core\WhatsApp\IntelligenceCatalogSource()
+                ),
                 new \Bakata\Core\WhatsApp\GroundedRecommender($config)
             ),
             \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
