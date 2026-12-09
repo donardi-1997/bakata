@@ -168,6 +168,46 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   usuario sintético ausente, archivo de contraseña ausente y recibo root-only
   0600 `admin-probe-receipt.json` SHA-256
   `7bed8bf0f6dcc1d3c865da6aa340495917905c7015ae9633fdce8ae367fcac1c`.
+- Infraestructura (inventario read-only): SSM candidato
+  `22d79487-2f84-40b4-b3af-21ba5b899ff9`: Nginx instalado pero
+  inactivo/disabled, certbot timer disabled, broker y demás unidades
+  específicas aún `not-found`, `/etc/letsencrypt/live` ausente.
+  SSM original `f027f9e6-c715-48bc-98d5-3acdeae63139`: broker socket,
+  servicio y renovación PKI activos; Nginx/certbot activos; timer de
+  censo Dropi deshabilitado. No se detuvo ni cambió ninguno.
+  Los bytes LF de fuente broker y cuatro unidades systemd originales
+  coinciden por SHA-256 con las fuentes versionadas; no se copiaron
+  `account.env`, credenciales AWS, claves PKI ni certificados.
+- Se preparó **solo fuente inerte**, no instalación del broker:
+  SSM `9a626a3b-5d88-4766-8901-ee7769aa785a` Success/0 depositó
+  seis archivos versionados (broker, PKI y cuatro unidades) bajo
+  `/var/lib/bakata/restore-staging/rehearsal-20261208/inactive-broker-pki-source-v1`
+  con directorio privado 0700 y manifest root-only SHA-256
+  `8e8c63d7d8a3f01e5f1b10f2b6d7ae959b83738d71e18aa50514022489850974`.
+  SSM independiente `57510385-b49c-42de-8139-c328cc8c0069` Success/0
+  comprobó 6/6 hashes y modos, ausencia de unidades cargadas y de
+  `account.env`, `aws-config` y clave CA. **No afirmar broker/PKI
+  operativos**: faltan identidad de servicio, instalación transaccional,
+  credenciales nuevas de mínimo privilegio, PKI nueva y ensayos fail-closed;
+  socket/timer deben seguir apagados hasta su aceptación.
+- Full CI del SHA `3e50fd5d99ed31dc8a694da274496a0eea089527`:
+  despacho BCI
+  [48197402788](https://github.com/donardi-1997/bakata/actions/runs/48197402788)
+  `success`, seis lanes y `checks`. No aprueba el siguiente commit.
+- Inventario original read-only `14d26058-5586-4f18-972c-0b077d389606`:
+  backup y Control Host tienen timers habilitados; censo Dropi sigue
+  deshabilitado. SSM `a2b87376-6c8a-493f-8ea7-cf3c063d5852`:
+  `nginx -t` pasó, vhosts `bakata-default-deny`, `bakata-dev` y
+  `bakata-main` habilitados; certificados actuales de `bakata.store` y
+  `dev.bakata.store` vencen en febrero de 2027. No se leyó ni copió clave
+  privada. Los cuatro archivos unit de backup/Control Host originales
+  coinciden por digest con Git; **no deben instalarse tal cual**:
+  `bakata-backup.service` se define como backup de desarrollo y ejecuta
+  `bakata-backup-dev`, mientras `bakata-control-host.service` referencia
+  `/root/.aws/credentials`. Primero diseñar backup del proyecto candidato
+  y binding de identidad/credenciales específico; mantener ambos timers
+  ausentes en la candidata. Nginx no debe escuchar puertos ni servir
+  comercio hasta disponer de configuración y certificado nuevos revisados.
 
 ## Gates pendientes
 
