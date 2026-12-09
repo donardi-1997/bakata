@@ -1,5 +1,5 @@
 {
-  "schema": "bakata-composite-runtime-v1",
+  "schema": "bakata-composite-runtime-contract-v1",
   "version": 1,
   "status": "proposed",
   "account": "765761474007",
@@ -10,8 +10,8 @@
     "current": "/srv/bakata/current",
     "pointer": "absolute-symlink",
     "pointer_owner": "root",
-    "manifest": "release-manifest.json",
-    "manifest_schema": "bakata-release-manifest-v1",
+    "manifest": "runtime-manifest.json",
+    "manifest_schema": "bakata-composite-runtime-v1",
     "immutable": true
   },
   "identity": {

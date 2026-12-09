@@ -133,6 +133,9 @@ def verify_release(release):
     release = Path(release)
     if release.is_symlink() or not release.is_dir():
         raise ValueError("invalid-release")
+    if (release / "runtime-manifest.json").exists() or (release / "runtime-manifest.json").is_symlink():
+        from bakata_candidate_runtime_layer import verify_runtime_release
+        return verify_runtime_release(release)
     manifest = release / "release-manifest.json"
     if not _regular(manifest):
         raise ValueError("invalid-release-manifest")
