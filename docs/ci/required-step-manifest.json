@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "fd4bced70df4b69bc0f80c608ef2688cbd1f3918c997d8f9a95ab7fdc9446b94",
+  "ci_workflow_sha256": "8ee7d709b270e0eb9b47e9c817d3e732127d9203c2a0c6faf33f32c59b30d186",
   "required_steps": [
     "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",
