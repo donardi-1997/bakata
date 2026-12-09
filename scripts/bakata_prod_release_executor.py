@@ -250,6 +250,7 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
     target, previous = row.get("target"), row.get("previous")
     pointer = str(Path(os.readlink(current))) if Path(current).is_symlink() else None
     if state not in ("switching", "verifying") or not isinstance(target, str):
+        write_journal(journal, dict(row, state="reconciliation-required"))
         return {"state": "reconciliation-required"}
     if pointer == target and isinstance(previous, str):
         _point(current, Path(previous))
@@ -258,7 +259,19 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
     if pointer == previous or pointer is None:
         write_journal(journal, dict(row, state="rolled-back", recovered=True))
         return {"state": "rolled-back", "previous": previous}
+    # Ambiguity is latched durably: later operations stay blocked after reboot.
+    write_journal(journal, dict(row, state="reconciliation-required"))
     return {"state": "reconciliation-required", "observed": pointer}
+
+
+BLOCKING_JOURNAL_STATES = ("switching", "verifying", "reconciliation-required")
+
+
+def journal_block(journal):
+    row = read_journal(journal)
+    if row is not None and row.get("state") in BLOCKING_JOURNAL_STATES:
+        return "reconciliation-required"
+    return None
 
 def activation_state(path=ACTIVATION):
     path = Path(path)
@@ -301,6 +314,9 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None):
     activation = root / "runtime-consumes-current" if root else ACTIVATION
     receipt = {"schema": CLI_SCHEMA, "sha": sha, "correlation_id": correlation_id,
                "activation": activation_state(activation), "created": now.isoformat()}
+    blocked = journal_block(journal)
+    if blocked:
+        return dict(receipt, state="blocked", reason=blocked)
     if activation_state(activation) != "active":
         return dict(receipt, state="blocked", reason="runtime-activation-pending")
     matches = sorted(p for p in releases.glob(sha + "-*") if p.is_dir() and not p.is_symlink())

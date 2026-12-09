@@ -71,3 +71,37 @@ modifica nada. `deploy_enabled` permanece `false`.
   `reconciliation-required`, nunca `succeeded` ambiguo.
 - Ledger append-only con correlation ID, estados cerrados y `verified` solo en
   `succeeded`.
+
+## v2 - Requisitos adicionales aprobados (dirección técnica, sin autorizar ejecución)
+
+1. **Intelligence inactivo durante la ventana.** El Agente 2 confirma que sus
+   agentes, temporizadores y colas quedan inactivos antes del switch. Si el
+   cambio de identidad comercial (credencial Dropi/rol del lector) lo requiere,
+   se documenta la readmisión posterior y no se declara completa sin ella.
+2. **Respaldo reciente, íntegro y remoto.** Se exige respaldo local verificado
+   (manifiesto, checksums, dump con esquema, WordPress con `wp-config.php`,
+   antigüedad máxima) **y** copia remota disponible con la misma integridad
+   comprobada. Sin copia remota no hay GO.
+3. **Migraciones de base de datos.** Se registra el estado de migraciones antes
+   y después. Si la release ejecuta migraciones, el rollback incluye la
+   restauración de la base de datos desde el respaldo verificado. Si solo se
+   restaura el puntero, el recibo se declara `partial-recovery`, nunca
+   recuperación completa.
+4. **`reconciliation-required` es un latch durable.** Se persiste en el journal
+   y bloquea toda operación nueva, incluso tras reinicio del host o pérdida del
+   proceso que tenía el lock. Solo una reconciliación verificada lo libera.
+5. **Smoke ampliado.** Catálogo (lectura visible), carrito (creación y lectura
+   sin pago), checkout (render sin envío), administración de Mercado Pago
+   (acceso autenticado de solo lectura según contrato) y ausencia de errores
+   fatales (log de PHP/WordPress acotado). Ninguna prueba mueve dinero ni crea
+   pedidos reales.
+6. **Exclusión mutua total.** Un único lock compartido para Control, GitHub
+   Actions y procedimientos manuales; el workflow usa `concurrency` por
+   ambiente y el CLI comprueba además el marcador duradero. Dos despliegues
+   concurrentes deben fallar, no esperar silenciosamente.
+7. **Métricas operativas.** Documento con duración estimada de indisponibilidad
+   (parada + arranque + smoke), RPO (respaldo verificado más reciente), RTO
+   (restauración probada) y procedimiento manual de recuperación paso a paso.
+
+`deploy_enabled=false`, `activation=false` para Intelligence y TEST intacto
+hasta la aprobación explícita de la ventana.
