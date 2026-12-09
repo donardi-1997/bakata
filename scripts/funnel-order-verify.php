@@ -28,12 +28,15 @@ $checks = [
     'correct_product' => count($items) === 1 && (int) $items[0]->get_product_id() === (int) $product->get_id(),
     'quantity_one' => count($items) === 1 && (int) $items[0]->get_quantity() === 1,
     'currency_cop' => $order->get_currency() === 'COP',
-    'colombian_shipping' => $order->get_shipping_country() === 'CO' && $order->get_shipping_state() === 'CO-DC',
+    'colombian_shipping' => $order->get_shipping_country() === 'CO' && $order->get_shipping_state() === 'CO-DC'
+        && $order->get_shipping_city() === 'Bogotá' && $order->get_shipping_postcode() === '110111'
+        && $order->get_shipping_address_1() === 'Calle de prueba 123'
+        && in_array('3000000000', [$order->get_billing_phone(), $order->get_shipping_phone()], true),
     'guest_email' => $order->get_billing_email() === 'funnel-fixture@example.invalid',
     'total_with_shipping' => (int) round((float) $order->get_total() * 100) === 4590000 + 1200000,
     'offline_payment' => $order->get_payment_method() === 'bacs',
     'awaiting_payment' => $order->get_status() === 'on-hold' && !$order->is_paid(),
-    'stock_not_oversold' => in_array($stockBefore, [4, 5], true),
+    'stock_before_is_fixture' => $stockBefore === 4,
 ];
 $adminMail = $mailCount() > 0;
 $transaction = 'SIMULATED-' . strtoupper(wp_generate_password(10, false));
