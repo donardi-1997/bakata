@@ -8,7 +8,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Automation.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/AgentProviders.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Inbound.php';
-use Bakata\Core\WhatsApp\{Agent,AgentProvider,CloudMediaIngestor,Config,DisabledMediaInterpreter,FixedClock,InboundProcessor,MediaIngestor,MediaProcessor,MediaSource,Migrator,MockMediaInterpreter,PdoDb,Policy,Store};
+use Bakata\Core\WhatsApp\{Agent,AgentProvider,CloudApi,CloudMediaIngestor,Config,DisabledMediaInterpreter,FakeTransport,FixedClock,InboundProcessor,MediaIngestor,MediaProcessor,MediaSource,Migrator,MockMediaInterpreter,PdoDb,Policy,Store};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC media: '.$label);}
 
@@ -30,6 +30,10 @@ final class EchoAgent implements AgentProvider
     public array $inputs=[];
     public function answer(array $context,string $input,array $facts):array{$this->inputs[]=$input;return ['text'=>'eco:'.$input,'tool'=>null];}
 }
+
+// The official client must satisfy the media transport contract nominally.
+$apiConfig=new Config(['phone_number_id'=>'123456789'],static fn(string $n):?string=>$n==='ACCESS_TOKEN'?'token':null);
+co(new CloudApi($apiConfig,new FakeTransport()) instanceof MediaSource,'CloudApi implements MediaSource');
 
 // Disabled by default: no download and no interpretation.
 $off=new Config();

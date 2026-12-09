@@ -48,13 +48,6 @@ final class MediaProcessor
     { if(!$this->enabled())return null;if(strlen($bytes)===0||strlen($bytes)>16*1024*1024)throw new \InvalidArgumentException('Media size rejected.');if(in_array($mime,self::AUDIO,true))return $this->interpreter->transcribe($bytes,$mime);if(in_array($mime,self::IMAGE,true))return $this->interpreter->describe($bytes,$mime);throw new \InvalidArgumentException('Media type rejected.'); }
 }
 
-/** Minimal media transport; CloudApi satisfies it structurally. */
-interface MediaSource
-{
-    public function media(string $mediaId): array;
-    public function download(array $media): string;
-}
-
 interface MediaIngestor { public function ingest(array $event): ?string; }
 
 /** Fetch bounded authenticated media and interpret it only when media AI is enabled. */
