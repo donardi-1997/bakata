@@ -1,5 +1,9 @@
 import copy
-from pathlib import Path
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import tempfile
 import unittest
 
 import bakata_ops_targets as targets
@@ -9,6 +13,8 @@ import bakata_ops_release_identity as identity
 import bakata_prod_upstream as upstream
 import bakata_prod_boot as boot
 from unittest.mock import patch
+
+RELEASE = PurePosixPath("/srv/bakata/releases/" + "a" * 40 + "-" + "b" * 64)
 
 
 def inventory():
@@ -111,7 +117,7 @@ def upstream_fixture():
         if name == upstream.WP:
             for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core"):
                 mounts.append({"Destination": dest + "/" + relative, "Type": "bind",
-                               "Source": upstream.RELEASE + "/" + relative, "RW": False})
+                               "Source": str(RELEASE / relative), "RW": False})
         rows.append({"id": ident, "name": "/" + name, "image": image,
                      "purpose": upstream.PURPOSE, "running": True,
                      "network": upstream.NETWORK, "ports": {},
@@ -120,9 +126,70 @@ def upstream_fixture():
     return net, *rows
 
 
+@unittest.skipUnless(os.name == "posix", "release pointer custody requires POSIX")
+class ReleasePointerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.releases = self.root / "releases"
+        self.releases.mkdir()
+        self.current = self.root / "current"
+        self.commit = "a" * 40
+        self.release = self.make_release()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_release(self, name=None, raw=None):
+        raw = raw if raw is not None else json.dumps(
+            {"schema": "bakata-composite-runtime-v1", "source_commit": self.commit,
+             "files": []}, sort_keys=True, separators=(",", ":")).encode()
+        target = self.releases / (name or (self.commit + "-" + hashlib.sha256(raw).hexdigest()))
+        target.mkdir()
+        (target / "runtime-manifest.json").write_bytes(raw)
+        return target
+
+    def test_exact_pointer_and_manifest_identity(self):
+        os.symlink(self.release, self.current)
+        resolved = upstream.resolve_release(self.current, self.releases, os.geteuid())
+        self.assertEqual(resolved, self.release)
+        self.assertFalse(resolved.is_symlink())
+
+    def test_relative_escaping_or_missing_pointer_rejected(self):
+        with self.assertRaises(ValueError):
+            upstream.resolve_release(self.current, self.releases, os.geteuid())
+        self.current.symlink_to("releases/" + self.release.name)
+        with self.assertRaises(ValueError):
+            upstream.resolve_release(self.current, self.releases, os.geteuid())
+        self.current.unlink()
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.current.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            upstream.resolve_release(self.current, self.releases, os.geteuid())
+
+    def test_invalid_manifest_or_wrong_identity_rejected(self):
+        os.symlink(self.release, self.current)
+        manifest = self.release / "runtime-manifest.json"
+        original = manifest.read_bytes()
+        for raw in (b'{"schema":"wrong"}',
+                    b'{"schema":"bakata-composite-runtime-v1","source_commit":"'
+                    + b"a" * 40 + b'","source_commit":"' + b"a" * 40 + b'"}',
+                    original.replace(b"bakata-composite-runtime-v1", b"other-schema")):
+            manifest.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                upstream.resolve_release(self.current, self.releases, os.geteuid())
+        manifest.write_bytes(original)
+        self.current.unlink()
+        other = self.make_release(self.commit + "-" + "0" * 64)
+        self.current.symlink_to(other)
+        with self.assertRaises(ValueError):
+            upstream.resolve_release(self.current, self.releases, os.geteuid())
+
+
 class PrivateUpstreamTests(unittest.TestCase):
     def test_resolves_wordpress_not_database(self):
-        self.assertEqual(upstream.resolve(*upstream_fixture()), "172.20.0.3:80")
+        self.assertEqual(upstream.resolve(*upstream_fixture(), RELEASE), "172.20.0.3:80")
 
     def test_rejects_drift(self):
         for field, value in (("name", "/unknown"), ("image", "wordpress:latest"),
@@ -131,7 +198,7 @@ class PrivateUpstreamTests(unittest.TestCase):
             net, wp, db = upstream_fixture()
             wp[field] = value
             with self.assertRaises(ValueError):
-                upstream.resolve(net, wp, db)
+                upstream.resolve(net, wp, db, RELEASE)
         for mutation in ("noninternal", "foreign-member", "external-network",
                          "wrong-address", "mutable-release", "wrong-volume", "wrong-subnet"):
             net, wp, db = upstream_fixture()
@@ -150,7 +217,7 @@ class PrivateUpstreamTests(unittest.TestCase):
             else:
                 net["IPAM"]["Config"][0]["Subnet"] = "172.21.0.0/16"
             with self.assertRaises(ValueError):
-                upstream.resolve(net, wp, db)
+                upstream.resolve(net, wp, db, RELEASE)
 
     def test_socket_and_proxy_are_local_and_separated(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx/systemd"
@@ -173,20 +240,28 @@ class OrderedBootTests(unittest.TestCase):
     def fixture(self):
         net, wp, db = upstream_fixture()
         net["Containers"] = {}
-        for row, ident in ((wp, boot.WP_ID), (db, boot.DB_ID)):
-            row.update(id=ident, running=False, restart="no")
+        for row in (wp, db):
+            row.update(running=False, restart="no")
         return net, wp, db
 
     def test_stopped_pinned_containers_can_boot(self):
-        self.assertEqual(boot.validate_pinned(*self.fixture()), (False, False))
+        self.assertEqual(boot.validate_pinned(*self.fixture(), RELEASE), (False, False))
 
-    def test_boot_rejects_recreated_or_public_container(self):
-        for key, value in (("id", "replacement"), ("restart", "always"),
+    def test_boot_rejects_identity_or_public_container(self):
+        for key, value in (("name", "/replacement"), ("image", "wordpress:latest"),
+                           ("restart", "always"),
                            ("ports", {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]})):
             net, wp, db = self.fixture()
             wp[key] = value
             with self.assertRaises(ValueError):
-                boot.validate_pinned(net, wp, db)
+                boot.validate_pinned(net, wp, db, RELEASE)
+
+    def test_boot_rejects_mount_from_other_release(self):
+        net, wp, db = self.fixture()
+        wp["mounts"][1]["Source"] = str(
+            RELEASE.parent / ("c" * 40 + "-" + "d" * 64) / "wp-content/themes/bakata")
+        with self.assertRaises(ValueError):
+            boot.validate_pinned(net, wp, db, RELEASE)
 
     def test_ordered_boot_and_rollback(self):
         calls = []
@@ -195,15 +270,16 @@ class OrderedBootTests(unittest.TestCase):
         def ready(check):
             if check == boot.wordpress_ready:
                 raise RuntimeError("injected")
-        with patch.object(boot, "inventory", return_value=(False, False)), \
+        with patch.object(boot.upstream, "resolve_release", return_value=RELEASE), \
+             patch.object(boot, "inventory", return_value=(False, False)), \
              patch.object(boot, "command", side_effect=record), \
              patch.object(boot, "retry", side_effect=ready):
             with self.assertRaises(RuntimeError):
                 boot.start()
-        self.assertEqual(calls, [(boot.DOCKER, "start", boot.DB_ID),
-                                 (boot.DOCKER, "start", boot.WP_ID),
-                                 (boot.DOCKER, "stop", "--time", "20", boot.WP_ID),
-                                 (boot.DOCKER, "stop", "--time", "20", boot.DB_ID)])
+        self.assertEqual(calls, [(boot.DOCKER, "start", boot.upstream.DB),
+                                 (boot.DOCKER, "start", boot.upstream.WP),
+                                 (boot.DOCKER, "stop", "--time", "20", boot.upstream.WP),
+                                 (boot.DOCKER, "stop", "--time", "20", boot.upstream.DB)])
 
     def test_ordering_and_renewal_hook(self):
         root = Path(__file__).resolve().parents[1]
