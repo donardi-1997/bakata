@@ -84,6 +84,14 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertTrue(binding["enforce_explicit_aes256"])
         self.assertFalse(binding["multipart_supported"])
         self.assertEqual(binding["source_managed_node"], "mi-071156ed6317fad48")
+        backup = binding["application_backup"]
+        self.assertEqual(backup["prefix"], "rehearsals/backup-20261209T130701Z/attempt-01/")
+        self.assertTrue(backup["restore_verified"])
+        self.assertEqual(backup["restore_network"], "none")
+        self.assertTrue(backup["temporary_permissions_revoked"])
+        self.assertFalse(backup["recurring_automation_enabled"])
+        self.assertFalse(backup["external_binds_verified"])
+        self.assertFalse(backup["commercial_activation_authorized"])
         self.assertEqual(binding["publisher"]["action"], "s3:PutObject")
         self.assertEqual(binding["publisher"]["key"], "validation/publisher-contract-v1.json")
         self.assertEqual(binding["publisher"]["if_none_match"], "*")
@@ -95,8 +103,9 @@ class CandidateBackupContractTests(unittest.TestCase):
         for role in ("publisher", "restore"):
             self.assertFalse(binding[role]["application_scope_enabled"])
         for key in ("role_identity_test_verified", "candidate_sdk_conditional_put_supported",
-                    "remote_application_backup_verified", "commercial_activation_authorized"):
+                    "commercial_activation_authorized"):
             self.assertFalse(binding[key])
+        self.assertTrue(binding["remote_application_backup_verified"])
 
 
 if __name__ == "__main__":
