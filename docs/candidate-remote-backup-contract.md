@@ -135,3 +135,55 @@ autorización explícita del operador y resolución del control de seguridad.
 Propuesta de recursos, claves, permisos temporales y rollback:
 [comentario de coordinación](https://github.com/donardi-1997/bakata/pull/327#issuecomment-7553225148).
 No modificar TEST ni reintentar o eludir el control bloqueante.
+
+## Componentes S3 en preparación — NO listos para ejecución
+
+`scripts/candidate_remote_s3.py` contiene primitivas para clientes boto3
+separados: verificación de cuenta y rol STS, endpoint regional TLS,
+un único intento, bucket y claves fijadas, PUT con `IfNoneMatch`, SSE-S3
+y SHA-256, recibo final, GET por versión exacta y comparación de
+VersionId/checksum/cifrado/bytes. Hay un journal exclusivo con fsync y una
+función de reconciliación que lee una versión identificada sin reintentar.
+El restore aislado reutiliza los extractores y MariaDB desechable de #327;
+no arranca WP ni activa configuración histórica. La prueba SDK usa Stubber,
+sin red ni datos reales.
+
+**No es todavía un publicador/restaurador listo para operar**: faltan
+orquestador de entrada y carga segura desde disco, enlace obligatorio al
+lock y journal durante toda la publicación, retención segura de pin y
+journal en caso de caída, prueba integrada de restore S3 con SDK/identidades
+separadas, límites de recursos, recuperación verificada de los binds,
+revisión de seguridad y Full CI del SHA final. El callback de journal en la
+primitiva no garantiza por sí solo que el llamador use `ExclusiveJournal`.
+Un recibo de bytes no demuestra restore ni autenticidad independiente.
+No ejecutar estas funciones con datos reales hasta cerrar esas brechas y
+resolver el control de seguridad por el canal oficial.
+
+El backup local observado contiene 52.334.410 bytes en SQL+WP, unos
+0,052335 GB decimales por copia antes de recibos, versiones, binds y overhead.
+Treinta copias iguales serían aproximadamente 1,57 GB-mes si cada una
+permanece todo el mes, sin considerar solicitudes ni transferencia. Coste
+estimado = GB-mes × tarifa regional vigente + solicitudes/transferencias;
+no se ha consultado tarifa ni presupuesto. Retención recurrente, RPO/RTO y
+borrado requieren decisión específica; no habilitar lifecycle de expiración
+ni eliminar puntos existentes por esta propuesta.
+
+Los binds no están en estos objetos. El manifest de runtime fijado
+`80a3c10a5b5dcb4a9a83b55a69d8d766e05e41496e70a923a7ee9e1d92ab73bc`
+depende de BPR `e7361c65693ba9567e7e0c6c729d8b52b81f3fa0d5c584c540369be74067b5af`
+y assets `5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b`.
+`scripts/bakata_candidate_runtime_layer.py` reconstruye y verifica esos
+componentes, pero requiere fuentes separadas disponibles y comprobadas; no
+demuestra que estén respaldadas en S3. Ningún restore es completo hasta
+preservarlas y recuperar sus bytes por digest en aislamiento.
+
+**Intervención del operador sobre el bloqueo de herramienta:** localizar
+el evento original de denegación en el registro administrativo del entorno
+que ejecutó la prueba y aportar el identificador del evento, herramienta,
+regla/permiso y alcance permitido, sin credenciales ni payload. El
+administrador de ese entorno debe habilitar, si procede, la operación
+específica mediante su flujo de aprobación normal y confirmar el alcance
+y vigencia. El repositorio no identifica el producto, mensaje ni mecanismo
+exacto del control, por lo que no es posible dar un comando de desbloqueo
+seguro ni atribuirlo a IAM. No sustituir ese paso por otra herramienta,
+identidad, endpoint o permiso AWS.
