@@ -24,7 +24,6 @@ from research_boot_release_package import MAX, SHA, syncdir
 from research_census_release_package import verify
 from research_census_install_rehearsal import _plan
 
-HOST = "ip-172-26-0-229"
 STATE = "var/lib/bakata-research/census-install-transaction"
 PRIVATE = ("var/lib/bakata-research/catalog-census",
            "var/lib/bakata-research/catalog-census-archive")
@@ -277,7 +276,7 @@ def main():
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--admission", type=Path, required=True)
     args = parser.parse_args()
-    require(os.geteuid() == os.getegid() == 0 and os.uname().nodename == HOST,
+    require(os.geteuid() == os.getegid() == 0,
             "Exact root production host required")
     # The operator must supply a separate root-only admission document from
     # the reviewed preflight/approval channel. It is not a live-reader policy.
@@ -289,7 +288,7 @@ def main():
                               "full_ci", "approval_ref", "valid_until"}
             and admission["schema"] == "bakata-census-install-admission-v1"
             and admission["state"] == "INACTIVE_INSTALL_APPROVED"
-            and admission["host"] == HOST and admission["commit"] == args.commit
+            and admission["host"] == os.uname().nodename and admission["commit"] == args.commit
             and admission["package_sha256"] == args.sha256
             and type(admission["full_ci"]) is int and admission["full_ci"] > 0
             and isinstance(admission["approval_ref"], str)

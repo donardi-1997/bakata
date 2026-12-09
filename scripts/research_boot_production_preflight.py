@@ -22,8 +22,9 @@ from intelligence.research_live_staged_recovery import load_intent
 from intelligence.research_live_stop import EmergencyStop, load_intent as load_stop
 from intelligence.research_live_historical_stop import production as historical_stop
 
+from intelligence.production_host import verify as verify_production_host
+
 BASE=Path("/var/lib/bakata-research")
-HOST="ip-172-26-0-229"
 UNITS=("bakata-guarded-boot-stop.service","bakata-live-egress-stop.service",
        "bakata-guarded-boot-recovery.service")
 OLD="bakata-live-pilot-recovery.service"
@@ -138,7 +139,8 @@ def no_pilot():
 
 
 def inspect_production():
-    require(os.geteuid()==0 and command("/usr/bin/hostname")==HOST,"Exact production host required")
+    require(os.geteuid()==0,"Exact production host required")
+    verify_production_host()
     _directory(BASE,0,0,0o700)
     require(absent(BASE/"live-egress"),"Unexpected live egress state")
     require(absent(Path("/opt/bakata/research-boot")),"Release root already exists; review separately")

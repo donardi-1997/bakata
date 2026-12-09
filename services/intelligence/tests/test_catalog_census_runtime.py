@@ -236,6 +236,16 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(runtime.executions, 0)
         self.assertEqual(result["budget_charged"], 3)
 
+    def test_default_publisher_is_release_relative(self):
+        from intelligence import catalog_census_runtime as runtime
+        root = next((parent for parent in Path(runtime.__file__).resolve().parents
+                     if (parent/"infra/research-worker").is_dir()), None)
+        if root is None:
+            self.skipTest("release layout not present")
+        self.assertEqual(runtime.PUBLISHER,
+                         root/"infra/research-worker/catalog-census-publication.php")
+        self.assertTrue(runtime.PUBLISHER.is_file())
+
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
         tick(self.root, policy_path=self.policy, now=1795748600,

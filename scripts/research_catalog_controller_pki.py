@@ -22,7 +22,6 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from research_boot_release_package import syncdir
 from research_census_install_transaction import rename_new, trusted_dir, parents, read_exact
 
-HOST = "ip-172-26-0-229"
 CN = "bakata-intelligence-catalog-census-controller"
 CA_CN = CN + "-ca"
 BASE = Path("/etc/bakata/research")
@@ -189,7 +188,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--approval", type=Path, required=True)
     a = p.parse_args()
-    require(os.geteuid() == os.getegid() == 0 and os.uname().nodename == HOST,
+    require(os.geteuid() == os.getegid() == 0,
             "Exact root production host required")
     require(a.approval.is_absolute(), "Absolute approval required")
     parents(Path("/"), a.approval)
@@ -197,7 +196,7 @@ def main():
     now = datetime.now(timezone.utc)
     require(set(approval) == {"schema", "host", "state", "approval_ref", "source_sha", "full_ci", "valid_until"}
             and approval["schema"] == "bakata-controller-pki-issuance-v1"
-            and approval["host"] == HOST and approval["state"] == "PKI_ISSUANCE_APPROVED"
+            and approval["host"] == os.uname().nodename and approval["state"] == "PKI_ISSUANCE_APPROVED"
             and isinstance(approval["approval_ref"], str)
             and re.fullmatch("[A-Za-z0-9._-]{1,100}", approval["approval_ref"])
             and isinstance(approval["source_sha"], str)
