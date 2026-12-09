@@ -218,7 +218,7 @@ def parse_observation(result, hostname, actual):
     optional = {"RELEASE_JOURNAL","LAST_SUCCESS"}
     if set(fields) not in (required,required|optional):
         return None
-    journal = parse_fields(fields, actual in ("bakata-dev-2gb","bakata-prod-2gb"))
+    journal = parse_fields(fields, actual == "bakata-prod-2gb")
     if journal is None:
         return None
     if fields["HOST"] != hostname or not SHA.fullmatch(fields["HEAD"]):

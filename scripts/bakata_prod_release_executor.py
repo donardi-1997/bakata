@@ -1,0 +1,251 @@
+"""BCO-12: production release executor core (rehearsable, fail-closed).
+
+Shares the persistent operations lock and the installation marker with the
+production backup tooling owned by the recovery workstream:
+``/run/lock/bakata-candidate-ops.lock`` and
+``/var/lib/bakata/production/installation-in-progress``.
+
+The transaction is: lock, exclusive marker, verified backup, verified immutable
+release, atomic pointer switch, smoke, receipt; any failure restores the exact
+previous pointer. A durable journal allows recovery after an interruption.
+
+Nothing here talks to AWS, Docker or the real host: paths and smoke checks are
+injected, so the whole state machine is rehearsed on disposable files.
+"""
+import contextlib
+import datetime as dt
+import gzip
+import hashlib
+import json
+import os
+import re
+import stat
+import tarfile
+from pathlib import Path
+
+LOCK = Path("/run/lock/bakata-candidate-ops.lock")
+BACKUP_ROOT = Path("/var/backups/bakata-prod-candidate")
+MARKER = Path("/var/lib/bakata/production/installation-in-progress")
+JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
+RELEASES = Path("/srv/bakata/releases")
+CURRENT = Path("/srv/bakata/current")
+MAX_BACKUP_AGE = dt.timedelta(hours=24)
+RECEIPT_SCHEMA = "bakata-prod-release-receipt-v1"
+RELEASE_SCHEMA = "bakata-release-manifest-v1"
+BACKUP_FILES = ("database.sql.gz", "wordpress.tar.gz")
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def _regular(path):
+    path = Path(path)
+    return path.is_file() and not path.is_symlink()
+
+
+@contextlib.contextmanager
+def operations_lock(path=LOCK):
+    """Exclusive non-blocking lock on the shared persistent operations file."""
+    import fcntl
+    path = Path(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a+b") as lock:
+        info = os.fstat(lock.fileno())
+        if (info.st_uid != os.geteuid() or not stat.S_ISREG(info.st_mode)
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("unsafe-lock")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError("operations-lock-busy")
+        yield
+
+
+def _stamp(name):
+    match = re.fullmatch(r"backup-([0-9]{8}T[0-9]{6}Z)", name)
+    if not match:
+        return None
+    try:
+        return dt.datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def verify_backup(folder, now=None, max_age=MAX_BACKUP_AGE):
+    """A recovery point counts only with complete, matching and fresh bytes."""
+    folder = Path(folder)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("invalid-backup")
+    captured = _stamp(folder.name)
+    if captured is None:
+        raise ValueError("invalid-backup")
+    if now is not None and (now.astimezone(dt.timezone.utc) - captured > max_age
+                            or captured > now.astimezone(dt.timezone.utc) + dt.timedelta(minutes=5)):
+        raise ValueError("backup-too-old")
+    manifest = folder / "SHA256SUMS"
+    if not _regular(manifest):
+        raise ValueError("invalid-backup-manifest")
+    rows = {}
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  (\S+)", line)
+        if not match or match.group(2) in rows or match.group(2) not in BACKUP_FILES:
+            raise ValueError("invalid-backup-manifest")
+        rows[match.group(2)] = match.group(1)
+    if set(rows) != set(BACKUP_FILES):
+        raise ValueError("incomplete-backup")
+    for name, expected in rows.items():
+        path = folder / name
+        if not _regular(path) or path.stat().st_size <= 0 or digest(path) != expected:
+            raise ValueError("backup-checksum-mismatch")
+    with gzip.open(folder / BACKUP_FILES[0], "rb") as stream:
+        if b"CREATE TABLE" not in stream.read(1024 * 1024):
+            raise ValueError("database-dump-invalid")
+    with tarfile.open(folder / BACKUP_FILES[1], "r:gz") as archive:
+        if not any(member.name.endswith("wp-config.php") for member in archive):
+            raise ValueError("wordpress-archive-invalid")
+    return {"captured": captured.isoformat(),
+            "database_sha256": rows[BACKUP_FILES[0]],
+            "wordpress_sha256": rows[BACKUP_FILES[1]]}
+
+
+def verify_release(release):
+    """Every file in the immutable release must match its manifest digest."""
+    release = Path(release)
+    if release.is_symlink() or not release.is_dir():
+        raise ValueError("invalid-release")
+    manifest = release / "release-manifest.json"
+    if not _regular(manifest):
+        raise ValueError("invalid-release-manifest")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        raise ValueError("invalid-release-manifest")
+    files = data.get("files") if type(data) is dict else None
+    if data.get("schema") != RELEASE_SCHEMA or type(files) is not dict or not 0 < len(files) <= 5000:
+        raise ValueError("invalid-release-manifest")
+    for name, expected in files.items():
+        relative = Path(name)
+        if (relative.is_absolute() or ".." in relative.parts or not isinstance(expected, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", expected)):
+            raise ValueError("unsafe-release-path")
+        path = release / relative
+        if not _regular(path) or digest(path) != expected:
+            raise ValueError("release-file-mismatch")
+    return {"files": len(files), "manifest_sha256": digest(manifest)}
+
+
+def _point(current, target):
+    current = Path(current)
+    target = Path(target)
+    if not target.is_absolute() or target.is_symlink() or not target.is_dir():
+        raise ValueError("invalid-release-target")
+    if current.is_symlink():
+        previous = Path(os.readlink(current))
+        if not previous.is_absolute():
+            raise ValueError("invalid-previous-pointer")
+    elif current.exists() or current.is_symlink():
+        raise ValueError("current-not-symlink")
+    else:
+        previous = None
+    staging = current.with_name(current.name + ".next")
+    if staging.exists() or staging.is_symlink():
+        raise ValueError("staging-pointer-exists")
+    os.symlink(str(target), staging)
+    os.replace(staging, current)
+    return previous
+
+
+def write_journal(path, row):
+    path = Path(path)
+    raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    staging = path.with_name(path.name + ".tmp")
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(staging, path)
+
+
+def read_journal(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if type(data) is dict and data.get("schema") == RECEIPT_SCHEMA else None
+
+
+def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
+            lock_factory=operations_lock, smoke, now=None):
+    """One release transaction. Raises on any unmet gate; never half-claims success."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    marker = Path(marker)
+    receipt = {"schema": RECEIPT_SCHEMA, "state": "starting", "release": str(release),
+               "created": now.isoformat(), "verified": False}
+    with lock_factory():
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("installation-marker-present")
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
+        try:
+            backup_receipt = verify_backup(backup, now)
+            release_receipt = verify_release(release)
+            receipt.update(backup=backup_receipt, release=release_receipt)
+            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "switching",
+                                    "target": str(Path(release).resolve()),
+                                    "previous": str(Path(os.readlink(current))) if Path(current).is_symlink() else None,
+                                    "created": now.isoformat()})
+            previous = _point(current, Path(release))
+            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "verifying",
+                                    "target": str(Path(release).resolve()),
+                                    "previous": str(previous) if previous else None,
+                                    "created": now.isoformat()})
+            try:
+                smoke()
+            except Exception:
+                if previous is None:
+                    Path(current).unlink()
+                else:
+                    _point(current, previous)
+                write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "rolled-back",
+                                        "target": str(Path(release).resolve()),
+                                        "previous": str(previous) if previous else None,
+                                        "created": now.isoformat()})
+                raise ValueError("smoke-failed-rolled-back")
+            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "succeeded",
+                                    "target": str(Path(release).resolve()),
+                                    "previous": str(previous) if previous else None,
+                                    "created": now.isoformat()})
+            receipt.update(state="succeeded", verified=True, previous=str(previous) if previous else None)
+        finally:
+            marker.unlink(missing_ok=True)
+    return receipt
+
+
+def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
+    """Reconcile an interrupted transaction; never promotes on ambiguity."""
+    row = read_journal(journal)
+    if row is None:
+        return {"state": "nothing-to-recover"}
+    state = row.get("state")
+    if state in ("succeeded", "rolled-back"):
+        return {"state": state}
+    target, previous = row.get("target"), row.get("previous")
+    pointer = str(Path(os.readlink(current))) if Path(current).is_symlink() else None
+    if state not in ("switching", "verifying") or not isinstance(target, str):
+        return {"state": "reconciliation-required"}
+    if pointer == target and isinstance(previous, str):
+        _point(current, Path(previous))
+        write_journal(journal, dict(row, state="rolled-back", recovered=True))
+        return {"state": "rolled-back", "previous": previous}
+    if pointer == previous or pointer is None:
+        write_journal(journal, dict(row, state="rolled-back", recovered=True))
+        return {"state": "rolled-back", "previous": previous}
+    return {"state": "reconciliation-required", "observed": pointer}

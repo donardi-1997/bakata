@@ -272,7 +272,7 @@ class PrelaunchBoundaryTests(unittest.TestCase):
 
     def test_static_page_does_not_collect_or_execute(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
-        page = (root / "prelaunch/index.html").read_text().lower()
+        page = (root / "prelaunch/index.html").read_text(encoding="utf-8").lower()
         self.assertIn('lang="es-co"', page)
         self.assertIn("pedidos y los pagos no están disponibles", page)
         for item in ("<script", "<form", "<iframe", "http://", "https://",

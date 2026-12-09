@@ -67,6 +67,23 @@ def restore_files(archive, target):
     return files
 
 
+def restore_database_ready(name):
+    # mariadb-admin ping can succeed during entrypoint initialization or even
+    # when authentication is denied. Require the final daemon as PID 1,
+    # initialized InnoDB, and a successful authenticated SQL query.
+    try:
+        result = subprocess.run(
+            ["docker", "exec", name, "sh", "-ec",
+             'test "$(cat /proc/1/comm)" = mariadbd; '
+             'healthcheck.sh --connect --innodb_initialized >/dev/null; '
+             'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '
+             '-uroot --batch --skip-column-names -e "SELECT 1"'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == b"1"
+
+
 def restore_database(dump):
     token = secrets.token_hex(6)
     name = "bakata-restore-check-" + token
@@ -88,11 +105,7 @@ def restore_database(dump):
         created_container = True
         ready = False
         for _ in range(40):
-            p = subprocess.run(["docker", "exec", name, "sh", "-ec",
-                                'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-admin '
-                                '--protocol=socket -uroot ping'],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if p.returncode == 0:
+            if restore_database_ready(name):
                 ready = True
                 break
             time.sleep(1)
@@ -111,8 +124,15 @@ def restore_database(dump):
                     proc.stdin.close()
                     if proc.wait(timeout=180):
                         raise RuntimeError("isolated-database-import-failed")
+                except BrokenPipeError as exc:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=10)
+                    # Do not emit SQL errors, which can contain private values.
+                    raise RuntimeError("isolated-database-import-pipe-closed") from exc
                 except BaseException:
-                    proc.kill()
+                    if proc.poll() is None:
+                        proc.kill()
                     proc.wait()
                     raise
         count = int(command(
