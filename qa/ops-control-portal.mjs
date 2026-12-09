@@ -23,7 +23,7 @@ try{
       {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
       {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
     ],
-    github:{state:"available",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
+    github:{state:"available",auth:"public",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
       commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
         date:"2026-12-09T11:00:00Z",ci:{state:"success",run_id:70,attempt:1},artifact:"listed",
         deployed_to:["production"],full_ci_verified:false}],
@@ -125,6 +125,7 @@ try{
   const releases=page.locator("#releases");
   assert.equal(await releases.locator("[data-target]").count(),2);
   assert.match(await releases.innerText(),/Versiones y commits de main/);
+  assert.match(await releases.innerText(),/acceso público sin credencial/);
   assert.match(await releases.innerText(),/feat: fixture commit/);
   assert.match(await releases.innerText(),/CI exitoso/);
   assert.match(await releases.innerText(),/Desplegado en: PROD/);
