@@ -1,5 +1,6 @@
 """Offline guard against Dev backup and commercial automation regressions."""
 import ast
+import json
 from pathlib import Path
 import unittest
 
@@ -32,6 +33,30 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertIn("sha(path)", source)
         self.assertIn("disposable-restore-cleanup-failed", source)
         self.assertIn('"deployment_authorized": False', source)
+
+    def test_remote_storage_binding_is_candidate_only_and_non_authorizing(self):
+        root = SCRIPT.resolve().parents[1]
+        binding = json.loads((root / "infra/ops-control/candidate-backup-storage.json").read_text(encoding="utf-8"))
+        self.assertEqual(binding["schema"], "bakata-candidate-backup-storage-v1")
+        self.assertEqual(binding["candidate"], "bakata-prod-2gb")
+        self.assertEqual(binding["bucket"], "bakata-prod-candidate-backups-765761474007-us-east-1")
+        self.assertEqual(binding["account"], "765761474007")
+        self.assertEqual(binding["region"], "us-east-1")
+        self.assertEqual(binding["versioning"], "Enabled")
+        self.assertEqual(binding["encryption"], "AES256")
+        self.assertEqual(binding["ownership"], "BucketOwnerEnforced")
+        self.assertEqual(binding["public_access_block"],
+                         dict(BlockPublicAcls=True, IgnorePublicAcls=True,
+                              BlockPublicPolicy=True, RestrictPublicBuckets=True))
+        self.assertTrue(binding["tls_required"])
+        self.assertEqual(binding["abort_incomplete_multipart_days"], 7)
+        self.assertIsNone(binding["completed_object_expiration_days"])
+        self.assertEqual(binding["data_prefix"], "rehearsals/")
+        self.assertEqual(binding["synthetic_storage_test"]["key"], "validation/storage-contract-v1.json")
+        self.assertNotEqual(binding["synthetic_storage_test"]["version_id"], "null")
+        for key in ("publisher_role_provisioned", "restore_role_provisioned",
+                    "remote_application_backup_verified", "commercial_activation_authorized"):
+            self.assertFalse(binding[key])
 
 
 if __name__ == "__main__":

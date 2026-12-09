@@ -1,0 +1,30 @@
+{
+  "schema": "bakata-candidate-backup-storage-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "candidate": "bakata-prod-2gb",
+  "bucket": "bakata-prod-candidate-backups-765761474007-us-east-1",
+  "versioning": "Enabled",
+  "encryption": "AES256",
+  "ownership": "BucketOwnerEnforced",
+  "public_access_block": {
+    "BlockPublicAcls": true,
+    "IgnorePublicAcls": true,
+    "BlockPublicPolicy": true,
+    "RestrictPublicBuckets": true
+  },
+  "tls_required": true,
+  "abort_incomplete_multipart_days": 7,
+  "completed_object_expiration_days": null,
+  "synthetic_storage_test": {
+    "key": "validation/storage-contract-v1.json",
+    "version_id": "pm0oeCaUdVmOCGttjZ5Jmy6.wqBk9OS_",
+    "sha256_base64": "0CfYXIbDjxu06f7Fq19zAzit93911KzoFgswxuF460Q=",
+    "bytes": 104
+  },
+  "data_prefix": "rehearsals/",
+  "publisher_role_provisioned": false,
+  "restore_role_provisioned": false,
+  "remote_application_backup_verified": false,
+  "commercial_activation_authorized": false
+}
