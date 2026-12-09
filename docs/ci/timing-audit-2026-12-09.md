@@ -87,6 +87,20 @@ synthetic WooCommerce draft CRUD" (~59 s), seguido del boot del candidato live.
 La matriz ya reutiliza artefactos del job de preparación; el costo restante es
 trabajo real de instalación/activación en WordPress.
 
+## Actionlint binary cache (measured)
+
+`offline_contracts` restores the pinned actionlint binary instead of running
+`go install` every time (cache saved from protected main only).
+
+| Run | Restore | go install + validate | Save | `offline_contracts` job |
+|---|---:|---:|---:|---:|
+| 48421902388 (cache miss, first main run) | 0 s | 11 s | 2 s | 69 s |
+| 48422280924 (cache hit, next main run) | 3 s | 0 s | skipped | 59 s |
+
+Net: **-10 s (-14.5 %)** in `offline_contracts`, with the same actionlint version
+and the same negative control. Wall clock is unchanged because this lane is not
+the critical path.
+
 ## Playwright browser cache
 
 All required CI browser suites launch headless browsers. The cached Playwright
