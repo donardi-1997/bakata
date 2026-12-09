@@ -227,7 +227,7 @@ function renderReleaseCenter(panel,data){
     row.append(element("p",meta.join(" · "),"note"));
     list.append(row);
   }
-  panel.append(list.length?list:element("p","Sin commits en esta página.","note"));
+  panel.append(list.childElementCount?list:element("p","Sin commits en esta página.","note"));
   const actions=element("div",null,"actions");
   if(Number.isSafeInteger(gh.page)&&gh.page>1){
     const back=element("button","Volver a los más recientes","secondary");back.type="button";

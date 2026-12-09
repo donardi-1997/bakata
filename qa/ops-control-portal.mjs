@@ -259,7 +259,7 @@ try{
   assert.match(await page.locator("#p1").innerText(),/Sin muestra reciente de pull requests/);
   assert.doesNotMatch(await page.locator("#p1").innerText(),/v3\.0\.0/);
   assert.match(await releases.innerText(),/CI exacto de main: sin verificar/);
-  assert.equal(await releases.locator("a").count(),1);
+  assert.equal(await releases.locator("a:not(#release-commits a)").count(),1);
   assert.equal(await version.inputValue(),"");
   assert.equal(await version.isDisabled(),true);
   mode="stale-billing";
@@ -287,7 +287,7 @@ try{
   assert.doesNotMatch(await page.locator("#p0").innerText(),/Checkout montado de producción/);
   assert.match(await metrics.nth(0).innerText(),/Sin verificar/);
   assert.match(await metrics.nth(1).innerText(),/0 \/ 3/);
-  assert.equal(await releases.locator("a").count(),0);
+  assert.equal(await releases.locator("a:not(#release-commits a)").count(),0);
   assert.match(await releases.innerText(),/Sin evidencia suficiente/);
   assert.equal(await page.locator("#finops").count(),1);
   mode="unavailable";

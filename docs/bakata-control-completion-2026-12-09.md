@@ -111,7 +111,10 @@ el test se ejecuta en `ops-control-validation.yml`.
 Evidencia local: `test_bakata_control_portal.py` 23/23, `test_bakata_ops_deploy.py`
 9/9, `test_bakata_ops_release_center.py` 15/15, `test_bakata_ops_release.py` 18/18,
 `test_bakata_ops_dashboard.py` 15/15, `test_bci_release_targets.py` 17/17;
-`bci_security.py` y `bci_parallel.py --check` conformes.
+`bci_security.py` y `bci_parallel.py --check` conformes; navegador
+`node qa/ops-control-portal.mjs` PASS (con las correcciones del operador:
+`list.childElementCount` y selectores de enlaces que excluyen
+`#release-commits a`).
 
 ## Operaciones AWS preparadas (no ejecutadas)
 
