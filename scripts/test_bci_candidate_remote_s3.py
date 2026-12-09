@@ -155,6 +155,11 @@ class RemoteS3Tests(unittest.TestCase):
         client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="fixture-key",
                               aws_secret_access_key="fixture-secret",
                               config=Config(retries={"total_max_attempts": 1}))
+        members = client.meta.service_model.operation_model("PutObject").input_shape.members
+        if not {"IfNoneMatch", "ChecksumSHA256"} <= set(members):
+            with self.assertRaisesRegex(ValueError, "SDK lacks conditional checksum support"):
+                remote.sdk_contract(client)
+            return
         remote.sdk_contract(client)
         body = b"synthetic fixture"
         with Stubber(client) as stub:
