@@ -118,6 +118,37 @@ final class FunnelPanel
         finally { echo '</section>'; }
     }
 
+    /** Read-only observed ranking publication; never a coverage or sale claim. */
+    private static function renderObservedRanking(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-observed-ranking"><h3>Ranking observado</h3>';
+        if (!ObservedFunnelPublishedView::enabled()) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+            return;
+        }
+        try { $read=ObservedFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
+        $status=$read['status']??'invalid';
+        if ($status!=='fresh') {
+            echo '<p role="status">Sin publicación observada fresca ('.esc_html($status).').</p></section>';
+            return;
+        }
+        $data=$read['data'];
+        echo '<p class="bk-muted">Captura: '.esc_html(gmdate('Y-m-d H:i:s',$data['as_of'])).' UTC · Cobertura no certificada · Sin autorización comercial.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Evaluados','value'=>number_format($data['evaluated'],0,',','.'),'hint'=>'Máximo 60 por página','tone'=>'primary'],
+            ['label'=>'Seleccionados','value'=>number_format(count($data['shortlist']),0,',','.'),'hint'=>'Presupuesto de investigación'],
+            ['label'=>'En revisión','value'=>number_format($data['counts']['review'],0,',','.'),'hint'=>'Requieren datos o decisión','tone'=>'warning'],
+            ['label'=>'Bloqueados','value'=>number_format($data['counts']['blocked'],0,',','.'),'hint'=>'Evidencia inválida o vencida','tone'=>'error'],
+        ]);
+        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>#</th><th>Producto</th><th>Estado</th><th>Stock reportado</th><th>Razones</th></tr></thead><tbody>';
+        foreach ($data['ranking'] as $row) {
+            echo '<tr><td>'.esc_html((string)$row['position']).'</td><td>'.esc_html($row['candidate_id']).'</td>'
+                .'<td>'.esc_html($row['state']).'</td><td>'.esc_html($row['stock_reported']===null?'Desconocido':(string)$row['stock_reported']).'</td>'
+                .'<td>'.esc_html(implode(', ',$row['reasons'])).'</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
     private static function renderObserved(): void
     {
         global $wpdb;
@@ -128,6 +159,7 @@ final class FunnelPanel
             $filters=self::observedFilters();
             $now=time();
             self::renderObservedOverview($now);
+            self::renderObservedRanking($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
             $rows=[];

@@ -118,3 +118,23 @@ ck($approvedRows['state']==='authorized-for-read' && count($approvedRows['rows']
 $none=$reader::recommendations($clock,[$second],$policy);
 ck($none['state']==='no-authorized-recommendations' && $none['rows']===[] && $none['commercial_authorized']===false);
 echo "Recommendation authorization mechanism PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/ObservedFunnelPublishedView.php';
+$observedView=['schema'=>'bakata-bif-observed-view-v1','mode'=>'observed-bridge','as_of'=>$now,
+ 'store_id'=>'1','policy_digest'=>str_repeat('a',64),'input_digest'=>str_repeat('b',64),
+ 'evaluated'=>2,'counts'=>['blocked'=>0,'review'=>2,'excluded'=>0,'watch'=>0,'shortlisted'=>0],
+ 'shortlist'=>[],'ranking'=>[
+   ['position'=>1,'candidate_id'=>'dropi-1-96','state'=>'review','reasons'=>['category-missing'],'stock_reported'=>0],
+   ['position'=>2,'candidate_id'=>'dropi-1-97','state'=>'review','reasons'=>['stock-unknown'],'stock_reported'=>null]],
+ 'ranking_truncated'=>false,'coverage_verified'=>false,'commercial_authorized'=>false,'provider_queries'=>0];
+$viewDecode=static fn($d)=>\Bakata\Core\Intelligence\ObservedFunnelPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($viewDecode($observedView)===$observedView);
+foreach ([['coverage_verified',true],['commercial_authorized',true],['provider_queries',1],
+          ['extra',1],['as_of',$now+301],['policy_digest','x'],
+          ['counts',['blocked'=>1,'review'=>2,'excluded'=>0,'watch'=>0,'shortlisted'=>0]],
+          ['ranking',[['position'=>3,'candidate_id'=>'dropi-1-96','state'=>'review','reasons'=>[],'stock_reported'=>0]]],
+          ['ranking',[['position'=>1,'candidate_id'=>'dropi-1-96','state'=>'unknown','reasons'=>[],'stock_reported'=>0]]]] as [$key,$value]) {
+ $bad=$observedView;$bad[$key]=$value;
+ try {$viewDecode($bad);throw new RuntimeException('accepted invalid observed view');} catch(InvalidArgumentException) {}
+}
+echo "Observed funnel view validation PASS\n";
