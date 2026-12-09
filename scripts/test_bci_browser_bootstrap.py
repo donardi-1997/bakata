@@ -73,3 +73,38 @@ esac
         result, log = self.execute(hosted=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(log, "")
+
+    def test_locked_npm_install_precedes_chromium_and_scopes_skip_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts").mkdir()
+            (root / "bin").mkdir()
+            shutil.copyfile(ROOT / "scripts/bci-browser-runtime.sh",
+                            root / "scripts/bci-browser-runtime.sh")
+            (root / "scripts/bci-chromium-runtime.sh").write_text(
+                'test -z "${PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:-}" || exit 9\n'
+                'printf "chromium:%s\\n" "$1" >> "$BCI_TEST_LOG"\n')
+            for command in ("python3", "npm", "git"):
+                script = root / "bin" / command
+                script.write_text(
+                    '#!/usr/bin/env bash\n'
+                    'printf "%s:%s\\n" "${0##*/}" "${PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:-unset}" >> "$BCI_TEST_LOG"\n'
+                    'if [[ "${0##*/}" == npm ]]; then exit "$BCI_TEST_NPM"; fi\n')
+                script.chmod(0o700)
+            log = root / "runtime.log"
+            env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                       BCI_TEST_LOG=str(log), BCI_TEST_NPM="0",
+                       GITHUB_STEP_SUMMARY=str(root / "summary"))
+            env.pop("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", None)
+            args = ["bash", "scripts/bci-browser-runtime.sh", "true"]
+            result = subprocess.run(args, cwd=root, env=env, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.read_text().splitlines(),
+                             ["python3:unset", "npm:1", "git:unset", "chromium:true"])
+            log.unlink()
+            env["BCI_TEST_NPM"] = "4"
+            result = subprocess.run(args, cwd=root, env=env, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertEqual(result.returncode, 4)
+            self.assertEqual(log.read_text().splitlines(), ["python3:unset", "npm:1"])
