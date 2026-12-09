@@ -102,11 +102,11 @@ class PortalTests(unittest.TestCase):
 
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
-        row={"name":"bakata-dev-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"development"}],
+        row={"name":"bakata-prod-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"production"}],
              "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
         client.get_instances.return_value={"instances":[row]}
-        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.1"}]}
-        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-dev-2gb","state":"available","name":"private-snapshot"}]}
+        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-2gb","ipAddress":"203.0.113.1"}]}
+        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-prod-2gb","state":"available","name":"private-snapshot"}]}
         result=portal.collect(client)
         self.assertEqual(result["environments"][0]["network"],"verified")
         self.assertEqual(result["environments"][0]["snapshots"],1)
@@ -368,9 +368,24 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(r["BillingSchedule"]["Properties"]["ScheduleExpression"],"cron(5 3 * * ? *)")
         host=r["HostWriter"]["Properties"]
         self.assertEqual(host["Policies"][0]["PolicyDocument"]["Statement"][0]["Action"],"s3:PutObject")
-        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLSMEFSS4UX:mi-03c850e1e5e8f0cc5")
+        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLTSJCD7ULG:mi-071156ed6317fad48")
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
+
+    def test_collectors_bind_current_production_identity(self):
+        from bakata_ops_targets import destination
+        prod = destination("production")
+        self.assertEqual(collect_p0.NODE, prod.managed_instance)
+        self.assertEqual(collect_p0.HOST, prod.hostname)
+        self.assertIn(f'hostname -s)" = {prod.hostname}', collect_p0.HOST_COMMAND)
+        root = ROOT/"infra/ops-control"
+        observer = (root/"host_observer.py").read_text()
+        self.assertIn(f'assumed-role/BakataProdSSMRole/{prod.managed_instance}"', observer)
+        self.assertIn(f'HOSTNAME="{prod.hostname}"', observer)
+        for name in ("collect_p0.py", "host_observer.py"):
+            text = (root/name).read_text()
+            self.assertNotIn("mi-03c850e1e5e8f0cc5", text)
+            self.assertNotIn("ip-172-26-1-7", text)
 
     def test_packaged_collectors_execute_only_their_mode(self):
         import types

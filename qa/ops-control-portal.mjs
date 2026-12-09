@@ -19,7 +19,7 @@ try{
   const data={
     captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
-      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-dev-2gb",tag:"development",state:"running",network:"verified",snapshots:1},
+      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
       {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
     ]
   };

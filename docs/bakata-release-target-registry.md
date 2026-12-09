@@ -6,8 +6,13 @@ dos Lightsail running y dos nodos ManagedInstance Linux Online.
 
 | Ambiente | Nombre lógico | Nombre físico Lightsail | IP privada | SSM |
 | --- | --- | --- | --- | --- |
-| production | bakata-prod-2gb | bakata-dev-2gb | 172.26.1.7 | mi-03c850e1e5e8f0cc5 |
+| production | bakata-prod-2gb | bakata-prod-2gb | 172.26.0.229 | mi-071156ed6317fad48 |
 | qa | bakata-qa-2gb | bakata-qa-2gb | 172.26.4.126 | mi-0a10430256ad6f22d |
+
+Reconciliación 2026-12-09: el propietario eliminó la instancia `bakata-dev-2gb`
+(BCO-11c); inventario AWS vigente solo contiene las dos filas anteriores. La IP
+estática pública 98.86.5.107 se conserva asociada a producción con su nombre
+histórico `bakata-dev-ip`; el nombre del recurso no identifica al host.
 
 ARN exacto de cada instancia fijado en scripts/bakata_ops_targets.py.
 No existe un destino Dev seleccionable. Nombre histórico no otorga permisos
