@@ -1,9 +1,28 @@
 """Shared field names for explicit, reviewed unit-economics inputs."""
+from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
+
+_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
 
 COST_FIELDS = (
     "supplier_cost_minor", "shipping_minor", "fixed_fee_minor",
     "return_reserve_minor", "other_cost_minor", "variable_deduction_bps",
 )
+
+
+def scenario_metrics(economics, price):
+    """Shared exact scenario values; callers choose their published formatting."""
+    contribution = economics.contribution_minor
+    if contribution is None:
+        roas = None
+    elif contribution > 0:
+        with localcontext(_CONTEXT):
+            roas = Decimal(price)/Decimal(contribution)
+    else:
+        roas = None
+    return {"price_minor": price, "contribution_minor": contribution,
+            "margin_pct": economics.margin_pct,
+            "max_cpa_minor": max(contribution, 0) if contribution is not None else None,
+            "breakeven_roas": roas}
 
 
 def break_even_price(fixed_minor, variable_deduction_bps):
