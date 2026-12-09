@@ -14,7 +14,7 @@ from . import composite_runtime, production_host
 
 RECORD = Path("/etc/bakata/research/reader-admission.json")
 ARCHIVE = "reader-admission.previous.json"
-INSTALL_RECEIPT = Path("/var/lib/bakata-research/census-install-transaction/accepted.json")
+INSTALL_RECEIPT = Path("/var/lib/bakata-research/census-install-transaction/installed.json")
 RELEASE_ROOT = Path("/srv/bakata/releases")
 SCHEMA = "bakata-reader-admission-v2"
 STATE = "READER_ADMISSION_APPROVED"

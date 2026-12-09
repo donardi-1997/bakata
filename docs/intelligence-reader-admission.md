@@ -15,7 +15,7 @@ o IDs de contenedores transitorios:
    `/srv/bakata/releases/.../runtime-manifest.json`, identificado por el
    SHA-256 de su JSON canónico.
 3. Release del lector: recibo inactivo
-   `/var/lib/bakata-research/census-install-transaction/accepted.json`
+   `/var/lib/bakata-research/census-install-transaction/installed.json`
    (`bakata-census-install-v1`, `CENSUS_INACTIVE_INSTALL_PASS`).
 
 La admisión durable es
@@ -47,7 +47,7 @@ Solo lectura para observar:
     python -c "from intelligence.production_host import read; print(read())"
     ls -la /srv/bakata/releases
     sha256sum /srv/bakata/releases/<dir>/runtime-manifest.json
-    cat /var/lib/bakata-research/census-install-transaction/accepted.json
+    cat /var/lib/bakata-research/census-install-transaction/installed.json
 
 Verificar el manifiesto y su identidad:
 
