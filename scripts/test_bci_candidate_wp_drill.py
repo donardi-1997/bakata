@@ -6,6 +6,7 @@ import bakata_candidate_wp_drill as drill
 import bakata_candidate_runtime_layer as runtime
 import bakata_candidate_rollback_drill as rollback
 import bakata_candidate_admin_drill as admin
+import bakata_candidate_readiness as readiness
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -65,6 +66,21 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertIn("wp_delete_user", admin.REMOVE)
         self.assertIn("get_user_by('login'", admin.REMOVE)
         self.assertIn("wp_insert_user", admin.CREATE)
+
+    def test_candidate_readiness_never_authorizes_or_claims_activation(self):
+        checks = {key: True for key in
+                  ("wp_isolated", "db_isolated", "internal_network",
+                   "immutable_mounts", "candidate_receipt_present",
+                   "tls_chain_present", "nginx_active", "broker_socket_active",
+                   "backup_timer_active", "control_host_timer_active")}
+        result = readiness.evaluate(checks)
+        self.assertEqual(result["status"], "blocked")
+        self.assertFalse(result["deployment_authorized"])
+        self.assertFalse(result["production_activated"])
+        self.assertFalse(result["cutover_approved"])
+        self.assertTrue(all(result["checks"].values()))
+        self.assertFalse(readiness.evaluate({})["checks"]["tls_chain_present"])
+        self.assertFalse(readiness.isolated({}, drill.NETWORK))
 
 
 if __name__ == "__main__":

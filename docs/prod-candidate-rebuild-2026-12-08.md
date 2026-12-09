@@ -194,6 +194,10 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   despacho BCI
   [48197402788](https://github.com/donardi-1997/bakata/actions/runs/48197402788)
   `success`, seis lanes y `checks`. No aprueba el siguiente commit.
+- Full CI del SHA `39387152c700342e679509a4c2ec91568aa599a7`:
+  despacho BCI
+  [48198158046](https://github.com/donardi-1997/bakata/actions/runs/48198158046)
+  `success`, seis lanes y `checks`. No aprueba el siguiente commit.
 - Inventario original read-only `14d26058-5586-4f18-972c-0b077d389606`:
   backup y Control Host tienen timers habilitados; censo Dropi sigue
   deshabilitado. SSM `a2b87376-6c8a-493f-8ea7-cf3c063d5852`:
@@ -208,6 +212,15 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   y binding de identidad/credenciales específico; mantener ambos timers
   ausentes en la candidata. Nginx no debe escuchar puertos ni servir
   comercio hasta disponer de configuración y certificado nuevos revisados.
+- Preflight de pipeline **read-only** `scripts/bakata_candidate_readiness.py`
+  (no instalador ni recibo): SSM `f11a4ec8-476e-4876-a7d9-102e63f6cf8a`
+  terminó `Failed/2` **por diseño**, `status=blocked` y
+  `deployment_authorized=false`. Verificó WP/DB, red interna y binds;
+  faltan recibo de activación, certificado TLS, Nginx activo, broker,
+  backup y Control Host. Censo comercial permanece inactivo. Su contrato
+  offline asegura que incluso un fixture con todos los checks en `true`
+  no pueda afirmar autorización, activación ni cutover. No tratar el
+  exit 2 deliberado como fallo de restauración ni el checklist como GO.
 
 ## Gates pendientes
 
