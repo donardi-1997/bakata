@@ -55,9 +55,10 @@ try {
   assert.equal((await rp.goto(operationalUrl))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_operational_center_clear'}})).status(),403);
   const visibleUrl=base+'/wp-admin/admin.php?page=bakata-visible-catalog';
+  const captureUrl=base+'/wp-admin/admin.php?page=bakata-catalog-capture';
   const funnelUrl=base+'/wp-admin/admin.php?page=bakata-funnel';
   const inboxUrl=base+'/wp-admin/admin.php?page=bakata-bcc-inbox';
-  for(const target of [visibleUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
+  for(const target of [visibleUrl,captureUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_bcc_mode',conversation_id:'1',mode:'ai'}})).status(),403);
   const connectionUrl=base+'/wp-admin/admin.php?page=bakata-dropi-connection';
   assert.equal((await rp.goto(connectionUrl))?.status(),403);
@@ -95,7 +96,7 @@ try {
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
   const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
-  assert.equal(await workspace.getByRole('link').count(),12);
+  assert.equal(await workspace.getByRole('link').count(),13);
   assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
   const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
   assert.equal(await priorities.getByRole('link').count(),2);
@@ -103,11 +104,11 @@ try {
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
   assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
-  assert.equal(await workspaces.getByRole('link').count(),10);
+  assert.equal(await workspaces.getByRole('link').count(),11);
   const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
   const navPages=await destinations(workspace.getByRole('link'));
   const homePages=await destinations(workspaces.getByRole('link'));
-  assert.equal(new Set(navPages).size,12);
+  assert.equal(new Set(navPages).size,13);
   assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
   const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
@@ -220,6 +221,20 @@ try {
   await page.screenshot({path:new URL('commercial-center.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='cleared'),page.locator('#bk_center_clear').click()]);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
+  // Capture control reuses the existing request contract; fixtures never dispatch AWS.
+  await page.goto(captureUrl);
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(await page.locator('#bk-capture-progress .bk-kpi').count(),3);
+  assert.equal(await page.locator('#bk-capture-reference-progress').getAttribute('max'),'9999');
+  await page.getByText('Sin telemetría operativa verificada en esta vista.',{exact:true}).waitFor();
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_census_request',bk_census_action:'start'}})).status(),403);
+  await page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).click()]);
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await page.getByText(/Solicitud registrada; la ejecución depende/).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.getByRole('button',{name:'Pausar nuevas ventanas',exact:true}).click()]);
+  await page.getByText(/Solicitud pausada, vencida o no válida/).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).count(),0);
   // Actual local observed catalog, distinct from synthetic exports.
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();

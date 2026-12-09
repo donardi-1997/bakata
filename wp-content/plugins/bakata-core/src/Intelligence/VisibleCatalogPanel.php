@@ -6,6 +6,8 @@ namespace Bakata\Core\Intelligence;
 final class VisibleCatalogPanel
 {
     public const SLUG='bakata-visible-catalog';
+    public const CAPTURE_SLUG='bakata-catalog-capture';
+    private const CATALOG_REFERENCE=9999;
     private const ACTION='bakata_visible_catalog_save';
     private const MAX_ROWS=100000;
     private const FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
@@ -18,6 +20,7 @@ final class VisibleCatalogPanel
     public static function menu(): void
     {
         add_submenu_page(AdminPanel::SLUG,'Catálogo Dropi','Catálogo Dropi',AdminPanel::CAPABILITY,self::SLUG,[self::class,'render']);
+        add_submenu_page(AdminPanel::SLUG,'Captura de productos','Captura de productos',AdminPanel::CAPABILITY,self::CAPTURE_SLUG,[self::class,'renderCapture']);
     }
     private static function amount(string $v,int $max): ?int
     {
@@ -456,7 +459,7 @@ final class VisibleCatalogPanel
         } catch (\Throwable) {
             wp_die('Solicitud no confirmada. Revisa el estado antes de repetir.','',['response'=>503]);
         } finally { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
-        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG.'&bk_view=cards'),303);
+        wp_safe_redirect(admin_url('admin.php?page='.self::CAPTURE_SLUG),303);
         exit;
     }
 
@@ -485,13 +488,41 @@ final class VisibleCatalogPanel
         echo '</section>';
     }
 
+    /** Separate the control request from the catalog's observation/history view. */
+    public static function renderCapture(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Captura de productos','Control de lectura por lotes del catálogo Dropi. Los productos registrados no son productos publicados en la tienda.');
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Ver catálogo registrado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-dropi-connection')).'">Conexión Dropi</a></p>';
+        echo '<section class="bk-card" id="bk-capture-progress"><h2>Catálogo registrado</h2>';
+        try {
+            $summary=self::summary();
+            $products=$summary['products'];
+            $reference=self::CATALOG_REFERENCE;
+            $pct=number_format($products*100/$reference,2,',','.');
+            echo AdminCharts::kpis([
+                ['label'=>'Productos registrados','value'=>number_format($products,0,',','.'),'hint'=>'Identidades únicas en WordPress.','tone'=>'primary'],
+                ['label'=>'Observaciones conservadas','value'=>number_format($summary['observations'],0,',','.'),'hint'=>'Incluye revisiones históricas.','tone'=>'primary'],
+                ['label'=>'Referencia del catálogo','value'=>number_format($reference,0,',','.'),'hint'=>'Referencia informada por el operador; no total certificado.','tone'=>'muted'],
+            ]);
+            echo '<p><label for="bk-capture-reference-progress">Avance respecto a la referencia: '.esc_html($pct).'%</label> <progress id="bk-capture-reference-progress" value="'.esc_attr((string)min($products,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
+            echo '<p>Última observación (UTC): '.esc_html($summary['latest']??'Sin observaciones').'</p>';
+            echo '<p class="bk-muted">Esta proporción no certifica cobertura, disponibilidad actual ni el avance de una corrida. El final del proveedor debe verificarse independientemente.</p>';
+        } catch (\Throwable) {
+            echo '<p role="status">No se pudo consultar el catálogo registrado. Progreso desconocido.</p>';
+        }
+        echo '</section><section class="bk-card" id="bk-capture-runtime"><h2>Estado del lector</h2><p role="status">Sin telemetría operativa verificada en esta vista.</p><p>Una solicitud de lectura no confirma que un trabajador esté activo. La política admitida del servidor determina el presupuesto, las páginas y la caducidad. No se reinicia una lectura incierta desde el navegador.</p></section>';
+        self::renderCensusRequest();
+        echo '</div>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
         echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
-        self::renderCensusRequest();
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Captura de productos</a> · Gestionar solicitudes de lectura y consultar progreso.</p>';
         echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. Ese guardado manual no hace consultas adicionales.</p>';
         echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
         $prior=$wpdb->suppress_errors(true);
