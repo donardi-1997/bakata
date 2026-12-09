@@ -116,7 +116,35 @@ Evidencia local: `test_bakata_control_portal.py` 23/23, `test_bakata_ops_deploy.
 `list.childElementCount` y selectores de enlaces que excluyen
 `#release-commits a`).
 
+## Bloque completado: núcleo del ejecutor de releases de PROD
+
+`scripts/bakata_prod_release_executor.py` (rehearsable, sin AWS/Docker real):
+
+- Comparte el lock persistente `/run/lock/bakata-candidate-ops.lock` y el
+  marcador `/var/lib/bakata/production/installation-in-progress` con el
+  respaldo de producción del Agente 3: el respaldo se niega durante una
+  instalación y la instalación se niega si el marcador ya existe.
+- Lock exclusivo no bloqueante con verificación de propietario, tipo regular y
+  modo 0600.
+- Respaldo verificado obligatorio: manifiesto SHA256 completo, bytes
+  coincidentes, dump gzip con `CREATE TABLE`, archivo WordPress con
+  `wp-config.php` y antigüedad máxima de 24 h.
+- Release inmutable verificada contra `release-manifest.json` (rutas relativas
+  sin traversal, digest por archivo, límite de entradas).
+- Cambio de puntero atómico (`os.replace` de symlink temporal), journal durable
+  con fsync y estados `switching` → `verifying` → `succeeded`/`rolled-back`.
+- Fallo de smoke restaura exactamente el puntero anterior; `recover` reconcilia
+  una interrupción y nunca promueve ante ambigüedad.
+
+Evidencia: `test_bakata_prod_release_executor.py` 15/15 OK en Linux (WSL
+Ubuntu-24.04; incluye lock, switch atómico, rollback y recuperación) y
+15 con 10 skipped en Windows (solo las pruebas POSIX quedan omitidas).
+Integrado a `ops-control-validation.yml`.
+
 ## Operaciones AWS preparadas (no ejecutadas)
+
+Ventana exclusiva de PROD asignada al Agente 3: estas operaciones permanecen
+suspendidas hasta que comunique el cierre.
 
 1. Actualización del stack `bakata-control-collectors` con
    `infra/ops-control/collectors-template.json` (trust de `HostWriter` de
