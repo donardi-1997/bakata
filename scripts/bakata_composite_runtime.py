@@ -19,7 +19,7 @@ from bakata_prod_release_executor import verify_release
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "infra/ops-control/bakata-composite-runtime-v1.json"
 BINDING = ROOT / "infra/ops-control/prod-deploy-adapter-binding.json"
-SCHEMA = "bakata-composite-runtime-v1"
+SCHEMA = "bakata-composite-runtime-contract-v1"
 SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 IMAGE = re.compile(r"^sha256:[0-9a-f]{64}$")
 KEYS = {"schema", "version", "status", "account", "region", "managed_node", "release",
@@ -59,7 +59,8 @@ def load_contract(path=CONTRACT):
         raise ValueError("pointer outside release custody")
     if (release["pointer"] != "absolute-symlink" or release["pointer_owner"] != "root"
             or not SAFE_NAME.fullmatch(release["manifest"]) or release["immutable"] is not True
-            or release["manifest_schema"] != "bakata-release-manifest-v1"):
+            or release["manifest"] != "runtime-manifest.json"
+            or release["manifest_schema"] != "bakata-composite-runtime-v1"):
         raise ValueError("invalid release custody")
     identity = data["identity"]
     if type(identity) is not dict or set(identity) != {"containers", "network", "volumes"}:

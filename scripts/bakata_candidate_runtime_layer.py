@@ -25,6 +25,57 @@ BASE = ROOT / (COMMIT + "-" + BPR)
 ASSETS = Path("/srv/bakata/auxiliary") / (COMMIT + "-" + AUX)
 
 
+def verify_runtime_release(release):
+    """Verify the existing composite format, never synthesize a second manifest.
+
+    Reuses Intelligence's manifest grammar and immutable staging's full-tree
+    verifier. The source commit and digest must also match the directory name.
+    """
+    from bakata_release_mounts import _verify_tree
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services/intelligence"))
+    from intelligence.composite_runtime import _valid, MAX_BYTES
+
+    release = Path(release)
+    if not release.is_absolute() or release.resolve() != release or not release.is_dir():
+        raise ValueError("unsafe-composite-release")
+    path = release / "runtime-manifest.json"
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_BYTES:
+        raise ValueError("invalid-runtime-manifest")
+    raw = path.read_bytes()
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate runtime manifest key")
+            result[key] = value
+        return result
+    manifest = _valid(json.loads(raw, object_pairs_hook=unique))
+    identity = hashlib.sha256(raw).hexdigest()
+    if release.name != manifest["source_commit"] + "-" + identity:
+        raise ValueError("composite-release-identity-mismatch")
+    files = {}
+    total = 0
+    for entry in manifest["files"]:
+        name = entry["path"]
+        member = release / name
+        if name == "runtime-manifest.json" or member.resolve() != member:
+            raise ValueError("unsafe-composite-member")
+        info = member.lstat()
+        total += entry["bytes"]
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_size != entry["bytes"] or info.st_size > MAX_BYTES
+                or total > 256 * 1024 * 1024):
+            raise ValueError("composite-member-shape-mismatch")
+        data = member.read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise ValueError("composite-member-digest-mismatch")
+        files[name] = data
+    _verify_tree(release, {**files, "runtime-manifest.json": raw})
+    return {"files": len(files), "manifest_sha256": identity,
+            "source_commit": manifest["source_commit"],
+            "manifest_schema": manifest["schema"]}
+
+
 def sync(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

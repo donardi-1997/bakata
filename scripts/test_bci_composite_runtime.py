@@ -7,19 +7,13 @@ import tempfile
 import unittest
 
 from bakata_composite_runtime import CONTRACT, BINDING, load_contract, rehearse, validate_static
+from test_bci_runtime_manifest import build_release, unseal
 
 POSIX = unittest.skipUnless(os.name == "posix", "release pointer custody requires POSIX")
 
 
 def build(root, contract):
-    releases = root.joinpath("srv/bakata/releases/r1")
-    (releases / "wp-content/plugins/bakata-core").mkdir(parents=True)
-    payload = releases / "wp-content/plugins/bakata-core/bakata-core.php"
-    payload.write_bytes(b"<?php // fixture\n")
-    manifest = {"schema": "bakata-release-manifest-v1",
-                "files": {"wp-content/plugins/bakata-core/bakata-core.php":
-                          hashlib.sha256(payload.read_bytes()).hexdigest()}}
-    (releases / "release-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    releases = build_release(root / "srv/bakata/releases")
     (root / "srv/bakata").mkdir(parents=True, exist_ok=True)
     os.symlink(releases.resolve(), root / "srv/bakata/current")
     lock = root.joinpath("run/lock/bakata-candidate-ops.lock")
@@ -38,6 +32,7 @@ class CompositeRuntimeTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def tearDown(self):
+        unseal(self.root)
         self.temp.cleanup()
 
     def test_static_contract_matches_control_binding(self):
@@ -71,7 +66,9 @@ class CompositeRuntimeTests(unittest.TestCase):
     @POSIX
     def test_manifest_digest_mismatch_rejected(self):
         releases = build(self.root, self.contract)
-        (releases / "wp-content/plugins/bakata-core/bakata-core.php").write_bytes(b"changed")
+        payload = releases / "wp-content/plugins/bakata-core/bakata-core.php"
+        payload.chmod(0o644)
+        payload.write_bytes(b"changed")
         with self.assertRaises(ValueError):
             rehearse(self.root, self.contract)
 
