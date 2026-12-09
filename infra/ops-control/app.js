@@ -24,6 +24,13 @@ function renderSummary(data){
     metric("Respaldos",b?.state==="inventory-complete"?"Completo":b?"Incompleto":"Sin verificar",b?"Inventario · restauración sin verificar":"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
     metric("Agentes BBA · QA",a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar","Programación diaria, no resultados comerciales"));
+  const github=data.github,githubState=github?.state==="available"
+    ? ({app:"App autenticada",public:"pública",injected:"verificada"}[github.auth]||"sin verificar")
+    : github?.auth==="failed"?"fallo de autenticación":"no disponible";
+  const freshness=element("p",["P0 "+(p0?"fresca":"obsoleta"),"P1 "+(p1?"fresca":"obsoleta"),
+    "P2 "+(p2?"fresca":"obsoleta"),"GitHub "+githubState].join(" · "),"note");
+  freshness.id="freshness";
+  panel.append(freshness);
 }
 function toggleTheme(){
   const dark=document.documentElement.dataset.theme!=="dark";
