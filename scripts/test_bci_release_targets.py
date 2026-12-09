@@ -227,13 +227,7 @@ class PrelaunchBoundaryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
         source = (root / "bakata-prod-prelaunch.conf").read_text()
         public, private = source.split("# Private preview:")
-        listeners = [line.strip() for line in source.splitlines()
-                     if line.strip().startswith("listen ")]
-        self.assertEqual(len(listeners), 10)
-        self.assertTrue(all(line.split()[1] in
-                            {"172.26.0.229:80", "172.26.0.229:443",
-                             "127.0.0.1:80", "127.0.0.1:443"}
-                            for line in listeners))
+        self.assert_destination_listeners(public, private)
         self.assertNotIn("proxy_pass", public)
         self.assertNotIn("fastcgi_pass", public)
         self.assertNotIn("include ", public)
@@ -249,6 +243,32 @@ class PrelaunchBoundaryTests(unittest.TestCase):
         self.assertNotIn("172.26.0.229:", private)
         self.assertNotIn("real_ip_header", source)
         self.assertNotIn("set_real_ip_from", source)
+
+    def assert_destination_listeners(self, public, private):
+        for block, address in ((public, "172.26.0.229"), (private, "127.0.0.1")):
+            listeners = []
+            for line in block.splitlines():
+                directive = line.split("#", 1)[0].strip()
+                if directive.startswith("listen "):
+                    self.assertTrue(directive.endswith(";"))
+                    listeners.append(directive[:-1].split()[1])
+            self.assertCountEqual(listeners, [address + ":80"] * 2 +
+                                             [address + ":443"] * 3)
+
+    def test_listener_boundary_rejects_wrong_address(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        source = (root / "bakata-prod-prelaunch.conf").read_text()
+        public, private = source.split("# Private preview:")
+        for old, new in (("172.26.0.229:80", "0.0.0.0:80"),
+                         ("172.26.0.229:443", "127.0.0.1:443")):
+            with self.assertRaises(AssertionError):
+                self.assert_destination_listeners(public.replace(old, new, 1), private)
+        with self.assertRaises(AssertionError):
+            self.assert_destination_listeners(public, private.replace("127.0.0.1:443",
+                                                                     "172.26.0.229:443", 1))
+        with self.assertRaises(AssertionError):
+            self.assert_destination_listeners(public.replace("listen 172.26.0.229:80;", "", 1),
+                                              private)
 
     def test_static_page_does_not_collect_or_execute(self):
         root = Path(__file__).resolve().parents[1] / "infra/nginx"
