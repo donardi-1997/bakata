@@ -11,7 +11,7 @@ import subprocess
 
 from .research_live_stop import EmergencyStop, load_intent
 
-HOST="ip-172-26-1-7"
+HOST="ip-172-26-0-229"
 ENTRIES=(
     (Path("/var/lib/bakata-research/guarded-boot-audit-c8c018e/state/stop"),
      "9fc6f0c7ddbd084172147180d8723db94ff44964fa7df88708a8959861d34a30",

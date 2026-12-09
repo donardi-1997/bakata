@@ -1,7 +1,7 @@
 """Canonical desired names and read-only migration assessment for Bakatá."""
 REGION = "us-east-1"
 ENVIRONMENTS = (
-    ("production", "Producción", "bakata-prod-2gb", ("bakata-dev-2gb", "bakata-prod-2gb"), "https://bakata.store"),
+    ("production", "Producción", "bakata-prod-2gb", ("bakata-prod-2gb",), "https://bakata.store"),
     ("qa", "Pruebas", "bakata-qa-2gb", ("bakata-qa-2gb",), "https://qa.bakata.store"),
 )
 STATIC_NAMES = {"production": ("bakata-prod-ip", "bakata-dev-ip"), "qa": ("bakata-qa-ip",)}

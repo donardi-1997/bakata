@@ -23,7 +23,7 @@ from intelligence.research_live_stop import EmergencyStop, load_intent as load_s
 from intelligence.research_live_historical_stop import production as historical_stop
 
 BASE=Path("/var/lib/bakata-research")
-HOST="ip-172-26-1-7"
+HOST="ip-172-26-0-229"
 UNITS=("bakata-guarded-boot-stop.service","bakata-live-egress-stop.service",
        "bakata-guarded-boot-recovery.service")
 OLD="bakata-live-pilot-recovery.service"

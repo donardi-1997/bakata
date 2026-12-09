@@ -102,11 +102,11 @@ class PortalTests(unittest.TestCase):
 
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
-        row={"name":"bakata-dev-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"development"}],
+        row={"name":"bakata-prod-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"production"}],
              "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
         client.get_instances.return_value={"instances":[row]}
-        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.1"}]}
-        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-dev-2gb","state":"available","name":"private-snapshot"}]}
+        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-2gb","ipAddress":"203.0.113.1"}]}
+        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-prod-2gb","state":"available","name":"private-snapshot"}]}
         result=portal.collect(client)
         self.assertEqual(result["environments"][0]["network"],"verified")
         self.assertEqual(result["environments"][0]["snapshots"],1)
@@ -116,6 +116,44 @@ class PortalTests(unittest.TestCase):
             self.assertNotIn(sensitive,json.dumps(result))
         client.get_instances.return_value={"instances":[row,row]}
         self.assertIsNone(portal.collect(client)["environments"][0]["actual"])
+    def test_release_center_evidence_cached_and_bounded(self):
+        calls=[]
+        def fetch(path, method="GET", body=None):
+            calls.append(path)
+            if path.startswith("commits?"):
+                return [{"sha":"a"*40,"commit":{"message":"feat: x","author":{"name":"Owner","date":"2026-12-09T00:00:00Z"}},"author":{"login":"donardi-1997"}}]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs":[]}
+            if path.startswith("deployments?"):
+                return []
+            raise AssertionError(path)
+        now=dt.datetime(2026,12,9,12,0,tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            cache=Path(folder)/"release-center.json"
+            first=portal.release_center_evidence(fetch=fetch,now=now,page=1,cache_path=cache)
+            self.assertEqual(first["state"],"available")
+            self.assertFalse(first["deploy_enabled"])
+            self.assertEqual(first["commits"][0]["ci"]["state"],"none")
+            self.assertFalse(first["commits"][0]["full_ci_verified"])
+            count=len(calls)
+            again=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=5),page=1,cache_path=cache)
+            self.assertEqual(again,first)
+            self.assertEqual(len(calls),count)
+            portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=11),page=1,cache_path=cache)
+            self.assertGreater(len(calls),count)
+            cache.write_text('{"fetched":0,"pages":{"1":{"sha":"'+"b"*40+'"}}}')
+            fresh=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=30),page=1,cache_path=cache)
+            self.assertEqual(fresh["commits"][0]["sha"],"a"*40)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=0,cache=False)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=21,cache=False)
+
+    def test_github_fetch_rejects_foreign_paths(self):
+        for bad in ("https://evil.example/x","../secret","a\nb","","repos/x"):
+            with self.assertRaises(ValueError):
+                portal.github_fetch(bad)
+
     def test_pagination_bounded(self):
         client=Mock()
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
@@ -236,6 +274,10 @@ class PortalTests(unittest.TestCase):
     def test_p0_host_parser_and_iam(self):
         text="commit="+"a"*40+"\ntracked=clean\nwp=healthy\ndb=healthy\nmounts=verified\nrelease_marker=clear\n"
         self.assertEqual(collect_p0.parse_host(text)["wordpress"],"healthy")
+        unknown=collect_p0.parse_host(text.replace("commit="+"a"*40,"commit=unknown"))
+        self.assertIsNone(unknown["commit"])
+        with self.assertRaises(ValueError):
+            collect_p0.parse_host(text.replace("commit="+"a"*40,"commit=short"))
         with self.assertRaises(ValueError):
             collect_p0.parse_host(text+"secret=bad")
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
@@ -368,9 +410,38 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(r["BillingSchedule"]["Properties"]["ScheduleExpression"],"cron(5 3 * * ? *)")
         host=r["HostWriter"]["Properties"]
         self.assertEqual(host["Policies"][0]["PolicyDocument"]["Statement"][0]["Action"],"s3:PutObject")
-        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLSMEFSS4UX:mi-03c850e1e5e8f0cc5")
+        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLTSJCD7ULG:mi-071156ed6317fad48")
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
+
+    def test_collectors_bind_current_production_identity(self):
+        from bakata_ops_targets import destination
+        prod = destination("production")
+        self.assertEqual(collect_p0.NODE, prod.managed_instance)
+        self.assertEqual(collect_p0.HOST, prod.hostname)
+        self.assertIn(f'hostname -s)" = {prod.hostname}', collect_p0.HOST_COMMAND)
+        root = ROOT/"infra/ops-control"
+        observer = (root/"host_observer.py").read_text()
+        self.assertIn(f'assumed-role/BakataProdSSMRole/{prod.managed_instance}"', observer)
+        self.assertIn(f'HOSTNAME="{prod.hostname}"', observer)
+        for name in ("collect_p0.py", "host_observer.py"):
+            text = (root/name).read_text()
+            self.assertNotIn("mi-03c850e1e5e8f0cc5", text)
+            self.assertNotIn("ip-172-26-1-7", text)
+
+    def test_host_observer_matches_recovery_runtime(self):
+        root = ROOT / "infra/ops-control"
+        observer = (root / "host_observer.py").read_text()
+        self.assertIn("/run/lock/bakata-candidate-ops.lock", observer)
+        self.assertIn("/var/lib/bakata/production/installation-in-progress", observer)
+        self.assertIn("bakata.purpose=isolated-wp-recovery", observer)
+        self.assertNotIn("/var/lib/bakata-production-release", observer)
+        self.assertNotIn("bakata-wordpress-1", observer)
+        self.assertNotIn("bakata-db-1", observer)
+        self.assertNotIn("/home/ubuntu/bakata", observer)
+        unit = (root / "bakata-control-host.service").read_text()
+        self.assertNotIn("/root/.aws", unit)
+        self.assertIn("ProtectSystem=strict", unit)
 
     def test_packaged_collectors_execute_only_their_mode(self):
         import types
@@ -478,6 +549,8 @@ class PortalTests(unittest.TestCase):
             if "/pulls?" in url: return json.dumps([{"number":254,"draft":True,"updated_at":now.isoformat(),"state":"open","base":{"ref":"main","repo":{"full_name":module.REPO}}}]).encode()
             if url.endswith("/releases/latest"): raise ValueError("unavailable")
             if url.endswith("/commits/main"): return json.dumps({"sha":"a"*40}).encode()
+            if url.endswith("/actions/workflows/bpr-release-artifact.yml/runs?branch=main&per_page=2"):
+                return json.dumps({"workflow_runs":[]}).encode()
             if url.endswith("/actions/workflows/ci.yml/runs?branch=main&per_page=1"):
                 return json.dumps({"workflow_runs":[census_run]}).encode()
             if url.endswith("/actions/runs/42/artifacts?per_page=100"):
@@ -490,7 +563,7 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(repo["main"]["sha"],"a"*40)
             self.assertEqual(repo["census_artifact"],{"run_id":42,"attempt":1,"sha":"a"*40,
                              "ci_state":"success","artifact_state":"listed","artifact_id":17})
-            self.assertEqual(get.call_count,5)
+            self.assertEqual(get.call_count,6)
             census_artifact["expired"]=True
             self.assertEqual(module.repository_activity(now)["census_artifact"]["artifact_state"],"expired")
             census_artifact["expired"]=False
@@ -508,9 +581,42 @@ class PortalTests(unittest.TestCase):
             result=module.repository_activity(now)["census_artifact"]
             self.assertEqual(result["ci_state"],"pending")
             self.assertEqual(result["artifact_state"],"unknown")
-            self.assertEqual(get.call_count,4)
+            self.assertEqual(get.call_count,5)
             census_run["head_branch"]="feature"
             self.assertIsNone(module.repository_activity(now)["census_artifact"])
+        store_run={"id":55,"run_attempt":2,"head_sha":"d"*40,"display_title":"BPR release artifact "+"a"*40,
+                   "path":".github/workflows/bpr-release-artifact.yml","head_branch":"main","event":"workflow_dispatch",
+                   "repository":{"id":1472601840},"head_repository":{"id":1472601840},"status":"completed","conclusion":"success"}
+        store_artifact={"id":56,"name":"bpr-release-"+"a"*40+"-55-2","expired":False,
+                        "digest":"sha256:"+"e"*64,"expires_at":(now+dt.timedelta(days=1)).isoformat(),
+                        "workflow_run":{"id":55,"head_sha":"d"*40,"head_branch":"main","repository_id":1472601840,"head_repository_id":1472601840}}
+        def get_store(url,*args):
+            if "/bpr-release-artifact.yml/runs?" in url: return json.dumps({"workflow_runs":[store_run]}).encode()
+            if "/actions/runs/55/artifacts?" in url: return json.dumps({"total_count":1,"artifacts":[store_artifact]}).encode()
+            return get_repo(url,*args)
+        with patch.object(module,"get",side_effect=get_store):
+            repo=module.repository_activity(now)
+            row=repo["store_artifacts"][0]
+            self.assertEqual(row["sha"],"a"*40)
+            self.assertEqual(row["builder_sha"],"d"*40)
+            self.assertEqual(row["artifact_state"],"listed")
+            row["deployment_authorized"]=True
+            clean=portal.repository_evidence(repo,now,now)["store_artifacts"][0]
+            self.assertEqual(clean["scope"],"inventory-only")
+            self.assertNotIn("deployment_authorized",clean)
+            self.assertEqual(clean["github_digest"],"sha256:"+"e"*64)
+            row["expires_at"]=(now-dt.timedelta(seconds=1)).isoformat()
+            self.assertEqual(portal.repository_evidence(repo,now,now)["store_artifacts"][0]["artifact_state"],"expired")
+            store_artifact["workflow_run"]["head_sha"]="a"*40
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"unknown")
+            store_artifact["workflow_run"]["head_sha"]="d"*40
+            store_artifact["name"]="bpr-release-"+"a"*40+"-55-1"
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"missing")
+            store_artifact["name"]="bpr-release-"+"a"*40+"-55-2"
+            store_artifact["expired"]=True
+            self.assertEqual(module.repository_activity(now)["store_artifacts"][0]["artifact_state"],"expired")
+            store_run["event"]="pull_request"
+            self.assertEqual(module.repository_activity(now)["store_artifacts"],[])
         bill={"schema":"bakata-control-billing-v1","captured":now.isoformat(),"costs":{"start":"2026-12-01","end_exclusive":"2026-12-07","usd_micros":1}}
         with patch.object(module,"read",return_value=bill):
             self.assertEqual(module.cached_cost(now)["usd_micros"],1)

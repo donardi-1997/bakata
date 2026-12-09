@@ -356,7 +356,7 @@ class LiveCensusRuntime:
                 result.append({"schema":"bakata-dropify-visible-v1", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
         return result
 
-    def _publish(self, directory, hashes, mode):
+    def _publisher_source(self):
         info = self.publisher.lstat()
         if (self.publisher.resolve() != self.publisher or not self.publisher.is_file()
                 or info.st_uid != 0 or info.st_mode & 0o022):
@@ -365,25 +365,48 @@ class LiveCensusRuntime:
         source = read_record(self.publisher, 32768).decode("utf-8")
         if not source.startswith("<?php\n"):
             raise ValueError("Unexpected publisher source")
+        return source.removeprefix("<?php\n")
+
+    def _invoke_publisher(self, mode, payload):
+        result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", "bakata-wordpress-1",
+            "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
+            "-r", self._publisher_source(), "--", mode],
+            input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        if result.returncode or len(result.stdout) > 65536:
+            raise ValueError("Publication uncertain; inspect read-only, do not replay write")
+        try:
+            response = json.loads(result.stdout)
+        except (TypeError, ValueError):
+            raise ValueError("Publication response invalid; inspect read-only") from None
+        if not isinstance(response, dict):
+            raise ValueError("Publication response invalid; inspect read-only")
+        return response
+
+    def _publish(self, directory, hashes, mode):
+        self._publisher_source()
         frames = self._frames(directory, hashes)
         if not frames:
             return {"state":"intelligence-verified","page_hashes":hashes,"products":0}
         nonempty_hashes = [digest for digest, path in zip(hashes, sorted(Path(directory).glob("page-*.json")))
                            if decode(path.read_bytes(), datetime.now(timezone.utc))[1]["rows"]]
-        result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", "bakata-wordpress-1",
-            "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
-            "-r", source.removeprefix("<?php\n"), "--", mode],
-            input=json.dumps({"pages":frames, "pageHashes":nonempty_hashes}).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-        if result.returncode or len(result.stdout) > 65536:
-            raise ValueError("Publication uncertain; inspect read-only, do not replay write")
-        response = json.loads(result.stdout)
-        return {"state":response["state"], "page_hashes":hashes, "products":response["products"]}
+        response = self._invoke_publisher(mode, json.dumps(
+            {"pages":frames, "pageHashes":nonempty_hashes}).encode())
+        return {"state":response.get("state"), "page_hashes":hashes,
+                "products":response.get("products")}
 
     def publish(self, directory, hashes):
         return self._publish(directory, hashes, "publish")
 
     def verify_publication(self, directory, hashes):
         return self._publish(directory, hashes, "verify")
+
+    def publish_status(self, status):
+        """Record read-only coordinator telemetry; never touches commerce."""
+        response = self._invoke_publisher("status", encode(status).encode())
+        if (response.get("state") != "status-recorded"
+                or response.get("published_at") != status.get("published_at")):
+            raise ValueError("Status publication readback required")
+        return response
 
 
 def prepare_window(window):
@@ -572,6 +595,8 @@ def main():
     parser.add_argument("--reconcile-active", action="store_true", help="Read-only reconciliation of verified closure and publication")
     parser.add_argument("--seed-ledger", type=Path)
     parser.add_argument("--seed-windows", nargs="+", type=Path)
+    parser.add_argument("--publish-status", action="store_true",
+                        help="Record read-only coordinator telemetry in Intelligence")
     args = parser.parse_args()
     import fcntl
     if args.status:
@@ -587,6 +612,10 @@ def main():
         if not args.seed_windows or not args.seed_ledger:
             parser.error("Explicit ordered seed windows AND final ledger required")
         result = adopt_windows(args.root, args.seed_windows, args.seed_ledger, now=int(time.time()))
+    elif args.publish_status:
+        from .catalog_census_coordinator import snapshot
+        adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
+        result = adapter.publish_status(snapshot(args.root, now=int(time.time())))
     else:
         adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
         now = int(time.time())
@@ -595,6 +624,12 @@ def main():
         else:
             result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time,
                           request_check=require_admin_request)
+        # Telemetry is best effort and never turns a completed capture into a failure.
+        try:
+            from .catalog_census_coordinator import snapshot
+            result["status_publication"] = adapter.publish_status(snapshot(args.root, now=int(time.time())))
+        except Exception as error:
+            result["status_publication"] = {"state": "not-published", "error": type(error).__name__}
     print(encode(result))
 
 

@@ -16,7 +16,7 @@ class PreflightTests(unittest.TestCase):
             sha="a"*40
             build(folder/"portal.zip")
             (folder/"template.json").write_bytes((ROOT/"infra/ops-control/template.json").read_bytes())
-            (folder/"source-commit").write_text(sha+"\n",encoding="ascii")
+            (folder/"source-commit").write_bytes((sha+"\n").encode("ascii"))
             def sums():
                 (folder/"SHA256SUMS").write_text("".join(hashlib.sha256((folder/name).read_bytes()).hexdigest()+"  "+name+"\n" for name in ("portal.zip","template.json","source-commit")),encoding="ascii")
             sums()

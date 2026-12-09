@@ -93,6 +93,38 @@ checks fail. Install the reviewed root-owned copy at
 must use this procedure. Never remove the protection overlay during a code
 rollback. QA and CI must not use the overlay.
 
+## Candidate-only IAM Roles Anywhere binding (not activated)
+
+`infra/research-worker/candidate-dropi-identity.json` records the separate
+candidate anchor `76815eb8-033f-4bdc-9fe3-552797737012`, profile
+`0f0408cd-2908-4988-8640-9a0e34379230`, role
+`BakataCandidateDropiCredentialWriter` and candidate public CA fingerprint
+`f2d97e92047ab1b710336a0d53390bd621f6e2885e1a75e2480180d7d67c7d82`.
+Both anchor and profile are disabled. The original anchor/profile/role remain
+unchanged; no AWS credential, key or commercial token is in this manifest.
+
+The candidate broker binds its explicit writer role to the separate name
+`bakata/candidate/research/dropify/intelligence`. The production broker
+keeps its existing fixed name and behavior. A candidate resource must be
+preprovisioned by the authorized infrastructure operator with the expected
+store description and environment=candidate tag, without any secret value.
+The candidate role and session policy are intended to match
+`candidate-dropi-writer-policy.json`: DescribeSecret and PutSecretValue
+only, on the exact candidate ARN pattern and candidate resource tag.
+CreateSecret, TagResource and UntagResource are not granted: AWS requires
+TagResource when creating a tagged secret, so creation belongs to a
+separate operator, not the writer. Missing resources fail closed; an empty
+preprovisioned resource permits the first version but never creation by the
+broker. No placeholder token is needed. No secret is provisioned by this
+code change. No policy reconciliation or identity test is claimed here.
+
+The broker defaults to the legacy writer role. The candidate is admitted
+only by explicitly setting `BAKATA_WRITER_ROLE=BakataCandidateDropiCredentialWriter`;
+other role names fail closed. Before activation reconcile both disabled AWS
+identity policies, verify exact resource and tag boundaries and real STS
+identity without writing the commercial token. Keep the socket disabled
+until the runtime upgrade and complete acceptance are reviewed.
+
 ## IAM Roles Anywhere identity and lifecycle
 
 Production account `765761474007`, region `us-east-1`. Reuse the existing
@@ -129,7 +161,7 @@ script verifies the existing `client.csr` signature, exact subject and
 public-key match to `client.key`; never prints or exports the private key.
 The new RSA-3072 CA key is root-owned, mode 0400, inside a mode-0700
 root-only authority directory. Its self-signed CA certificate is valid for
-10 years, CA:TRUE/pathlen:0, keyCertSign+CRLSign. The existing client key and
+365 days, CA:TRUE/pathlen:0, keyCertSign+CRLSign. The existing client key and
 CSR are reused; the broker leaf is valid for 90 days, digitalSignature and
 clientAuth, with the exact subject above. The new public CA certificate
 replaces the source on the existing disabled trust anchor; no new anchor is
@@ -142,9 +174,9 @@ and atomically renews the leaf when 30 days remain. It reuses the existing
 client key/CSR and does not call Dropi or AWS. The credential-process provider
 obtains fresh 900-second sessions; the broker SDK refreshes them without
 permanent credentials or access to SSM agent credential files. The root CA is
-not automatically rotated: the daily unit logs an expiry warning a year
+not automatically rotated: the daily unit logs an expiry warning 60 days
 before CA expiry; perform a controlled same-anchor CA rotation well before
-then. Leaf certificates are capped so they cannot outlive the CA.
+expiry. Leaf certificates are capped so they cannot outlive the CA.
 
 For emergency certificate revocation, first disable the profile and trust
 anchor, then stop/disable the socket. This single-purpose anchor has only this
