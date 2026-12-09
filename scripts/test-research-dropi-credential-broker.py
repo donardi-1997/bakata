@@ -45,6 +45,12 @@ class Tests(unittest.TestCase):
                          {**good,"Arn":good["Arn"].replace("BakataIntelligenceDropiCredentialWriter","Admin")},
                          {**good,"Arn":"arn:aws:iam::"+ACCOUNT+":user/writer"},{}):
             with self.assertRaises(ValueError):m.validate_writer_identity(identity,ACCOUNT)
+        candidate = dict(good, Arn="arn:aws:sts::"+ACCOUNT+":assumed-role/BakataCandidateDropiCredentialWriter/broker-session")
+        with self.assertRaises(ValueError):
+            m.validate_writer_identity(candidate, ACCOUNT)
+        m.validate_writer_identity(candidate, ACCOUNT, m.CANDIDATE_WRITER_ROLE)
+        with self.assertRaises(ValueError):
+            m.validate_writer_identity(candidate, ACCOUNT, "UnapprovedRole")
 
     def test_create_status_replace(self):
         self.assertEqual(self.b.execute(req("status")),"missing")
