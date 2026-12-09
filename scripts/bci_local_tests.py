@@ -12,12 +12,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
+FAILURE = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)", re.M)
 
 ENVIRONMENT_SKIPS = (
     ("no module named 'fcntl'", "fcntl is POSIX-only"),
@@ -63,10 +65,55 @@ def run_module(module, timeout=300):
             "seconds": round(time.perf_counter() - started, 3)}
 
 
+def failing_modules(output):
+    """Module names implicated by unittest FAIL/ERROR lines."""
+    modules = set()
+    for name, location in FAILURE.findall(output or ""):
+        modules.add(name if location.startswith("unittest.loader") else location.split(".")[0])
+    return sorted(modules)
+
+
+def run_batch(modules, timeout=300):
+    """Run every module in one process; isolate only the failing modules.
+
+    Returns (records, batch_seconds) or (None, batch_seconds) when the batch
+    failed for an unattributable reason and the caller must fall back.
+    """
+    started = time.perf_counter()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest", *modules, "-v"], cwd=SCRIPTS,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
+        returncode, output = result.returncode, result.stdout
+    except subprocess.TimeoutExpired:
+        returncode, output = 124, f"timeout after {timeout}s"
+    batch_seconds = round(time.perf_counter() - started, 3)
+    if returncode == 0:
+        return [
+            {"module": module, "status": "pass", "reason": "", "seconds": None}
+            for module in modules
+        ], batch_seconds
+    failing = failing_modules(output)
+    if not failing:
+        return None, batch_seconds
+    records = []
+    for module in modules:
+        if module in failing:
+            records.append(run_module(module, timeout))
+        else:
+            records.append({"module": module, "status": "pass", "reason": "",
+                            "seconds": None})
+    return records, batch_seconds
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pattern", default="test_bci_*.py")
     parser.add_argument("--timeout", type=float, default=300)
+    parser.add_argument("--batch", action="store_true",
+                        help="run all modules in one process and isolate only failures")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -74,9 +121,17 @@ def main(argv=None):
     if not modules:
         print(f"no tests matched {args.pattern}", file=sys.stderr)
         return 1
-    results = [run_module(module, args.timeout) for module in modules]
+    batch_seconds = 0.0
+    if args.batch:
+        results, batch_seconds = run_batch(modules, args.timeout)
+        if results is None:
+            results = [run_module(module, args.timeout) for module in modules]
+            batch_seconds = 0.0
+    else:
+        results = [run_module(module, args.timeout) for module in modules]
     if args.json:
         print(json.dumps({"pattern": args.pattern, "platform": sys.platform,
+                          "batch": args.batch, "batch_seconds": batch_seconds,
                           "results": results}, indent=2, sort_keys=True))
     else:
         for row in results:
@@ -84,7 +139,7 @@ def main(argv=None):
             print(f"{row['status'].upper():<5} {row['module']}{suffix}")
         counts = {status: sum(1 for row in results if row["status"] == status)
                   for status in ("pass", "skip", "fail")}
-        total = sum(row["seconds"] for row in results)
+        total = batch_seconds + sum(row["seconds"] or 0 for row in results)
         print(f"\nSummary: {counts['pass']} pass, {counts['skip']} skip, "
               f"{counts['fail']} fail in {total:.2f}s")
     return 0 if all(row["status"] != "fail" for row in results) else 1
