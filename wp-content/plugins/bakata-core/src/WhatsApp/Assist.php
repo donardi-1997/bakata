@@ -242,6 +242,51 @@ final class FaqAgent implements AgentProvider
     }
 }
 
+/**
+ * Aggregate-only conversation analysis over stored inbound text. Bodies and
+ * contact identities stay in-process and are never part of the result.
+ */
+final class ConversationAnalyzer
+{
+    public const OPTION='bakata_bcs_conversation_analysis';
+
+    public function __construct(private Store $store,private IntentEngine $intents) {}
+
+    /** @return array{messages_analyzed:int,intents:array<string,int>,complaints:array<string,int>,unknown:int,truncated:bool} */
+    public function analyze(int $since,int $until,int $limit=5000): array
+    {
+        if($since<0||$until<$since)throw new \InvalidArgumentException('Invalid analysis period.');
+        $bounded=max(1,min(10000,$limit));
+        $rows=$this->store->db->all('SELECT body FROM '.$this->store->db->table('messages')
+            .' WHERE direction=? AND created_at>=? AND created_at<? ORDER BY id LIMIT '.$bounded,['in',$since,$until]);
+        $intents=[];$complaints=[];$unknown=0;$analyzed=0;
+        foreach($rows as $row){
+            $body=$row['body']??null;
+            if(!is_string($body)||trim($body)==='')continue;
+            $analyzed++;
+            $classification=$this->intents->classify($body);
+            $intent=$classification['intent'];
+            $intents[$intent]=($intents[$intent]??0)+1;
+            if($intent==='complaint'){
+                $category=(string)($classification['category']??'service');
+                $complaints[$category]=($complaints[$category]??0)+1;
+            }
+            if($intent==='unknown')$unknown++;
+        }
+        ksort($intents);ksort($complaints);
+        return ['messages_analyzed'=>$analyzed,'intents'=>$intents,'complaints'=>$complaints,
+            'unknown'=>$unknown,'truncated'=>count($rows)>=$bounded];
+    }
+
+    /** Persist the aggregate for Control/Intelligence consumption. */
+    public function publish(int $since,int $until,int $limit=5000): array
+    {
+        $analysis=$this->analyze($since,$until,$limit);
+        if(function_exists('update_option'))update_option(self::OPTION,$analysis,false);
+        return $analysis;
+    }
+}
+
 /** Turns a classification into an explicit, auditable handoff decision. */
 final class EscalationPolicy
 {

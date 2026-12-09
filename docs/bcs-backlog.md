@@ -51,6 +51,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-03 | Selección de modelo justificada | `docs/bcs-ai-model-decision.md`: Nova Lite por defecto, alternativas con precios oficiales |
 | BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
 | BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
+| BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
 
 ## Decisiones arquitectónicas
 
@@ -92,6 +93,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
+| 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
