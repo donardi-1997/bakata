@@ -29,9 +29,19 @@ def run(command, cwd=ROOT):
         raise RuntimeError(f"required executable not found: {command[0]}") from exc
 
 
+def toolkit(module, arguments):
+    """Run a Developer Toolkit module and propagate its exit code."""
+    arguments = list(arguments)
+    if arguments and arguments[0] == "--":
+        arguments = arguments[1:]
+    return subprocess.run(
+        [sys.executable, f"scripts/{module}.py", *arguments], cwd=ROOT,
+    ).returncode
+
+
 def fast():
     commands = [
-        [sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_bci_*.py", "-v"],
+        [sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_bci_*.py"],
         [sys.executable, "scripts/bci_dependencies.py"],
         [sys.executable, "scripts/bci_security.py"],
         [sys.executable, "scripts/bci_parallel.py", "--check"],
@@ -42,6 +52,31 @@ def fast():
     ]
     for command in commands:
         run(command)
+
+
+def quick(domain=None, slot_timeout=900):
+    """Run fast checks plus toolkit tests inside a shared heavy-suite slot."""
+    from dev_slot import SlotManager, SlotTimeout
+
+    manager = SlotManager()
+    try:
+        manager.acquire(timeout=slot_timeout, command="bci quick")
+    except SlotTimeout as exc:
+        print(f"BCI quick could not start: {exc}", file=sys.stderr)
+        return 75
+    try:
+        fast()
+        run([sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_dev_*.py"])
+        if domain:
+            from dev_domains import changed_paths, domains_for_paths, run_domain
+            selected = domains_for_paths(changed_paths()) if domain == "auto" else [domain]
+            for name in selected:
+                print(f"\n+ domain {name}", flush=True)
+                if run_domain(name):
+                    raise RuntimeError(f"local domain suite failed: {name}")
+    finally:
+        manager.release()
+    return 0
 
 
 def working_tree_paths():
@@ -294,7 +329,36 @@ def main():
     resume_parser.add_argument("--sha", required=True)
     resume_parser.add_argument("--request-id", required=True)
     resume_parser.add_argument("--attempt", type=int, default=1)
-    args = parser.parse_args()
+    doctor_parser = subparsers.add_parser("doctor", help="diagnose the local environment (Developer Toolkit)")
+    doctor_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    preflight_parser = subparsers.add_parser("preflight", help="intelligent local preflight before heavy suites")
+    preflight_parser.add_argument("--json", action="store_true")
+    quick_parser = subparsers.add_parser("quick", help="fast checks plus toolkit tests inside a shared slot")
+    quick_parser.add_argument(
+        "--domain", choices=("auto", "scripts", "php", "compose", "security", "docs", "qa", "all"),
+    )
+    quick_parser.add_argument("--slot-timeout", type=float, default=900)
+    domain_parser = subparsers.add_parser("domain", help="run a local domain suite")
+    domain_parser.add_argument(
+        "name", choices=("scripts", "php", "compose", "security", "docs", "qa", "all"),
+    )
+    domain_parser.add_argument("--all-files", action="store_true")
+    domain_parser.add_argument("--strict", action="store_true")
+    evidence_parser = subparsers.add_parser("evidence", help="write a local evidence bundle")
+    evidence_parser.add_argument("--label", default="local")
+    evidence_parser.add_argument("--note")
+    bench_parser = subparsers.add_parser("bench", help="measure local toolkit operations")
+    bench_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    sandbox_parser = subparsers.add_parser("sandbox", help="manage isolated local sandboxes")
+    sandbox_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    slots_parser = subparsers.add_parser("slots", help="inspect heavy-suite slots")
+    slots_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    args, extras = parser.parse_known_args()
+    if extras:
+        if args.command in {"doctor", "bench", "sandbox", "slots"}:
+            args.arguments = extras + list(args.arguments or [])
+        else:
+            parser.error("unrecognized arguments: " + " ".join(extras))
     try:
         if args.command == "fast":
             fast()
@@ -329,6 +393,26 @@ def main():
             dispatch_and_watch("bci-nightly.yml", args.ref)
         elif args.command == "resume":
             watch_run(args.workflow, args.ref, args.sha, args.run_id, args.request_id, args.attempt)
+        elif args.command == "doctor":
+            return toolkit("dev_doctor", args.arguments)
+        elif args.command == "preflight":
+            from dev_domains import preflight
+            return preflight(args.json)
+        elif args.command == "quick":
+            return quick(args.domain, args.slot_timeout)
+        elif args.command == "domain":
+            from dev_domains import run_domain
+            return run_domain(args.name, args.all_files, strict=args.strict)
+        elif args.command == "evidence":
+            from dev_domains import collect_evidence
+            collect_evidence(args.label, args.note)
+            return 0
+        elif args.command == "bench":
+            return toolkit("dev_bench", args.arguments)
+        elif args.command == "sandbox":
+            return toolkit("dev_sandbox", args.arguments)
+        elif args.command == "slots":
+            return toolkit("dev_slot", args.arguments)
     except TrackingInterrupted as exc:
         print(f"BCI tracking interrupted: {exc}. No new dispatch was attempted; resume the existing run.", file=sys.stderr)
         return 2
