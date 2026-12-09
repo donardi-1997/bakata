@@ -26,6 +26,18 @@ de directorios. No cambia la evidencia del catalog-only original.
 El artefacto dropify-commercial-validation aparece únicamente tras
 todos los checks del workflow. Es candidato, no autorización de deploy.
 
+El ensayo temporal comprueba recuperación tras interrupciones antes del
+primer rename, entre renames y después del segundo, además de rollback
+completo; rechaza alteraciones y un destino de recuperación ocupado. En
+POSIX ensaya además esos tres puntos con journal y fsync de archivos y
+directorios, terminación abrupta de un proceso y recuperación en otro.
+También se ensaya interrumpir la recuperación después de registrar intención,
+de apartar el candidato y de restaurar el original; otro proceso valida el
+estado y la completa. No simula interrupciones durante la escritura del
+journal o fsync, ni demuestra resistencia a apagón real, seguridad de rutas
+del host, coordinación con WordPress o recuperación de DB. Es una simulación
+aislada, no un instalador para el host ni autorización de sustitución.
+
 ## Siguiente puerta MVP
 
 1. Obtener evidencia Full CI y Dropify catalog validation para el SHA
