@@ -75,18 +75,82 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   intento HTTP bloqueado (`php -r` exit 0), sin proxy env, red eliminada.
   Esto no demuestra la ausencia de todos los canales comerciales dentro
   de WordPress: no arrancar la aplicación restaurada sin bloqueo y revisión.
+- Ensayo funcional inicial SSM `ffe9f833-6e92-4205-828e-4b4d15aba7b2`
+  bloqueado tras restaurar 72 tablas: Docker rechazó el bind anidado de
+  cada font bajo el directorio de tema read-only (`docker:125`). Prueba
+  separada `6aa55024-790c-454b-a3ac-86dd92970547`: el tema solo y el
+  font solo funcionan, juntos fallan por filesystem read-only. Contenedores
+  con credenciales retirados; red interna y volúmenes se conservaron para
+  diagnóstico.
+- `scripts/bakata_candidate_runtime_layer.py` compone **una versión nueva**,
+  sin alterar BPR ni el manifest auxiliar: 144 archivos BPR y tres fonts,
+  digest canónico de conjunto
+  `80a3c10a5b5dcb4a9a83b55a69d8d766e05e41496e70a923a7ee9e1d92ab73bc`.
+  SSM `fbe989f5-6e43-4809-872e-9462efc011a5` Success/0 verificó 147
+  archivos antes y después de publicar por rename. Docker
+  `d0cb965f-1dc9-4147-a4f9-17cb2fe59c03` aceptó los dos binds concretos
+  de esta versión compuesta (`exit 0`) sin ejecutar WordPress.
+- Ensayo funcional v2 SSM `dd027100-9414-4f02-a2c4-94b17e4c81ef` se
+  **bloqueó durante el reinicio**, sin recibo de éxito. Antes del fallo
+  confirmó: 72 tablas restauradas, WordPress instalado, tema Bakatá y
+  Bakatá Core, WooCommerce, Mercado Pago y Dropi activos, opción HPOS
+  `yes`, dos binds absolutos read-only efectivos, sin puertos públicos.
+  Todavía no acredita persistencia, medios ni rollback. Retiró contenedores
+  y credenciales; conservó solo los volúmenes de diagnóstico v2 y la red
+  interna. Investigar el reinicio antes de otra restauración.
+- Diagnóstico `8bbdeebb-b728-4383-91b2-95b1199ebfb7`: tanto DB como WP
+  reinician con `exit 0` y quedan `running`; el ensayo v2 consultaba WP-CLI
+  antes de que MariaDB estuviera listo. V3 añadió esperas acotadas y SSM
+  `0bc4df37-2e91-4877-95ee-cf4a52836d58` Success/0: WordPress
+  instalado, cuatro plugins activos, tema activo, HPOS `yes`, dos binds
+  read-only concretos, 72 tablas y lectura después del reinicio de ambos.
+  Recibo inicial root-only:
+  `/var/lib/bakata/restore-staging/rehearsal-20261208/wp-functional-receipt.json`
+  SHA-256 `fb52c7d3aa6179e13d5a7eec60341e8959006dc2044364e3b740ee7d4c6cc104`.
+  **Recibo de ensayo**, no de release comercial ni aprobación de migración.
+- Verificación externa `4434fffe-da84-4d6d-a9d3-7eeed7e2070b` confirmó
+  fuentes de ambos binds, cinco hashes de bytes *dentro del contenedor*
+  (Core, tema y fonts), permisos 0444, imagen, red interna, sin puertos,
+  sin restart automático y volumen persistente. Inicialmente `wpdrill`
+  tenía únicamente `SELECT`, suficiente para WP-CLI pero no para navegar:
+  GET internos inicio/admin/REST devolvieron 500, medio 200. Los directorios
+  de tres plugins de terceros copiados tenían modo 0700 y root:root; SSM
+  `9954e70d-d4b6-42a5-8978-df49b07a533f` corrigió **solo** 1.045
+  directorios del volumen aislado a 0755, sin alterar la release.
+- Core histórico ejecuta migraciones BCC durante `plugins_loaded` y REST.
+  Los GET siguieron en 500 con usuario SQL read-only; `Store.php:164`
+  indicó fallo de escritura. SSM `edceb7eb-dc1c-4af3-a6dd-2c9e4f63d954`
+  otorgó al usuario *solo del clon* `SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,INDEX`
+  sobre `bakata.*`, sin DROP/GRANT OPTION ni cambios de IAM o producción.
+  Repetición `99877a4a-68d5-4dc2-8974-36817281406b`: inicio 200,
+  REST 200, medio 200 y admin 302 (redirige a login, no se sigue).
+  Constantes de runtime comprobadas en
+  `f31bdc74-a05c-4238-8829-2ebda33aa6d6`: cron, HTTP externo, cambios
+  de archivos y actualizaciones deshabilitados; staging activo.
+  `70ca1c77-3c21-4150-89e7-9d0cadabc0d2`: WooCommerce 11.3.1 y Core
+  cargados, HPOS habilitado vía `OrderUtil`, lectura CRUD de categorías;
+  cero productos publicados en la consulta de muestra. No se leen órdenes.
+  SSM `e832b24b-5222-4403-8338-adeb75465c38` retiró exactamente
+  las redes y volúmenes de los ensayos fallidos v1/v2; v3 permanece aislado.
+  Revalidación completa después de arrancar y reiniciar
+  `85d2ca58-87d3-4cc3-af19-4dc82de93b3e` Success/0: los 147 archivos
+  de la release compuesta conservan propietario, tipos, modos, conjunto
+  exacto y bytes frente al artefacto BPR más el manifest auxiliar.
 
 ## Gates pendientes
 
-1. WP y MariaDB aislados con red interna y **sin egress comercial**, datos y
-   configuración restaurados selectivamente; tests de HPOS, plugins, media,
-   PHP, persistencia, reinicio y rollback sin órdenes ni webhooks reales.
-   `scripts/bakata_candidate_wp_drill.py` prepara una prueba separada: red
+1. Completar ensayos de administración autenticada, recursos multimedia
+   completos, cero egress de todos los procesos comerciales y rollback.
+   WP/MariaDB ya arrancaron aislados; el ensayo funcional **no** prueba
+   autenticación administrativa ni rollback. `scripts/bakata_candidate_wp_drill.py`
+   prepara una prueba separada: red
    Docker `internal`, ningún puerto publicado, límites de memoria, MariaDB
-   con scheduler apagado, usuario WP con privilegio `SELECT` únicamente,
+   con scheduler apagado, usuario WP con permisos restringidos al esquema
+   del clon (el código histórico requiere DDL/DML para inicializar BCC),
    secretos y ocho salts nuevos en archivos root-only, WP cron/updaters/
    HTTP externo desactivados, sin reutilizar `wp-config.php` del respaldo.
-   Verifica mounts absolutos del artefacto y de los tres fonts, copia solo
+   Verifica mounts absolutos de la release compuesta (código BPR y los fonts
+   con contratos de procedencia separados), copia solo
    WooCommerce, Mercado Pago, Dropi y uploads a un volumen nuevo, lee estado
    WP/tema/plugins/HPOS y reinicia servicios. Un fallo preserva volúmenes
    para diagnóstico y retira contenedores con credenciales; **no confundir

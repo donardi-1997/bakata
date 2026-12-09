@@ -26,20 +26,23 @@ FONTS = {
     "inter.woff2": "693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3",
     "plus-jakarta-sans.woff2": "49c62cf1fb70f225ea113361f0134a48858c3a7d0175173aa3e38a0c6c8539d2",
 }
-RELEASE = Path("/srv/bakata/releases") / (COMMIT + "-" + ARTIFACT)
+RUNTIME = "80a3c10a5b5dcb4a9a83b55a69d8d766e05e41496e70a923a7ee9e1d92ab73bc"
+BASE_RELEASE = Path("/srv/bakata/releases") / (COMMIT + "-" + ARTIFACT)
+RELEASE = Path("/srv/bakata/releases") / (COMMIT + "-" + RUNTIME)
 ASSETS = Path("/srv/bakata/auxiliary") / (COMMIT + "-" + AUX)
 BACKUP = Path("/var/lib/bakata/restore-staging/backup-20261208T080144Z")
 SOURCE = Path("/var/lib/bakata/restore-staging/rehearsal-20261208/wordpress/wp-content")
 STATE = Path("/var/lib/bakata/restore-staging/rehearsal-20261208")
-NETWORK = "bakata-recovery-internal-20261208"
-DB = "bakata-recovery-db-20261208"
-WP = "bakata-recovery-wp-20261208"
-DB_VOLUME = "bakata-recovery-db-data-20261208"
-WP_VOLUME = "bakata-recovery-wp-data-20261208"
+NETWORK = "bakata-recovery-internal-v3-20261208"
+DB = "bakata-recovery-db-v3-20261208"
+WP = "bakata-recovery-wp-v3-20261208"
+DB_VOLUME = "bakata-recovery-db-data-v3-20261208"
+WP_VOLUME = "bakata-recovery-wp-data-v3-20261208"
 MYSQL_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
 WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
 CLI_IMAGE = "wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
 LABEL = "bakata.purpose=isolated-wp-recovery"
+CLONE_DB_PRIVILEGES = "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX"
 
 
 def run(*cmd, timeout=120, input_stream=None):
@@ -85,7 +88,7 @@ def db_input(raw):
 def verify_source():
     if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
         raise ValueError("wrong-candidate")
-    if any(p.is_symlink() for p in (BACKUP, SOURCE, STATE, RELEASE, ASSETS)):
+    if any(p.is_symlink() for p in (BACKUP, SOURCE, STATE, BASE_RELEASE, RELEASE, ASSETS)):
         raise ValueError("unsafe-source-path")
     import sys as _sys
     _sys.path.insert(0, str(BACKUP.parent / "historical-tools-42716889"))
@@ -97,16 +100,29 @@ def verify_source():
                "artifact_sha256": ARTIFACT, "manifest_sha256": report["manifest_sha256"],
                "file_count": report["files"], "scope": report["scope"],
                "deployment_authorized": False, "deployment_performed": False}
-    _verify_tree(RELEASE, dict(files, **{"stage-receipt.json": canonical(receipt)}))
+    _verify_tree(BASE_RELEASE, dict(files, **{"stage-receipt.json": canonical(receipt)}))
     manifest = ASSETS / "auxiliary-manifest.json"
     if hashlib.sha256(manifest.read_bytes()).hexdigest() != AUX:
         raise ValueError("auxiliary-manifest-drift")
+    expanded = dict(files)
     for name, digest in FONTS.items():
         path = ASSETS / name
         if path.is_symlink() or path.stat().st_uid or stat.S_IMODE(path.stat().st_mode) != 0o444:
             raise ValueError("auxiliary-file-mode-drift")
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError("auxiliary-file-byte-drift")
+        relative = "wp-content/themes/bakata/assets/fonts/" + name
+        if relative in expanded:
+            raise ValueError("bpr-auxiliary-path-conflict")
+        expanded[relative] = path.read_bytes()
+    manifest = {"schema": "bakata-composite-runtime-v1", "source_commit": COMMIT,
+                "bpr_artifact_sha256": ARTIFACT, "auxiliary_manifest_sha256": AUX,
+                "files": [{"path": name, "sha256": hashlib.sha256(content).hexdigest(),
+                           "bytes": len(content)} for name, content in sorted(expanded.items())]}
+    raw = canonical(manifest)
+    if hashlib.sha256(raw).hexdigest() != RUNTIME:
+        raise ValueError("composite-runtime-digest-drift")
+    _verify_tree(RELEASE, dict(expanded, **{"runtime-manifest.json": raw}))
     for name in ("woocommerce", "woocommerce-mercadopago", "wc-dropi-integration", "uploads"):
         root = SOURCE / ("plugins/" + name if name != "uploads" else name)
         if root.is_symlink() or not root.is_dir():
@@ -148,8 +164,6 @@ def no_prior_resources():
 def mount_args():
     entries = [("wp-content/themes/bakata", RELEASE / "wp-content/themes/bakata"),
                ("wp-content/plugins/bakata-core", RELEASE / "wp-content/plugins/bakata-core")]
-    entries.extend(("wp-content/themes/bakata/assets/fonts/" + name, ASSETS / name)
-                   for name in sorted(FONTS))
     return [item for relative, source in entries
             for item in ("--mount", "type=bind,src=" + str(source)
                          + ",dst=/var/www/html/" + relative + ",readonly")]
@@ -166,8 +180,6 @@ def check_mounts():
         raise ValueError("persistent-data-mount-drift")
     expected = {"/var/www/html/wp-content/themes/bakata": RELEASE / "wp-content/themes/bakata",
                 "/var/www/html/wp-content/plugins/bakata-core": RELEASE / "wp-content/plugins/bakata-core"}
-    expected.update({"/var/www/html/wp-content/themes/bakata/assets/fonts/" + name: ASSETS / name
-                     for name in FONTS})
     for target, source in expected.items():
         mount = actual.get(target, {})
         if mount.get("Type") != "bind" or mount.get("Source") != str(source) or mount.get("RW") is not False:
@@ -239,8 +251,13 @@ def main():
             run("docker", "exec", "-i", DB, "sh", "-ec",
                 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket -uroot',
                 input_stream=stream, timeout=900)
+        # Historical Core migrates BCC tables on plugins_loaded/REST; SELECT
+        # alone produces HTTP 500. Limit writes and DDL to this isolated clone,
+        # never grant DROP, GRANT OPTION, FILE, global or production privileges.
         db_input(("CREATE USER 'wpdrill'@'%' IDENTIFIED BY '" + secret
-                  + "'; GRANT SELECT ON bakata.* TO 'wpdrill'@'%';").encode())
+                  + "'; GRANT " + CLONE_DB_PRIVILEGES
+                  + " ON bakata.* TO 'wpdrill'@'%';").encode())
+        result["app_db_privilege_scope"] = "bakata schema in isolated clone only"
         result["db_table_count"] = int(db_sql(
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='bakata'"))
         if result["db_table_count"] != 72:
@@ -269,6 +286,14 @@ def main():
         run("docker", "exec", WP, "mkdir", "-p", "/var/www/html/wp-content/uploads")
         run("docker", "cp", str(SOURCE / "uploads") + "/.",
             WP + ":/var/www/html/wp-content/uploads/", timeout=120)
+        # docker cp preserves the backup's root-only 0700 directory modes;
+        # PHP runs as www-data. Repair traversal only inside the isolated
+        # third-party plugin volume, never the root-owned release binds.
+        run("docker", "exec", WP, "find",
+            *["/var/www/html/wp-content/plugins/" + name
+              for name in ("woocommerce", "woocommerce-mercadopago", "wc-dropi-integration")],
+            "-type", "d", "-exec", "chmod", "0755", "{}", "+", timeout=120)
+        result["third_party_directory_permissions_repaired"] = True
         result["wp_installed"] = cli(wp_env, "core", "is-installed") == ""
         if not result["wp_installed"]:
             raise RuntimeError("wordpress-not-installed")
@@ -283,8 +308,28 @@ def main():
             raise ValueError("theme-not-active")
         result["hpos_option"] = cli(wp_env, "option", "get", "woocommerce_custom_orders_table_enabled")
         run("docker", "restart", DB, timeout=180)
+        result["database_restarted"] = True
+        for _ in range(60):
+            try:
+                if db_sql("SELECT 1") == "1":
+                    break
+            except RuntimeError:
+                pass
+            time.sleep(2)
+        else:
+            raise RuntimeError("database-restart-readiness-timeout")
         run("docker", "restart", WP, timeout=180)
-        if not (cli(wp_env, "core", "is-installed") == "" and check_mounts() == 5):
+        result["wordpress_restarted"] = True
+        for _ in range(30):
+            try:
+                if cli(wp_env, "core", "is-installed") == "":
+                    break
+            except RuntimeError:
+                pass
+            time.sleep(2)
+        else:
+            raise RuntimeError("wordpress-restart-readiness-timeout")
+        if check_mounts() != 2:
             raise RuntimeError("restart-persistence-failed")
         result["restart_persistence"] = True
         result["status"] = "isolated-running"
