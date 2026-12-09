@@ -3,9 +3,13 @@
 Use a dedicated LocalHistory database for BIF. No network, commercial writes,
 currency inference, or observed-mode ingestion. The receipt ledger is canonical.
 """
+from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 import json
+from pathlib import Path
 import re
+import sqlite3
 
 from .bif_capture import prepare_fixture
 from .research_local_history import LocalHistory
@@ -137,6 +141,69 @@ def _read_page(db, now, limit, offset):
             row["type"], tuple(row["categories"]), row["warehouse"],
             row["base_price"], row["suggested_price"], row["simple_stock"],
             last, first, census, digest, sha, tuple(flags)))
+    return tuple(result)
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedCandidate(Candidate):
+    """Bridge-sourced candidate; never labelled as a synthetic fixture."""
+
+    @property
+    def mode(self):
+        return "observed-bridge"
+
+
+def bridge_candidates(path, store, *, now, limit=60, offset=0):
+    """Bounded latest rows from the persistent Dropi bridge, without network.
+
+    Reuses the market bridge reader for schema and provenance checks. One page
+    is not catalog coverage and reported stock/price remain unverified.
+    """
+    from .market_dropi import catalog_candidates
+    timestamp(now)
+    if (type(limit) is not int or not 1 <= limit <= 60
+            or type(offset) is not int or not 0 <= offset <= 100000):
+        raise ValueError("Invalid bridge candidate pagination")
+    rows = catalog_candidates(Path(path), store, limit=limit, offset=offset)
+    if not rows:
+        return ()
+    uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        first = dict(db.execute(
+            "SELECT id,MIN(at) FROM observations WHERE store=? GROUP BY id",
+            (store,)).fetchall())
+    result = []
+    for row in rows:
+        captured = int(datetime.fromisoformat(row["supplier_captured_at"]).timestamp())
+        first_at = int(datetime.fromisoformat(first[row["dropi_id"]]).timestamp())
+        if first_at > captured:
+            raise ValueError("Inconsistent bridge chronology")
+        flags = ["currency-unverified", "acquisition-cost-unknown"]
+        if captured > now:
+            flags.append("future-observation")
+        elif now - captured > MAX_AGE_SECONDS:
+            flags.append("stale-observation")
+        if row["supplier_type"] != "simple":
+            flags.append("variant-unresolved")
+        if row["supplier_stock_reported"] is None:
+            flags.append("stock-unknown")
+        elif row["supplier_stock_reported"] == 0:
+            flags.append("stock-reported-zero")
+        if row["supplier_base_price_reported"] is None:
+            flags.append("base-price-unknown")
+        if not row["supplier_categories"]:
+            flags.append("category-missing")
+        result.append(ObservedCandidate(
+            candidate_id=row["id"], external_id=row["dropi_id"], title=row["name"],
+            sku=row["supplier_sku"], product_type=row["supplier_type"],
+            categories=tuple(row["supplier_categories"]), warehouse=row["supplier_warehouse"],
+            base_price_reported=row["supplier_base_price_reported"],
+            suggested_price_reported=row["supplier_suggested_price_reported"],
+            stock_reported=row["supplier_stock_reported"],
+            last_seen=captured, first_seen=first_at, census="bridge-" + store,
+            source_digest=row["supplier_page_sha256"],
+            page_sha256=row["supplier_page_sha256"], quality_flags=tuple(flags)))
     return tuple(result)
 
 
