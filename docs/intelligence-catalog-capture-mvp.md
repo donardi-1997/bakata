@@ -133,3 +133,19 @@ contratos offline y con fixtures; no se declara captura real ni cobertura.
   integrar o desplegar.
 - Pendiente de autorización real: piloto de captura, pausa, reanudación y
   recuperación contra Dropi, y censo completo.
+
+## Brechas conocidas (no presentadas como completas)
+
+- Ronda de actualización tras un recorrido terminal: el checkpoint actual
+  representa un recorrido contiguo. Una segunda ronda exige auditoría por
+  ronda y una identidad de ledger nueva sin predecesor; se diseñará en un PR
+  separado para no debilitar la deduplicación entre ventanas.
+- Inventario de categorías: las categorías se capturan por producto; no hay un
+  censo independiente de categorías sin un endpoint autorizado adicional.
+- Reintentos del proveedor: deliberadamente ausentes ante incertidumbre; la
+  recuperación es explícita y conserva el cargo.
+- Piloto real y censo completo: bloqueados por la conectividad comercial
+  (agente 3) y por la autorización de ventana/identidad del lector.
+- La telemetría publicada solo se actualiza cuando el runtime instalado puede
+  ejecutar el publicador fijo; si no, la UI muestra desconocido.
+

@@ -173,7 +173,8 @@ def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
             else:
                 target, basis = reference, "reference"
             if discovered is not None and target > discovered:
-                eta = int(round((target-discovered)/rate))
+                estimate = int(round((target-discovered)/rate))
+                eta = estimate if estimate <= 100*366*86400 else None
     audit = state.get("audit") if isinstance(state.get("audit"), dict) else {}
     stock_unknown = audit.get("stock_unknown") if type(audit.get("stock_unknown")) is int else None
     state_name = state.get("state")
