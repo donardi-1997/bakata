@@ -88,7 +88,7 @@ def key():
 
 
 def token_payload(**overrides):
-    row = {"token": "ghs_" + "a" * 30,
+    row = {"token": "ghs_" + "a" * 36,
            "expires_at": "2030-01-01T00:00:00Z",
            "permissions": {"actions": "read", "contents": "read", "deployments": "read", "metadata": "read"},
            "repository_selection": "selected",
@@ -156,8 +156,18 @@ class InstallationTokenTests(unittest.TestCase):
         self.assertEqual(again["source"], "cache")
         self.assertEqual(len(calls), 0)  # no second network call
 
+    def test_opaque_token_formats(self):
+        # GitHub's stateless installation tokens are long ghs_ JWTs; treat as opaque.
+        modern = "ghs_6122381_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiI2MTIyMzgxIn0.c2lnbmF0dXJl"
+        result, _ = self.mint(payload=token_payload(token=modern))
+        self.assertEqual(result["source"], "minted")
+        for bad in ("ghs_short", "ghp_" + "a" * 40, "ghs_" + "a" * 36 + "\n",
+                    "ghs_" + "a" * 2049):
+            with self.assertRaisesRegex(ValueError, "invalid-installation-token"):
+                self.mint(payload=token_payload(token=bad))
+
     def test_renewal_before_expiry(self):
-        cache = {"token": "ghs_" + "a" * 30, "expires": NOW + 200}
+        cache = {"token": "ghs_" + "a" * 36, "expires": NOW + 200}
         _, calls = self.mint(cache=cache, now=NOW)
         self.assertEqual(len(calls), 1)  # 200 s left is inside the 300 s renewal window
 
@@ -174,7 +184,7 @@ class InstallationTokenTests(unittest.TestCase):
                                 (token_payload(expires_at="2020-01-01T00:00:00Z"),
                                  "expired-installation-token"),
                                 (token_payload(token="short"), "invalid-installation-token"),
-                                (token_payload(token="ghs_" + "a" * 30 + "\n"), "invalid-installation-token")):
+                                (token_payload(token="ghs_" + "a" * 36 + "\n"), "invalid-installation-token")):
             with self.assertRaisesRegex(ValueError, reason):
                 self.mint(payload=payload)
 

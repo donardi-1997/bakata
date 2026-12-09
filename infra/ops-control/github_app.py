@@ -20,7 +20,7 @@ READ_PERMISSIONS = frozenset({"actions", "contents", "deployments", "metadata"})
 RENEW_BEFORE_SECONDS = 300
 JWT_LIFETIME_SECONDS = 540
 JWT_CLOCK_SKEW_SECONDS = 60
-TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")
+TOKEN = re.compile(r"ghs_[A-Za-z0-9._-]{36,2048}")
 DIGEST_INFO_SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")
 RSA_OID = bytes.fromhex("06092a864886f70d010101")
 
