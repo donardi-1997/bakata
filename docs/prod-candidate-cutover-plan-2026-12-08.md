@@ -22,8 +22,9 @@ candidata durante preparación. No tocar QA.
 3. Recuperar selectivamente Nginx con default-deny, TLS nuevo legítimo,
    credential broker con identidad de escritura mínima y PKI nueva (sin
    copiar llaves ni credenciales de origen), backup restaurable, Control
-   Host sin credenciales root heredadas, Intelligence y lector Dropi
-   apagados. Verificar permisos/socket/roles, ausencia de egress y puertos
+   Host mediante asociación SSM candidata versionada (retirarla antes del
+   corte; no habilitar el unit local sin identidad revisada), Intelligence
+   y lector Dropi apagados. Verificar permisos/socket/roles, ausencia de egress y puertos
    antes de habilitar cualquier timer. Una prueba de WordPress con
    `X-Forwarded-Proto` no sustituye TLS real.
 4. Preparar snapshot consistente y ensayar restore de **la candidata**
@@ -71,7 +72,9 @@ candidata durante preparación. No tocar QA.
   mediante Woo CRUD/HPOS y decidir recuperación segura. Nunca sobrescribir
   silenciosamente una DB con un backup anterior a la primera venta.
 
-Estado actual: **NO-GO**. Faltan instalador comercial transaccional y su
-recibo, restauración final/rollback de datos, Nginx/TLS real, broker/PKI
-operativos, backup candidato, Control Host/Intelligence/Dropi aceptados,
-sincronización definitiva y autorización de IP.
+Estado actual: **NO-GO**. Backup candidato y restore desechable aprobados;
+Control Host candidato publica recurrentemente mediante SSM, sin aceptación
+productiva final. Faltan instalador comercial transaccional y su recibo,
+restauración final/rollback de datos, TLS público, broker/PKI operativos,
+backup remoto, Intelligence/Dropi, sincronización definitiva y autorización
+de IP.

@@ -1,4 +1,5 @@
 import ast
+import json
 from pathlib import Path
 import unittest
 
@@ -34,6 +35,39 @@ class CandidateControlHostTests(unittest.TestCase):
         self.assertNotIn("customer", source.lower())
         self.assertNotIn("get_object", source)
         self.assertNotIn("DeleteObject", source)
+
+    def test_recurrent_binding_is_exact_candidate_only(self):
+        binding = json.loads((ROOT / "infra/ops-control/candidate-host-evidence-binding.json").read_text(encoding="utf-8"))
+        self.assertEqual(binding["schema"], "bakata-candidate-host-evidence-binding-v1")
+        self.assertEqual(binding["candidate"], "bakata-prod-2gb")
+        self.assertEqual(binding["managed_node"], "mi-071156ed6317fad48")
+        self.assertEqual(binding["account"], "765761474007")
+        self.assertEqual(binding["region"], "us-east-1")
+        self.assertEqual(binding["association"]["targets"],
+                         [{"Key": "InstanceIds", "Values": [binding["managed_node"]]}])
+        self.assertEqual(binding["association"]["schedule"], "rate(30 minutes)")
+        self.assertEqual(binding["association"]["max_concurrency"], "1")
+        self.assertEqual(binding["association"]["max_errors"], "0")
+        self.assertEqual(binding["document"]["name"], "Bakata-CandidateHostEvidence")
+        self.assertEqual(binding["document"]["version"], "1")
+        self.assertRegex(binding["document"]["sha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(binding["source_commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(binding["source_path"], OBSERVER.relative_to(ROOT).as_posix())
+        self.assertEqual(binding["source_full_ci_run"], 48205409306)
+        self.assertEqual(binding["publication"]["key"], "observability/host/candidate.json")
+        tree = ast.parse(OBSERVER.read_text(encoding="utf-8"))
+        literals = {node.targets[0].id: ast.literal_eval(node.value)
+                    for node in tree.body if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in ("ACCOUNT", "REGION", "BUCKET", "ROLE", "KEY", "SOURCE")}
+        for field, name in (("role", "ROLE"), ("bucket", "BUCKET"), ("key", "KEY")):
+            self.assertEqual(binding["publication"][field], literals[name])
+        self.assertEqual(binding["account"], literals["ACCOUNT"])
+        self.assertEqual(binding["region"], literals["REGION"])
+        self.assertTrue(literals["SOURCE"].endswith("/" + binding["managed_node"]))
+        self.assertFalse(binding["local_timer_required"])
+        self.assertTrue(binding["remove_before_cutover"])
+        self.assertFalse(binding["commercial_activation_authorized"])
 
 
 if __name__ == "__main__":

@@ -298,6 +298,35 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   activación. El recibo inicial 10 años se conserva como evidencia histórica
   y **no** debe usarse para aprobar la vigencia actual.
 
+## Reconciliación posterior — Control Host y writer candidato
+
+- Control Host: el unit systemd propuesto carecía de proveedor SDK bajo su
+  entorno restringido. Se eligió SSM State Manager exclusivamente para la
+  candidata, sin cambiar IAM ni copiar credenciales. La asociación real
+  queda registrada en `infra/ops-control/candidate-host-evidence-binding.json`.
+  El documento fija la versión 1, la procedencia CI y el destino literal.
+  Dos ciclos exitosos: `97afd9ce-a9da-4d6d-98f3-57fbc6d6cf9c`
+  (2026-12-09 01:45 UTC) y `cfc5429d-a19b-4305-9c04-f4a8dcf2de63`
+  (02:15 UTC). La ejecución publica exclusivamente candidate.json.
+  El timer local permanece ausente. La asociación debe retirarse antes
+  del corte; no representa aceptación del observer productivo definitivo.
+- Full CI [48209065089](https://github.com/donardi-1997/bakata/actions/runs/48209065089)
+  aprobado para `23754e8897318a262c83ccd76f75a98085ff180a`:
+  seis lanes y checks. El broker candidato usa un nombre distinto.
+  Política inline y session policy reconciliadas por readback exacto
+  con `candidate-dropi-writer-policy.json`. Recurso candidato existente,
+  etiquetado environment=candidate, sin versiones. El secreto comercial
+  conserva sus versiones. Simulaciones: 72/72 propuesta, 66/66 rol real;
+  pruebas unitarias del broker 8/8. No equivalen a identidad STS real.
+- Inventario SSM `6e8cb995-621c-4382-b382-1cf74e0a75a1`:
+  runtime histórico c1e2c918..., cadena cliente válida, socket y servicio
+  inactivos, aws-config y account.env ausentes. El intento posterior de
+  actualización remota fue bloqueado por el control de seguridad de la
+  herramienta; no se afirma instalación, journal nuevo ni rollback
+  probado. El instalador anterior exige ausencia de destino y no es un
+  actualizador idempotente. El contrato pendiente se define en
+  `docs/candidate-broker-upgrade-contract.md`.
+
 ## Gates pendientes
 
 1. Completar verificación de admin sobre TLS real, cero egress de todos los
