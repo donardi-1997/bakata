@@ -45,6 +45,10 @@ class RehearsalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.verify(root/"active",old)
 
+    def test_unknown_variant_fails_before_file_access(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected rehearsal variant"):
+            r.rehearse(Path("unread"), Path("unread"), "a"*64, variant="normal-offset")
+
     def test_explicit_digest(self):
         with self.assertRaises(ValueError):
             r.rehearse(Path("unread"),Path("unread"),"not-a-sha")
