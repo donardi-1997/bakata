@@ -1,0 +1,10 @@
+# Foundation topology source contract — preparation for #213
+
+The reviewed verifier must select the CI graph from immutable source evidence, not from successful job names, a date, or a caller-provided lane count.
+
+- `foundation-six-v1`: the existing six required lanes and checks. Legacy manifests with no topology marker can only select this graph.
+- `foundation-eight-v2`: adds intelligence_runtime and browser_product_account. Requires the exact marker `"ci_topology": "foundation-eight-v2"` in the source's existing required-step manifest, all eight lanes, both gates, and the corresponding serial chain.
+
+The pure resolver in scripts/bci_topology.py retrieves the workflow and required-step manifest from the same full source SHA using the caller's authenticated fixed-repository Contents API. It bounds and checks file metadata, base64, Git blob identity and workflow SHA-256 against the manifest. It recognizes the repository's restricted job block layout; unknown, duplicate, or conditional parallel lanes and incorrect gate dependencies fail closed. It returns a source-bound topology description, not a deployment receipt. The caller must establish main ancestry and authenticate the run and attempt separately. A manifest from the source is not an independent signature or authorization; review of main, actionlint and full required-step validation are still required.
+
+This preparation does not change live BPR or Control consumers, current workflow, gate or deployment authorization. The v2 test graph is synthetic. Before activation, wire the resolver into every authenticated BPR publish/verify, store/census planning and Control full_ci consumer, including portal packaging and narrowly scoped read paths. No default-to-six fallback on missing or invalid evidence. Recheck old compatible SHAs with a reviewed manifest; sources without the required evidence remain blocked pending explicit migration. Validate the full v2 workflow, exact required job outcomes, parallel/serial parity and real timings before merging #213. No AWS, ECR, PROD or TEST changes.
