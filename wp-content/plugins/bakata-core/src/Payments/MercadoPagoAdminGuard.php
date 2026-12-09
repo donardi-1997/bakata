@@ -21,7 +21,13 @@ final class MercadoPagoAdminGuard
 
     public static function isMercadoPagoScreen(string $page, string $section): bool
     {
-        return str_contains($page, 'mercado') || str_contains($section, 'mercado');
+        return $page === 'mercadopago-settings'
+            || ($page === 'wc-settings' && in_array($section, [
+                'woo-mercado-pago-basic', 'woo-mercado-pago-custom',
+                'woo-mercado-pago-ticket', 'woo-mercado-pago-pse',
+                'woo-mercado-pago-pix', 'woo-mercado-pago-credits',
+                'woo-mercado-pago-yape',
+            ], true));
     }
 
     public static function script(): string
@@ -32,10 +38,14 @@ final class MercadoPagoAdminGuard
     if (document.getElementById(id)) return;
     var node = document.createElement(tag);
     node.id = id;
+    node.hidden = true;
+    if (tag === 'button') node.type = 'button';
+    if (tag === 'input') node.type = 'checkbox';
     if (className) node.className = className;
-    (parent || document.body).appendChild(node);
+    parent.appendChild(node);
   };
   var modal = document.getElementById('supportModal');
+  if (!modal) return;
   ensure('div', 'mp-pagination', 'mp-settings-pagination', modal);
   ensure('input', 'selectAllCheckbox', '', modal);
   ensure('button', 'downloadSelected', 'mp-button mp-button-small', modal);

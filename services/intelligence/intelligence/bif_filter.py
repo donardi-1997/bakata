@@ -8,7 +8,7 @@ import hashlib
 import re
 import unicodedata
 
-from .bif_catalog import candidates
+from .bif_catalog import bridge_candidates, candidates
 from .storage import encode
 
 POLICY_VERSION = "bif-filter-v1"
@@ -77,12 +77,13 @@ class FilterResult:
     limit: int
     decisions: tuple[Decision, ...]
     shortlist: tuple[str, ...]
+    mode: str = "synthetic"
 
     def summary(self):
         counts = {k: 0 for k in ("blocked", "review", "excluded", "watch", "shortlisted")}
         for decision in self.decisions:
             counts[decision.state] += 1
-        return dict(schema="bakata-bif-filter-v1", mode="synthetic",
+        return dict(schema="bakata-bif-filter-v1", mode=self.mode,
                     as_of=self.as_of, policy_version=POLICY_VERSION,
                     policy_digest=self.policy_digest, input_digest=self.input_digest,
                     offset=self.offset, limit=self.limit,
@@ -106,7 +107,19 @@ def screen(history, *, now, policy=None, limit=100, offset=0):
     return screen_rows(rows, now=now, policy=policy, limit=limit, offset=offset)
 
 
-def screen_rows(rows, *, now, policy, limit, offset):
+def screen_bridge(path, store, *, now, policy=None, limit=60, offset=0):
+    """Triage one bounded page of the persistent Dropi bridge.
+
+    No network, no commercial writes and no AI. A single page never proves
+    whole-catalog coverage.
+    """
+    policy = FilterPolicy() if policy is None else policy
+    rows = bridge_candidates(path, store, now=now, limit=limit, offset=offset)
+    return screen_rows(rows, now=now, policy=policy, limit=limit, offset=offset,
+                       mode="observed-bridge")
+
+
+def screen_rows(rows, *, now, policy, limit, offset, mode="synthetic"):
     """Pure page triage for a coordinator holding a consistent snapshot."""
     if type(policy) is not FilterPolicy:
         raise ValueError("Versioned filter policy required")
@@ -160,4 +173,4 @@ def screen_rows(rows, *, now, policy, limit, offset):
                                   row.quality_flags, row.source_digest,
                                   row.page_sha256, row.stock_reported))
     return FilterResult(now, policy.digest, digest, offset, limit,
-                        tuple(decisions), shortlist)
+                        tuple(decisions), shortlist, mode)

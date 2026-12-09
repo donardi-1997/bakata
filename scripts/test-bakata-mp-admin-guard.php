@@ -25,6 +25,9 @@ mg(isset($GLOBALS['guard_hooks']['admin_print_footer_scripts']), 'footer hook re
 mg(MercadoPagoAdminGuard::isMercadoPagoScreen('mercadopago-settings', ''), 'main MP page');
 mg(MercadoPagoAdminGuard::isMercadoPagoScreen('wc-settings', 'woo-mercado-pago-basic'), 'gateway section');
 mg(!MercadoPagoAdminGuard::isMercadoPagoScreen('edit', ''), 'unrelated page ignored');
+mg(!MercadoPagoAdminGuard::isMercadoPagoScreen('other-mercado-page', ''), 'substring page rejected');
+mg(!MercadoPagoAdminGuard::isMercadoPagoScreen('edit', 'woo-mercado-pago-basic'), 'gateway requires WC page');
+mg(!MercadoPagoAdminGuard::isMercadoPagoScreen('wc-settings', 'woo-mercado-pago-unknown'), 'unknown gateway rejected');
 
 $_GET = ['page' => 'mercadopago-settings'];
 ob_start();

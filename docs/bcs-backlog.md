@@ -1,0 +1,112 @@
+# BCS — Backlog persistente (Bakatá Customer Service)
+
+Actualizado: 2026-12-09. Rama: `feat/whatsapp-customer-service`.
+Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias.
+
+## Auditoría inicial
+
+- `bakata-core` ya contiene la base conversacional en `src/WhatsApp/`:
+  webhook Meta firmado (HMAC + handshake), normalización, inbox/outbox con
+  deduplicación, store SQLite/MariaDB, política Colombia, catálogo/Commerce por
+  CRUD WooCommerce HPOS, bandeja humana con modos `ai|human|paused`, métricas,
+  atribución, privacidad (exporter/eraser/retención) y agentes con adaptadores
+  OpenAI-compatible/Anthropic probados offline.
+- Contratos compartidos: `services/contracts/` (hoy solo fixtures BIF).
+- Control Bakatá: `docs/bakata-control.md` + `infra/ops-control/`; no existe aún
+  contrato de proyección BCS.
+- Infra serverless de referencia: `infra/bba/runtime.yaml` (CloudFormation).
+- Skills disponibles: browser, opencode, playwright-cli, report.
+
+## Brechas frente al objetivo BCS (priorizadas)
+
+### P0
+
+| ID | Brecha | Plan |
+|---|---|---|
+| BCS-P0-01 | Sin verificación de identidad antes de exponer datos de pedido; el número de pedido podía ser la única referencia | `IdentityVerifier` + `OrderActions::summaryAuthorized` con ≥2 factores, rate limit y auditoría sin PII |
+| BCS-P0-02 | Sin proveedor Amazon Bedrock Converse; solo OpenAI-compatible/Anthropic | `Bedrock.php` (SigV4 + Converse), presupuesto, timeout, allowlist de modelo y fallback determinista |
+| BCS-P0-03 | Sin decisión documentada Meta Cloud API vs AWS End User Messaging Social ni modelo de costos | ADR con precios oficiales vigentes + modelo reproducible en `scripts/bcs_cost_model.py` |
+| BCS-P0-04 | Sin contrato de integración BCS → Control Bakatá | Esquema JSON versionado + proyección agregada sin PII + validador PHP |
+| BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
+| BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
+
+### P1
+
+| ID | Brecha | Plan |
+|---|---|---|
+| BCS-P1-01 | Plano asíncrono AWS opcional no preparado | `infra/bcs/serverless.yaml` con `Activation=false`; solo SQS+DLQ, DynamoDB, Lambda, CloudWatch justificados |
+| BCS-P1-02 | Recomendaciones de catálogo fundamentadas y enlaces de compra | `GroundedRecommender`: solo hechos autorizados (stock, precio, nombre), enlace únicamente en el host aprobado y máximo 3 |
+| BCS-P1-03 | Métricas de conversión asistida y calidad ya existen parcialmente | Proyección Control con esos agregados (hecho) |
+| BCS-P1-04 | Clasificación de reclamaciones, escalamiento, FAQ configurable | `IntentEngine` determinista, `EscalationPolicy` con cola/prioridad y auditoría sin PII, `FaqResponder` sin invención |
+| BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
+| BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
+| BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
+
+### P2
+
+| ID | Brecha | Plan |
+|---|---|---|
+| BCS-P2-01 | Análisis de conversaciones y multimedia opcional | Los adaptadores existen apagados; evaluar costo/privacidad antes de activar |
+| BCS-P2-02 | Contexto acotado por tokens y redacción | `ContextWindow`: mensajes recientes primero, resumen por conteos, correo/teléfono redactados, sin llamadas de red |
+| BCS-P2-03 | Selección de modelo justificada | `docs/bcs-ai-model-decision.md`: Nova Lite por defecto, alternativas con precios oficiales |
+| BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
+| BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
+| BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
+
+## Decisiones arquitectónicas
+
+1. **Canal:** Meta WhatsApp Cloud API directa (ver `docs/bcs-provider-decision.md`).
+2. **Plano de ejecución MVP:** el plugin WordPress/WooCommerce ya hospedado es
+   el runtime primario; AWS serverless se prepara como plano asíncrono opcional
+   con `Activation=false`, sin aprovisionar nada. Justificación: WordPress es la
+   fuente autorizada de pedidos/catálogo y ya paga hosting; añadir API Gateway o
+   EventBridge duplicaría funciones sin necesidad demostrada.
+3. **IA opcional:** reglas deterministas son el proveedor por defecto; Bedrock
+   solo si `ai_external`, credenciales, presupuesto y modelo permitido están
+   presentes; cualquier fallo cae a reglas.
+4. **Credenciales:** nunca en Git ni en la base de datos. Solo constantes
+   `wp-config`/variables de entorno; el plugin no consulta metadatos de instancia.
+
+## Bloqueos externos
+
+- Credenciales Meta (WABA, número, token, app secret, dominio HTTPS público):
+  no existen; envío real y sincronización de plantillas permanecen apagados.
+- Credenciales AWS para Bedrock: no hay gasto autorizado; se prueba con
+  transporte falso y vectores SigV4 oficiales.
+- Dropi: sin API directa autorizada; se usan hechos de pedido Woo/Dropify.
+- Validación legal colombiana de textos/plantillas: pendiente antes de campañas.
+
+## Registro de entregas
+
+| Fecha | Bloque | Estado | Evidencia |
+|---|---|---|---|
+| 2026-12-09 | Auditoría + backlog | Hecho | este archivo |
+| 2026-12-09 | BCS-P0-01 identidad de pedidos | Hecho | `test-bcc-identity.php`: número solo denegado, 2 factores, pedido ajeno, bloqueo 5 intentos, expiración, auditoría sin PII |
+| 2026-12-09 | BCS-P0-02 Bedrock Converse | Hecho | `test-bcc-bedrock.php`: vector SigV4 oficial, payload Converse, presupuesto, timeout, 4xx/5xx, fallback |
+| 2026-12-09 | BCS-P0-03 decisión + costos | Hecho | `docs/bcs-provider-decision.md`, `docs/bcs-cost-model.md`, `test_bcs_cost_model.py` (7 pruebas) |
+| 2026-12-09 | BCS-P0-04 contrato Control | Hecho | `services/contracts/bcs/control-projection-v1.schema.json`, `test-bcc-control-contract.php` |
+| 2026-12-09 | BCS-P0-05 GO/NO-GO | Hecho | `docs/bcs-go-no-go.md` |
+| 2026-12-09 | BCS-P1-01 IaC inactiva | Hecho | `infra/bcs/serverless.yaml`, `test_bcs_serverless_template.py` (11 pruebas) |
+| 2026-12-09 | BCS-P1-02/04 asistencia comercial | Hecho | `Assist.php` + `test-bcc-assist.php`: intenciones, reclamaciones, escalamiento, FAQ y recomendaciones fundamentadas |
+| 2026-12-09 | BCS-P1-05 borrador de respuesta | Hecho | `Inbound.php` + `test-bcc-autoreply.php`: borrador idempotente, `auto_reply=false` por defecto, sin respuesta a STOP ni en modo humano |
+| 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
+| 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
+| 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
+| 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
+| 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
+
+### Integración
+- PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
+- Bloque de asistencia comercial: se valida localmente y se integra mediante el siguiente PR con Full CI propio.
+
+## Evidencia de verificación local (2026-12-09)
+
+- 13 suites PHP BCC + WhatsApp foundation: OK (incluye las tres nuevas).
+- 18 pruebas Python nuevas: OK.
+- Lint PHP de 16 archivos de `src/WhatsApp`: OK.
+- `bci.py fast`: los contratos nuevos pasan; fallan únicamente pruebas
+  preexistentes incompatibles con Windows (symlink sin privilegio,
+  `O_NOFOLLOW`, `fcntl`) y la digest CRLF local. La digest del manifiesto se
+  verificó contra los bytes LF que almacena Git (los mismos de CI): topología
+  `foundation-eight-v2` y digest de workflow OK.
+- Full CI es obligatorio antes de integrar (ejecutarlo con `bci.py full`).

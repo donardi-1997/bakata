@@ -37,14 +37,28 @@ jobs:
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: Restore pinned actionlint binary
+        id: actionlint_bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bci-bin
+          key: bci-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}
       - name: Validate all Actions workflows with pinned actionlint
         env:
           GOSUMDB: sum.golang.org
           GOPROXY: https://proxy.golang.org
         run: |
           set -euo pipefail
-          GOBIN="$RUNNER_TEMP/bci-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          if [[ "${{ steps.actionlint_bin.outputs.cache-hit }}" != true ]]; then
+            GOBIN="$RUNNER_TEMP/bci-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          fi
           "$RUNNER_TEMP/bci-bin/actionlint" -color -shellcheck= -pyflakes=
+      - name: Save pinned actionlint binary from protected main only
+        if: steps.actionlint_bin.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && github.ref_protected
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bci-bin
+          key: ${{ steps.actionlint_bin.outputs.cache-primary-key }}
       - name: BCI actionlint negative control rejects an invalid dependency
         shell: bash
         run: |
@@ -212,6 +226,7 @@ jobs:
             php -d zend.assertions=1 "$t"
           done
           for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
+          python3 -m unittest discover -s scripts -p 'test_bcs_*.py' -v
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
@@ -951,14 +966,28 @@ jobs:
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: Restore pinned actionlint binary
+        id: actionlint_bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bci-bin
+          key: bci-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}
       - name: Validate all Actions workflows with pinned actionlint
         env:
           GOSUMDB: sum.golang.org
           GOPROXY: https://proxy.golang.org
         run: |
           set -euo pipefail
-          GOBIN="$RUNNER_TEMP/bci-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          if [[ "${{ steps.actionlint_bin.outputs.cache-hit }}" != true ]]; then
+            GOBIN="$RUNNER_TEMP/bci-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          fi
           "$RUNNER_TEMP/bci-bin/actionlint" -color -shellcheck= -pyflakes=
+      - name: Save pinned actionlint binary from protected main only
+        if: steps.actionlint_bin.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && github.ref_protected
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bci-bin
+          key: ${{ steps.actionlint_bin.outputs.cache-primary-key }}
       - name: BCI actionlint negative control rejects an invalid dependency
         shell: bash
         run: |
@@ -1126,6 +1155,7 @@ jobs:
             php -d zend.assertions=1 "$t"
           done
           for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
+          python3 -m unittest discover -s scripts -p 'test_bcs_*.py' -v
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence

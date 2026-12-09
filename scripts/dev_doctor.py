@@ -252,6 +252,20 @@ def core_worktree_check(value, platform_name):
     return Check("git-core-worktree", "info", f"core.worktree={value}")
 
 
+def dotgit_check(text, platform_name):
+    """A linked-worktree .git file must not point Windows git at /mnt."""
+    text = (text or "").strip()
+    if not text:
+        return Check("git-dotgit", "ok", "standard .git directory")
+    windows = platform_name.startswith("win")
+    if windows and "/mnt/" in text.replace("\\", "/"):
+        return Check(
+            "git-dotgit", "fail", common.first_line(text),
+            "repair the worktree gitdir; Windows git cannot follow a /mnt path",
+        )
+    return Check("git-dotgit", "ok", common.first_line(text))
+
+
 def path_audit(repo, process_path, user_path, windows=None):
     windows = os.name == "nt" if windows is None else windows
     process = dedupe_paths(path_entries(process_path), windows)
@@ -379,6 +393,13 @@ def collect_checks(repo=common.ROOT, runner=common.run_capture, which=None,
     ))
     core_worktree = runner(["git", "config", "--get", "core.worktree"], cwd=repo, timeout=20)["stdout"]
     checks.append(core_worktree_check(core_worktree, platform_name))
+    dotgit_text = ""
+    if (repo / ".git").is_file():
+        try:
+            dotgit_text = (repo / ".git").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            dotgit_text = ""
+    checks.append(dotgit_check(dotgit_text, platform_name))
 
     unpinned = unpinned_images(compose_files(repo))
     checks.append(Check(

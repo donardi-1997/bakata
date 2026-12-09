@@ -42,6 +42,26 @@ final class MediaProcessor
 {
     private const AUDIO=['audio/ogg','audio/mpeg','audio/mp4'];private const IMAGE=['image/jpeg','image/png','image/webp'];
     public function __construct(private Config $config,private MediaInterpreter $interpreter){}
+    /** Callers must check this before any network fetch. */
+    public function enabled(): bool { return $this->config->mediaAiAllowed(); }
     public function process(string $bytes,string $mime): ?string
-    { if(!$this->config->mediaAiAllowed())return null;if(strlen($bytes)===0||strlen($bytes)>16*1024*1024)throw new \InvalidArgumentException('Media size rejected.');if(in_array($mime,self::AUDIO,true))return $this->interpreter->transcribe($bytes,$mime);if(in_array($mime,self::IMAGE,true))return $this->interpreter->describe($bytes,$mime);throw new \InvalidArgumentException('Media type rejected.'); }
+    { if(!$this->enabled())return null;if(strlen($bytes)===0||strlen($bytes)>16*1024*1024)throw new \InvalidArgumentException('Media size rejected.');if(in_array($mime,self::AUDIO,true))return $this->interpreter->transcribe($bytes,$mime);if(in_array($mime,self::IMAGE,true))return $this->interpreter->describe($bytes,$mime);throw new \InvalidArgumentException('Media type rejected.'); }
+}
+
+interface MediaIngestor { public function ingest(array $event): ?string; }
+
+/** Fetch bounded authenticated media and interpret it only when media AI is enabled. */
+final class CloudMediaIngestor implements MediaIngestor
+{
+    public function __construct(private MediaSource $source,private MediaProcessor $processor) {}
+    public function ingest(array $event): ?string
+    {
+        if(!$this->processor->enabled())return null;
+        $media=$event['media']??null;
+        if(!is_array($media)||preg_match('/\A\d{5,30}\z/',(string)($media['id']??''))!==1)return null;
+        $facts=$this->source->media((string)$media['id']);
+        $mime=(string)($facts['mime_type']??'');
+        if($mime==='')return null;
+        return $this->processor->process($this->source->download($facts),$mime);
+    }
 }

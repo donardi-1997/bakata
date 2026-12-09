@@ -22,6 +22,30 @@ MOUNTS = (
 )
 
 
+def composite_mount_override(release):
+    """Reviewed composite sources for WordPress AND CLI; no Docker invocation.
+
+    A legacy base missing a pinned MP tree is NOT an exact rollback target.
+    """
+    from bakata_candidate_runtime_layer import verify_runtime_release, MP_PATH
+    import json
+    release = Path(release)
+    verify_runtime_release(release)
+    names = {entry["path"] for entry in json.loads(
+        (release / "runtime-manifest.json").read_bytes())["files"]}
+    required = ("wp-content/themes/bakata/style.css",
+                "wp-content/plugins/bakata-core/bakata-core.php",
+                MP_PATH + "woocommerce-mercadopago.php")
+    if not all(name in names for name in required):
+        raise ValueError("complete-core-theme-vendor-baseline-required")
+    mounts = [{"type": "bind", "source": str(release / relative),
+               "target": "/var/www/html/" + relative, "read_only": True,
+               "bind": {"create_host_path": False}}
+              for relative in (*MOUNTS, MP_PATH.rstrip("/"))]
+    return {"services": {service: {"volumes": [dict(item, bind=dict(item["bind"])) for item in mounts]}
+                         for service in ("wordpress", "cli")}}
+
+
 def _root(path):
     root = Path(path).absolute()
     if (os.name != "posix" or root.resolve(strict=True) != root or not root.is_dir()

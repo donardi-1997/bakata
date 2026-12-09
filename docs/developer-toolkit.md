@@ -73,6 +73,10 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py evidence --label <nombre>` | evidencia JSON de entorno, git, caché y cupos |
 | `python scripts/bci.py bench --repeat 2` | medición reproducible de operaciones locales |
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
+| `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
+| `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
+| `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `recovery`, `intelligence`, `customer-service`) |
+| `python scripts/bci.py adoption --path Bakata-WA` | auditoría read-only de adopción del toolkit por worktree |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
@@ -226,6 +230,58 @@ Reglas: no detener proyectos ajenos, no reiniciar Docker/WSL, no usar el
 sandbox `prod` para datos comerciales y no reutilizar sus credenciales fuera de
 localhost.
 
+## E2E local por escenario
+
+`scripts/dev_e2e.py` reutiliza las suites de navegador que ya exige Full CI,
+pero contra un sandbox local aislado y con evidencia propia. Todos los runners
+resuelven `BAKATA_QA_BASE_URL` (con fallback a `BAKATA_QA_URL` y 8080), así que
+una prueba local nunca golpea el store de otro agente por accidente.
+
+```powershell
+python scripts\bci.py e2e list
+python scripts\bci.py e2e plan commerce --sandbox control
+python scripts\bci.py e2e run catalog --sandbox control
+python scripts\bci.py e2e run commerce --sandbox control --keep-going
+python scripts\bci.py e2e run customer-service
+```
+
+| Escenario | Sandbox | Cobertura |
+|---|---|---|
+| `catalog` | sí | home vacío, catálogo poblado, footer, presentación, performance/SEO |
+| `analytics` | sí | consentimiento y providers de analytics |
+| `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
+| `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
+| `recovery` | sí | migración HPOS, rollback a posts storage y restauración de base de datos |
+| `control-portal` | no | inventario read-only del portal Control con backend simulado |
+| `intelligence` | no | adquisición determinista y export visible de Dropify |
+| `customer-service` | no | contrato WhatsApp de Customer Service |
+| `provider-failures` | no | mutaciones condicionales Dynamo contra Moto (fallos de proveedor) |
+
+Cada escenario limpia productos y términos sintéticos antes de correr, aprovisiona
+las fuentes locales del tema si faltan, adquiere un cupo de Dev Slot y escribe
+`result.json` + logs en `.sandbox/<entorno>/e2e/<run>/` (sandbox) o
+`qa/reports/dev-toolkit/e2e/` (offline). `--fresh` recrea únicamente el sandbox
+propio antes de provisionar.
+
+`recovery` alterna HPOS con `wp wc hpos enable/disable --with-sync`, muta una
+orden sintética y restaura un snapshot con `wp db export/import` dentro del
+sandbox desechable. `provider-failures` ejecuta pruebas Moto con el venv
+compartido: nunca usa credenciales AWS reales.
+
+Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
+
+| Escenario | Tiempo |
+|---|---:|
+| `catalog` | 94.2 s (7/7 pasos) |
+| `commerce` | 145.2 s (10/10) |
+| `account` | 191.8 s (11/11) |
+| `recovery` | 86.0 s (1/1) |
+| `analytics` | 14.1 s (2/2) |
+| `control-portal` | 5.4 s (1/1) |
+| `intelligence` | 3.2 s (2/2) |
+| `customer-service` | 0.2 s (1/1) |
+| `provider-failures` | 105.6 s (1/1) |
+
 ## Cachés centralizadas
 
 `scripts/dev_cache.py` concentra descargas en `.cache/bakata` (override:
@@ -262,6 +318,36 @@ puede conservar con `--baseline` y comparar con `--compare`.
 La evidencia cruda de cada corrida se escribe con `--json`/`--report` bajo
 `.cache/bakata` o `qa/reports/dev-toolkit` (ignorados por git).
 
+## Adopción por agentes
+
+`scripts/dev_adoption.py` recorre todos los worktrees sin escribir en ellos y
+clasifica cada uno como `active`, `available`, `outdated`, `not-installed` o
+`missing-worktree`, indicando commits detrás de `main`, skills presentes,
+sandboxes inicializados, caché y evidencia.
+
+```powershell
+python scripts\bci.py adoption
+python scripts\bci.py adoption --path Bakata-WA --path Bakata-DX --path jolly-moon
+python scripts\bci.py adoption --json
+```
+
+Observado el 2026-12-09:
+
+| Worktree | Rama | Nivel | Detrás de main | Skills | Sandboxes |
+|---|---|---|---:|---:|---:|
+| `jolly-moon` (este agente) | `feat/dx-platform-07-adoption` | `active` | 1 | 2 | 1 |
+| `Bakata-DX` | `feat/local-developer-toolkit` | `not-installed` | 136 | 0 | 0 |
+| `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `outdated` | 20 | 2 | 0 |
+
+Contrato recomendado para cada agente (sin tocar su worktree):
+
+1. `git fetch origin && git merge origin/main` en su propio checkout.
+2. `. .\scripts\dev_env.ps1` (o `source scripts/dev_env.sh`).
+3. `python scripts\dev_doctor.py` y `python scripts\dev_slot.py status`.
+4. Antes de limpiar: `python scripts\dev_inventory.py` (dry-run).
+5. Para QA de navegador: `python scripts\bci.py e2e run catalog --sandbox control`
+   usando su propia instancia de sandbox.
+
 ## Coordinación entre agentes
 
 Cinco agentes comparten esta máquina: agentes 1, 2, 3, Customer Service
@@ -284,6 +370,41 @@ Instancias observadas en este equipo:
 | `jolly-moon` (este agente) | `dev-toolkit/03-bci-integration` | `55319b` |
 | `Bakata-DX` | `feat/local-developer-toolkit` | `c330e3` |
 | `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `9d72cd` |
+
+## Inventario, recuperación y espacio
+
+`scripts/dev_inventory.py` es de solo lectura y cubre todo el checkout
+compartido (74 worktrees y 106 ramas en este equipo):
+
+```powershell
+python scripts\dev_inventory.py
+python scripts\dev_inventory.py --json --jobs 8
+```
+
+Informa:
+
+- worktrees con rama, SHA, cambios pendientes, flags `locked`/`prunable`,
+  instancia de sandbox y sandboxes inicializados;
+- ramas locales clasificadas como `merged`, `upstream-gone`, `stale` o `active`;
+- proyectos Compose `bakata-sbx-*`, contenedores, volúmenes y huérfanos cuyo
+  worktree ya no existe;
+- `index.lock`/`HEAD.lock`/`config.lock`/`packed-refs.lock` con antigüedad; se
+  reportan, nunca se borran;
+- leases obsoletos de Dev Slot;
+- espacio Docker recuperable (`docker system df`) y tamaño de la caché Bakatá.
+
+En esta máquina: 74 worktrees (16 con cambios pendientes), 106 ramas
+(59 merged, 36 con upstream eliminado), 0 locks obsoletos y ~11.4 GB
+recuperables entre imágenes, build cache y volúmenes.
+
+Limpieza segura (dry-run por defecto, solo caché):
+
+```powershell
+python scripts\dev_inventory.py --clean-cache --days 30
+python scripts\dev_inventory.py --clean-cache --days 30 --apply --yes
+```
+
+Nunca elimina ramas, worktrees, volúmenes ni archivos históricos.
 
 ## Uso desde OpenCode
 

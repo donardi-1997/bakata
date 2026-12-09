@@ -19,6 +19,8 @@ python scripts\dev_sandbox.py bootstrap control
 python scripts\dev_sandbox.py status control
 python scripts\dev_sandbox.py env control --shell powershell | Invoke-Expression
 python scripts\dev_sandbox.py logs control --tail 50
+python scripts\bci.py e2e list
+python scripts\bci.py e2e run catalog --sandbox control
 python scripts\dev_sandbox.py down control --volumes   # only this project
 ```
 

@@ -1,7 +1,12 @@
 # Activación comercial: backup remoto y preparación para la primera venta (2026-12-09)
 
+> **Registro histórico, no solicitud vigente de activación.** El único expediente
+> operativo es [single-commercial-go-no-go-2026-12-09.md](single-commercial-go-no-go-2026-12-09.md).
+> La evidencia de un punto de backup no implica continuidad operativa; no usar
+> la matriz histórica siguiente como aprobación de PROD.
+
 Estado: **backup remoto recuperable VERIFICADO**; **primera venta real NO-GO**
-por dependencias externas documentadas. No se desplegó ni se cobró nada.
+por gates técnicos y comerciales pendientes. No se desplegó ni se cobró nada.
 PROD y TEST no se modificaron fuera de las operaciones de respaldo descritas.
 
 ## 1. Backup remoto S3: evidencia
@@ -43,6 +48,8 @@ y `source_commit ee6bccce…`.
   `boto3==1.44.12`, `botocore==1.44.12`, `s3transfer==0.19.3`, instalados con
   hashes del lockfile desde PyPI; se instaló `python3.12-venv`. El SDK del
   sistema (1.34.46) no admite `IfNoneMatch` y no se usó para publicar.
+  El venv usa `--system-site-packages`; esto no certifica un lock completo
+  reproducible de todas las dependencias transitivas.
 - **Revocadas** ambas políticas temporales al terminar la restauración;
   readback: solo quedan `SyntheticBackupPublicationOnly` y
   `SyntheticBackupRestoreVersionOnly`. No se crearon usuarios ni claves.
@@ -64,7 +71,7 @@ están en el backup y su recuperación sigue pendiente de fuentes independientes
 
 ### RPO, RTO, retención y costo
 
-- **RPO alcanzable: 24 h** con un backup diario en horario de baja actividad.
+- **RPO propuesto: 24 h**, sujeto a implementación y medición, no garantizado.
   El único punto verificado es manual; no hay timer. Un RPO menor exigiría
   binlogs/WAL continuos, que la infraestructura actual no tiene.
 - **RTO objetivo: 2 h** con operador y permisos preparados (decisión 15 min,
@@ -100,15 +107,18 @@ Contrato propuesto, solo agregados y sin secretos: `backup-status.json` con
 `schema`, `last_success_utc`, `backup_id`, `remote_receipt_sha256`,
 `pin_sha256`, `restore_verified`, `objects`, `bytes`, `error_code` y
 `synthetic`. Control puede leerlo desde el host observer y mostrarlo en el
-portal. No se modificó código de Control ni se creó el archivo en PROD; la
-integración corresponde a su propietario.
+portal. Implementación preparada: `scripts/backup_status.py` (lectura
+estricta de pin/journal, escritura atómica 0600, sin VersionId ni
+credenciales) con `scripts/test_bci_backup_status.py`. No se modificó código
+de Control ni se creó el archivo en PROD; la integración corresponde a su
+propietario.
 
 ## 2. Clasificación de cron (PROD, solo lectura)
 
 `DISABLE_WP_CRON=yes`. Inventario de hooks WP-Cron (todos vencidos salvo dos
 futuros) y estados de Action Scheduler:
 
-- **Mantenimiento/limpieza no mutante:** `wp_privacy_delete_old_export_files`,
+- **Mantenimiento/limpieza mutante sin despacho directo:** `wp_privacy_delete_old_export_files`,
   `delete_expired_transients`, `wp_scheduled_delete`,
   `wp_scheduled_auto_draft_delete`, `recovery_mode_clean_expired_keys`,
   `wp_privacy_personal_data_cleanup_requests`, `jetpack_clean_nonces`,
@@ -127,9 +137,10 @@ futuros) y estados de Action Scheduler:
   impagos y mantenimiento WooCommerce; pendientes solo hooks de
   mantenimiento (cleanup, geoip, contadores, scheduled sales). No hay
   despachos de proveedor pendientes en esta foto.
-- **Duplicidad:** WP-Cron `action_scheduler_run_queue` y los hooks recurrentes
-  de Action Scheduler son runners solapados. Si se habilitan ambos, puede
-  haber ejecución concurrente; debe quedar un único runner con lock.
+- **Concurrencia por revisar:** WP-Cron puede disparar Action Scheduler y sus
+  acciones no son por sí mismas un runner duplicado. Inventariar disparadores
+  efectivos y verificar claims/leases antes de concluir duplicidad. Definir un
+  runner operativo controlado sin desactivar protecciones nativas.
 - **Recomendación:** mantener todo detenido hasta abrir comercio; entonces
   ejecutar hooks individuales seguros, clasificar de nuevo la cola y habilitar
   un solo runner. No ejecutar el backlog completo ni `woocommerce_cancel_unpaid_orders`
@@ -139,15 +150,15 @@ futuros) y estados de Action Scheduler:
 
 - PROD tiene `woocommerce-mercadopago` 8.11.0 activo pero **sin gateway
   habilitado** y `WP_HTTP_BLOCK_EXTERNAL=true`.
-- **No hay credenciales sandbox en esta sesión.** No se inventaron ni se
-  buscaron secretos. Sin ellas no se puede validar aprobación, rechazo,
-  webhook real, firma, idempotencia, reintentos ni conciliación de extremo a
-  extremo. Los contratos offline (firma, inbox, worker, conciliador fijado)
-  sí pasan en Full CI. Readback PROD: los tres gateways de Mercado Pago están
-  apagados, sin `access_token` ni `public_key`, y
-  `WC()->payment_gateways()->get_available_payment_gateways()` devuelve `[]`.
-- Dependencia del operador: proveer credenciales sandbox por el canal de
-  secretos aprobado y autorizar el egress restringido a los hosts de MP.
+- **Identidad sandbox válida no verificada.** La afirmación anterior de ausencia
+  de claves era incorrecta: consultaba opciones de gateway, no las globales.
+  Se observó presencia de `_mp_public_key_prod/test` y `_mp_access_token_prod/test`,
+  sin exportar valores ni certificar validez. Los gateways aparecían apagados;
+  contratos offline y fallos inyectados no certifican aprobación/rechazo,
+  webhook, firma, retry ni conciliación reales.
+- Dependencia externa: acceso/inyección en sandbox por canal de secretos
+  aprobado a identidades válidas existentes, y egress restringido revisado;
+  no crear/reemplazar claves de PROD ni pedirlas en chat.
   Después: crear preferencia sandbox, pagar con tarjeta de prueba, verificar
   webhook firmado y estados, repetir evento, forzar rechazo y timeout,
   comprobar conciliación y reembolso. No se cobró nada real.
@@ -184,8 +195,9 @@ abogado colombiano:
   vendedor, NIT, domicilio, medios de pago, tiempos y costos de envío,
   cambios/devoluciones, garantía, retracto y privacidad; constancia de
   aceptación del checkout.
-- **Tributario/facturación (DIAN):** RUT, régimen, IVA y factura electrónica
-  por venta; numeración y resolución vigentes.
+- **Tributario/facturación (DIAN):** determinar obligaciones aplicables de
+  RUT, régimen, IVA y facturación con asesoría competente; cuando corresponda,
+  verificar numeración/resolución y operación de factura electrónica.
 - **Operación:** contrato con transportadora, cobertura, seguros por pérdida,
   política de pedidos duplicados/contracargo y quién asume reembolsos.
 - Propuesta de textos y flujos: publicar páginas de términos, privacidad,
@@ -194,17 +206,18 @@ abogado colombiano:
 
 ## 6. Adaptador de despliegue y candidato final
 
-- Estado PROD verificado: release activo por montaje read-only
-  `ee6bccce…-80a3c10a…`, sin `/srv/bakata/current`, sin
-  `/usr/local/sbin/bakata-prod-release` y sin `/var/lib/bakata/production`.
-  El binding de Control sigue `activation: blocked`.
+- Foto posterior independiente: release por binds concretos
+  `ee6bccce…-80a3c10a…`, sin `current`/marcador de consumo; wrapper y directorio
+  `/var/lib/bakata/production` sí existen. El ejecutor leído era anterior al
+  latch. El binding en Git sigue bloqueado; readback nuevo requiere renovar
+  SSO. Ver fechas/CommandIds en el expediente único.
 - Hallazgo para el Agente 1: el ejecutor `scripts/bakata_prod_release_executor.py`
   cambia `/srv/bakata/current`, pero los contenedores activos montan la release
   por bind read-only desde `/srv/bakata/releases/…`; el puntero por sí solo no
   rewira el runtime en ejecución. La integración debe acordar si el despliegue
-  recrea contenedores desde el puntero o usa otro mecanismo, con rollback
-  probado. Tampoco existe `/var/lib/bakata/production` para el marcador y el
-  journal. No se creó otro sistema de releases ni se tocó la rama de Control.
+  recrea contenedores desde el puntero, con rollback completo probado. El
+  directorio de producción existe en la foto posterior; no confundirlo con
+  paquete actualizado, journal válido o aceptación de activación.
 - Candidato de código: `feat/commercial-activation-readiness` sobre
   `origin/main` `6dc3c6d`, con Full CI y PR propios; los artefactos comerciales
   existentes (#339/#344) ya están en main. La instalación de Dropify y el
@@ -218,12 +231,12 @@ abogado colombiano:
 | Restauración remota aislada | **GO** | 72 tablas, 10100 archivos, network none | Binds externos: fuentes independientes |
 | Permisos temporales | **GO** | Políticas aplicadas, usadas y revocadas | — |
 | Recurrencia/alertas | **NO-GO** | Sin timer ni estado en Control | Implementación + Agente 1 |
-| Mercado Pago sandbox | **NO-GO** | Gateway apagado, sin credenciales | Operador/proveedor |
+| Mercado Pago sandbox | **NO-GO** | Gateways apagados; identidad/flujo real no verificados | Acceso sandbox seguro/proveedor |
 | Conectividad comercial | **NO-GO** | HTTP externo bloqueado | Autorización técnica |
 | Dropify comercial profundo | **NO-GO** | Candidato validado en CI aislado | Sandbox Dropi + revisión |
 | Instalación Dropify en PROD | **NO-GO** | PROD con 4.7.3 activo | Transacción + ventana |
 | Cron | **NO-GO** | Cola vencida, mutantes sin clasificar | Ventana + runner único |
-| Adaptador de despliegue | **NO-GO** | Ejecutor/current/marcador ausentes | Agente 1/operador |
+| Adaptador de despliegue | **NO-GO** | Wrapper existe, integración operativa/current no demostrados | Agente 1; ventana requiere operador |
 | Legal/privacidad | **NO-GO** | Textos pendientes de aprobación | Propietario/abogado |
 | Productos reales | **NO-GO** | PROD: 0 productos publicados visibles, 0 zonas de envío; catálogo real pendiente | Agente 2/operador |
 | Código/E2E/Full CI | **GO** | #339 y #344 en main; E2E aprobado | Mantener gates |

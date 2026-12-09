@@ -9,8 +9,9 @@ The transaction is: lock, exclusive marker, verified backup, verified immutable
 release, atomic pointer switch, smoke, receipt; any failure restores the exact
 previous pointer. A durable journal allows recovery after an interruption.
 
-Nothing here talks to AWS, Docker or the real host: paths and smoke checks are
-injected, so the whole state machine is rehearsed on disposable files.
+Nothing here directly talks to AWS or Docker. A reviewed runtime_apply callback
+must recreate and verify the actual consumer after both pointer changes. Without
+it this is only a pointer rehearsal, never a production activation mechanism.
 """
 import contextlib
 import datetime as dt
@@ -39,6 +40,30 @@ CID_TEXT = re.compile(r"[a-f0-9]{64}")
 RECEIPT_SCHEMA = "bakata-prod-release-receipt-v1"
 RELEASE_SCHEMA = "bakata-release-manifest-v1"
 BACKUP_FILES = ("database.sql.gz", "wordpress.tar.gz")
+WRITE_CLASSES = ("orders", "payments", "webhooks", "inventory", "refunds",
+                 "fulfillment", "customer_changes", "scheduled_jobs", "other")
+
+
+def assess_data_recovery(*, writes, fence_verified=False):
+    """Conservative advisory only: never authorizes a production DB restore.
+
+    Counts must cover the whole post-backup interval and every writer. None or
+    missing categories mean unknown, not zero. The caller must independently
+    establish those facts; this function neither observes nor fences writers.
+    """
+    known = (type(writes) is dict and set(writes) == set(WRITE_CLASSES)
+             and all(type(count) is int and count >= 0 for count in writes.values()))
+    if fence_verified is not True or not known:
+        reason = "write-history-or-fence-unverified"
+    elif any(writes.values()):
+        reason = "post-backup-writes-require-reconciliation"
+    else:
+        reason = "manual-reviewed-restore-only"
+    return {"production_automatic_restore": False,
+            "commercial_recovery_verified": False,
+            "decision": "reconciliation-required" if reason != "manual-reviewed-restore-only"
+                        else "operator-review-required",
+            "reason": reason}
 
 
 def digest(path):
@@ -52,6 +77,14 @@ def digest(path):
 def _regular(path):
     path = Path(path)
     return path.is_file() and not path.is_symlink()
+
+
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
@@ -124,6 +157,9 @@ def verify_release(release):
     release = Path(release)
     if release.is_symlink() or not release.is_dir():
         raise ValueError("invalid-release")
+    if (release / "runtime-manifest.json").exists() or (release / "runtime-manifest.json").is_symlink():
+        from bakata_candidate_runtime_layer import verify_runtime_release
+        return verify_runtime_release(release)
     manifest = release / "release-manifest.json"
     if not _regular(manifest):
         raise ValueError("invalid-release-manifest")
@@ -132,7 +168,8 @@ def verify_release(release):
     except (ValueError, OSError):
         raise ValueError("invalid-release-manifest")
     files = data.get("files") if type(data) is dict else None
-    if data.get("schema") != RELEASE_SCHEMA or type(files) is not dict or not 0 < len(files) <= 5000:
+    if (type(data) is not dict or data.get("schema") != RELEASE_SCHEMA
+            or type(files) is not dict or not 0 < len(files) <= 5000):
         raise ValueError("invalid-release-manifest")
     for name, expected in files.items():
         relative = Path(name)
@@ -163,6 +200,7 @@ def _point(current, target):
         raise ValueError("staging-pointer-exists")
     os.symlink(str(target), staging)
     os.replace(staging, current)
+    _sync_directory(current.parent)
     return previous
 
 
@@ -181,84 +219,169 @@ def write_journal(path, row):
     finally:
         os.close(fd)
     os.replace(staging, path)
+    _sync_directory(parent)
 
 
 def read_journal(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return data if type(data) is dict and data.get("schema") == RECEIPT_SCHEMA else None
+    except (OSError, ValueError):
+        return {"schema": RECEIPT_SCHEMA, "state": "reconciliation-required"}
+    return data if type(data) is dict and data.get("schema") == RECEIPT_SCHEMA else {
+        "schema": RECEIPT_SCHEMA, "state": "reconciliation-required"}
 
 
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
-            lock_factory=operations_lock, smoke, now=None):
+            lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
+            migration_policy="unknown"):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
     receipt = {"schema": RECEIPT_SCHEMA, "state": "starting", "release": str(release),
-               "created": now.isoformat(), "verified": False}
+               "created": now.isoformat(), "verified": False,
+               "commercial_recovery_verified": False,
+               "migration_policy": migration_policy,
+               "verification_scope": "runtime-callback" if runtime_apply else "pointer-only"}
     with lock_factory():
+        if runtime_apply is not None and migration_policy not in ("no-data-change", "backward-compatible"):
+            raise ValueError("migration-compatibility-unverified")
+        if journal_block(journal):
+            raise ValueError("reconciliation-required")
         if marker.exists() or marker.is_symlink():
             raise ValueError("installation-marker-present")
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        os.close(fd)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _sync_directory(marker.parent)
         try:
             backup_receipt = verify_backup(backup, now)
             release_receipt = verify_release(release)
             receipt.update(backup=backup_receipt, release=release_receipt)
+            previous = Path(os.readlink(current)) if Path(current).is_symlink() else None
+            if runtime_apply is not None:
+                if previous is None or not previous.is_absolute():
+                    raise ValueError("runtime-previous-release-required")
+                verify_release(previous)
             write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "switching",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(Path(os.readlink(current))) if Path(current).is_symlink() else None,
-                                    "created": now.isoformat()})
+                                    "created": now.isoformat(),
+                                    "runtime_required": runtime_apply is not None,
+                                    "migration_policy": migration_policy})
             previous = _point(current, Path(release))
             write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "verifying",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
-                                    "created": now.isoformat()})
+                                    "created": now.isoformat(),
+                                    "runtime_required": runtime_apply is not None,
+                                    "migration_policy": migration_policy})
             try:
+                if runtime_apply is not None:
+                    runtime_apply(Path(release))
                 smoke()
             except Exception:
-                if previous is None:
-                    Path(current).unlink()
-                else:
-                    _point(current, previous)
+                try:
+                    if previous is None:
+                        Path(current).unlink()
+                        _sync_directory(Path(current).parent)
+                    else:
+                        _point(current, previous)
+                    if runtime_apply is not None:
+                        runtime_apply(previous)
+                        smoke()
+                except Exception as failure:
+                    write_journal(journal, {
+                        "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
+                        "target": str(Path(release).resolve()),
+                        "previous": str(previous) if previous else None,
+                        "runtime_required": runtime_apply is not None,
+                        "migration_policy": migration_policy,
+                        "commercial_recovery_verified": False})
+                    raise ValueError("runtime-rollback-unverified") from failure
                 write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "rolled-back",
                                         "target": str(Path(release).resolve()),
                                         "previous": str(previous) if previous else None,
-                                        "created": now.isoformat()})
+                                        "created": now.isoformat(),
+                                        "runtime_required": runtime_apply is not None,
+                                        "recovery_scope": "runtime-only" if runtime_apply else "pointer-only",
+                                        "migration_policy": migration_policy,
+                                        "commercial_recovery_verified": False})
                 raise ValueError("smoke-failed-rolled-back")
             write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "succeeded",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
-                                    "created": now.isoformat()})
+                                    "created": now.isoformat(),
+                                    "runtime_required": runtime_apply is not None,
+                                    "migration_policy": migration_policy,
+                                    "commercial_recovery_verified": False})
             receipt.update(state="succeeded", verified=True, previous=str(previous) if previous else None)
         finally:
-            marker.unlink(missing_ok=True)
+            if not journal_block(journal):
+                marker.unlink(missing_ok=True)
+                _sync_directory(marker.parent)
     return receipt
 
 
-def recover(*, current=CURRENT, journal=JOURNAL, smoke=None):
+def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
+            lock_factory=None, marker=None):
     """Reconcile an interrupted transaction; never promotes on ambiguity."""
+    if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
+        raise ValueError("runtime-recovery-lock-smoke-marker-required")
+    with (lock_factory or contextlib.nullcontext)():
+        return _recover(current=current, journal=journal, smoke=smoke,
+                        runtime_apply=runtime_apply, marker=marker)
+
+
+def _recover(*, current, journal, smoke, runtime_apply, marker):
     row = read_journal(journal)
     if row is None:
         return {"state": "nothing-to-recover"}
     state = row.get("state")
     if state in ("succeeded", "rolled-back"):
-        return {"state": state}
+        return {"state": state, "recovery_scope": row.get("recovery_scope", "unverified"),
+                "commercial_recovery_verified": False}
+    if row.get("runtime_required") and runtime_apply is None:
+        return {"state": "reconciliation-required", "reason": "runtime-adapter-required"}
+    if row.get("runtime_required") and row.get("migration_policy") not in (
+            "no-data-change", "backward-compatible"):
+        write_journal(journal, dict(row, state="reconciliation-required"))
+        return {"state": "reconciliation-required", "reason": "migration-compatibility-unverified"}
     target, previous = row.get("target"), row.get("previous")
+    if row.get("runtime_required") and (
+            not isinstance(previous, str) or not Path(previous).is_absolute()):
+        write_journal(journal, dict(row, state="reconciliation-required"))
+        return {"state": "reconciliation-required"}
     pointer = str(Path(os.readlink(current))) if Path(current).is_symlink() else None
     if state not in ("switching", "verifying") or not isinstance(target, str):
         write_journal(journal, dict(row, state="reconciliation-required"))
         return {"state": "reconciliation-required"}
     if pointer == target and isinstance(previous, str):
         _point(current, Path(previous))
-        write_journal(journal, dict(row, state="rolled-back", recovered=True))
-        return {"state": "rolled-back", "previous": previous}
+        pointer = previous
+    if pointer == previous and isinstance(previous, str) and row.get("runtime_required"):
+        try:
+            verify_release(Path(previous))
+            runtime_apply(Path(previous))
+            smoke()
+        except Exception:
+            write_journal(journal, dict(row, state="reconciliation-required"))
+            return {"state": "reconciliation-required"}
+        write_journal(journal, dict(row, state="rolled-back", recovered=True,
+                                   recovery_scope="runtime-only", commercial_recovery_verified=False))
+        Path(marker).unlink(missing_ok=True)
+        _sync_directory(Path(marker).parent)
+        return {"state": "rolled-back", "previous": previous, "recovery_scope": "runtime-only",
+                "commercial_recovery_verified": False}
     if pointer == previous or pointer is None:
-        write_journal(journal, dict(row, state="rolled-back", recovered=True))
-        return {"state": "rolled-back", "previous": previous}
+        write_journal(journal, dict(row, state="rolled-back", recovered=True,
+                                   recovery_scope="pointer-only", commercial_recovery_verified=False))
+        return {"state": "rolled-back", "previous": previous, "recovery_scope": "pointer-only",
+                "commercial_recovery_verified": False}
     # Ambiguity is latched durably: later operations stay blocked after reboot.
     write_journal(journal, dict(row, state="reconciliation-required"))
     return {"state": "reconciliation-required", "observed": pointer}
@@ -297,7 +420,8 @@ def _append_ledger(path, row):
         os.close(fd)
 
 
-def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None):
+def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime_apply=None,
+                migration_policy="unknown"):
     """One fixed-path transaction; refuses until the runtime activation contract exists."""
     if not isinstance(sha, str) or not SHA_TEXT.fullmatch(sha):
         raise ValueError("invalid-sha")
@@ -319,6 +443,8 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None):
         return dict(receipt, state="blocked", reason=blocked)
     if activation_state(activation) != "active":
         return dict(receipt, state="blocked", reason="runtime-activation-pending")
+    if root is None and runtime_apply is None:
+        return dict(receipt, state="blocked", reason="runtime-adapter-required")
     matches = sorted(p for p in releases.glob(sha + "-*") if p.is_dir() and not p.is_symlink())
     if len(matches) != 1:
         return dict(receipt, state="blocked", reason="release-selection-ambiguous")
@@ -328,12 +454,16 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None):
         return dict(receipt, state="blocked", reason="no-backup")
     try:
         result = install(release=matches[0], backup=candidates[0], current=current,
-                         journal=journal, marker=marker, smoke=smoke or default_smoke, now=now)
+                         journal=journal, marker=marker, smoke=smoke or default_smoke, now=now,
+                         lock_factory=(lambda: operations_lock(root / "ops.lock")) if root else operations_lock,
+                         migration_policy=migration_policy,
+                         runtime_apply=runtime_apply)
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise
     row = dict(receipt, state=result["state"], verified=result["verified"],
-               release=str(matches[0]))
+               release=str(matches[0]), commercial_recovery_verified=False,
+               verification_scope=result["verification_scope"])
     _append_ledger(ledger, row)
     return row
 

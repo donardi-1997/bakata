@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1', 'Disposable fixtures required');
-const base = new URL(process.env.BAKATA_QA_URL || 'http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 assert(['localhost', '127.0.0.1'].includes(base.hostname) && base.protocol === 'http:', 'Only local HTTP fixtures are allowed');
 const expectCart = process.env.BAKATA_EXPECT_CART_REDIRECT === '1';
 const cartPath = process.env.BAKATA_EXPECT_CART_PATH || '/cart/';

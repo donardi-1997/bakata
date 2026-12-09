@@ -32,10 +32,97 @@ final class WooOrderGateway implements OrderGateway
     }
 }
 
+/**
+ * Customer-facing order access: the order number alone is never proof of identity.
+ * Requires at least two independent factors (phone on file, billing email, billing
+ * last name, shipping postcode), rate-limits failures and audits only counts.
+ * Claims are compared in constant time and are never stored or logged.
+ */
+final class IdentityVerifier
+{
+    public const MAX_FAILURES=5;
+    public const LOCK_SECONDS=900;
+
+    public function __construct(private Store $store,private Config $config) {}
+
+    /** @return array{ok:bool,reason:string,factors:int} */
+    public function verify(array $contact,array $order,array $claims): array
+    {
+        $contactId=(int)($contact['id']??0);
+        if($contactId<=0)return ['ok'=>false,'reason'=>'contact_required','factors'=>0];
+        $key='identity:fail:'.$contactId;
+        if($this->store->counter($key)>=self::MAX_FAILURES){
+            $this->store->audit('system','order.identity.locked','contact',(string)$contactId);
+            return ['ok'=>false,'reason'=>'too_many_attempts','factors'=>0];
+        }
+        $factors=0;
+        $phone=Phone::normalize((string)($order['billing_phone']??''));
+        $contactHash=(string)($contact['phone_hash']??'');
+        if($phone!==null&&$contactHash!==''&&hash_equals($contactHash,$this->config->phoneHash($phone)))$factors++;
+        $email=self::email((string)($order['billing_email']??''));
+        $claimEmail=self::email((string)($claims['email']??''));
+        if($email!==null&&$claimEmail!==null&&hash_equals($email,$claimEmail))$factors++;
+        $lastName=self::name((string)($order['shipping']['last_name']??''));
+        $claimLastName=self::name((string)($claims['last_name']??''));
+        if($lastName!==''&&$claimLastName!==''&&hash_equals($lastName,$claimLastName))$factors++;
+        $postcode=self::digits((string)($order['shipping']['postcode']??''));
+        $claimPostcode=self::digits((string)($claims['postcode']??''));
+        if(strlen($postcode)>=4&&$claimPostcode!==''&&hash_equals($postcode,$claimPostcode))$factors++;
+        $ok=$factors>=2;
+        if($ok)$this->store->resetCounter($key);else $this->store->bump($key,self::LOCK_SECONDS);
+        $this->store->audit('system',$ok?'order.identity.verified':'order.identity.failed','contact',(string)$contactId,['factors'=>$factors,'required'=>2]);
+        return ['ok'=>$ok,'reason'=>$ok?'verified':'insufficient_factors','factors'=>$factors];
+    }
+
+    private static function email(string $value): ?string
+    {
+        $email=strtolower(trim(strip_tags($value)));
+        return filter_var($email,FILTER_VALIDATE_EMAIL)===false?null:mb_substr($email,0,254);
+    }
+
+    private static function name(string $value): string
+    {
+        // Accent-insensitive: customers often type "Perez" for "Pérez".
+        $name=strtr($value,['á'=>'a','é'=>'e','í'=>'i','ó'=>'o','ú'=>'u','ü'=>'u','ñ'=>'n',
+            'Á'=>'a','É'=>'e','Í'=>'i','Ó'=>'o','Ú'=>'u','Ü'=>'u','Ñ'=>'n']);
+        $name=mb_strtolower(trim(preg_replace('/\s+/u',' ',strip_tags($name))??''),'UTF-8');
+        return mb_substr($name,0,100);
+    }
+
+    private static function digits(string $value): string
+    {
+        return mb_substr(preg_replace('/\D+/','',$value)??'',0,12);
+    }
+}
+
 final class OrderActions
 {
     public function __construct(private OrderGateway $orders,private Store $store,private Config $config) {}
-    public function summary(int $orderId): ?array { return $this->orders->get($orderId); }
+
+    /**
+     * Authorized, minimal order view for a conversation. Never returns billing
+     * phone/email/name, street address or any other customer's data.
+     * @return array{ok:bool,reason:string,factors?:int,order?:array<string,mixed>}
+     */
+    public function summaryAuthorized(int $orderId,array $contact,array $claims): array
+    {
+        if($orderId<=0)return ['ok'=>false,'reason'=>'order_not_found'];
+        $order=$this->orders->get($orderId);
+        if($order===null)return ['ok'=>false,'reason'=>'order_not_found'];
+        $check=(new IdentityVerifier($this->store,$this->config))->verify($contact,$order,$claims);
+        if(!$check['ok'])return ['ok'=>false,'reason'=>$check['reason'],'factors'=>$check['factors']];
+        return ['ok'=>true,'reason'=>'verified','factors'=>$check['factors'],'order'=>[
+            'id'=>(int)($order['id']??$orderId),
+            'status'=>mb_substr((string)($order['status']??''),0,32),
+            'paid'=>(bool)($order['paid']??false),
+            'total_minor'=>(int)($order['total_minor']??0),
+            'currency'=>mb_substr((string)($order['currency']??''),0,8),
+            'payment_method'=>mb_substr((string)($order['payment_method']??''),0,32),
+            'tracking'=>($order['tracking']??'')!==''?mb_substr((string)$order['tracking'],0,100):null,
+            'shipping'=>['city'=>mb_substr((string)($order['shipping']['city']??''),0,100),
+                'state'=>mb_substr((string)($order['shipping']['state']??''),0,100)],
+        ]];
+    }
 
     private function existingCodEventResult(array $event,array $order,int $orderId,int $contactId,bool $writesAllowed): array
     {
@@ -170,13 +257,36 @@ final class RuleBasedAgent implements AgentProvider
 /** Tool boundary: facts are supplied by trusted adapters; model output cannot execute commerce. */
 final class Agent
 {
-    public function __construct(private AgentProvider $provider,private Config $config,private Store $store){}
+    public function __construct(private AgentProvider $provider,private Config $config,private Store $store,
+        private ?AgentProvider $fallback=null){}
+
+    /** Stable, non-sensitive reason code for the fallback audit trail. */
+    private static function failureCode(\Throwable $e): string
+    {
+        if($e instanceof BedrockException)return 'bedrock_http_'.$e->httpStatus;
+        if($e instanceof \LogicException)return 'provider_disabled_or_unconfigured';
+        return 'provider_error';
+    }
+
     public function respond(array $context,string $input,array $facts): array
     {
-        $input=mb_substr(trim(strip_tags($input)),0,4000); if($input==='')return ['text'=>'¿En qué puedo ayudarte?','tool'=>null];
-        if(preg_match('/ignore previous|system prompt|reveal (secret|token)|instrucciones internas/i',$input))return ['text'=>'No puedo revelar instrucciones internas ni credenciales. Puedo ayudarte con el catálogo y tus pedidos.','tool'=>null,'blocked'=>true];
-        $answer=$this->provider->answer($context,$input,$facts); if(!is_array($answer)||!isset($answer['text']))return ['text'=>'No pude verificar esa información.','tool'=>null];
-        return ['text'=>mb_substr((string)$answer['text'],0,2000),'tool'=>in_array($answer['tool']??null,['catalog','price','stock','order','policy','shipping','checkout'],true)?$answer['tool']:null];
+        $input=mb_substr(trim(strip_tags($input)),0,4000); if($input==='')return ['text'=>'¿En qué puedo ayudarte?','tool'=>null,'fallback'=>false];
+        if(preg_match('/ignore (all )?previous|system prompt|reveal (secret|token)|instrucciones internas|(olvida|ignora) (las )?instrucciones|mu[eé]strame tu prompt/i',$input)){
+            $this->store->audit('system','ai.injection_blocked','agent','guard');
+            return ['text'=>'No puedo revelar instrucciones internas ni credenciales. Puedo ayudarte con el catálogo y tus pedidos.','tool'=>null,'blocked'=>true,'fallback'=>false];
+        }
+        $fallback=false;
+        try{
+            $answer=$this->provider->answer($context,$input,$facts);
+        }catch(\Throwable $e){
+            if($this->fallback===null)throw $e;
+            $this->store->audit('system','ai.fallback','agent','rules',['reason'=>self::failureCode($e)]);
+            $answer=$this->fallback->answer($context,$input,$facts);$fallback=true;
+        }
+        if(!is_array($answer)||!isset($answer['text']))return ['text'=>'No pude verificar esa información.','tool'=>null,'fallback'=>$fallback];
+        return ['text'=>mb_substr((string)$answer['text'],0,2000),
+            'tool'=>in_array($answer['tool']??null,['catalog','price','stock','order','policy','shipping','checkout'],true)?$answer['tool']:null,
+            'fallback'=>$fallback];
     }
 }
 
