@@ -77,6 +77,7 @@ def main():
             if opt.is_symlink() or not opt.is_dir() or opt.stat().st_uid != 0:
                 raise ValueError("opt-parent-unsafe")
             TARGET.parent.mkdir(mode=0o755)
+            os.chmod(TARGET.parent, 0o755)
         if not TARGET.parent.is_dir():
             raise ValueError("runtime-parent-invalid")
         with tempfile.TemporaryDirectory(prefix=".broker-", dir=TARGET.parent) as temporary:
@@ -103,6 +104,7 @@ def main():
                 stream.write(source.read_bytes())
                 stream.flush()
                 os.fsync(stream.fileno())
+            os.chmod(UNIT_DIRECTORY / name, 0o644)
         checked("systemctl", "daemon-reload")
         checked("systemd-analyze", "verify", *(str(UNIT_DIRECTORY / n) for n in UNITS))
         for name in UNITS:
