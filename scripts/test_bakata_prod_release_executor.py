@@ -12,6 +12,7 @@ from pathlib import Path
 import bakata_prod_release_executor as ex
 
 NOW = dt.datetime(2026, 12, 9, 12, 30, tzinfo=dt.timezone.utc)
+SHA = "a" * 40
 
 
 def backup_fixture(root, stamp="20261209T120000Z"):
@@ -209,6 +210,8 @@ class RecoveryTests(unittest.TestCase):
             ex.write_journal(journal, {"schema": ex.RECEIPT_SCHEMA, "state": "switching",
                                        "target": str(second), "previous": "c" * 40})
             self.assertEqual(ex.recover(current=current, journal=journal)["state"], "reconciliation-required")
+            self.assertEqual(ex.read_journal(journal)["state"], "reconciliation-required")
+            self.assertEqual(ex.journal_block(journal), "reconciliation-required")
             self.assertEqual(ex.recover(current=current, journal=root / "absent.json")["state"], "nothing-to-recover")
 
 
@@ -226,6 +229,53 @@ class LockTests(unittest.TestCase):
                 with ex.operations_lock(lock):
                     pass
 
+
+@unittest.skipUnless(os.name == "posix", "atomic pointer switch requires symlinks")
+class CliTests(unittest.TestCase):
+    def test_activation_gate_then_transaction_and_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            blocked = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                     smoke=lambda: None, now=NOW)
+            self.assertEqual((blocked["state"], blocked["reason"]), ("blocked", "runtime-activation-pending"))
+            self.assertFalse((root / "ledger.jsonl").exists())
+            (root / "runtime-consumes-current").write_text("active")
+            receipt = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                     smoke=lambda: None, now=NOW)
+            self.assertEqual(receipt["state"], "succeeded")
+            self.assertTrue(receipt["verified"])
+            self.assertEqual(json.loads((root / "ledger.jsonl").read_text().splitlines()[-1])["state"], "succeeded")
+
+    def test_durable_reconciliation_latch_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            (root / "runtime-consumes-current").write_text("active")
+            ex.write_journal(root / "journal.json", {"schema": ex.RECEIPT_SCHEMA, "state": "verifying",
+                                                     "target": str(root / "releases" / (SHA + "-digest")),
+                                                     "previous": None})
+            result = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                    smoke=lambda: None, now=NOW)
+            self.assertEqual((result["state"], result["reason"]), ("blocked", "reconciliation-required"))
+            self.assertFalse((root / "ledger.jsonl").exists())
+
+    def test_ambiguous_release_and_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runtime-consumes-current").write_text("active")
+            release_fixture(root / "releases", SHA + "-one")
+            release_fixture(root / "releases", SHA + "-two")
+            backup_fixture(root / "backups")
+            self.assertEqual(ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                            smoke=lambda: None, now=NOW)["reason"],
+                             "release-selection-ambiguous")
+            for sha, cid in (("short", "c" * 64), (SHA, "short")):
+                with self.assertRaises(ValueError):
+                    ex.cli_install(sha=sha, correlation_id=cid, base=root, smoke=lambda: None, now=NOW)
 
 if __name__ == "__main__":
     unittest.main()
