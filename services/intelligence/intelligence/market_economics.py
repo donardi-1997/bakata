@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import math
 from statistics import median
 
+from .economics_contract import break_even_price
 from .scoring import UnitEconomics
 
 
@@ -58,12 +58,12 @@ def scenario(price: int, costs: Costs, key=SCENARIO_KEY) -> dict:
 
 def min_viable_price(costs: Costs) -> int:
     """Lowest price whose shared-engine contribution is not negative (before advertising)."""
+    if costs.missing():
+        raise ValueError("Known costs required")
     fixed = costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor + costs.return_reserve_minor
-    price = max(1, math.ceil(fixed / (1 - costs.variable_fee_bps / 10000)))
-    while unit_economics(price, costs).contribution_minor < 0:
-        price += 1
-    while price > 1 and unit_economics(price - 1, costs).contribution_minor >= 0:
-        price -= 1
+    price = break_even_price(fixed, costs.variable_fee_bps)
+    if price is None:
+        raise ValueError("Variable fees must be below 100%")
     return price
 
 
