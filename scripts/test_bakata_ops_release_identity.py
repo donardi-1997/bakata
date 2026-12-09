@@ -23,7 +23,11 @@ class IdentityTests(unittest.TestCase):
     def test_single_owner_policy_does_not_authorize_execution(self):
         prod = identity.candidate("production")
         approval = prod["approval_policy"]
-        self.assertTrue(approval["manual_approval_required"])
+        self.assertEqual(approval["mode"], "single-owner-explicit-dispatch")
+        self.assertTrue(approval["explicit_request_required"])
+        self.assertEqual(approval["required_event"], "workflow_dispatch")
+        self.assertEqual(approval["requester_id"], 306037785)
+        self.assertFalse(approval["manual_approval_required"])
         self.assertFalse(approval["prevent_self_review"])
         self.assertFalse(approval["administrator_bypass"])
         self.assertFalse(approval["live_protection_verified"])
@@ -31,10 +35,13 @@ class IdentityTests(unittest.TestCase):
         self.assertIsNone(identity.candidate("qa")["approval_policy"])
 
     def test_reject_approval_policy_drift(self):
-        for key, value in (("manual_approval_required", False),
+        for key, value in (("manual_approval_required", True),
+                           ("explicit_request_required", False),
+                           ("required_event", "push"),
+                           ("mode", "automatic"),
                            ("administrator_bypass", True),
                            ("allowed_ref", "refs/heads/feature"),
-                           ("reviewer_id", 1), ("live_protection_verified", True)):
+                           ("requester_id", 1), ("live_protection_verified", True)):
             proposal = identity.expected_contract()
             proposal["production_approval"][key] = value
             with tempfile.TemporaryDirectory() as tmp:
