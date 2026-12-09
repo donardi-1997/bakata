@@ -17,12 +17,12 @@ class ImpactTest(unittest.TestCase):
     def test_theme(self):
         plan = select(["wp-content/themes/bakata/style.css"])
         self.assertEqual(plan["modules"], ["theme"])
-        self.assertEqual(plan["suites"], ["offline_contracts", "browser_catalog", "browser_commerce"])
+        self.assertEqual(plan["suites"], ["offline_contracts", "browser_catalog", "browser_commerce", "browser_product_account"])
 
     def test_browser_mapping(self):
         plan = select(["qa/checkout.mjs"])
         self.assertEqual(plan["modules"], ["browser"])
-        self.assertEqual(plan["suites"], ["offline_contracts", "browser_commerce"])
+        self.assertEqual(plan["suites"], ["offline_contracts", "browser_commerce", "browser_product_account"])
         self.assertEqual(select(["qa/intelligence-admin.mjs"])["suites"],
                          ["offline_contracts", "browser_admin"])
         self.assertEqual(select(["qa/unknown.mjs"])["mode"], "full")

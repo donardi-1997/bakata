@@ -305,8 +305,8 @@ jobs:
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
         run: bash scripts/test-backup-restore.sh
-  store_runtime:
-    # Preserve scheduler snapshot and ordered WooCommerce/browser fixture dependencies.
+  intelligence_runtime:
+    # Independent Intelligence runtime; no commercial store.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -321,29 +321,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Only image downloads overlap; no store containers or credentials yet.
-          (
-            set -euo pipefail
-            docker compose -f services/intelligence/compose.yaml config --quiet
-            docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
-            fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
-            echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
-            mkdir -p qa/reports
-            printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
-            printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
-            docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
-            docker compose -f services/intelligence/compose.yaml run --rm -T fixture
-          ) &
-          fixture_pid=$!
-          bash scripts/bci-store-prefetch.sh &
-          prefetch_pid=$!
-          fixture_rc=0
-          prefetch_rc=0
-          wait "$fixture_pid" || fixture_rc=$?
-          wait "$prefetch_pid" || prefetch_rc=$?
-          printf 'BCI_TIMING intelligence_fixture_exit=%s store_prefetch_exit=%s\n' "$fixture_rc" "$prefetch_rc" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Prefetch is optional; the existing Compose startup must still succeed.
-          test "$fixture_rc" -eq 0
+          docker compose -f services/intelligence/compose.yaml config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
+          fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
+          echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
+          printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
+          docker compose -f services/intelligence/compose.yaml run --rm -T fixture
       - name: Record BuildKit fixture cache hit
         if: steps.build_fixture.outputs.cached_layers != '0'
         run: echo 'BCI_CACHE buildkit fixture=hit' >> "$GITHUB_STEP_SUMMARY"
@@ -388,6 +374,51 @@ jobs:
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intelligence-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean up
+        if: always()
+        run: docker compose -f services/intelligence/compose.yaml --profile jobs down -v
+  store_runtime:
+    # Regenerate scheduler snapshot locally before WooCommerce tests.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Validate CI-only BuildKit cache configuration
+        run: docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml config --quiet
+      - name: Intelligence jobs — persistent offline scheduler smoke
+        id: build_scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f services/intelligence/compose.yaml --profile jobs config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml --profile jobs build --progress=plain scheduler 2>&1 | tee "$RUNNER_TEMP/bci-build-scheduler.log"
+          scheduler_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-scheduler.log" || true)"
+          echo "cached_layers=$scheduler_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-scheduler","cached_build_steps":%s}\n' "$scheduler_cache_layers" > qa/reports/bci-build-scheduler.json
+          printf 'BCI_CACHE buildkit scheduler_cached_layers=%s\n' "$scheduler_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler enqueue ci-fixture --due 0
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler run-once
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler list | python3 -c 'import sys,json; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["status"]=="succeeded" and rows[0]["attempts"]==1'
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler result ci-fixture > /tmp/bakata-job-result.json
+          python3 -c 'import json; s=json.load(open("/tmp/bakata-job-result.json")); assert s["mode"]=="fixture" and s["rows"][0]["score_bp"]==7777'
+      - name: Record BuildKit scheduler cache hit
+        if: steps.build_scheduler.outputs.cached_layers != '0'
+        run: echo 'BCI_CACHE buildkit scheduler=hit' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record BuildKit scheduler cache miss
+        if: steps.build_scheduler.outputs.cached_layers == '0'
+        run: echo 'BCI_CACHE buildkit scheduler=miss' >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Bootstrap local store
@@ -731,7 +762,84 @@ jobs:
         if: always()
         run: docker compose down -v
   browser_commerce:
-    # Shop, product, cart, checkout and account fixtures run on their own DB/user boundary.
+    # Cart, checkout and full funnel sale on a disposable store.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Install isolated browser QA tools
+        id: browser_setup
+        uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
+      - name: Bootstrap local store
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
+      - name: Prepare public storefront configuration
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          docker compose run --rm -T cli wp option update woocommerce_coming_soon no
+          test "$(docker compose run --rm -T cli wp option get woocommerce_coming_soon)" = "no"
+      - name: Prepare published shipping-policy fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/footer-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/footer-fixtures-ci.php)"
+      - name: Browser QA — cart quantities, coupon and removal
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/cart-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
+          node qa/cart.mjs
+      - name: Browser QA — Colombian checkout before submission
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/checkout-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
+          node --check qa/checkout.mjs
+          node --check qa/checkout-accessibility.mjs
+          node qa/checkout-accessibility.mjs
+          python3 scripts/bci_checkout_pair.py
+      - name: Browser QA — full funnel sale with simulated payment
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/funnel-fixtures-ci.php
+          php -l scripts/funnel-order-verify.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
+          node --check qa/funnel-e2e.mjs
+          node qa/funnel-e2e.mjs
+          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
+          test -n "$order"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then docker compose logs --tail=100; fi
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
+  browser_product_account:
+    # Shop, product and account on a separate disposable store.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -780,25 +888,6 @@ jobs:
           node qa/product-validation.mjs
           node --check qa/product-reload.mjs
           node qa/product-reload.mjs
-      - name: Browser QA — cart quantities, coupon and removal
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/cart-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
-          node --check qa/cart.mjs
-          node --test qa/cart-viewports.test.mjs
-          node qa/cart.mjs
-      - name: Browser QA — Colombian checkout before submission
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/checkout-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
-          node --check qa/checkout.mjs
-          node --check qa/checkout-accessibility.mjs
-          node qa/checkout-accessibility.mjs
-          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -811,23 +900,11 @@ jobs:
           export BAKATA_CI_OTHER_ORDER="$(printf '%s\n' "$fixture" | sed -n 's/^BAKATA_CI_OTHER_ORDER=\([0-9]*\)$/\1/p')"
           node --check qa/account.mjs
           node qa/account.mjs
-      - name: Browser QA — full funnel sale with simulated payment
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/funnel-fixtures-ci.php
-          php -l scripts/funnel-order-verify.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
-          node --check qa/funnel-e2e.mjs
-          node qa/funnel-e2e.mjs
-          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
-          test -n "$order"
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-product-account-qa-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa/reports/
           if-no-files-found: warn
           retention-days: 7
@@ -840,7 +917,7 @@ jobs:
         run: docker compose down -v
   checks:
     # Stable required-check name; fail closed on failed, skipped or cancelled jobs.
-    needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]
+    needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1144,8 +1221,8 @@ jobs:
         env:
           BAKATA_BACKUP_RESTORE_DRILL: '1'
         run: bash scripts/test-backup-restore.sh
-  serial_store_runtime:
-    # Preserve scheduler snapshot and ordered WooCommerce/browser fixture dependencies.
+  serial_intelligence_runtime:
+    # Independent Intelligence runtime; no commercial store.
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
     needs: [serial_backup_restore]
     runs-on: ubuntu-24.04
@@ -1162,29 +1239,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Only image downloads overlap; no store containers or credentials yet.
-          (
-            set -euo pipefail
-            docker compose -f services/intelligence/compose.yaml config --quiet
-            docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
-            fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
-            echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
-            mkdir -p qa/reports
-            printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
-            printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
-            docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
-            docker compose -f services/intelligence/compose.yaml run --rm -T fixture
-          ) &
-          fixture_pid=$!
-          bash scripts/bci-store-prefetch.sh &
-          prefetch_pid=$!
-          fixture_rc=0
-          prefetch_rc=0
-          wait "$fixture_pid" || fixture_rc=$?
-          wait "$prefetch_pid" || prefetch_rc=$?
-          printf 'BCI_TIMING intelligence_fixture_exit=%s store_prefetch_exit=%s\n' "$fixture_rc" "$prefetch_rc" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Prefetch is optional; the existing Compose startup must still succeed.
-          test "$fixture_rc" -eq 0
+          docker compose -f services/intelligence/compose.yaml config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml build --progress=plain fixture 2>&1 | tee "$RUNNER_TEMP/bci-build-fixture.log"
+          fixture_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-fixture.log" || true)"
+          echo "cached_layers=$fixture_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-fixture","cached_build_steps":%s}\n' "$fixture_cache_layers" > qa/reports/bci-build-fixture.json
+          printf 'BCI_CACHE buildkit fixture_cached_layers=%s\n' "$fixture_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m unittest discover -s tests -v
+          docker compose -f services/intelligence/compose.yaml run --rm -T fixture
       - name: Record BuildKit fixture cache hit
         if: steps.build_fixture.outputs.cached_layers != '0'
         run: echo 'BCI_CACHE buildkit fixture=hit' >> "$GITHUB_STEP_SUMMARY"
@@ -1229,6 +1292,53 @@ jobs:
         run: |
           docker compose -f services/intelligence/compose.yaml run --rm -T fixture python -m intelligence.admin_export > /tmp/bakata-intelligence-preview.json
           docker run --rm -i -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-intelligence-preview.php < /tmp/bakata-intelligence-preview.json
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serial-intelligence-runtime-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Clean up
+        if: always()
+        run: docker compose -f services/intelligence/compose.yaml --profile jobs down -v
+  serial_store_runtime:
+    # Regenerate scheduler snapshot locally before WooCommerce tests.
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
+    needs: [serial_intelligence_runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Validate CI-only BuildKit cache configuration
+        run: docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml config --quiet
+      - name: Intelligence jobs — persistent offline scheduler smoke
+        id: build_scheduler
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -f services/intelligence/compose.yaml --profile jobs config --quiet
+          docker compose -f services/intelligence/compose.yaml -f services/intelligence/compose.ci-cache.yaml --profile jobs build --progress=plain scheduler 2>&1 | tee "$RUNNER_TEMP/bci-build-scheduler.log"
+          scheduler_cache_layers="$(grep -Ec ' CACHED$' "$RUNNER_TEMP/bci-build-scheduler.log" || true)"
+          echo "cached_layers=$scheduler_cache_layers" >> "$GITHUB_OUTPUT"
+          mkdir -p qa/reports
+          printf '{"image":"intelligence-scheduler","cached_build_steps":%s}\n' "$scheduler_cache_layers" > qa/reports/bci-build-scheduler.json
+          printf 'BCI_CACHE buildkit scheduler_cached_layers=%s\n' "$scheduler_cache_layers" >> "$GITHUB_STEP_SUMMARY"
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler enqueue ci-fixture --due 0
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler run-once
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler list | python3 -c 'import sys,json; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["status"]=="succeeded" and rows[0]["attempts"]==1'
+          docker compose -f services/intelligence/compose.yaml run --rm -T scheduler result ci-fixture > /tmp/bakata-job-result.json
+          python3 -c 'import json; s=json.load(open("/tmp/bakata-job-result.json")); assert s["mode"]=="fixture" and s["rows"][0]["score_bp"]==7777'
+      - name: Record BuildKit scheduler cache hit
+        if: steps.build_scheduler.outputs.cached_layers != '0'
+        run: echo 'BCI_CACHE buildkit scheduler=hit' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record BuildKit scheduler cache miss
+        if: steps.build_scheduler.outputs.cached_layers == '0'
+        run: echo 'BCI_CACHE buildkit scheduler=miss' >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
       - name: Bootstrap local store
@@ -1576,9 +1686,88 @@ jobs:
         if: always()
         run: docker compose down -v
   serial_browser_commerce:
-    # Shop, product, cart, checkout and account fixtures run on their own DB/user boundary.
+    # Cart, checkout and full funnel sale on a disposable store.
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
     needs: [serial_browser_catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Install isolated browser QA tools
+        id: browser_setup
+        uses: ./.github/actions/bci-qa-dependencies
+        with:
+          bootstrap-store: 'true'
+      - name: Bootstrap local store
+        env:
+          BCI_STORE_READY: ${{ steps.browser_setup.outputs.store-ready }}
+        run: test "$BCI_STORE_READY" = true
+      - name: Prepare public storefront configuration
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          docker compose run --rm -T cli wp option update woocommerce_coming_soon no
+          test "$(docker compose run --rm -T cli wp option get woocommerce_coming_soon)" = "no"
+      - name: Prepare published shipping-policy fixture
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/footer-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/footer-fixtures-ci.php)"
+      - name: Browser QA — cart quantities, coupon and removal
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/cart-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
+          node --check qa/cart.mjs
+          node --test qa/cart-viewports.test.mjs
+          node qa/cart.mjs
+      - name: Browser QA — Colombian checkout before submission
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/checkout-fixtures-ci.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
+          node --check qa/checkout.mjs
+          node --check qa/checkout-accessibility.mjs
+          node qa/checkout-accessibility.mjs
+          python3 scripts/bci_checkout_pair.py
+      - name: Browser QA — full funnel sale with simulated payment
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/funnel-fixtures-ci.php
+          php -l scripts/funnel-order-verify.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
+          node --check qa/funnel-e2e.mjs
+          node qa/funnel-e2e.mjs
+          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
+          test -n "$order"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serial-browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa/reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Diagnostic logs
+        if: failure()
+        run: |
+          if [[ -f .env ]]; then docker compose logs --tail=100; fi
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
+  serial_browser_product_account:
+    # Shop, product and account on a separate disposable store.
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
+    needs: [serial_browser_commerce]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1627,25 +1816,6 @@ jobs:
           node qa/product-validation.mjs
           node --check qa/product-reload.mjs
           node qa/product-reload.mjs
-      - name: Browser QA — cart quantities, coupon and removal
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/cart-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/cart-fixtures-ci.php)"
-          node --check qa/cart.mjs
-          node --test qa/cart-viewports.test.mjs
-          node qa/cart.mjs
-      - name: Browser QA — Colombian checkout before submission
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/checkout-fixtures-ci.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/checkout-fixtures-ci.php)"
-          node --check qa/checkout.mjs
-          node --check qa/checkout-accessibility.mjs
-          node qa/checkout-accessibility.mjs
-          python3 scripts/bci_checkout_pair.py
       - name: Browser QA — customer account and order isolation
         env:
           BAKATA_CI_FIXTURES: '1'
@@ -1658,23 +1828,11 @@ jobs:
           export BAKATA_CI_OTHER_ORDER="$(printf '%s\n' "$fixture" | sed -n 's/^BAKATA_CI_OTHER_ORDER=\([0-9]*\)$/\1/p')"
           node --check qa/account.mjs
           node qa/account.mjs
-      - name: Browser QA — full funnel sale with simulated payment
-        env:
-          BAKATA_CI_FIXTURES: '1'
-        run: |
-          php -l scripts/funnel-fixtures-ci.php
-          php -l scripts/funnel-order-verify.php
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
-          node --check qa/funnel-e2e.mjs
-          node qa/funnel-e2e.mjs
-          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
-          test -n "$order"
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: serial-browser-commerce-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          name: serial-browser-product-account-qa-${{ github.run_id }}-${{ github.run_attempt }}
           path: qa/reports/
           if-no-files-found: warn
           retention-days: 7
@@ -1687,7 +1845,7 @@ jobs:
         run: docker compose down -v
   serial_control_gate:
     if: ${{ always() && github.event_name == 'workflow_dispatch' && startsWith(inputs.bci_request_id, 'serial-control-') }}
-    needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]
+    needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce, serial_browser_product_account]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

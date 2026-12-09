@@ -196,7 +196,7 @@ def main():
     full_parser.add_argument("--ref", help="GitHub ref (defaults to current branch)")
     control_parser = subparsers.add_parser(
         "control",
-        help="run Full CI, then replay its six lanes serially for same-SHA measurement",
+        help="run Full CI, then replay its eight lanes serially for same-SHA measurement",
     )
     control_parser.add_argument("--ref", help="GitHub ref (defaults to current branch)")
     nightly_parser = subparsers.add_parser("nightly", help="dispatch and wait for extended/nightly diagnostics")

@@ -38,7 +38,7 @@ def sample():
             if name == "serial_store_runtime" else []
         )
         rows.append(job(name, start, end, steps))
-    rows.append(job("serial_control_gate", "2026-12-05T11:06:00Z", "2026-12-05T11:06:05Z"))
+    rows.append(job("serial_control_gate", "2026-12-05T11:08:00Z", "2026-12-05T11:08:05Z"))
     return {
         "runs": [{
             "id": 42,
@@ -48,7 +48,7 @@ def sample():
             "conclusion": "success",
             "created_at": "2026-12-05T09:59:00Z",
             "run_started_at": "2026-12-05T10:00:00Z",
-            "updated_at": "2026-12-05T11:06:05Z",
+            "updated_at": "2026-12-05T11:08:05Z",
             "run_attempt": 1,
             "attempts": [{"attempt": 1, "jobs": rows}],
         }]
@@ -60,9 +60,9 @@ class CompareControlTest(unittest.TestCase):
         report = compare(sample())
         self.assertEqual(report["head_sha"], SHA)
         self.assertEqual(report["parallel"]["elapsed_seconds"], 70)
-        self.assertEqual(report["serial"]["elapsed_seconds"], 365)
-        self.assertEqual(report["parallel"]["runner_seconds"], 360)
-        self.assertEqual(report["serial"]["runner_seconds"], 360)
+        self.assertEqual(report["serial"]["elapsed_seconds"], 485)
+        self.assertEqual(report["parallel"]["runner_seconds"], 480)
+        self.assertEqual(report["serial"]["runner_seconds"], 480)
         self.assertEqual(report["parallel"]["cache"]["buildkit fixture"]["hits"], 1)
         self.assertEqual(report["serial"]["cache"]["buildkit fixture"]["misses"], 1)
         self.assertIsNone(report["flaky_rate"])
@@ -70,7 +70,7 @@ class CompareControlTest(unittest.TestCase):
     def test_rejects_incomplete_or_unsuccessful_run(self):
         payload = sample()
         payload["runs"][0]["attempts"][0]["jobs"].pop()
-        with self.assertRaisesRegex(ValueError, "exactly both six-lane phases"):
+        with self.assertRaisesRegex(ValueError, "exactly both eight-lane phases"):
             compare(payload)
 
         payload = sample()
@@ -85,7 +85,7 @@ class CompareControlTest(unittest.TestCase):
             compare(payload)
 
         payload = sample()
-        payload["runs"][0]["attempts"][0]["jobs"][8]["started_at"] = "2026-12-05T11:00:30Z"
+        payload["runs"][0]["attempts"][0]["jobs"][len(PARALLEL_LANES)+2]["started_at"] = "2026-12-05T11:00:30Z"
         with self.assertRaisesRegex(ValueError, "dependency overlapped"):
             compare(payload)
 

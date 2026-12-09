@@ -26,7 +26,7 @@ class GateTest(unittest.TestCase):
             self.assertFalse(evaluate(payload))
         self.assertFalse(evaluate({}, expected=set()))
 
-    def test_serial_control_requires_exact_successes_from_all_six_serial_jobs(self):
+    def test_serial_control_requires_exact_successes_from_all_eight_serial_jobs(self):
         serial = {job: {"result": "success"} for job in SERIAL_EXPECTED}
         self.assertTrue(evaluate(serial, expected=SERIAL_EXPECTED))
         for job in SERIAL_EXPECTED:

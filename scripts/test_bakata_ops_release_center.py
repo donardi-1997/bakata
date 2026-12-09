@@ -106,9 +106,13 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertEqual(rc.CI_TOPOLOGY, CI_TOPOLOGY)
         self.assertEqual(EXPECTED, VALIDATION_JOBS)
         self.assertEqual(rc.REQUIRED_CI_JOBS, REQUIRED_CI_JOBS)
-        self.assertEqual(REQUIRED_CI_JOBS, EXPECTED | {"checks"})
+        from bci_topology import SIX, EIGHT, V1
+        self.assertEqual(CI_TOPOLOGY, V1)
+        self.assertEqual(REQUIRED_CI_JOBS, set(SIX) | {"checks"})
         self.assertEqual(rc.OPTIONAL_CI_JOBS, OPTIONAL_CI_JOBS)
-        self.assertEqual(OPTIONAL_CI_JOBS, SERIAL_EXPECTED | {"serial_control_gate"})
+        self.assertEqual(OPTIONAL_CI_JOBS, {"serial_" + name for name in SIX} | {"serial_control_gate"})
+        self.assertEqual(EXPECTED, set(EIGHT))
+        self.assertEqual(SERIAL_EXPECTED, {"serial_" + name for name in EIGHT})
 
     def test_full_ci_rejects_unknown_duplicate_and_incomplete_jobs(self):
         def verify(rows):

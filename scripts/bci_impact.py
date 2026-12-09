@@ -9,8 +9,8 @@ import subprocess
 import sys
 
 SUITES = (
-    "offline_contracts", "backup_restore", "store_runtime",
-    "browser_admin", "browser_catalog", "browser_commerce",
+    "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_PATHS = 10000
@@ -53,7 +53,7 @@ def select(paths):
             chosen.add("offline_contracts")
         elif path.startswith("wp-content/themes/bakata/"):
             modules.add("theme")
-            chosen.update({"offline_contracts", "browser_catalog", "browser_commerce"})
+            chosen.update({"offline_contracts", "browser_catalog", "browser_commerce", "browser_product_account"})
         elif path in {"qa/package.json", "qa/package-lock.json"}:
             return all_plan("browser_dependency_change", len(paths))
         elif path.startswith("qa/"):
@@ -64,8 +64,8 @@ def select(paths):
                           "qa/analytics-privacy.mjs", "qa/dropify-visible-export.mjs"}:
                 chosen.update({"offline_contracts", "browser_catalog"})
             elif path in {"qa/shop.mjs", "qa/product.mjs", "qa/cart.mjs",
-                          "qa/checkout.mjs", "qa/checkout-accessibility.mjs", "qa/account.mjs"}:
-                chosen.update({"offline_contracts", "browser_commerce"})
+                          "qa/checkout.mjs", "qa/checkout-accessibility.mjs", "qa/account.mjs", "qa/funnel-e2e.mjs"}:
+                chosen.update({"offline_contracts", "browser_commerce", "browser_product_account"})
             else:
                 return all_plan("unknown_browser_dependency", len(paths))
         else:
