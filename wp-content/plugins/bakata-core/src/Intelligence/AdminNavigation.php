@@ -24,7 +24,7 @@ final class AdminNavigation
         'bakata-catalog-review'=>['nav_group'=>'Mercado y rentabilidad','nav_label'=>'Catálogo y costos','workspace'=>'Rentabilidad',
             'title'=>'Revisión de catálogo','description'=>'Captura archivada y rentabilidad vinculada.','reader'=>CatalogReviewPublishedView::class,'direct'=>false],
         'bakata-commercial-center'=>['nav_group'=>'Experimentos','nav_label'=>'Decisiones','workspace'=>'Experimentos',
-            'title'=>'Centro comercial','description'=>'Decisiones y portafolio experimental.','reader'=>null,'direct'=>false],
+            'title'=>'Centro comercial','description'=>'Decisiones y portafolio experimental.','reader'=>CommercialCenterPublishedView::class,'direct'=>false],
         'bakata-operational-center'=>['nav_group'=>'Experimentos','nav_label'=>'Operaciones','workspace'=>'Experimentos',
             'title'=>'Centro operativo','description'=>'Presupuesto y ciclo de producto.','reader'=>OperationalPublishedView::class,'direct'=>false],
         'bakata-marketing-center'=>['nav_group'=>'Experimentos','nav_label'=>'Marketing','workspace'=>'Experimentos',

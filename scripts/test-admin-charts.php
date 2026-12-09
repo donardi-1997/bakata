@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/AdminCharts.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCenterPublishedView.php';
 use Bakata\Core\Intelligence\AdminCharts as C;
 
 function check(bool $ok,string $label): void { if (!$ok) { throw new RuntimeException('Admin charts assertion failed: '.$label); } }
@@ -77,6 +78,14 @@ check($homePages['bakata-operational-center']['reader']===\Bakata\Core\Intellige
 check($homePages['bakata-marketing-center']['reader']===\Bakata\Core\Intelligence\MarketingPublishedView::class,'marketing reader preserved');
 check($homePages['bakata-funnel']['reader']===\Bakata\Core\Intelligence\FunnelPublishedView::class,'funnel reader preserved');
 check($homePages['bakata-marketing-portfolio']['reader']===\Bakata\Core\Intelligence\MarketingPortfolioView::class,'portfolio reader preserved');
+check($homePages['bakata-commercial-center']['reader']===\Bakata\Core\Intelligence\CommercialCenterPublishedView::class,'commercial center reader preserved');
+$center=\Bakata\Core\Intelligence\CommercialCenterPublishedView::class;
+$clock=1796830000;
+check($center::project(['as_of'=>gmdate('Y-m-d',$clock)],$clock)['status']==='fresh','commercial center fresh');
+check($center::project(null,$clock)['status']==='missing','commercial center missing');
+check($center::project(['as_of'=>'2026-01-01'],$clock)['status']==='stale','commercial center stale');
+check($center::project(['as_of'=>'2026-13-01'],$clock)['status']==='invalid','commercial center invalid');
+check($center::project(['as_of'=>gmdate('Y-m-d',$clock+86400)],$clock)['status']==='invalid','commercial center future');
 foreach ($expected as $slug) {
     check($registry::contains($slug),'stylesheet membership');
     $doc=xml(C::navigation($slug,static fn(string $s):string=>'/wp-admin/admin.php?page='.$s));
