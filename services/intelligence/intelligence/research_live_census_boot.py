@@ -92,5 +92,7 @@ if __name__ == "__main__":
         raise SystemExit("Exact production host required")
     from intelligence.production_host import verify
     verify()
+    from intelligence.reader_admission import verify as verify_reader
+    verify_reader()
     print(json.dumps({"state":"recurrent-emergency-stops-restored",
                       "tables":stops(restore=True)},sort_keys=True))
