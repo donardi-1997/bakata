@@ -4,6 +4,7 @@ Deterministic only. A candidate is never an authorized recommendation nor an
 approved product: those remain separate states owned by other contracts.
 Missing data produces uncertainty or a blocker, never an invented value.
 """
+import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import time
 
 from .bif_filter import BLOCK_FLAGS, KNOWN_FLAGS
 from .economics_contract import break_even_price
@@ -365,6 +367,83 @@ def report(results, policy_value=DEFAULT_POLICY, *, now):
             "coverage_verified": False, "commercial_authorized": False}
 
 
+INPUTS_SCHEMA = "bakata-candidate-inputs-v1"
+INPUT_FIELDS = ("sale_price_minor", "supplier_cost_minor", "shipping_minor",
+                "fixed_fee_minor", "return_reserve_minor", "other_cost_minor",
+                "variable_deduction_bps", "ad_cost_minor", "demand_score",
+                "competition_score", "supplier_score", "logistics_score",
+                "advertising_score", "safety_blocked", "traceability_ref")
+
+
+def reviewed_inputs(value):
+    """Operator-supplied evidence; absent fields stay unknown, never zero."""
+    if (not isinstance(value, dict) or set(value) != {"schema", "products"}
+            or value["schema"] != INPUTS_SCHEMA
+            or not isinstance(value["products"], list) or len(value["products"]) > 1000):
+        raise ValueError("Unexpected candidate inputs")
+    result = {}
+    for item in value["products"]:
+        if (not isinstance(item, dict) or "product_ref" not in item
+                or not set(item) <= {"product_ref", *INPUT_FIELDS}
+                or not _ref(item["product_ref"]) or item["product_ref"] in result):
+            raise ValueError("Invalid candidate input")
+        result[item["product_ref"]] = {key: value for key, value in item.items()
+                                       if key != "product_ref"}
+    return result
+
+
+def from_bridge(path, store, *, now, inputs=None, limit=20, offset=0):
+    """Evaluate a bounded bridge page; reviewed inputs are optional per product."""
+    from .bif_catalog import bridge_candidates
+    supplied = reviewed_inputs(inputs) if inputs is not None else {}
+    rows = bridge_candidates(path, store, now=now, limit=limit, offset=offset)
+    known = {row.candidate_id for row in rows}
+    if set(supplied) - known:
+        raise ValueError("Inputs name products outside this page")
+    results = []
+    for row in rows:
+        extra = supplied.get(row.candidate_id, {})
+        results.append(evaluate(Evidence(
+            product_ref=row.candidate_id, observed_at=row.last_seen,
+            traceability_ref=extra.get("traceability_ref", row.page_sha256),
+            safety_blocked=extra.get("safety_blocked"),
+            quality_flags=row.quality_flags, stock_reported=row.stock_reported,
+            sale_price_minor=extra.get("sale_price_minor"),
+            supplier_cost_minor=extra.get("supplier_cost_minor"),
+            shipping_minor=extra.get("shipping_minor"),
+            fixed_fee_minor=extra.get("fixed_fee_minor"),
+            return_reserve_minor=extra.get("return_reserve_minor"),
+            other_cost_minor=extra.get("other_cost_minor"),
+            variable_deduction_bps=extra.get("variable_deduction_bps"),
+            ad_cost_minor=extra.get("ad_cost_minor"),
+            demand_score=extra.get("demand_score"),
+            competition_score=extra.get("competition_score"),
+            supplier_score=extra.get("supplier_score"),
+            logistics_score=extra.get("logistics_score"),
+            advertising_score=extra.get("advertising_score")), now=now))
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bridge", required=True, type=Path)
+    parser.add_argument("--store", required=True)
+    parser.add_argument("--directory", required=True, type=Path)
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--offset", type=int, default=0)
+    args = parser.parse_args()
+    os.umask(0o077)
+    now = int(time.time())
+    inputs = None
+    if args.inputs is not None:
+        inputs = json.loads(args.inputs.read_text(encoding="utf-8"))
+    results = from_bridge(args.bridge, args.store, now=now, inputs=inputs,
+                          limit=args.limit, offset=args.offset)
+    value = report(results, now=now)
+    print(json.dumps(publish(value, args.directory, now=now), sort_keys=True))
+
+
 def publish(value, directory, *, now):
     """Atomic private publication; never rolls back or swaps policy scope."""
     if (not isinstance(value, dict) or value.get("schema") != REPORT_SCHEMA
@@ -418,3 +497,7 @@ def publish(value, directory, *, now):
         if lock is not None:
             os.close(lock)
         os.close(fd)
+
+
+if __name__ == "__main__":
+    main()
