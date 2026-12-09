@@ -6,6 +6,7 @@ from unittest.mock import patch, Mock
 
 import bakata_ops_release as release
 from bpr_provenance import REQUIRED_CI_JOBS
+from test_bci_topology import fixture_source
 
 SHA = "a"*40
 def run(**overrides):
@@ -20,6 +21,7 @@ def jobs():
 
 def assess(target="production",runs=None,job_rows=None,ancestor=True):
     api=Mock()
+    api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
     api.pages.side_effect=[runs if runs is not None else [run()],job_rows if job_rows is not None else jobs()]
     with patch.object(release,"is_main_ancestor",return_value=ancestor):
         result=release.plan(Path("."),SHA,target,api,now=dt.datetime(2026,12,6,tzinfo=dt.timezone.utc))
@@ -73,6 +75,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(qa["deployment_authorized"])
     def test_verified_artifact_does_not_authorize_deploy(self):
         api=Mock()
+        api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
         api.pages.side_effect=[[run()],jobs()]
         with patch.object(release,"is_main_ancestor",return_value=True), \
              patch.object(release,"receive_bpr",return_value={"source_commit":SHA,"deployment_authorized":False}) as receive:
@@ -85,6 +88,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_invalid_artifact_receipt_blocks(self):
         api=Mock()
+        api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
         api.pages.side_effect=[[run()],jobs()]
         with patch.object(release,"is_main_ancestor",return_value=True), \
              patch.object(release,"receive_bpr",side_effect=release.ProvenanceError("artifact-plan-binding-mismatch")):
@@ -151,6 +155,7 @@ class ReleaseTests(unittest.TestCase):
         bindings=[]
         for target in ("production","qa"):
             api=Mock()
+            api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
             api.pages.side_effect=[[run()],jobs()]
             receipt={"source_commit":SHA,"deployment_authorized":False}
             with patch.object(release,"is_main_ancestor",return_value=True), \
@@ -185,6 +190,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_census_component_uses_its_own_verifier(self):
         api=Mock()
+        api.json.side_effect=lambda endpoint: fixture_source(endpoint, SHA)
         api.pages.side_effect=[[run()],jobs()]
         with patch.object(release,"is_main_ancestor",return_value=True), \
              patch.object(release,"receive_census",return_value={"decision":"verified"}) as census, \
@@ -212,6 +218,19 @@ class ReleaseTests(unittest.TestCase):
         for rows in (jobs()[:-1],jobs()+[jobs()[0]], [dict(j,conclusion="skipped") for j in jobs()]):
             result,_=assess(job_rows=rows)
             self.assertIsNone(result["ci"])
+    def test_source_evidence_missing_blocks_plan(self):
+        api=Mock()
+        api.pages.side_effect=[[run()], jobs()]
+        api.json.return_value={}
+        with patch.object(release,"is_main_ancestor",return_value=True):
+            result=release.plan(Path("."),SHA,"production",api)
+        self.assertIsNone(result["ci"])
+        self.assertFalse(result["deployment_authorized"])
+        self.assertTrue(any(c["name"]=="exact-main-foundation"
+                            and c["reason"]=="ci-source-topology-unverified"
+                            for c in result["checks"]))
+        self.assertEqual(api.pages.call_count,1)
+
     def test_no_api_if_not_ancestor(self):
         result,api=assess(ancestor=False)
         self.assertIsNone(result["ci"])

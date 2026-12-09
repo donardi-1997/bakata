@@ -108,7 +108,8 @@ def receive_census(root, source, api, ci, run_id, attempt):
     receipt = bundle(raw, source, digest)
     latest = validate_ci_run(api.pages(f"actions/runs?head_sha={source}", "workflow_runs"),
                             lambda rid, att: api.pages(
-                                f"actions/runs/{rid}/attempts/{att}/jobs", "jobs"), source)
+                                f"actions/runs/{rid}/attempts/{att}/jobs", "jobs"), source,
+                            fetch_source=api.json)
     if latest != ci:
         raise ProvenanceError("census-ci-changed-during-verification")
     return {"schema":"bakata-bco-census-admission-v1","decision":"verified",
