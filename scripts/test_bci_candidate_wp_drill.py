@@ -117,6 +117,18 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertFalse(data["commercial_secret_write_allowed"])
         self.assertFalse(data["legacy_anchor_modified"])
         self.assertEqual(data["required_tag"], {"key": "environment", "value": "candidate"})
+        self.assertEqual(data["secret_name"], broker.CANDIDATE_NAME)
+        self.assertNotEqual(data["secret_name"], broker.NAME)
+        self.assertEqual(set(data["actions"]), {"secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue"})
+        policy = json.loads((root / "infra/research-worker/candidate-dropi-writer-policy.json").read_text())
+        self.assertEqual(len(policy["Statement"]), 1)
+        statement = policy["Statement"][0]
+        self.assertEqual(set(statement["Action"]), set(data["actions"]))
+        self.assertEqual(statement["Effect"], "Allow")
+        self.assertEqual(statement["Resource"], "arn:aws:secretsmanager:us-east-1:765761474007:secret:" + broker.CANDIDATE_NAME + "-??????")
+        self.assertEqual(statement["Condition"], {"StringEquals": {"aws:ResourceTag/environment": "candidate"}})
+        self.assertFalse(data["secret_provisioned"])
+        self.assertFalse(data["role_policy_reconciled"])
 
 
 if __name__ == "__main__":

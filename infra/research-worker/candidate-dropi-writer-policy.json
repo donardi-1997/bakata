@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CandidateMetadataAndVersionOnly",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:PutSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/candidate/research/dropify/intelligence-??????",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/environment": "candidate"
+        }
+      }
+    }
+  ]
+}

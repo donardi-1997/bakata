@@ -103,21 +103,27 @@ candidate anchor `76815eb8-033f-4bdc-9fe3-552797737012`, profile
 Both anchor and profile are disabled. The original anchor/profile/role remain
 unchanged; no AWS credential, key or commercial token is in this manifest.
 
-Its policy and session policy intersect on the fixed secret ARN pattern.
-CreateSecret requires `aws:RequestTag/environment=candidate`; DescribeSecret
-and PutSecretValue require `aws:ResourceTag/environment=candidate`.
-GetSecretValue, DeleteSecret, RestoreSecret, UpdateSecret, tag mutation,
-rotation, ListSecrets, PassRole and AssumeRole are absent. This prevents
-creating or replacing the production-tagged Dropi secret even though its
-name matches the pattern. Before cutover, the writer and broker must use a
-separate candidate-tagged secret; the commercial token is not copied.
-Activation requires a reviewed binding to that separate name and a negative
-test against the real production secret. An IAM simulation is not a real
-STS or Secrets Manager permission test.
+The candidate broker binds its explicit writer role to the separate name
+`bakata/candidate/research/dropify/intelligence`. The production broker
+keeps its existing fixed name and behavior. A candidate resource must be
+preprovisioned by the authorized infrastructure operator with the expected
+store description and environment=candidate tag, without any secret value.
+The candidate role and session policy are intended to match
+`candidate-dropi-writer-policy.json`: DescribeSecret and PutSecretValue
+only, on the exact candidate ARN pattern and candidate resource tag.
+CreateSecret, TagResource and UntagResource are not granted: AWS requires
+TagResource when creating a tagged secret, so creation belongs to a
+separate operator, not the writer. Missing resources fail closed; an empty
+preprovisioned resource permits the first version but never creation by the
+broker. No placeholder token is needed. No secret is provisioned by this
+code change. No policy reconciliation or identity test is claimed here.
 
 The broker defaults to the legacy writer role. The candidate is admitted
 only by explicitly setting `BAKATA_WRITER_ROLE=BakataCandidateDropiCredentialWriter`;
-other role names fail closed. No candidate socket is enabled by this binding.
+other role names fail closed. Before activation reconcile both disabled AWS
+identity policies, verify exact resource and tag boundaries and real STS
+identity without writing the commercial token. Keep the socket disabled
+until the runtime upgrade and complete acceptance are reviewed.
 
 ## IAM Roles Anywhere identity and lifecycle
 
