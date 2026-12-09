@@ -34,7 +34,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -667,6 +667,33 @@ function renderConfig(data){
   container.append(targets,element("p","Solo valores observados o contractuales; este módulo no edita configuración ni contiene credenciales.","note"));
 }
 
+// BCO-BCS: Customer Service module. Aggregates only; simulated fixtures never
+// count as production evidence and an absent projection is shown as unavailable.
+function renderBcs(data){
+  const container=$("bcs");container.replaceChildren();
+  container.append(element("h2","Customer Service (BCS)"));
+  const b=data.bcs;
+  if(!b||b.state==="unavailable"){
+    container.append(element("p","Proyección no disponible: el transporte autorizado aún no está instalado en producción. No se muestran datos simulados como reales.","note"));
+    return;
+  }
+  const doc=b.document||{},health=doc.health||{},c=doc.conversations||{},m=doc.messages||{},
+    q=doc.quality||{},commerce=doc.commerce||{},activation=doc.activation||{};
+  const count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Estado WhatsApp",health.ok===true?"Operativo":health.ok===false?"Con incidencia":"Sin verificar","Agregado BCS, no prueba de entrega"),
+    metric("Conversaciones abiertas",count(c.open),"Total "+count(c.total)),
+    metric("Atención humana",count(c.human),"Handoffs "+count(c.handoffs)),
+    metric("Mensajes registrados",count(m.recorded),"Fallidos "+count(m.failed)+" · ambiguos "+count(m.ambiguous)),
+    metric("Fallbacks IA",count(q.ai_fallbacks),"Automatización/Bedrock"),
+    metric("Costo BCS",Number.isSafeInteger(commerce.cost_minor)?commerce.cost_minor+" minor":"Sin verificar",commerce.profitability_minor==null?"Beneficio: sin COGS":"Beneficio disponible"));
+  container.append(grid);
+  const flags=Object.entries(activation).filter(([,v])=>v===true).map(([k])=>k);
+  container.append(element("p","Activación observada: "+(flags.length?flags.join(", "):"ninguna bandera activa")+".","note"));
+  const stamp=Number.isSafeInteger(doc.generated_at)&&doc.generated_at>0?localDate(new Date(doc.generated_at*1000).toISOString()):"Sin verificar";
+  container.append(element("p","Proyección agregada de BCS (sin PII) generada "+stamp+" · estado: "+(b.state||"sin verificar")+".","note"));
+}
+
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
@@ -681,7 +708,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -699,7 +726,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
