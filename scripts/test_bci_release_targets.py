@@ -222,5 +222,43 @@ class OrderedBootTests(unittest.TestCase):
         self.assertLess(hook.index("nginx -t"), hook.index("systemctl reload nginx"))
 
 
+class PrelaunchBoundaryTests(unittest.TestCase):
+    def test_separate_destination_listeners(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        source = (root / "bakata-prod-prelaunch.conf").read_text()
+        public, private = source.split("# Private preview:")
+        listeners = [line.strip() for line in source.splitlines()
+                     if line.strip().startswith("listen ")]
+        self.assertEqual(len(listeners), 10)
+        self.assertTrue(all(line.split()[1] in
+                            {"172.26.0.229:80", "172.26.0.229:443",
+                             "127.0.0.1:80", "127.0.0.1:443"}
+                            for line in listeners))
+        self.assertNotIn("proxy_pass", public)
+        self.assertNotIn("fastcgi_pass", public)
+        self.assertNotIn("include ", public)
+        self.assertIn("location = / {", public)
+        self.assertIn("limit_except GET { deny all; }", public)
+        self.assertIn("try_files /index.html =503;", public)
+        self.assertIn("return 503;", public)
+        self.assertIn("noindex, nofollow, noarchive", public)
+        self.assertIn("form-action 'none'", public)
+        self.assertIn("/.well-known/acme-challenge/", public)
+        self.assertEqual(private.count("proxy_pass "), 1)
+        self.assertIn("proxy_pass http://127.0.0.1:8080;", private)
+        self.assertNotIn("172.26.0.229:", private)
+        self.assertNotIn("real_ip_header", source)
+        self.assertNotIn("set_real_ip_from", source)
+
+    def test_static_page_does_not_collect_or_execute(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        page = (root / "prelaunch/index.html").read_text().lower()
+        self.assertIn('lang="es-co"', page)
+        self.assertIn("pedidos y los pagos no están disponibles", page)
+        for item in ("<script", "<form", "<iframe", "http://", "https://",
+                     "<input", "fetch(", "<img"):
+            self.assertNotIn(item, page)
+
+
 if __name__=="__main__":
     unittest.main()

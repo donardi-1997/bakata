@@ -116,3 +116,41 @@ validación de unidades en host, ensayo stop/start y reboot con firewall web
 cerrado. No afirmar recuperación automática hasta observar un reboot real.
 La recreación individual requiere parar Nginx y la cadena, revisar IDs y
 contrato; no se permite reconstrucción automática ni actualización comercial.
+
+## Prelaunch: disponibilidad del dominio sin comercio
+
+SSM 9f20c8dd-002b-47f9-98d2-ecca495a60ac Success/0 deshabilitó
+exclusivamente `woo-mercado-pago-basic` y checkout invitado (yes → no).
+Lectura fresca confirmó los siete gateways deshabilitados y checkout
+invitado false; homepage privada 200. Se conservan otros campos del
+gateway sin exportarlos; no se eliminaron credenciales ni pedidos.
+Para revertir, requiere aprobación comercial y verificación de estado,
+no reactivar automáticamente opciones históricas.
+
+SSM 5e40a282-385b-499d-a4ef-44283e6c7064 Success/0 clasificó 14
+acciones pendientes: 2 Action Scheduler, 2 cachés de conteo, 1 lote
+administrativo de pedidos y 9 mantenimiento WooCommerce (cancelación
+de impagos, logs, privacidad, rate limits, sesiones, GeoIP, ofertas,
+telemetría y wrapper diario). No se ejecutaron ni borraron. No inferir
+ausencia total de callbacks a partir de ese inventario. Cron y egress
+bloqueados permanecen. Recibo restore local sin deriva.
+
+La nueva configuración `infra/nginx/bakata-prod-prelaunch.conf` separa
+listeners IPv4 explícitos: 172.26.0.229 es el destino público detrás de
+Lightsail, sirve únicamente HTML estático root GET/HEAD y desafío ACME;
+otras rutas HTTPS reciben 503 (métodos de escritura en root denegados).
+127.0.0.1 conserva el vhost WP privado para pruebas autorizadas. No
+depende de cabeceras del cliente, no tiene proxy ni PHP en el listener
+público, no añade credenciales, no expone wp-admin ni callbacks.
+La página tiene noindex, no-store, CSP y no recopila datos.
+Conservar el vhost anterior, pero **nunca habilitar ambos simultáneamente**.
+
+Antes de publicar: Full CI exacto, ensayo de ambos listeners con
+certificado vigente, prueba de rutas y métodos negativos incluidas
+cabeceras Host/X-Forwarded-For, validación de ACME, inspección de la
+configuración efectiva y rollback con firewall cerrado. Solo después
+habilitar HTTP/S y verificar externamente la página informativa y
+bloqueo de WordPress; revertir firewall si falla. Habilitar timer
+Certbot con webroot y hook ya probados. Esto no es lanzamiento comercial:
+datos posteriores al backup de origen no reconciliados, checkout/API
+comercial no autorizados, broker/lector apagados. No se toca TEST.
