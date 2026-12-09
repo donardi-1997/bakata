@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static safety contract for the candidate-only functional drill."""
+"""BCI static safety contract for the candidate-only functional drill."""
 import unittest
 
 import bakata_candidate_wp_drill as drill
