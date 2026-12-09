@@ -71,3 +71,20 @@ $bad=$status;$bad['history']=array_fill(0,21,$status['history'][0]);
 try {$statusDecode($bad);throw new RuntimeException('accepted oversized history');} catch(InvalidArgumentException) {}
 try {Panel::decodeStatus(str_repeat('x',32769),$now);throw new RuntimeException('accepted oversized status');} catch(InvalidArgumentException) {}
 echo "Catalog capture status validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CustomerServiceCatalogReader.php';
+$reader=\Bakata\Core\Intelligence\CustomerServiceCatalogReader::class;
+$fact=$reader::project($r,$now);
+$payload=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
+ck($fact['schema']==='bakata-customer-catalog-fact-v1' && $fact['display_price_minor']===7000
+    && $fact['stock_reported']===0 && $fact['title']===$payload['title']);
+ck($fact['commercial_authorized']===false && $fact['currency']===null && $fact['acquisition_cost_minor']===null);
+ck(in_array('stock-reported-zero',$fact['flags'],true));
+$rec=$reader::recommendations($now);
+ck($rec['state']==='awaiting-authorization-criterion' && $rec['rows']===[] && $rec['published']===false);
+foreach ([0,-1] as $at) {
+ try {$reader::project($r,$at);throw new RuntimeException('accepted invalid time');} catch(InvalidArgumentException) {}
+}
+try {$reader::lookup('x',$now,0);throw new RuntimeException('accepted invalid limit');} catch(InvalidArgumentException) {}
+echo "Customer service factual read-only reader PASS\n";

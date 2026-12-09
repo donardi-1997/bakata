@@ -131,6 +131,7 @@ add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
+require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
 Intelligence\DropiCredentialPanel::register();
