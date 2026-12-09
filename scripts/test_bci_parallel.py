@@ -26,8 +26,8 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(
             result["serial_lanes"],
             [
-                "offline_contracts", "backup_restore", "store_runtime",
-                "browser_admin", "browser_catalog", "browser_commerce",
+                "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+                "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
             ],
         )
         self.assertIn("checks remains the required PR gate", result["serial_gate"])
@@ -69,11 +69,11 @@ class ParallelTest(unittest.TestCase):
             validate_serial_control(changed)
 
         changed = self.ci.replace(
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce, serial_browser_product_account]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "gate must evaluate all six serial lane results"):
+        with self.assertRaisesRegex(ValueError, "gate must evaluate all eight serial lane results"):
             validate_serial_control(changed)
 
     def test_missing_coverage_is_rejected(self):
@@ -135,7 +135,7 @@ class ParallelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixture command missing in browser_catalog"):
             validate(changed, self.nightly, self.manifest)
         start = self.ci.index("      - name: Prepare published shipping-policy fixture\n")
-        end = self.ci.index("      - name: Browser QA — shop filters and pagination\n", start)
+        end = self.ci.index("      - name: Browser QA — cart quantities, coupon and removal\n", start)
         changed = self.ci[:start] + self.ci[start:end].replace(
             "scripts/footer-fixtures-ci.php",
             "scripts/missing-fixtures-ci.php",
@@ -161,8 +161,8 @@ class ParallelTest(unittest.TestCase):
 
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]",
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce]",
             1,
         )
         with self.assertRaisesRegex(ValueError, "every validation job"):
