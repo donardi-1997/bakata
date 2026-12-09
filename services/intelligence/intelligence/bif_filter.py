@@ -18,6 +18,7 @@ REVIEW_FLAGS = frozenset(("variant-unresolved", "stock-unknown", "category-missi
 KNOWN_FLAGS = BLOCK_FLAGS | REVIEW_FLAGS | frozenset((
     "stock-reported-zero", "base-price-unknown", "currency-unverified",
     "acquisition-cost-unknown"))
+STATES = frozenset(("shortlisted", "eligible", "watch", "review", "excluded", "blocked"))
 
 
 def category_key(value):
@@ -78,6 +79,13 @@ class FilterResult:
     decisions: tuple[Decision, ...]
     shortlist: tuple[str, ...]
     mode: str = "synthetic"
+
+    def ranking(self):
+        """Deterministic explainable order; not a profitability score."""
+        order = {"shortlisted": 0, "eligible": 1, "watch": 2, "review": 3,
+                 "excluded": 4, "blocked": 5}
+        return tuple(sorted(self.decisions, key=lambda d: (
+            order[d.state], -(d.stock_reported or 0), d.candidate_id)))
 
     def summary(self):
         counts = {k: 0 for k in ("blocked", "review", "excluded", "watch", "shortlisted")}
