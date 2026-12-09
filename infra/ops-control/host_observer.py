@@ -77,14 +77,17 @@ for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recove
 done
 test -n "$wp"
 test -n "$db"
-docker exec "$wp" sh -ec '
-    test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_
-    test -f /var/www/html/wp-config.php
-'
-docker exec "$db" sh -ec '
-    test -n "$MARIADB_USER" && test -n "$MARIADB_PASSWORD" && test -n "$MARIADB_DATABASE"
-    export MYSQL_PWD="$MARIADB_PASSWORD"
-    exec mariadb --protocol=socket --connect-timeout=2 --user="$MARIADB_USER" --database="$MARIADB_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
+docker exec "$wp" sh -ec 'test "${WORDPRESS_TABLE_PREFIX:-wp_}" = wp_'
+user=$(docker exec "$wp" printenv WORDPRESS_DB_USER)
+name=$(docker exec "$wp" printenv WORDPRESS_DB_NAME)
+password=$(docker exec "$wp" printenv WORDPRESS_DB_PASSWORD)
+test -n "$user"
+test -n "$name"
+test -n "$password"
+printf '%s\n' "$password" | docker exec -i -e MYSQL_USER="$user" -e MYSQL_DATABASE="$name" "$db" sh -ec '
+    read -r p
+    export MYSQL_PWD="$p"
+    exec mariadb --protocol=socket --connect-timeout=2 --user="$MYSQL_USER" --database="$MYSQL_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
 '
 '''.replace("@HOST@", HOSTNAME)
 
