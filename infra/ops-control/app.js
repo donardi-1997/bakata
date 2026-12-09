@@ -646,15 +646,8 @@ function renderConfig(data){
   dl.append(element("dt","Modo"),element("dd","Solo lectura"+(data.deploy_enabled===false?" · despliegues deshabilitados":"")));
   dl.append(element("dt","Alcance del inventario"),element("dd",typeof data.scope==="string"?data.scope:"Sin verificar"));
   dl.append(element("dt","Captura"),element("dd",localDate(data.captured)));
-  container.append(dl,heading("Ambientes observados","config-environments"));
-  const env=element("div",null,"grid");
-  for(const item of Array.isArray(data.environments)?data.environments:[]){
-    const card=element("article",null,"card");card.append(element("h3",item.label||item.environment));
-    const rows=element("dl");
-    for(const [k,v] of [["Instancia deseada",item.desired],["Instancia observada",item.actual],["Etiqueta",item.tag],["Estado",item.state],["Red",item.network],["Snapshots",item.snapshots]]) rows.append(element("dt",k),element("dd",v??"Sin verificar"));
-    card.append(rows);env.append(card);
-  }
-  container.append(env,heading("Destinos de despliegue","config-targets"));
+  // Environment inventory lives in the Infraestructura module; no duplication here.
+  container.append(dl,link("Ver ambientes observados","#environments"),heading("Destinos de despliegue","config-targets"));
   const targets=element("dl"),gh=data.github;
   if(gh?.state==="available"&&gh.targets){
     for(const id of ["production","qa"]){
