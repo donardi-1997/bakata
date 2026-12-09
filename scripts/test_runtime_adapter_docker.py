@@ -17,6 +17,9 @@ from bakata_prod_runtime_adapter import RuntimeAdapter
 from test_bci_runtime_manifest import build_release, unseal
 from test_runtime_wp_db_rehearsal import WordPressDatabaseRehearsal, WP, DB
 
+# Same digest as compose.yaml's CLI service; no locally derived tag.
+CLI = "wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+
 GUARD = b"""<?php
 define('DISABLE_WP_CRON', true);
 add_filter('pre_wp_mail', function () { return true; }, PHP_INT_MAX);
@@ -57,7 +60,7 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
         self.wp_volume = prefix + "-wp-data"
         db_volume = prefix + "-db-data"
         self.password = uuid.uuid4().hex
-        self.cli_image = self.docker("image", "inspect", "bakata-wp-cli:7.1.5",
+        self.cli_image = self.docker("image", "inspect", CLI,
                                      "--format", "{{.Id}}").decode().strip()
         self.wp_created = False
         owned = []
@@ -126,6 +129,15 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             self.cli("core", "install", "--url=http://proof.invalid", "--title=Adapter proof",
                      "--admin_user=proof", "--admin_password=" + uuid.uuid4().hex,
                      "--admin_email=proof@example.invalid", "--skip-email")
+            woo = Path(os.environ["BAKATA_WOO_ZIP"])
+            self.assertEqual(hashlib.sha256(woo.read_bytes()).hexdigest(),
+                             "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09")
+            self.docker("cp", str(woo), self.wp + ":/var/www/html/woocommerce.zip")
+            self.cli("plugin", "install", "/var/www/html/woocommerce.zip", "--activate")
+            self.cli("option", "update", "woocommerce_default_country", "CO")
+            self.cli("option", "update", "woocommerce_currency", "COP")
+            self.assertEqual(self.cli("plugin", "get", "woocommerce", "--field=version")
+                             .decode().strip(), "11.3.1")
             self.cli("option", "update", "bakata_adapter_marker", "preserved")
             state = root / "adapter-state"
             state.mkdir(mode=0o700)
@@ -160,6 +172,11 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             self.assertEqual(self.seller_hash(), official_hash)
             self.assertEqual(self.cli("option", "get", "bakata_adapter_marker").decode().strip(),
                              "preserved")
+            self.assertEqual(self.cli("plugin", "get", "woocommerce", "--field=version")
+                             .decode().strip(), "11.3.1")
+            self.assertIn("woocommerce",
+                          self.cli("plugin", "list", "--status=active",
+                                   "--field=name").decode().split())
             self.assertEqual(json.loads(self.docker("inspect", self.db))[0]["Id"], db_id)
             self.assertEqual(self.docker("inspect", self.wp, "--format", "{{.State.Running}}").decode().strip(),
                              "true")
