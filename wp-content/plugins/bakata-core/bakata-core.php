@@ -55,7 +55,10 @@ add_action('rest_api_init', static function (): void {
                 new \Bakata\Core\WhatsApp\GroundedRecommender($config)
             ),
             \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
-            new \Bakata\Core\WhatsApp\RuleBasedAgent()
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
         ),
         $config,
         $store,
@@ -131,6 +134,7 @@ add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
+require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
 Intelligence\DropiCredentialPanel::register();

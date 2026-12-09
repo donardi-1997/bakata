@@ -20,6 +20,7 @@ class Costs:
     fixed_fee_minor: int = 0
     return_reserve_minor: int = 0
     variable_fee_bps: int = 0
+    other_cost_minor: int = 0
 
     def missing(self) -> list[str]:
         return [n for n in ("supplier_cost_minor", "shipping_minor") if getattr(self, n) is None]
@@ -44,7 +45,8 @@ def unit_economics(price: int, costs: Costs, key=SCENARIO_KEY) -> UnitEconomics:
     """Delegate to the shared scoring engine so rounding matches Bakatá Core pricing."""
     return UnitEconomics(key, "market-price-scenario", datetime.now(timezone.utc), "COP", price,
                          costs.supplier_cost_minor, costs.shipping_minor, costs.fixed_fee_minor,
-                         costs.return_reserve_minor, 0, costs.variable_fee_bps)
+                         costs.return_reserve_minor, costs.other_cost_minor,
+                         costs.variable_fee_bps)
 
 
 def scenario(price: int, costs: Costs, key=SCENARIO_KEY) -> dict:
@@ -60,7 +62,8 @@ def min_viable_price(costs: Costs) -> int:
     """Lowest price whose shared-engine contribution is not negative (before advertising)."""
     if costs.missing():
         raise ValueError("Known costs required")
-    fixed = costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor + costs.return_reserve_minor
+    fixed = (costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor
+             + costs.return_reserve_minor + costs.other_cost_minor)
     price = break_even_price(fixed, costs.variable_fee_bps)
     if price is None:
         raise ValueError("Variable fees must be below 100%")

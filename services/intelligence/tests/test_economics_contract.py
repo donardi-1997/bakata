@@ -29,6 +29,13 @@ class BreakEvenTests(unittest.TestCase):
         self.assertEqual(min_viable_price(costs),
                          break_even_price(153000, 400))
 
+    def test_market_scenarios_preserve_other_cost(self):
+        from intelligence.market_economics import Costs, min_viable_price, scenario, unit_economics
+        costs = Costs(supplier_cost_minor=1000, shipping_minor=0, other_cost_minor=500)
+        self.assertEqual(unit_economics(3000, costs).contribution_minor, 1500)
+        self.assertEqual(min_viable_price(costs), 1500)
+        self.assertEqual(scenario(3000, costs)["contribution_minor"], 1500)
+
     def test_no_retained_share_and_invalid_inputs(self):
         self.assertIsNone(break_even_price(1000, 10000))
         for fixed, bps in ((-1, 0), (1.5, 0), (True, 0), (0, -1), (0, 10001), (0, False)):

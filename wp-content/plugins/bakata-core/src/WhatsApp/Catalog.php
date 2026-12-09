@@ -120,11 +120,67 @@ final class CatalogResponder
     }
 }
 
-/** FAQ first, verified catalog for catalog/price/stock, deterministic rules otherwise. */
+/**
+ * Order-status lookup that verifies identity first. Denials are deliberately
+ * indistinguishable whether or not the order exists, and no order field is
+ * returned before `OrderActions::summaryAuthorized` succeeds.
+ */
+final class SecureOrderLookup
+{
+    public function __construct(private OrderActions $orders) {}
+
+    /** Extract only claims the customer wrote explicitly; never guess. */
+    public static function claims(string $text): array
+    {
+        $claims=[];
+        if(preg_match('/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u',$text,$m)===1)$claims['email']=mb_strtolower($m[0]);
+        if(preg_match('/apellido\s*:?\s*([\p{L}\' -]{2,60})/iu',$text,$m)===1){
+            // Stop at the next explicit claim keyword instead of swallowing the rest.
+            $value=preg_replace('/\s+(?:c[oó]digo|zip|correo|email)\b.*$/iu','',$m[1])??$m[1];
+            $value=trim(strip_tags($value)," \t\n\r\0\x0B.,;");
+            if($value!=='')$claims['last_name']=$value;
+        }
+        if(preg_match('/(?:c[oó]digo postal|zip)\s*:?\s*(\d{4,12})/iu',$text,$m)===1)$claims['postcode']=$m[1];
+        return $claims;
+    }
+
+    /** @return array{text:string,verified:bool,reason:string} */
+    public function answer(int $orderId,array $contact,string $text): array
+    {
+        $claims=self::claims($text);
+        $result=$this->orders->summaryAuthorized($orderId,$contact,$claims);
+        if(!$result['ok']){
+            $reason=(string)($result['reason']??'denied');
+            if($reason==='too_many_attempts'){
+                return ['text'=>'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo o pide hablar con un asesor.','verified'=>false,'reason'=>$reason];
+            }
+            $request=[];
+            if(!isset($claims['email']))$request[]='el correo usado en la compra';
+            if(!isset($claims['last_name'])&&!isset($claims['postcode']))$request[]='el apellido del envío o el código postal';
+            $text=$request===[]
+                ? 'No pude verificar tu identidad con esos datos. Revisa el número de pedido y los datos de la compra, o pide hablar con un asesor.'
+                : 'Para proteger tus datos necesito verificar tu identidad. Envía el número de pedido junto con '.implode(' y ',$request).'.';
+            return ['text'=>$text,'verified'=>false,'reason'=>$reason];
+        }
+        $order=$result['order'];
+        $lines=['Pedido #'.(int)$order['id'].' · estado: '.$order['status']];
+        if($order['tracking']!==null)$lines[]='Guía de envío: '.$order['tracking'];
+        $lines[]='Total: '.self::money((int)$order['total_minor'],(string)$order['currency']);
+        return ['text'=>implode("\n",$lines),'verified'=>true,'reason'=>'verified'];
+    }
+
+    private static function money(int $minor,string $currency): string
+    {
+        $decimals=in_array(strtoupper($currency),['COP','CLP','PYG'],true)?0:2;
+        return '$'.number_format($minor/100,$decimals,',','.');
+    }
+}
+
+/** FAQ first, verified catalog for catalog/price/stock, secure orders, deterministic rules otherwise. */
 final class CommerceAgent implements AgentProvider
 {
     public function __construct(private IntentEngine $intents,private CatalogResponder $catalog,
-        private FaqResponder $faq,private AgentProvider $fallback) {}
+        private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null) {}
 
     public function answer(array $context,string $input,array $facts): array
     {
@@ -134,6 +190,14 @@ final class CommerceAgent implements AgentProvider
         if(in_array($classification['intent'],['catalog','price','stock'],true)){
             $result=$this->catalog->search($input);
             return ['text'=>$result['text'],'tool'=>$classification['intent'],'grounded'=>$result['ok']];
+        }
+        if($classification['intent']==='order_status'&&$this->orders!==null){
+            $orderRef=$classification['order_ref'];
+            if($orderRef===null)return ['text'=>'Comparte tu número de pedido con el correo de la compra o el apellido del envío para verificar tu identidad.','tool'=>'order','verified'=>false];
+            $contact=$context['contact']??null;
+            if(!is_array($contact))return ['text'=>'No puedo verificar tu identidad en este canal. Un asesor puede ayudarte.','tool'=>'order','verified'=>false];
+            $result=$this->orders->answer((int)$orderRef,$contact,$input);
+            return ['text'=>$result['text'],'tool'=>'order','verified'=>$result['verified']];
         }
         return $this->fallback->answer($context,$input,$facts);
     }

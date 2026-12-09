@@ -9,6 +9,7 @@ if (home_url() !== 'http://proof.invalid') {
 }
 $path = $argv[1] ?? '';
 if (!in_array($path, [
+    '/',
     '/wp-admin/admin.php?page=wc-settings&tab=checkout&section=woo-mercado-pago-basic',
     '/wp-admin/admin.php?page=mercadopago-settings',
 ], true)) {
