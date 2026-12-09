@@ -55,6 +55,9 @@ foreach($rows as $row) {
     $ck($c['mode']==='observed-visible' && $c['commercial_authorized']===false && $c['currency']===null && $c['acquisition_cost_minor']===null);
     $ck($c['payload_sha256']===hash('sha256',$row['payload']));
     $ck($c['status']===($c['external_id']==='98'?'review':'blocked'));
+    $ck(in_array('market-evidence-missing',$c['flags'],true) && in_array('shipping-cost-unknown',$c['flags'],true));
+    $evidenced=$observed::observedCandidate($row,$now+3,true,true);
+    $ck(!in_array('market-evidence-missing',$evidenced['flags'],true) && !in_array('shipping-cost-unknown',$evidenced['flags'],true));
     $stale=$observed::observedCandidate($row,$now+86410);
     $ck($stale['status']==='blocked' && in_array('stale-observation',$stale['flags'],true));
     $future=$observed::observedCandidate($row,$now-60);

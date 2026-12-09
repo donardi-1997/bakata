@@ -43,7 +43,7 @@ class RuntimeTransitionTests(unittest.TestCase):
             release=self.second, backup=self.backup, current=self.current,
             journal=self.journal, marker=self.marker,
             lock_factory=lambda: ex.operations_lock(self.lock), now=NOW,
-            runtime_apply=apply or self.apply, smoke=smoke)
+            runtime_apply=apply or self.apply, smoke=smoke, migration_policy="no-data-change")
 
     def recover(self, apply=None):
         return ex.recover(
@@ -62,6 +62,8 @@ class RuntimeTransitionTests(unittest.TestCase):
             self.install(smoke)
         self.assertEqual(self.calls, [self.second, self.first])
         self.assertEqual(ex.read_journal(self.journal)["state"], "rolled-back")
+        self.assertEqual(ex.read_journal(self.journal)["recovery_scope"], "runtime-only")
+        self.assertFalse(ex.read_journal(self.journal)["commercial_recovery_verified"])
         self.assertFalse(self.marker.exists())
 
     def test_failed_runtime_rollback_keeps_latch_and_marker(self):
@@ -94,9 +96,28 @@ class RuntimeTransitionTests(unittest.TestCase):
             self.install()
         self.assertEqual(self.calls, [])
 
+    def test_unknown_migration_blocks_before_switch(self):
+        with self.assertRaisesRegex(ValueError, "migration-compatibility-unverified"):
+            ex.install(release=self.second, backup=self.backup, current=self.current,
+                       journal=self.journal, marker=self.marker,
+                       lock_factory=lambda: ex.operations_lock(self.lock), now=NOW,
+                       runtime_apply=self.apply, smoke=lambda: None)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(Path(os.readlink(self.current)), self.first)
+        self.assertFalse(self.marker.exists())
+
     def test_runtime_recovery_requires_lock_smoke_and_marker(self):
         with self.assertRaisesRegex(ValueError, "runtime-recovery-lock-smoke-marker-required"):
             ex.recover(current=self.current, journal=self.journal, runtime_apply=self.apply)
+
+    def test_missing_recovery_migration_policy_latches_without_runtime(self):
+        ex.write_journal(self.journal, {
+            "schema": ex.RECEIPT_SCHEMA, "state": "verifying", "runtime_required": True,
+            "target": str(self.second), "previous": str(self.first)})
+        result = self.recover()
+        self.assertEqual(result["reason"], "migration-compatibility-unverified")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(ex.journal_block(self.journal), "reconciliation-required")
 
 
 @unittest.skipUnless(os.name == "posix" and os.getenv("BAKATA_RUNTIME_DOCKER_TEST") == "1",
@@ -185,7 +206,9 @@ class DockerRuntimeProof(RuntimeTransitionTests):
     test_failed_runtime_rollback_keeps_latch_and_marker = None
     test_interruption_requires_adapter_even_if_pointer_already_restored = None
     test_invalid_journal_blocks_inside_lock = None
+    test_unknown_migration_blocks_before_switch = None
     test_runtime_recovery_requires_lock_smoke_and_marker = None
+    test_missing_recovery_migration_policy_latches_without_runtime = None
 
 
 if __name__ == "__main__":

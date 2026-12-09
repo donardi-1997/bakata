@@ -46,7 +46,16 @@ add_action('rest_api_init', static function (): void {
     (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
     $store = new \Bakata\Core\WhatsApp\Store($db, new \Bakata\Core\WhatsApp\SystemClock(), $config);
     $policy = new \Bakata\Core\WhatsApp\Policy($store, $config, new \Bakata\Core\WhatsApp\SystemClock());
-    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy)))->register();
+    $faqAgent = new \Bakata\Core\WhatsApp\Agent(
+        new \Bakata\Core\WhatsApp\FaqAgent(
+            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
+            new \Bakata\Core\WhatsApp\RuleBasedAgent()
+        ),
+        $config,
+        $store,
+        new \Bakata\Core\WhatsApp\RuleBasedAgent()
+    );
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $faqAgent)))->register();
 });
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';

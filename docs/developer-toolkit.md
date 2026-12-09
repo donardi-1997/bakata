@@ -73,6 +73,8 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py evidence --label <nombre>` | evidencia JSON de entorno, git, caché y cupos |
 | `python scripts/bci.py bench --repeat 2` | medición reproducible de operaciones locales |
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
+| `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
+| `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
@@ -284,6 +286,41 @@ Instancias observadas en este equipo:
 | `jolly-moon` (este agente) | `dev-toolkit/03-bci-integration` | `55319b` |
 | `Bakata-DX` | `feat/local-developer-toolkit` | `c330e3` |
 | `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `9d72cd` |
+
+## Inventario, recuperación y espacio
+
+`scripts/dev_inventory.py` es de solo lectura y cubre todo el checkout
+compartido (74 worktrees y 106 ramas en este equipo):
+
+```powershell
+python scripts\dev_inventory.py
+python scripts\dev_inventory.py --json --jobs 8
+```
+
+Informa:
+
+- worktrees con rama, SHA, cambios pendientes, flags `locked`/`prunable`,
+  instancia de sandbox y sandboxes inicializados;
+- ramas locales clasificadas como `merged`, `upstream-gone`, `stale` o `active`;
+- proyectos Compose `bakata-sbx-*`, contenedores, volúmenes y huérfanos cuyo
+  worktree ya no existe;
+- `index.lock`/`HEAD.lock`/`config.lock`/`packed-refs.lock` con antigüedad; se
+  reportan, nunca se borran;
+- leases obsoletos de Dev Slot;
+- espacio Docker recuperable (`docker system df`) y tamaño de la caché Bakatá.
+
+En esta máquina: 74 worktrees (16 con cambios pendientes), 106 ramas
+(59 merged, 36 con upstream eliminado), 0 locks obsoletos y ~11.4 GB
+recuperables entre imágenes, build cache y volúmenes.
+
+Limpieza segura (dry-run por defecto, solo caché):
+
+```powershell
+python scripts\dev_inventory.py --clean-cache --days 30
+python scripts\dev_inventory.py --clean-cache --days 30 --apply --yes
+```
+
+Nunca elimina ramas, worktrees, volúmenes ni archivos históricos.
 
 ## Uso desde OpenCode
 

@@ -369,6 +369,12 @@ def parse_worktrees(text):
                 current["branch"] = value.removeprefix("refs/heads/")
             elif key == "detached":
                 current["detached"] = True
+            elif key in ("locked", "prunable"):
+                current[key] = True
+                if value:
+                    current[key + "_reason"] = value
+            elif key == "bare":
+                current["bare"] = True
     if current:
         entries.append(current)
     return entries

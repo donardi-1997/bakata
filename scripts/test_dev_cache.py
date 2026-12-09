@@ -62,6 +62,19 @@ class CacheLayoutTest(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
 
+    def test_prune_dry_run_reports_without_deleting(self):
+        directories = dev_cache.ensure(self.root)
+        old = directories["uv"] / "old.bin"
+        old.write_bytes(b"old")
+        stale = time.time() - 40 * 86400
+        import os
+        os.utime(old, (stale, stale))
+        planned = dev_cache.prune(self.root, days=30, dry_run=True)
+        self.assertEqual(planned, [str(old)])
+        self.assertTrue(old.exists())
+        self.assertEqual(dev_cache.prune(self.root, days=30), [str(old)])
+        self.assertFalse(old.exists())
+
     def test_clean_removes_every_cached_file(self):
         directories = dev_cache.ensure(self.root)
         (directories["composer"] / "package.zip").write_bytes(b"data")

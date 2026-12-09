@@ -353,9 +353,15 @@ def main():
     sandbox_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     slots_parser = subparsers.add_parser("slots", help="inspect heavy-suite slots")
     slots_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    inventory_parser = subparsers.add_parser(
+        "inventory", help="read-only worktrees, branches, sandboxes and space inventory")
+    inventory_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    ci_audit_parser = subparsers.add_parser(
+        "ci-audit", help="measure and compare GitHub Actions run timings")
+    ci_audit_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args, extras = parser.parse_known_args()
     if extras:
-        if args.command in {"doctor", "bench", "sandbox", "slots"}:
+        if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -413,6 +419,10 @@ def main():
             return toolkit("dev_sandbox", args.arguments)
         elif args.command == "slots":
             return toolkit("dev_slot", args.arguments)
+        elif args.command == "inventory":
+            return toolkit("dev_inventory", args.arguments)
+        elif args.command == "ci-audit":
+            return toolkit("dev_ci_audit", args.arguments)
     except TrackingInterrupted as exc:
         print(f"BCI tracking interrupted: {exc}. No new dispatch was attempted; resume the existing run.", file=sys.stderr)
         return 2

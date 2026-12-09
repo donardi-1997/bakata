@@ -13,14 +13,16 @@ final class FunnelPanel
         return $v===null?'Desconocido':'COP '.number_format($v/100,2,',','.');
     }
     /** Local observations are evidence for review, never synthetic fixtures or approval. */
-    public static function observedCandidate(array $row,int $now): array
+    public static function observedCandidate(array $row,int $now,bool $marketEvidence=false,bool $shippingReviewed=false): array
     {
         if (isset($row['digest'])&&!hash_equals($row['digest'],hash('sha256',$row['payload']))) throw new \RuntimeException('Observation digest');
         $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
         $at=new \DateTimeImmutable($row['observed_at']);
         $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
         if (!hash_equals($identity,$row['identity'])) throw new \RuntimeException('Observation identity');
-        $flags=['currency-unverified','acquisition-cost-unknown','variant-unresolved','market-evidence-missing','shipping-cost-unknown'];
+        $flags=['currency-unverified','acquisition-cost-unknown','variant-unresolved'];
+        if (!$marketEvidence) $flags[]='market-evidence-missing';
+        if (!$shippingReviewed) $flags[]='shipping-cost-unknown';
         $status='review';
         if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
         elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
@@ -128,7 +130,17 @@ final class FunnelPanel
             self::renderObservedOverview($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
-            $rows=array_map(static fn($r)=>self::observedCandidate($r,$now),$result['rows']);
+            $rows=[];
+            foreach ($result['rows'] as $r) {
+                $market=false;$shipping=false;
+                try { $market=ObservedMarketEvidence::entries($r['identity'])!==[]; } catch (\Throwable) {}
+                try {
+                    $cost=ObservedCostReview::current($r['identity'],$now);
+                    $shipping=$cost['status']==='recorded'
+                        && ($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
+                } catch (\Throwable) {}
+                $rows[]=self::observedCandidate($r,$now,$market,$shipping);
+            }
             self::observedFilterForm($filters);
             echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
             $review=count(array_filter($rows,static fn($r)=>$r['status']==='review'));

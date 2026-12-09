@@ -158,6 +158,90 @@ final class GroundedRecommender
     }
 }
 
+/** Durable, sanitized FAQ configuration. Secrets are never stored here. */
+final class FaqCatalog
+{
+    public const OPTION='bakata_bcc_faq';
+    public const MAX_ENTRIES=50;
+
+    /** @var list<array{id:string,keywords:list<string>,answer:string}> */
+    private array $entries;
+
+    public function __construct(array $entries=[]) { $this->entries=self::sanitize($entries); }
+
+    public static function fromWordPress(): self
+    {
+        $stored=function_exists('get_option')?get_option(self::OPTION,[]):[];
+        return new self(is_array($stored)?$stored:[]);
+    }
+
+    /** @return list<array{id:string,keywords:list<string>,answer:string}> */
+    public function entries(): array { return $this->entries; }
+
+    public function responder(): FaqResponder { return new FaqResponder($this->entries); }
+
+    public function save(): bool
+    {
+        return function_exists('update_option')&&(bool)update_option(self::OPTION,$this->entries,false);
+    }
+
+    /** @return list<array{id:string,keywords:list<string>,answer:string}> */
+    public static function sanitize(array $entries): array
+    {
+        $out=[];$seen=[];
+        foreach($entries as $entry){
+            if(!is_array($entry))continue;
+            $id=preg_replace('/[^a-z0-9_-]/','',mb_strtolower((string)($entry['id']??'')))??'';
+            $answer=trim(strip_tags((string)($entry['answer']??'')));
+            $keywords=[];
+            foreach((array)($entry['keywords']??[]) as $keyword){
+                $keyword=mb_strtolower(trim(strip_tags((string)$keyword)));
+                if($keyword!==''&&mb_strlen($keyword)<=60)$keywords[]=$keyword;
+            }
+            $keywords=array_values(array_unique($keywords));
+            if($id===''||isset($seen[$id])||$answer===''||$keywords===[]||mb_strlen($answer)>1000)continue;
+            $seen[$id]=true;
+            $out[]=['id'=>$id,'keywords'=>array_slice($keywords,0,20),'answer'=>$answer];
+            if(count($out)>=self::MAX_ENTRIES)break;
+        }
+        return $out;
+    }
+
+    /** Parse the admin textarea: one entry per line, "id | keyword1, keyword2 | answer". */
+    public static function parseLines(string $text): array
+    {
+        $entries=[];$errors=[];
+        foreach(preg_split('/\R/u',$text)?:[] as $index=>$line){
+            $line=trim($line);
+            if($line===''||str_starts_with($line,'#'))continue;
+            $parts=array_map('trim',explode('|',$line,3));
+            if(count($parts)!==3){$errors[]='línea '.($index+1).': formato id | keywords | respuesta';continue;}
+            $entries[]=['id'=>$parts[0],'keywords'=>array_map('trim',explode(',',$parts[1])),'answer'=>$parts[2]];
+        }
+        return ['entries'=>self::sanitize($entries),'errors'=>$errors];
+    }
+
+    /** @return list<string> lines for the admin textarea */
+    public function lines(): array
+    {
+        return array_map(static fn(array $e):string=>$e['id'].' | '.implode(', ',$e['keywords']).' | '.$e['answer'],$this->entries);
+    }
+}
+
+/** FAQ first, deterministic provider second. Never invents an answer. */
+final class FaqAgent implements AgentProvider
+{
+    public function __construct(private FaqResponder $faq,private AgentProvider $fallback) {}
+
+    public function answer(array $context,string $input,array $facts): array
+    {
+        $match=$this->faq->answer($input);
+        return $match===null
+            ? $this->fallback->answer($context,$input,$facts)
+            : ['text'=>$match['text'],'tool'=>null,'faq_id'=>$match['id']];
+    }
+}
+
 /** Turns a classification into an explicit, auditable handoff decision. */
 final class EscalationPolicy
 {
