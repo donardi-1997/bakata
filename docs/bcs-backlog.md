@@ -28,6 +28,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-03 | Sin decisión documentada Meta Cloud API vs AWS End User Messaging Social ni modelo de costos | ADR con precios oficiales vigentes + modelo reproducible en `scripts/bcs_cost_model.py` |
 | BCS-P0-04 | Sin contrato de integración BCS → Control Bakatá | Esquema JSON versionado + proyección agregada sin PII + validador PHP |
 | BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
+| BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
 
 ### P1
 
@@ -90,6 +91,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
 | 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
+| 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
