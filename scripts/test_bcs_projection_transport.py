@@ -26,7 +26,9 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(result["transport"]["option"], "bakata_bcs_control_projection")
         target, command, timeout = invocation.call_args.args
         self.assertEqual((target, timeout), (NODE, 60))
-        self.assertIn("wp option get bakata_bcs_control_projection --format=json", command)
+        self.assertIn("php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php", command)
+        self.assertNotIn("wp option", command)
+        self.assertNotIn("mysql", command)
         self.assertNotIn("{{", command.replace("{{range .Mounts}}{{.Destination}} {{end}}", ""))
 
     def test_failures_fail_closed(self):

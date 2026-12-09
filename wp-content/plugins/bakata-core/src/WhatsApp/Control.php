@@ -184,6 +184,25 @@ final class ControlProjection
         return json_encode($this->build($since,$until),JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
     }
 
+    public const MAX_TRANSPORT_BYTES=65536;
+
+    /**
+     * Pure payload for the read-only CLI transport; it never reads WordPress.
+     * Exit codes: 0 ok, 3 unavailable, 4 too large, 5 invalid contract.
+     * @return array{exit:int,json:?string,error:?string}
+     */
+    public static function cliPayload(?array $stored,int $maxBytes=self::MAX_TRANSPORT_BYTES): array
+    {
+        if($stored===null)return ['exit'=>3,'json'=>null,'error'=>'projection-unavailable'];
+        if(($stored['schema']??null)!==self::SCHEMA)return ['exit'=>5,'json'=>null,'error'=>'projection-schema-unsupported'];
+        if(($stored['privacy']['aggregate_only']??null)!==true||($stored['privacy']['contains_pii']??null)!==false)
+            return ['exit'=>5,'json'=>null,'error'=>'projection-privacy-invalid'];
+        try{$json=json_encode($stored,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);}
+        catch(\JsonException){return ['exit'=>5,'json'=>null,'error'=>'projection-encoding-invalid'];}
+        if(strlen($json)>max(1024,min(1_048_576,$maxBytes)))return ['exit'=>4,'json'=>null,'error'=>'projection-too-large'];
+        return ['exit'=>0,'json'=>$json,'error'=>null];
+    }
+
     /** @return array<string,mixed> */
     private function health(int $now): array
     {
