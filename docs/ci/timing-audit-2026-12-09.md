@@ -115,11 +115,17 @@ Local size evidence on this workstation:
 | full Chromium + headless shell + ffmpeg | 742.7 MiB |
 | headless shell + ffmpeg (CI layout) | ~290.5 MiB |
 
-Expected effect: the `Restore exact Playwright browser cache` step (14.5 s in
-run 48386635934) transfers roughly 40 % of the previous bytes. The restore
-duration will be recorded in the next main run after the cache is saved; no
-wall-clock claim is made until then. Headed manual QA still installs full
-Chromium locally, outside CI.
+Measured on the first cache hit after the shell-only cache was saved
+(main run 48426359215, `browser_commerce`):
+
+| Step | Before (full cache) | After (shell cache) | Delta |
+|---|---:|---:|---:|
+| Restore Playwright browser cache | 14.5 s | **8.0 s** | **-6.5 s (-45 %)** |
+| Install/verify Chromium runtime | 26 s | 22.1 s | -3.9 s |
+| Whole "Install isolated browser QA tools" | 48 s | **34 s** | **-14 s (-29 %)** |
+
+No browser engine or headless suite was removed. Headed manual QA still
+installs full Chromium locally, outside CI.
 
 ## Recomendaciones priorizadas
 
