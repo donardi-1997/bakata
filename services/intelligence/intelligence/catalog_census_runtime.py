@@ -49,7 +49,18 @@ from .research_live_census_boot import (stops as recurring_stops, verify_install
                                         protected_file)
 
 CONFIG = Path("/etc/bakata/research/catalog-census-controller.json")
-RELEASE_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _release_root():
+    """Locate the checkout or release without assuming a fixed depth."""
+    path = Path(__file__).resolve()
+    for parent in path.parents:
+        if (parent/"infra/research-worker").is_dir():
+            return parent
+    return path.parent
+
+
+RELEASE_ROOT = _release_root()
 PUBLISHER = RELEASE_ROOT/"infra/research-worker/catalog-census-publication.php"
 CONTROL_PKI = Path("/etc/bakata/research/catalog-controller-identity/client")
 INSTALL_ROOT = Path("/var/lib/bakata-research/boot-install-b8324bc3")
@@ -358,6 +369,8 @@ class LiveCensusRuntime:
         return result
 
     def _publisher_source(self):
+        if not self.publisher.is_absolute() or not self.publisher.is_file():
+            raise ValueError("Publisher must not be replaceable")
         info = self.publisher.lstat()
         if (self.publisher.resolve() != self.publisher or not self.publisher.is_file()
                 or info.st_uid != 0 or info.st_mode & 0o022):

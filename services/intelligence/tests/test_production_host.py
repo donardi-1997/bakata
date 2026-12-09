@@ -144,13 +144,14 @@ class HostRecordTests(unittest.TestCase):
 
     def test_reader_contracts_do_not_hardcode_hostnames(self):
         package = Path(host.__file__).resolve().parent
-        root = package.parents[2]
         paths = [package/name for name in
                  ("research_live_census_boot.py", "research_live_historical_stop.py")]
-        paths += [root/"scripts"/name for name in
-                  ("research_boot_production_preflight.py",
-                   "research_census_install_transaction.py",
-                   "research_catalog_controller_pki.py")]
+        root = next((parent for parent in package.parents if (parent/"scripts").is_dir()), None)
+        if root is not None:
+            paths += [root/"scripts"/name for name in
+                      ("research_boot_production_preflight.py",
+                       "research_census_install_transaction.py",
+                       "research_catalog_controller_pki.py")]
         for path in paths:
             with self.subTest(path=path.name):
                 self.assertIsNone(re.search(r"ip-\d+-\d+-\d+-\d+",

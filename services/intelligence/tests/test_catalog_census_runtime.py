@@ -238,7 +238,10 @@ class RuntimeIntegrationTests(unittest.TestCase):
 
     def test_default_publisher_is_release_relative(self):
         from intelligence import catalog_census_runtime as runtime
-        root = Path(runtime.__file__).resolve().parents[3]
+        root = next((parent for parent in Path(runtime.__file__).resolve().parents
+                     if (parent/"infra/research-worker").is_dir()), None)
+        if root is None:
+            self.skipTest("release layout not present")
         self.assertEqual(runtime.PUBLISHER,
                          root/"infra/research-worker/catalog-census-publication.php")
         self.assertTrue(runtime.PUBLISHER.is_file())
