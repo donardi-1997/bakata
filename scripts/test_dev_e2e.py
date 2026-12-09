@@ -60,6 +60,9 @@ class PlanTest(unittest.TestCase):
         release = dev_e2e.plan_scenario("release-recovery")
         self.assertEqual([step.kind for step in release], ["wsl-python", "tool-python"])
         self.assertEqual(release[0].args, ["scripts/test_bakata_prod_release_executor.py"])
+        rehearsal = dev_e2e.plan_scenario("runtime-rehearsal")
+        self.assertEqual(rehearsal[0].kind, "wsl-python")
+        self.assertEqual(rehearsal[0].env, {"BAKATA_WP_DB_REHEARSAL": "1"})
 
     def test_unknown_scenario_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -87,6 +90,13 @@ class EnvironmentTest(unittest.TestCase):
             self.skipTest("drive mapping only applies on Windows")
         self.assertEqual(dev_e2e.to_wsl_path(Path("C:/Users/example")),
                          "/mnt/c/Users/example")
+
+    def test_safe_step_name_is_windows_safe(self):
+        self.assertEqual(
+            dev_e2e.safe_step_name("WP/MariaDB: migration \\ recovery"),
+            "WP-MariaDB-migration-recovery",
+        )
+        self.assertEqual(dev_e2e.safe_step_name("///"), "step")
 
     def test_account_fixture_output_is_parsed_strictly(self):
         output = ("BAKATA_CI_OWN_ORDER=12\nBAKATA_CI_OTHER_ORDER=34\n"

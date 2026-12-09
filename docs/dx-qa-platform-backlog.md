@@ -27,7 +27,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | CI timing and cache audit | done | `docs/ci/timing-audit-2026-12-09.md` + `dev_ci_audit.py` (`bci.py ci-audit`) |
 | Foundation checks optimization | done | actionlint binary cache: `offline_contracts` 69 s -> 59 s (-10 s) |
 | Full CI optimization | done | Playwright shell cache: browser setup 48 s -> 34 s (-29 %); critical-path headroom is now ~20 s |
-| Topology V3 decision | blocked | Brief `docs/ci/topology-v3-decision-brief.md`: option B -20 s wall, option C -47 s wall; needs topology owners |
+| Topology V3 decision | done (deferred) | 2026-12-09 decision: keep V2 (A) until Control activation; re-evaluate C with a coordinated migration and benchmarks |
 | Dropify catalog validation | deferred | Audited: critical path is real install/activate coverage; pre-baking or sharing the store would reduce what is validated |
 | Playwright runtime reuse | done | Shell-only CI cache: restore 14.5 s -> 8.0 s (-45 %), browser setup 48 s -> 34 s (-29 %) |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
@@ -45,6 +45,8 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Reusable E2E runner + isolated base URL | done | `dev_e2e.py`; all browser scripts honor `BAKATA_QA_BASE_URL` |
 | Migrations / HPOS / rollback / recovery | done | `e2e run recovery`: HPOS enable/sync/mutate/disable + DB export/import restore |
 | Release identity / dynamic startup / rollback recovery | done | `e2e run release-recovery`: 18/18 release-executor tests under WSL + composite-runtime startup contract; coordinated with Agent 3's runtime docs |
+| WP/Woo/DB independent reproduction | done | `e2e run runtime-rehearsal`: isolated WP/MariaDB migration + recovery, PASS 28.9 s |
+| Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
