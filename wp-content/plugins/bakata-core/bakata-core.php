@@ -29,6 +29,8 @@ require_once __DIR__ . '/src/WhatsApp/Admin.php';
 require_once __DIR__ . '/src/WhatsApp/Automation.php';
 require_once __DIR__ . '/src/WhatsApp/Runtime.php';
 require_once __DIR__ . '/src/WhatsApp/AgentProviders.php';
+require_once __DIR__ . '/src/WhatsApp/Bedrock.php';
+require_once __DIR__ . '/src/WhatsApp/Control.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
 add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
 add_action('plugins_loaded', static function (): void {
