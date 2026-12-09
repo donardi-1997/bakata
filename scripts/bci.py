@@ -362,9 +362,13 @@ def main():
     e2e_parser = subparsers.add_parser(
         "e2e", help="run isolated local E2E scenarios against a sandbox")
     e2e_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    adoption_parser = subparsers.add_parser(
+        "adoption", help="read-only Developer Toolkit adoption audit across worktrees")
+    adoption_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args, extras = parser.parse_known_args()
     if extras:
-        if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit", "e2e"}:
+        if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit",
+                            "e2e", "adoption"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -428,6 +432,8 @@ def main():
             return toolkit("dev_ci_audit", args.arguments)
         elif args.command == "e2e":
             return toolkit("dev_e2e", args.arguments)
+        elif args.command == "adoption":
+            return toolkit("dev_adoption", args.arguments)
     except TrackingInterrupted as exc:
         print(f"BCI tracking interrupted: {exc}. No new dispatch was attempted; resume the existing run.", file=sys.stderr)
         return 2

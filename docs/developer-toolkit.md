@@ -75,7 +75,8 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
 | `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
 | `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
-| `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `intelligence`, `customer-service`) |
+| `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `recovery`, `intelligence`, `customer-service`) |
+| `python scripts/bci.py adoption --path Bakata-WA` | auditoría read-only de adopción del toolkit por worktree |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
@@ -316,6 +317,36 @@ puede conservar con `--baseline` y comparar con `--compare`.
 
 La evidencia cruda de cada corrida se escribe con `--json`/`--report` bajo
 `.cache/bakata` o `qa/reports/dev-toolkit` (ignorados por git).
+
+## Adopción por agentes
+
+`scripts/dev_adoption.py` recorre todos los worktrees sin escribir en ellos y
+clasifica cada uno como `active`, `available`, `outdated`, `not-installed` o
+`missing-worktree`, indicando commits detrás de `main`, skills presentes,
+sandboxes inicializados, caché y evidencia.
+
+```powershell
+python scripts\bci.py adoption
+python scripts\bci.py adoption --path Bakata-WA --path Bakata-DX --path jolly-moon
+python scripts\bci.py adoption --json
+```
+
+Observado el 2026-12-09:
+
+| Worktree | Rama | Nivel | Detrás de main | Skills | Sandboxes |
+|---|---|---|---:|---:|---:|
+| `jolly-moon` (este agente) | `feat/dx-platform-07-adoption` | `active` | 1 | 2 | 1 |
+| `Bakata-DX` | `feat/local-developer-toolkit` | `not-installed` | 136 | 0 | 0 |
+| `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `outdated` | 20 | 2 | 0 |
+
+Contrato recomendado para cada agente (sin tocar su worktree):
+
+1. `git fetch origin && git merge origin/main` en su propio checkout.
+2. `. .\scripts\dev_env.ps1` (o `source scripts/dev_env.sh`).
+3. `python scripts\dev_doctor.py` y `python scripts\dev_slot.py status`.
+4. Antes de limpiar: `python scripts\dev_inventory.py` (dry-run).
+5. Para QA de navegador: `python scripts\bci.py e2e run catalog --sandbox control`
+   usando su propia instancia de sandbox.
 
 ## Coordinación entre agentes
 
