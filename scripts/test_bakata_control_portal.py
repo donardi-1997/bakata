@@ -102,11 +102,11 @@ class PortalTests(unittest.TestCase):
 
     def test_inventory_redacts_raw_and_unknown(self):
         client=Mock()
-        row={"name":"bakata-dev-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"development"}],
+        row={"name":"bakata-prod-2gb","tags":[{"key":"Project","value":"bakata"},{"key":"Environment","value":"production"}],
              "location":{"regionName":"us-east-1"},"state":{"name":"running"},"isStaticIp":True,"publicIpAddress":"203.0.113.1","arn":"private-arn"}
         client.get_instances.return_value={"instances":[row]}
-        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.1"}]}
-        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-dev-2gb","state":"available","name":"private-snapshot"}]}
+        client.get_static_ips.return_value={"staticIps":[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-2gb","ipAddress":"203.0.113.1"}]}
+        client.get_instance_snapshots.return_value={"instanceSnapshots":[{"fromInstanceName":"bakata-prod-2gb","state":"available","name":"private-snapshot"}]}
         result=portal.collect(client)
         self.assertEqual(result["environments"][0]["network"],"verified")
         self.assertEqual(result["environments"][0]["snapshots"],1)
@@ -116,6 +116,44 @@ class PortalTests(unittest.TestCase):
             self.assertNotIn(sensitive,json.dumps(result))
         client.get_instances.return_value={"instances":[row,row]}
         self.assertIsNone(portal.collect(client)["environments"][0]["actual"])
+    def test_release_center_evidence_cached_and_bounded(self):
+        calls=[]
+        def fetch(path, method="GET", body=None):
+            calls.append(path)
+            if path.startswith("commits?"):
+                return [{"sha":"a"*40,"commit":{"message":"feat: x","author":{"name":"Owner","date":"2026-12-09T00:00:00Z"}},"author":{"login":"donardi-1997"}}]
+            if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+                return {"workflow_runs":[]}
+            if path.startswith("deployments?"):
+                return []
+            raise AssertionError(path)
+        now=dt.datetime(2026,12,9,12,0,tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            cache=Path(folder)/"release-center.json"
+            first=portal.release_center_evidence(fetch=fetch,now=now,page=1,cache_path=cache)
+            self.assertEqual(first["state"],"available")
+            self.assertFalse(first["deploy_enabled"])
+            self.assertEqual(first["commits"][0]["ci"]["state"],"none")
+            self.assertFalse(first["commits"][0]["full_ci_verified"])
+            count=len(calls)
+            again=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=5),page=1,cache_path=cache)
+            self.assertEqual(again,first)
+            self.assertEqual(len(calls),count)
+            portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=11),page=1,cache_path=cache)
+            self.assertGreater(len(calls),count)
+            cache.write_text('{"fetched":0,"pages":{"1":{"sha":"'+"b"*40+'"}}}')
+            fresh=portal.release_center_evidence(fetch=fetch,now=now+dt.timedelta(minutes=30),page=1,cache_path=cache)
+            self.assertEqual(fresh["commits"][0]["sha"],"a"*40)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=0,cache=False)
+        with self.assertRaises(ValueError):
+            portal.release_center_evidence(fetch=fetch,page=21,cache=False)
+
+    def test_github_fetch_rejects_foreign_paths(self):
+        for bad in ("https://evil.example/x","../secret","a\nb","","repos/x"):
+            with self.assertRaises(ValueError):
+                portal.github_fetch(bad)
+
     def test_pagination_bounded(self):
         client=Mock()
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
@@ -368,9 +406,24 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(r["BillingSchedule"]["Properties"]["ScheduleExpression"],"cron(5 3 * * ? *)")
         host=r["HostWriter"]["Properties"]
         self.assertEqual(host["Policies"][0]["PolicyDocument"]["Statement"][0]["Action"],"s3:PutObject")
-        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLSMEFSS4UX:mi-03c850e1e5e8f0cc5")
+        self.assertEqual(host["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["aws:userid"],"AROA3ESXQZXLTSJCD7ULG:mi-071156ed6317fad48")
         self.assertIn("ProtectSystem=strict",(root/"bakata-control-host.service").read_text())
         self.assertIn("Persistent=false",(root/"bakata-control-host.timer").read_text())
+
+    def test_collectors_bind_current_production_identity(self):
+        from bakata_ops_targets import destination
+        prod = destination("production")
+        self.assertEqual(collect_p0.NODE, prod.managed_instance)
+        self.assertEqual(collect_p0.HOST, prod.hostname)
+        self.assertIn(f'hostname -s)" = {prod.hostname}', collect_p0.HOST_COMMAND)
+        root = ROOT/"infra/ops-control"
+        observer = (root/"host_observer.py").read_text()
+        self.assertIn(f'assumed-role/BakataProdSSMRole/{prod.managed_instance}"', observer)
+        self.assertIn(f'HOSTNAME="{prod.hostname}"', observer)
+        for name in ("collect_p0.py", "host_observer.py"):
+            text = (root/name).read_text()
+            self.assertNotIn("mi-03c850e1e5e8f0cc5", text)
+            self.assertNotIn("ip-172-26-1-7", text)
 
     def test_packaged_collectors_execute_only_their_mode(self):
         import types

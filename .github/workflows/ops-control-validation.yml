@@ -10,6 +10,10 @@ on:
       - 'scripts/bakata_ops_release_history.py'
       - 'scripts/bakata_ops_journal.py'
       - 'scripts/test_bakata_ops_dashboard.py'
+      - 'infra/ops-control/release_center.py'
+      - 'scripts/test_bakata_ops_release_center.py'
+      - 'scripts/bakata_prod_release_executor.py'
+      - 'scripts/test_bakata_prod_release_executor.py'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
@@ -19,6 +23,10 @@ on:
       - 'scripts/bakata_ops_release_history.py'
       - 'scripts/bakata_ops_journal.py'
       - 'scripts/test_bakata_ops_dashboard.py'
+      - 'infra/ops-control/release_center.py'
+      - 'scripts/test_bakata_ops_release_center.py'
+      - 'scripts/bakata_prod_release_executor.py'
+      - 'scripts/test_bakata_prod_release_executor.py'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
   contents: read
@@ -31,3 +39,5 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/test_bakata_ops_dashboard.py
+      - run: python3 scripts/test_bakata_ops_release_center.py
+      - run: python3 scripts/test_bakata_prod_release_executor.py

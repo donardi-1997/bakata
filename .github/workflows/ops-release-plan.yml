@@ -26,6 +26,11 @@ on:
       - 'scripts/bpr_release_gate.py'
       - 'scripts/test_bpr_release_gate.py'
       - 'scripts/bpr_provenance.py'
+      - 'scripts/bakata_ops_deploy.py'
+      - 'scripts/test_bakata_ops_deploy.py'
+      - 'scripts/test_bakata_ops_release_center.py'
+      - 'infra/ops-control/release_center.py'
+      - '.github/workflows/ops-deploy.yml'
       - '.github/workflows/ops-release-plan.yml'
   workflow_dispatch:
     inputs:
@@ -89,6 +94,8 @@ jobs:
           python3 scripts/test_bakata_ops_release_identity.py
           python3 scripts/test_bakata_ops_census_artifact.py
           python3 scripts/test_bakata_ops_release_rehearsal.py
+          python3 scripts/test_bakata_ops_deploy.py
+          python3 scripts/test_bakata_ops_release_center.py
   prepare:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: offline

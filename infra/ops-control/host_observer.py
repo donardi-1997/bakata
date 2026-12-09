@@ -17,10 +17,12 @@ REGION="us-east-1"
 BUCKET="bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 KEY="observability/host/current.json"
 ROLE="arn:aws:iam::765761474007:role/bakata-control-host-evidence"
-SOURCE="arn:aws:sts::765761474007:assumed-role/BakataDevSSMRole/mi-03c850e1e5e8f0cc5"
+# Must match scripts/bakata_ops_targets.py ("production"); a test enforces it.
+SOURCE="arn:aws:sts::765761474007:assumed-role/BakataProdSSMRole/mi-071156ed6317fad48"
+HOSTNAME="ip-172-26-0-229"
 CONFIG=Config(connect_timeout=3,read_timeout=5,retries={"total_max_attempts":1})
 HOST_COMMAND=r'''set -eu
-test "$(hostname -s)" = ip-172-26-1-7
+test "$(hostname -s)" = @HOST@
 repo=/home/ubuntu/bakata
 wp=bakata-wordpress-1
 db=bakata-db-1
@@ -35,12 +37,12 @@ printf 'wp=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$wp" 2>/
 printf 'db=%s\n' "$(docker inspect --format '{{.State.Health.Status}}' "$db" 2>/dev/null || true)"
 if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/plugins/bakata-core"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/plugins/bakata-core:false" ] && [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html/wp-content/themes/bakata"}}{{.Source}}:{{.RW}}{{end}}{{end}}' "$wp")" = "$repo/wp-content/themes/bakata:false" ]; then echo mounts=verified; else echo mounts=unknown; fi
 if [ ! -e /var/lib/bakata-production-release/in-progress ] && [ ! -L /var/lib/bakata-production-release/in-progress ]; then echo release_marker=clear; else echo release_marker=present; fi
-'''
+'''.replace("@HOST@", HOSTNAME)
 
 # Fixed aggregate only; no WordPress bootstrap, product payloads or credential output.
 # Recognize the default configured table prefix; unsupported configurations fail closed.
 CATALOG_COMMAND=r'''set -eu
-test "$(hostname -s)" = ip-172-26-1-7
+test "$(hostname -s)" = @HOST@
 test -f /run/lock/bakata-deploy.lock
 test ! -L /run/lock/bakata-deploy.lock
 test "$(stat -c %u /run/lock/bakata-deploy.lock)" = 0
@@ -59,7 +61,7 @@ docker exec bakata-db-1 sh -ec '
     export MYSQL_PWD="$MARIADB_PASSWORD"
     exec mariadb --protocol=socket --connect-timeout=2 --user="$MARIADB_USER" --database="$MARIADB_DATABASE" --batch --raw --skip-column-names --execute="START TRANSACTION READ ONLY; SET STATEMENT max_statement_time=1 FOR SELECT COUNT(DISTINCT identity), COUNT(*), MAX(observed_at) FROM wp_bakata_visible_catalog; ROLLBACK;"
 '
-'''
+'''.replace("@HOST@", HOSTNAME)
 
 def parse_catalog(raw,now):
     parts=raw.rstrip("\n").split("\t")
