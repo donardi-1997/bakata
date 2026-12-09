@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFile,mkdir} from "node:fs/promises";
@@ -89,7 +90,7 @@ try{
       console.error("Fixture diagnostics",JSON.stringify({origin:new URL(page.url()).origin,
         status:await page.locator("#status").textContent({timeout:1000}).catch(()=>null),
         exchangeCount,overviewCount,logoutCount,unexpected,errors}));
-      await page.screenshot({path:new URL("failure.png",reports).pathname}).catch(()=>{});
+      await page.screenshot({path:fileURLToPath(new URL("failure.png",reports))}).catch(()=>{});
       throw error;
     }
   };
@@ -100,7 +101,7 @@ try{
   await waitStatus("Acceso requerido.");
   assert.equal(overviewCount,0);
   assert.equal(await cards.count(),0);
-  await page.screenshot({path:new URL("login-desktop.png",reports).pathname});
+  await page.screenshot({path:fileURLToPath(new URL("login-desktop.png",reports))});
   await page.goto(origin+"/?code=fixture-code&state=wrong");
   await waitStatus("No fue posible completar el acceso.");
   assert.equal(exchangeCount,0);assert.equal(overviewCount,0);
@@ -174,7 +175,7 @@ try{
   await page.getByRole("button",{name:"Modo oscuro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
   assert.equal(await page.getByRole("button",{name:"Modo claro"}).getAttribute("aria-pressed"),"true");
-  await page.screenshot({path:new URL("inventory-dark.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-dark.png",reports)),fullPage:true});
   await page.getByRole("button",{name:"Modo claro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
   assert.match(await page.locator("#p0").innerText(),/Checkout montado de producción/);
@@ -249,10 +250,10 @@ try{
   assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   assert.equal(await cards.nth(0).getByRole("link",{name:"Administración"}).getAttribute("href"),"https://bakata.store/wp-admin/");
-  await page.screenshot({path:new URL("inventory-desktop.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-desktop.png",reports)),fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-  await page.screenshot({path:new URL("inventory-mobile.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-mobile.png",reports)),fullPage:true});
   mode="stale-repository";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await page.locator("#p1").innerText(),/Sin muestra reciente de pull requests/);
