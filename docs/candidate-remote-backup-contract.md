@@ -148,13 +148,18 @@ El restore aislado reutiliza los extractores y MariaDB desechable de #327;
 no arranca WP ni activa configuración histórica. La prueba SDK usa Stubber,
 sin red ni datos reales.
 
+Los wrappers propuestos leen solo el backup fijado con controles de archivo,
+lock compartido y journal exclusivo; `restore_from_s3` descarga versiones
+fijadas y llama al restore aislado. Aún no tienen CLI ni manejo automatizado
+de credenciales o autorización.
+
 **No es todavía un publicador/restaurador listo para operar**: faltan
-orquestador de entrada y carga segura desde disco, enlace obligatorio al
-lock y journal durante toda la publicación, retención segura de pin y
-journal en caso de caída, prueba integrada de restore S3 con SDK/identidades
+pruebas integradas de los wrappers POSIX, retención segura independiente de
+pin y journal en caso de caída, prueba integrada de restore S3 con SDK/identidades
 separadas, límites de recursos, recuperación verificada de los binds,
 revisión de seguridad y Full CI del SHA final. El callback de journal en la
-primitiva no garantiza por sí solo que el llamador use `ExclusiveJournal`.
+primitiva de bajo nivel no garantiza que el llamador use `ExclusiveJournal`;
+solo el wrapper previsto lo exige.
 Un recibo de bytes no demuestra restore ni autenticidad independiente.
 No ejecutar estas funciones con datos reales hasta cerrar esas brechas y
 resolver el control de seguridad por el canal oficial.

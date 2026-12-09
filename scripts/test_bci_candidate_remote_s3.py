@@ -168,6 +168,12 @@ class RemoteS3Tests(unittest.TestCase):
             result = remote.put(client, remote.FILES[0], body)
             self.assertEqual(result["version"], "fixture-version")
 
+    @unittest.skipUnless(importlib.util.find_spec("fcntl"), "POSIX restore only")
+    def test_restore_rejects_unpinned_fixture_before_host_or_docker(self):
+        files = fixture()
+        with self.assertRaises(ValueError):
+            remote.restore_isolated(files, {"version": "fixture-v1", "sha256": "a" * 64, "bytes": 12})
+
 
 if __name__ == "__main__":
     unittest.main()

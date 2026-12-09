@@ -22,6 +22,8 @@ FINAL = "remote-receipt.json"
 MAX_OBJECT = 100 * 1024 * 1024
 MAX_RECEIPT = 65536
 HASH = re.compile(r"^[0-9a-f]{64}$")
+BACKUP_RECEIPT_SHA = "4d111ba66acce8f23c7a1fc8d2589ee9e1fce473e280e0153f03d7df6e878a84"
+LOCAL_RESTORE_SHA = "bad793fcbed98cbee4a3455f20b84804b1a9b0d57c573089ae903fc2bdc1b836"
 
 
 class UncertainPublication(RuntimeError):
@@ -30,12 +32,14 @@ class UncertainPublication(RuntimeError):
 
 class ExclusiveJournal:
     """Append-only durable metadata journal; refuse reuse after any interruption."""
-    def __init__(self, directory):
+    def __init__(self, directory, name="remote-publication-attempt-01.jsonl"):
         directory = Path(directory)
+        if name not in ("remote-publication-attempt-01.jsonl", "remote-restore-attempt-01.jsonl"):
+            raise ValueError("invalid journal name")
         if (directory.is_symlink() or not directory.is_dir()
                 or directory.stat().st_uid != 0 or stat.S_IMODE(directory.stat().st_mode) != 0o700):
             raise ValueError("unsafe journal directory")
-        fd = os.open(directory / "remote-publication-attempt-01.jsonl",
+        fd = os.open(directory / name,
                      os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         self.file = os.fdopen(fd, "wb")
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -175,6 +179,57 @@ def publish(client, sts, files, journal):
     return result
 
 
+def publish_from_local(client, sts):
+    """Publish the fixed local point under its shared lock; never resume a journal."""
+    import fcntl
+    from bakata_candidate_backup import ROOT, LOCK
+
+    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        raise ValueError("wrong host")
+    if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
+            or stat.S_IMODE(ROOT.stat().st_mode) != 0o700):
+        raise ValueError("unsafe backup root")
+    base = ROOT / "backup-20261209T130701Z"
+    if (base.is_symlink() or not base.is_dir() or base.stat().st_uid != 0
+            or stat.S_IMODE(base.stat().st_mode) != 0o700):
+        raise ValueError("unsafe backup directory")
+    marker = Path("/var/lib/bakata/production/installation-in-progress")
+    if marker.exists() or marker.is_symlink():
+        raise ValueError("installation unreconciled")
+    descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "r+b") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("unsafe lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        files = {}
+        for name in FILES:
+            fd = os.open(base / name, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                        or stat.S_IMODE(info.st_mode) & 0o077 or not 0 < info.st_size <= MAX_OBJECT):
+                    raise ValueError("unsafe backup file")
+                data = source.read(MAX_OBJECT + 1)
+                after = os.fstat(source.fileno())
+                if (len(data) != info.st_size or after.st_size != info.st_size
+                        or after.st_mtime_ns != info.st_mtime_ns):
+                    raise ValueError("backup file changed")
+                files[name] = data
+        if sha(files["receipt.json"]) != BACKUP_RECEIPT_SHA:
+            raise ValueError("unexpected backup receipt")
+        if sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA:
+            raise ValueError("unexpected local restore receipt")
+        validate_local(files)
+        identity(sts, "BakataCandidateBackupPublisher")
+        sdk_contract(client)
+        journal = ExclusiveJournal(ROOT)
+        try:
+            return publish(client, sts, files, journal)
+        finally:
+            journal.close()
+
+
 def download(client, name, entry):
     if (name not in (*FILES, FINAL) or not isinstance(entry, dict)
             or set(entry) != {"version", "sha256", "bytes"}
@@ -226,7 +281,7 @@ def reconcile_version(client, sts, name, pin):
             "bytes": len(data), "publication_resumed": False}
 
 
-def restore_isolated(files):
+def restore_isolated(files, remote_pin):
     """Restore already-verified bytes in disposable resources on the reviewed host."""
     import fcntl
     import shutil
@@ -234,9 +289,19 @@ def restore_isolated(files):
     from bakata_candidate_backup import LOCK, ROOT
 
     validate_local(files)
+    if (not isinstance(remote_pin, dict) or set(remote_pin) != {"version", "sha256", "bytes"}
+            or not version(remote_pin["version"]) or not isinstance(remote_pin["sha256"], str)
+            or not HASH.fullmatch(remote_pin["sha256"]) or type(remote_pin["bytes"]) is not int
+            or not 0 < remote_pin["bytes"] <= MAX_RECEIPT):
+        raise ValueError("invalid remote receipt pin")
+    if (sha(files["receipt.json"]) != BACKUP_RECEIPT_SHA
+            or sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA):
+        raise ValueError("unexpected local backup evidence")
     if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
         raise ValueError("wrong host")
-    if ROOT.is_symlink() or not ROOT.is_dir() or shutil.disk_usage(ROOT).free < 2 * 1024**3:
+    if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
+            or stat.S_IMODE(ROOT.stat().st_mode) != 0o700
+            or shutil.disk_usage(ROOT).free < 2 * 1024**3):
         raise ValueError("unsafe restore workspace")
     descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r+b") as lock:
@@ -244,16 +309,29 @@ def restore_isolated(files):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("unsafe lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with tempfile.TemporaryDirectory(prefix=".remote-restore-", dir=ROOT) as temporary:
-            stage = Path(temporary)
-            for name in FILES[:2]:
-                fd = os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as output:
-                    output.write(files[name])
-                    output.flush()
-                    os.fsync(output.fileno())
-            file_count = drill.restore_files(stage / FILES[1], stage)
-            table_count = drill.restore_database(stage / FILES[0])
-    return {"status": "isolated-database-and-files-restored", "network": "none",
-            "restored_file_count": file_count, "restored_table_count": table_count,
-            "external_binds_verified": False, "deployment_authorized": False}
+        journal = ExclusiveJournal(ROOT, "remote-restore-attempt-01.jsonl")
+        try:
+            journal("started", {"backup_receipt_sha256": sha(files["receipt.json"]),
+                                "remote_receipt": remote_pin})
+            with tempfile.TemporaryDirectory(prefix=".remote-restore-", dir=ROOT) as temporary:
+                stage = Path(temporary)
+                for name in FILES[:2]:
+                    fd = os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, "wb") as output:
+                        output.write(files[name])
+                        output.flush()
+                        os.fsync(output.fileno())
+                file_count = drill.restore_files(stage / FILES[1], stage)
+                table_count = drill.restore_database(stage / FILES[0])
+            result = {"status": "isolated-database-and-files-restored", "network": "none",
+                      "restored_file_count": file_count, "restored_table_count": table_count,
+                      "external_binds_verified": False, "deployment_authorized": False}
+            journal("complete", result)
+            return result
+        finally:
+            journal.close()
+
+
+def restore_from_s3(client, sts, pin):
+    """Fetch exact authorized S3 versions then restore only isolated resources."""
+    return restore_isolated(fetch_verified(client, sts, pin), pin)
