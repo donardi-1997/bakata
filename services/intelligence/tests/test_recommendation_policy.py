@@ -188,5 +188,52 @@ class ReportTests(unittest.TestCase):
             rp.publish(other, self.directory, now=NOW)
 
 
+class BridgeProducerTests(unittest.TestCase):
+    def setUp(self):
+        from contextlib import closing
+        from datetime import datetime, timezone
+        import sqlite3
+        from intelligence.dropify_bridge import BridgeArchive
+        import test_research_live_pilot as fixtures
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)/"bridge.sqlite"
+        fixture = fixtures.LivePilotTests(methodName="test_partial_stop_archive_and_no_replay")
+        fixture.now = 1795748400
+        with closing(sqlite3.connect(self.path)) as db:
+            archive = BridgeArchive(db)
+            raw = fixture.raw({"run": "pilot-ci", "store": "1", "page": 1}, count=3)
+            archive.ingest(raw, "ci", datetime.fromtimestamp(fixture.now, timezone.utc))
+        self.now = fixture.now + 10
+        self.inputs = {"schema": rp.INPUTS_SCHEMA, "products": [
+            {"product_ref": f"dropi-1-{number}", "sale_price_minor": 100000,
+             "supplier_cost_minor": 40000, "shipping_minor": 10000, "fixed_fee_minor": 2000,
+             "return_reserve_minor": 3000, "other_cost_minor": 0, "variable_deduction_bps": 500,
+             "ad_cost_minor": 5000, "demand_score": 80, "competition_score": 70,
+             "supplier_score": 90, "logistics_score": 60, "advertising_score": 50,
+             "safety_blocked": False}
+            for number in (1, 2, 3)]}
+
+    def test_reviewed_inputs_rank_real_bridge_rows(self):
+        results = rp.from_bridge(self.path, "1", now=self.now, inputs=self.inputs)
+        self.assertEqual(len(results), 3)
+        for result in results:
+            self.assertEqual((result["state"], result["total"], result["band"]),
+                             ("ranked", 83, "validation-candidate"))
+        blocked = rp.from_bridge(self.path, "1", now=self.now)
+        self.assertTrue(all(result["state"] == "blocked" for result in blocked))
+        self.assertTrue(all("profitability-inputs-missing" in result["blockers"]
+                            for result in blocked))
+
+    def test_inputs_are_exact_and_bounded_to_the_page(self):
+        for bad in ({"schema": "other", "products": []},
+                    {"schema": rp.INPUTS_SCHEMA, "products": [{"product_ref": "dropi-1-999"}]},
+                    {"schema": rp.INPUTS_SCHEMA, "products": [{"product_ref": "dropi-1-1", "unknown": 1}]},
+                    {"schema": rp.INPUTS_SCHEMA, "products": [{"product_ref": "dropi-1-1"},
+                                                              {"product_ref": "dropi-1-1"}]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rp.from_bridge(self.path, "1", now=self.now, inputs=bad)
+
+
 if __name__ == "__main__":
     unittest.main()
