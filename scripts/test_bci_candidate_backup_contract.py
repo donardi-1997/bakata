@@ -3,6 +3,9 @@ import ast
 import json
 from pathlib import Path
 import unittest
+import subprocess
+from unittest.mock import patch
+import bakata_candidate_backup_restore_drill as restore
 
 
 SCRIPT = Path(__file__).with_name("bakata_candidate_backup.py")
@@ -33,6 +36,27 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertIn("sha(path)", source)
         self.assertIn("disposable-restore-cleanup-failed", source)
         self.assertIn('"deployment_authorized": False', source)
+
+    def test_restore_waits_for_final_authenticated_database(self):
+        with patch.object(restore.subprocess, "run") as run:
+            for code, output, expected in ((1, b"", False), (0, b"", False),
+                                           (0, b"0\\n", False), (0, b"1\\n", True)):
+                run.return_value = subprocess.CompletedProcess([], code, output)
+                self.assertEqual(restore.restore_database_ready("disposable-fixture"), expected)
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:5], ["docker", "exec", "disposable-fixture", "sh", "-ec"])
+                self.assertIn('test "$(cat /proc/1/comm)" = mariadbd', argv[5])
+                self.assertIn("healthcheck.sh --connect --innodb_initialized", argv[5])
+                self.assertIn('SELECT 1', argv[5])
+                self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+            run.side_effect = subprocess.TimeoutExpired([], 8)
+            self.assertFalse(restore.restore_database_ready("disposable-fixture"))
+
+    def test_lock_created_at_boot_with_root_only_mode(self):
+        root = SCRIPT.resolve().parents[1]
+        cfg = (root / "infra/systemd/bakata-prod-ops.tmpfiles.conf").read_text()
+        self.assertIn("f /run/lock/bakata-candidate-ops.lock 0600 root root - -", cfg)
+        self.assertNotIn("F /run/lock/", cfg)
 
     def test_remote_storage_binding_is_candidate_only_and_non_authorizing(self):
         root = SCRIPT.resolve().parents[1]
