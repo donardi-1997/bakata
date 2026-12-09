@@ -166,6 +166,11 @@ class InstallationTokenTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid-installation-token"):
                 self.mint(payload=token_payload(token=bad))
 
+    def test_permissions_are_reported_without_the_token(self):
+        result, _ = self.mint()
+        self.assertEqual(result["permissions"], ["actions", "contents", "deployments", "metadata"])
+        self.assertNotIn(result["token"], json.dumps(result["permissions"]))
+
     def test_renewal_before_expiry(self):
         cache = {"token": "ghs_" + "a" * 36, "expires": NOW + 200}
         _, calls = self.mint(cache=cache, now=NOW)
@@ -255,6 +260,23 @@ class PortalAuthTests(unittest.TestCase):
                  patch.dict(portal.GITHUB_TOKEN_CACHE, {}, clear=True):
                 self.assertEqual(portal.github_auth(now), (None, "failed"))
                 self.assertEqual(portal.GITHUB_AUTH_REASON, expected)
+
+    def test_app_permissions_are_sanitized(self):
+        now = dt.datetime(2026, 12, 9, tzinfo=dt.timezone.utc)
+        def fetch(path, *args, **kwargs):
+            if path.startswith("commits?"):
+                return []
+            if path.startswith("actions/workflows/ci.yml"):
+                return {"workflow_runs": []}
+            if path.startswith("deployments?"):
+                return []
+            raise AssertionError(path)
+        with patch.object(portal, "github_auth", return_value=("temporary", "app")), \
+             patch.object(portal, "github_fetch", fetch), \
+             patch.object(portal, "GITHUB_APP_PERMISSIONS", ["actions", "contents"]):
+            result = portal.release_center_evidence(now=now, page=1, cache=False)
+        self.assertEqual(result["auth"], "app")
+        self.assertEqual(result["app_permissions"], ["actions", "contents"])
 
     def test_fetch_sets_bearer_only_in_backend(self):
         response = Mock()

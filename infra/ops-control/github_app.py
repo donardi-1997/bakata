@@ -176,5 +176,7 @@ def installation_token(fetch, *, app_id, installation_id, pem, now, cache=None):
             raise ValueError("installation-repository-mismatch")
     if type(cache) is dict:
         cache.clear()
-        cache.update(token=token, expires=expires)
-    return {"token": token, "expires": expires, "source": "minted"}
+        cache.update(token=token, expires=expires,
+                     permissions=sorted(permissions) if type(permissions) is dict else [])
+    return {"token": token, "expires": expires, "source": "minted",
+            "permissions": sorted(permissions) if type(permissions) is dict else []}
