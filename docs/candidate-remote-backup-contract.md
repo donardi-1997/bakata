@@ -150,12 +150,15 @@ sin red ni datos reales.
 
 Los wrappers propuestos leen solo el backup fijado con controles de archivo,
 lock compartido y journal exclusivo; `restore_from_s3` descarga versiones
-fijadas y llama al restore aislado. Aún no tienen CLI ni manejo automatizado
-de credenciales o autorización.
+fijadas y llama al restore aislado. El pin se crea una sola vez, root 0600,
+con fsync; la restauración exige su SHA-256 suministrado independientemente.
+La custodia externa del hash es un **paso manual del operador**, no una
+replicación externa automática ni prueba de autenticidad por sí sola.
+Aún no tienen CLI ni manejo automatizado de credenciales o autorización.
 
 **No es todavía un publicador/restaurador listo para operar**: faltan
-pruebas integradas de los wrappers POSIX, retención segura independiente de
-pin y journal en caso de caída, prueba integrada de restore S3 con SDK/identidades
+prueba integrada de restore S3 con SDK/identidades reales, custodia externa
+operativa del hash del pin y del journal en caso de caída,
 separadas, límites de recursos, recuperación verificada de los binds,
 revisión de seguridad y Full CI del SHA final. El callback de journal en la
 primitiva de bajo nivel no garantiza que el llamador use `ExclusiveJournal`;
@@ -177,10 +180,19 @@ Los binds no están en estos objetos. El manifest de runtime fijado
 `80a3c10a5b5dcb4a9a83b55a69d8d766e05e41496e70a923a7ee9e1d92ab73bc`
 depende de BPR `e7361c65693ba9567e7e0c6c729d8b52b81f3fa0d5c584c540369be74067b5af`
 y assets `5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b`.
-`scripts/bakata_candidate_runtime_layer.py` reconstruye y verifica esos
-componentes, pero requiere fuentes separadas disponibles y comprobadas; no
-demuestra que estén respaldadas en S3. Ningún restore es completo hasta
-preservarlas y recuperar sus bytes por digest en aislamiento.
+`scripts/candidate_remote_bind_recovery.py` usa el verificador BPR existente
+y el manifest compuesto para reconstruir en un directorio privado nuevo,
+sin activar mounts ni reemplazar releases, y rechaza bytes, symlinks o
+digests distintos. Pruebas con archivos sintéticos no prueban que las fuentes
+reales estén disponibles fuera del host ni respaldadas en S3. Ningún restore
+es completo hasta preservarlas y recuperar sus bytes reales por digest en
+aislamiento.
+
+En WSL se instaló `boto3`/`botocore` 1.44.12 con `--require-hashes
+--no-deps` desde `infra/research-aws/coordinator-requirements.lock`.
+Las pruebas conjuntas de transporte, wrappers POSIX y binds fueron 20/20
+con datos sintéticos y Stubber; las funciones de restore DB se simularon,
+sin Docker ni solicitudes AWS. No es evidencia de S3 ni de restore real.
 
 **Intervención del operador sobre el bloqueo de herramienta:** localizar
 el evento original de denegación en el registro administrativo del entorno
@@ -192,3 +204,12 @@ y vigencia. El repositorio no identifica el producto, mensaje ni mecanismo
 exacto del control, por lo que no es posible dar un comando de desbloqueo
 seguro ni atribuirlo a IAM. No sustituir ese paso por otra herramienta,
 identidad, endpoint o permiso AWS.
+
+Revisión histórica: el commit `27c3e133965b7ce2e972402c9b444a3e3ca16082`
+es la primera evidencia del bloqueo. Solo registra que ocurrió después del
+SSM `908e3667-3f3d-4569-8895-83444c911748`, que fue una inspección SDK
+exitosa, **no** el evento de denegación. Ni ese commit ni el PR #323
+contienen ID, texto de denegación, nombre de herramienta o regla. El
+operador debe aportar esos cuatro elementos o el enlace al evento original,
+y la decisión de autorización/alcance/vencimiento del administrador del
+control. No compartir tokens, cuerpos de petición ni datos del backup.

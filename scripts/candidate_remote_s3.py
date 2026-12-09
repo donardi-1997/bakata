@@ -24,6 +24,7 @@ MAX_RECEIPT = 65536
 HASH = re.compile(r"^[0-9a-f]{64}$")
 BACKUP_RECEIPT_SHA = "4d111ba66acce8f23c7a1fc8d2589ee9e1fce473e280e0153f03d7df6e878a84"
 LOCAL_RESTORE_SHA = "bad793fcbed98cbee4a3455f20b84804b1a9b0d57c573089ae903fc2bdc1b836"
+PIN_NAME = "remote-publication-attempt-01.pin.json"
 
 
 class UncertainPublication(RuntimeError):
@@ -114,6 +115,62 @@ def version(value):
     return isinstance(value, str) and value not in ("", "null") and len(value) <= 1024
 
 
+def check_pin(pin):
+    if (not isinstance(pin, dict) or set(pin) != {"version", "sha256", "bytes"}
+            or not version(pin["version"]) or not isinstance(pin["sha256"], str)
+            or not HASH.fullmatch(pin["sha256"]) or type(pin["bytes"]) is not int
+            or not 0 < pin["bytes"] <= MAX_RECEIPT):
+        raise ValueError("invalid remote receipt pin")
+
+
+def require_candidate_host():
+    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+        raise ValueError("wrong host")
+
+
+def persist_pin(directory, pin):
+    """Persist a new local pin; its hash must be retained independently."""
+    directory = Path(directory)
+    check_pin(pin)
+    if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0
+            or stat.S_IMODE(directory.stat().st_mode) != 0o700):
+        raise ValueError("unsafe pin directory")
+    data = canonical(pin)
+    fd = os.open(directory / PIN_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+    return sha(data)
+
+
+def read_pin(directory, expected_pin_sha):
+    """Read a root-only pin against a separately obtained trusted SHA-256."""
+    directory = Path(directory)
+    if not isinstance(expected_pin_sha, str) or not HASH.fullmatch(expected_pin_sha):
+        raise ValueError("independent pin hash required")
+    if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0
+            or stat.S_IMODE(directory.stat().st_mode) != 0o700):
+        raise ValueError("unsafe pin directory")
+    fd = os.open(directory / PIN_NAME, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= MAX_RECEIPT):
+            raise ValueError("unsafe pin file")
+        data = source.read(MAX_RECEIPT + 1)
+    if len(data) != info.st_size or sha(data) != expected_pin_sha:
+        raise ValueError("pin hash mismatch")
+    pin = parse_json(data)
+    check_pin(pin)
+    return pin
+
+
 def validate_local(files):
     if not isinstance(files, dict) or set(files) != set(FILES):
         raise ValueError("invalid file set")
@@ -184,8 +241,7 @@ def publish_from_local(client, sts):
     import fcntl
     from bakata_candidate_backup import ROOT, LOCK
 
-    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
-        raise ValueError("wrong host")
+    require_candidate_host()
     if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
             or stat.S_IMODE(ROOT.stat().st_mode) != 0o700):
         raise ValueError("unsafe backup root")
@@ -223,9 +279,14 @@ def publish_from_local(client, sts):
         validate_local(files)
         identity(sts, "BakataCandidateBackupPublisher")
         sdk_contract(client)
+        if (ROOT / PIN_NAME).exists() or (ROOT / PIN_NAME).is_symlink():
+            raise ValueError("pin already exists")
         journal = ExclusiveJournal(ROOT)
         try:
-            return publish(client, sts, files, journal)
+            pin = publish(client, sts, files, journal)
+            pin_hash = persist_pin(ROOT, pin)
+            journal("pin-persisted", {"pin_sha256": pin_hash})
+            return {"pin_sha256": pin_hash, "receipt": pin}
         finally:
             journal.close()
 
@@ -256,8 +317,7 @@ def fetch_verified(client, sts, pin):
     """Download only pinned versions; returned bytes are confidential."""
     identity(sts, "BakataCandidateBackupRestore")
     sdk_contract(client)
-    if not isinstance(pin, dict) or set(pin) != {"version", "sha256", "bytes"}:
-        raise ValueError("independent receipt pin required")
+    check_pin(pin)
     receipt = parse_json(download(client, FINAL, pin))
     if (not isinstance(receipt, dict) or set(receipt) !=
             {"schema", "candidate", "backup", "objects", "source_commit", "runtime_digest", "restore_verified"}
@@ -289,16 +349,11 @@ def restore_isolated(files, remote_pin):
     from bakata_candidate_backup import LOCK, ROOT
 
     validate_local(files)
-    if (not isinstance(remote_pin, dict) or set(remote_pin) != {"version", "sha256", "bytes"}
-            or not version(remote_pin["version"]) or not isinstance(remote_pin["sha256"], str)
-            or not HASH.fullmatch(remote_pin["sha256"]) or type(remote_pin["bytes"]) is not int
-            or not 0 < remote_pin["bytes"] <= MAX_RECEIPT):
-        raise ValueError("invalid remote receipt pin")
+    check_pin(remote_pin)
     if (sha(files["receipt.json"]) != BACKUP_RECEIPT_SHA
             or sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA):
         raise ValueError("unexpected local backup evidence")
-    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
-        raise ValueError("wrong host")
+    require_candidate_host()
     if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
             or stat.S_IMODE(ROOT.stat().st_mode) != 0o700
             or shutil.disk_usage(ROOT).free < 2 * 1024**3):
@@ -332,6 +387,7 @@ def restore_isolated(files, remote_pin):
             journal.close()
 
 
-def restore_from_s3(client, sts, pin):
-    """Fetch exact authorized S3 versions then restore only isolated resources."""
+def restore_from_s3(client, sts, pin_directory, expected_pin_sha):
+    """Require an independently supplied pin hash; restore only isolated resources."""
+    pin = read_pin(pin_directory, expected_pin_sha)
     return restore_isolated(fetch_verified(client, sts, pin), pin)
