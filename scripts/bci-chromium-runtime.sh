@@ -95,10 +95,12 @@ APT
 fi
 
 # A cache hit only avoids browser downloads, not OS dependency verification.
+# Every required CI browser suite is headless, so cache only the headless shell
+# (about 40% of the full Chromium+shell install).
 if [[ "$cache_hit" == true ]]; then
   qa/node_modules/.bin/playwright install-deps chromium
 else
-  qa/node_modules/.bin/playwright install --with-deps chromium
+  qa/node_modules/.bin/playwright install --with-deps chromium --only-shell
 fi
 
 # Cache only validated downloaded archives, after a successful dependency

@@ -28,7 +28,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Foundation checks optimization | next | Identify duplicated setup in `offline_contracts` |
 | Full CI optimization | next | Parallel lanes already exist; look for artifact reuse |
 | Dropify catalog validation | next | Audit workflow steps and caches |
-| Playwright runtime reuse | next | Centralized browser cache exists; check CI download step |
+| Playwright runtime reuse | in-progress | CI cache now stores only the headless shell (~40 % of full install); restore time pending post-merge measurement |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
 | Parallelization / failure diagnostics | in-progress | `bci.py resume`, `dev_domains` domain output, evidence bundles |
 | Reproducible benchmarks | done | `dev_bench.py --repeat/--baseline/--compare` |

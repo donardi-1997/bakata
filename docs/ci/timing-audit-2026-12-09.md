@@ -87,6 +87,26 @@ synthetic WooCommerce draft CRUD" (~59 s), seguido del boot del candidato live.
 La matriz ya reutiliza artefactos del job de preparación; el costo restante es
 trabajo real de instalación/activación en WordPress.
 
+## Playwright browser cache
+
+All required CI browser suites launch headless browsers. The cached Playwright
+installation therefore stores only the Chromium headless shell plus ffmpeg
+instead of the full Chromium download. The cache key carries a `-shell` marker,
+so an older full-browser cache is never mistaken for the new layout.
+
+Local size evidence on this workstation:
+
+| Installed browsers | Size |
+|---|---:|
+| full Chromium + headless shell + ffmpeg | 742.7 MiB |
+| headless shell + ffmpeg (CI layout) | ~290.5 MiB |
+
+Expected effect: the `Restore exact Playwright browser cache` step (14.5 s in
+run 48386635934) transfers roughly 40 % of the previous bytes. The restore
+duration will be recorded in the next main run after the cache is saved; no
+wall-clock claim is made until then. Headed manual QA still installs full
+Chromium locally, outside CI.
+
 ## Recomendaciones priorizadas
 
 | Prioridad | Acción | Ganancia estimada | Riesgo |
