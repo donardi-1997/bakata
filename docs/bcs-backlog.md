@@ -37,6 +37,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-02 | Recomendaciones de catálogo fundamentadas y enlaces de compra | `GroundedRecommender`: solo hechos autorizados (stock, precio, nombre), enlace únicamente en el host aprobado y máximo 3 |
 | BCS-P1-03 | Métricas de conversión asistida y calidad ya existen parcialmente | Proyección Control con esos agregados (hecho) |
 | BCS-P1-04 | Clasificación de reclamaciones, escalamiento, FAQ configurable | `IntentEngine` determinista, `EscalationPolicy` con cola/prioridad y auditoría sin PII, `FaqResponder` sin invención |
+| BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
 
 ### P2
 
@@ -81,6 +82,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P0-05 GO/NO-GO | Hecho | `docs/bcs-go-no-go.md` |
 | 2026-12-09 | BCS-P1-01 IaC inactiva | Hecho | `infra/bcs/serverless.yaml`, `test_bcs_serverless_template.py` (11 pruebas) |
 | 2026-12-09 | BCS-P1-02/04 asistencia comercial | Hecho | `Assist.php` + `test-bcc-assist.php`: intenciones, reclamaciones, escalamiento, FAQ y recomendaciones fundamentadas |
+| 2026-12-09 | BCS-P1-05 borrador de respuesta | Hecho | `Inbound.php` + `test-bcc-autoreply.php`: borrador idempotente, `auto_reply=false` por defecto, sin respuesta a STOP ni en modo humano |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
