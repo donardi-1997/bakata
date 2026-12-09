@@ -221,6 +221,32 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   offline asegura que incluso un fixture con todos los checks en `true`
   no pueda afirmar autorización, activación ni cutover. No tratar el
   exit 2 deliberado como fallo de restauración ni el checklist como GO.
+- Full CI [48201840692](https://github.com/donardi-1997/bakata/actions/runs/48201840692)
+  `success` para `c9399ac7c156b86091a47deac590b30bdf657423`, seis lanes y
+  `checks`. Instalación inerte del broker ejecutada con ese gate. SSM
+  `5a0804c0-c19f-4df5-817b-2257a6b0545e` devolvió `blocked/2`: el
+  runtime y units sí se escribieron pero faltó el recibo; no reportar esa
+  primera ejecución como éxito. Verificación y reconciliación explícita
+  `b28546d0-6292-4c97-b5ca-e04f2e7daac8` Success/0: runtime exacto
+  `c1e2c918ba386c088c2ed1cd7d4efc788a4f4bcb382f755dd7bdd1e09a1a0a8f`,
+  units bytes/modos correctos, `boto3` como broker, servicio
+  `inactive/static`, socket `inactive/disabled`, sin configuración AWS.
+  Recibo `3073412a9c8bd6a199b9251af4e6a39eaf7212e81f45e096c52ccbbcea716428`
+  conserva la referencia al intento parcial. No hubo apertura de socket ni
+  operación comercial. El servicio sin `[Install]` es `static`, no debe
+  exigirse incorrectamente estado `disabled`; inactividad es obligatoria.
+- Diagnóstico del backup candidato: el primer intento `176c78f9…` falló;
+  WordPress fue reiniciado y verificado running por `82eb8df0…`. El clon
+  no hereda `MARIADB_DATABASE`; SSM `9f96e93b…` diagnosticó
+  `No database selected`. El único esquema aplicativo verificado por
+  `f66ce45c…` es `bakata`. La herramienta versionada se corrigió para exigir
+  ese único nombre y nunca dump con variable vacía. El recibo de backup
+  aún NO existe; no se ha repetido el snapshot antes del gate del fix.
+- Trust anchor AWS del writer Dropi está activo para la original; su
+  certificado coincide con CA original `e9a890f13732ac4fa2d7503c1377cd7d719d01dc19857787d6a296922fa0d8fd`
+  (AWS read-only y SSM original `2b606cc3…`), no con CA candidata
+  `f2d97e92…`. No sustituir el anchor compartido: cortaría identidad de
+  producción original. Requiere binding independiente para candidata.
 - PKI independiente de la candidata: SSM `d5be66e0-1fbd-4838-8767-e2e363fffbec`
   creó CA y cliente nuevos sin copiar claves; el primer certificado CA
   conservó la vigencia histórica incorrecta de 10 años. Se corrigió **solo

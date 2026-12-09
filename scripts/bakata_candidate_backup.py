@@ -54,18 +54,37 @@ def inspect():
     return path
 
 
+def application_database():
+    """The isolated restored database may lack the bootstrap env variable."""
+    sql = ("SELECT schema_name FROM information_schema.schemata "
+           "WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys')")
+    raw = candidate.db_sql(sql)
+    names = raw.splitlines()
+    if len(names) != 1 or names[0] != "bakata":
+        raise ValueError("ambiguous-application-database")
+    return names[0]
+
+
 def dump_database(target):
     command = ["docker", "exec", candidate.DB, "sh", "-ec",
-               'test -n "$MARIADB_ROOT_PASSWORD" && test -n "$MARIADB_DATABASE"; '
-               'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; '
+               'test -n "$MARIADB_ROOT_PASSWORD"; export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; '
                'exec mariadb-dump --protocol=socket --user=root --single-transaction '
-               '--quick --routines --events --triggers --databases "$MARIADB_DATABASE"']
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+               '--quick --routines --events --triggers --databases "$1"',
+               "sh", application_database()]
+    with subprocess.Popen(command, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        import threading
+        errors = []
+        reader = threading.Thread(target=lambda: errors.append(proc.stderr.read(4096)))
+        reader.start()
         try:
             with gzip.open(target, "wb", compresslevel=6) as zipped:
                 shutil.copyfileobj(proc.stdout, zipped, 1024 * 1024)
             if proc.wait(timeout=180) != 0:
                 raise RuntimeError("candidate-dump-failed")
+            reader.join(timeout=5)
+            if reader.is_alive():
+                raise RuntimeError("candidate-dump-diagnostics-unavailable")
         except BaseException:
             proc.kill()
             proc.wait()

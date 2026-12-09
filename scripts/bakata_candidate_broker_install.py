@@ -48,6 +48,8 @@ def main():
     try:
         if os.geteuid() or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
             raise ValueError("wrong-host")
+        # Post-run verification must also establish this; never invent it.
+        # A previous partial install has an explicit reconciliation receipt.
         require_absent(TARGET)
         require_absent(RECEIPT)
         for name in UNITS:
