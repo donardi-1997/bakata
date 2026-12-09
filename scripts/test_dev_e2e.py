@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,20 @@ class PlanTest(unittest.TestCase):
         self.assertLess(names.index("account fixture"),
                         names.index("customer account and order isolation"))
 
+    def test_recovery_and_provider_failure_plans(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dev_sandbox.init("control", root)
+            recovery = dev_e2e.plan_scenario("recovery", "control", root)
+        self.assertEqual(recovery[0].kind, "wp-script")
+        self.assertEqual(recovery[0].script, "scripts/recovery-hpos-rollback.sh")
+        provider = dev_e2e.plan_scenario("provider-failures")
+        self.assertEqual(provider[0].kind, "tool-python")
+        self.assertEqual(provider[0].args, ["scripts/test-research-pair-dynamo-mutations.py"])
+        release = dev_e2e.plan_scenario("release-recovery")
+        self.assertEqual([step.kind for step in release], ["wsl-python", "tool-python"])
+        self.assertEqual(release[0].args, ["scripts/test_bakata_prod_release_executor.py"])
+
     def test_unknown_scenario_is_rejected(self):
         with self.assertRaises(ValueError):
             dev_e2e.plan_scenario("nope")
@@ -66,6 +81,12 @@ class EnvironmentTest(unittest.TestCase):
         self.assertIn("PLAYWRIGHT_BROWSERS_PATH", environment)
         self.assertNotIn("BAKATA_CI_FIXTURES", environment)
         self.assertNotIn("BAKATA_QA_BASE_URL", environment)
+
+    def test_to_wsl_path_maps_windows_drives(self):
+        if os.name != "nt":
+            self.skipTest("drive mapping only applies on Windows")
+        self.assertEqual(dev_e2e.to_wsl_path(Path("C:/Users/example")),
+                         "/mnt/c/Users/example")
 
     def test_account_fixture_output_is_parsed_strictly(self):
         output = ("BAKATA_CI_OWN_ORDER=12\nBAKATA_CI_OTHER_ORDER=34\n"
@@ -132,6 +153,26 @@ class StepCommandTest(unittest.TestCase):
     def test_unknown_step_kind_is_rejected(self):
         with self.assertRaises(ValueError):
             dev_e2e.step_command(dev_e2e.Step("x", "mystery"), None, {}, {"run_id": "r"})
+
+    def test_tool_python_uses_the_shared_venv_and_service_path(self):
+        step = dev_e2e.Step("moto", "tool-python", ["scripts/test-research-pair-dynamo-mutations.py"])
+        command, environment, _cwd = dev_e2e.step_command(step, None, {}, {"run_id": "r"})
+        self.assertEqual(command[-1], "scripts/test-research-pair-dynamo-mutations.py")
+        self.assertEqual(Path(environment["PYTHONPATH"]),
+                         Path(__file__).resolve().parents[1] / "services" / "intelligence")
+
+    def test_wp_script_is_scoped_and_passed_verbatim(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dev_sandbox.init("control", root)
+            step = dev_e2e.Step("recovery", "wp-script", script="scripts/recovery-hpos-rollback.sh")
+            command, environment, _cwd = dev_e2e.step_command(
+                step, "control", dev_sandbox.load("control", root), {"run_id": "r"}, root)
+        self.assertEqual(command[-4:-2], ["sh", "-eu"])
+        self.assertIn("RECOVERY_DRILL_OK", command[-1])
+        self.assertIn("BAKATA_CI_FIXTURES=1", command)
+        self.assertEqual(environment, {})
+        self.assertIn("--project-name", command)
 
 
 if __name__ == "__main__":

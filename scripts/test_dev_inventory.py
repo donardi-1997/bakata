@@ -64,6 +64,25 @@ class SandboxProjectTest(unittest.TestCase):
         self.assertTrue(by_project["bakata-sbx-bbbb22-prod"]["orphaned"])
 
 
+class DockerPlanTest(unittest.TestCase):
+    def test_plans_only_orphaned_projects_and_never_executes(self):
+        rows = [
+            {"project": "bakata-sbx-aaaa11-control", "instance": "aaaa11",
+             "environment": "control", "orphaned": False, "running": 0,
+             "containers": 0, "volumes": 2},
+            {"project": "bakata-sbx-bbbb22-prod", "instance": "bbbb22",
+             "environment": "prod", "orphaned": True, "running": 0,
+             "containers": 0, "volumes": 2},
+            {"project": "bakata-sbx-cccc33-control", "instance": "cccc33",
+             "environment": "control", "orphaned": True, "running": 1,
+             "containers": 1, "volumes": 0},
+        ]
+        plan = {row["project"]: row for row in dev_inventory.docker_plan(rows)}
+        self.assertIsNone(plan["bakata-sbx-aaaa11-control"]["action"])
+        self.assertIn("down --volumes", plan["bakata-sbx-bbbb22-prod"]["action"])
+        self.assertTrue(plan["bakata-sbx-cccc33-control"]["action"].startswith("inspect"))
+
+
 class BranchInventoryTest(unittest.TestCase):
     def test_classifies_merged_gone_and_stale_branches(self):
         now = 1_800_000_000
@@ -145,6 +164,43 @@ class WorktreeRowsTest(unittest.TestCase):
             self.assertTrue(rows[1]["locked"])
             self.assertEqual(rows[1]["sandboxes"], ["control"])
             self.assertNotEqual(rows[0]["instance"], rows[1]["instance"])
+
+
+class CleanupTargetsTest(unittest.TestCase):
+    ROWS = [
+        {"project": "bakata-sbx-aaaa11-control", "orphaned": True, "running": 0},
+        {"project": "bakata-sbx-bbbb22-prod", "orphaned": True, "running": 1},
+        {"project": "bakata-sbx-cccc33-control", "orphaned": False, "running": 0},
+    ]
+
+    def test_accepts_only_stopped_orphans_by_default(self):
+        targets, refused = dev_inventory.cleanup_targets(
+            self.ROWS, [row["project"] for row in self.ROWS] + ["bakata-sbx-missing"])
+        self.assertEqual([row["project"] for row in targets],
+                         ["bakata-sbx-aaaa11-control"])
+        reasons = {row["project"]: row["reason"] for row in refused}
+        self.assertIn("running", reasons["bakata-sbx-bbbb22-prod"])
+        self.assertIn("existing worktree", reasons["bakata-sbx-cccc33-control"])
+        self.assertIn("unknown", reasons["bakata-sbx-missing"])
+
+    def test_allow_owned_permits_an_explicitly_named_project(self):
+        targets, refused = dev_inventory.cleanup_targets(
+            self.ROWS, ["bakata-sbx-cccc33-control"], allow_owned=True)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(refused, [])
+
+    def test_cleanup_targets_exactly_one_compose_project(self):
+        calls = []
+
+        def runner(command, timeout=0):
+            calls.append(command)
+            return {"returncode": 0, "stdout": "removed", "stderr": ""}
+
+        result = dev_inventory.docker_cleanup("bakata-sbx-aaaa11-control", runner)
+        self.assertEqual(calls, [["docker", "compose", "-p",
+                                  "bakata-sbx-aaaa11-control", "down", "--volumes"]])
+        self.assertEqual(result["returncode"], 0)
+        self.assertNotIn("prune", " ".join(calls[0]))
 
 
 if __name__ == "__main__":

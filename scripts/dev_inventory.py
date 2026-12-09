@@ -126,6 +126,64 @@ def sandbox_rows(worktrees, projects):
     return rows
 
 
+def docker_plan(rows):
+    """Dry-run suggestions only: never executes Docker commands."""
+    plan = []
+    for row in rows:
+        action = None
+        if row["orphaned"] and row["running"]:
+            action = "inspect: orphaned project still has running containers"
+        elif row["orphaned"] and (row["containers"] or row["volumes"]):
+            action = (f"docker compose -p {row['project']} down --volumes "
+                      "# only after confirming no agent owns it")
+        plan.append({
+            "project": row["project"],
+            "instance": row["instance"],
+            "environment": row["environment"],
+            "orphaned": row["orphaned"],
+            "running": row["running"],
+            "containers": row["containers"],
+            "volumes": row["volumes"],
+            "action": action,
+        })
+    return plan
+
+
+def cleanup_targets(rows, requested, allow_owned=False):
+    """Validate explicitly requested projects before any destructive command."""
+    by_project = {row["project"]: row for row in rows}
+    targets = []
+    refused = []
+    for project in requested:
+        row = by_project.get(project)
+        if row is None:
+            refused.append({"project": project, "reason": "unknown sandbox project"})
+        elif row["running"]:
+            refused.append({"project": project, "reason": "project has running containers"})
+        elif not row["orphaned"] and not allow_owned:
+            refused.append({
+                "project": project,
+                "reason": "project belongs to an existing worktree (use --allow-owned)",
+            })
+        else:
+            targets.append(row)
+    return targets, refused
+
+
+def docker_cleanup(project, runner=None):
+    """Tear down exactly one Compose project; never prunes shared resources."""
+    runner = runner or common.run_capture
+    command = ["docker", "compose", "-p", project, "down", "--volumes"]
+    result = runner(command, timeout=300)
+    return {
+        "project": project,
+        "command": command,
+        "returncode": result["returncode"],
+        "stdout": result["stdout"],
+        "stderr": result["stderr"],
+    }
+
+
 def git_dir(path):
     dotgit = Path(path) / ".git"
     if dotgit.is_dir():
@@ -259,13 +317,15 @@ def inventory(root=common.ROOT, stale_days=90, lock_stale_minutes=15, jobs=8):
     worktrees = worktree_rows(root, jobs=jobs)
     resources = docker_resources()
     slots = dev_slot.SlotManager().status()
+    sandboxes = sandbox_rows(worktrees, resources)
     return {
         "schema": "bakata.dev.inventory.v1",
         "generated_at": common.utc_now(),
         "root": str(root),
         "worktrees": worktrees,
         "branches": branch_rows(stale_days=stale_days),
-        "sandboxes": sandbox_rows(worktrees, resources),
+        "sandboxes": sandboxes,
+        "docker_plan": docker_plan(sandboxes),
         "git_locks": git_lock_rows(worktrees, lock_stale_minutes),
         "docker_space": docker_space(),
         "slots": slots,
@@ -307,6 +367,12 @@ def render(payload):
         state = "orphaned" if row["orphaned"] else ("running" if row["running"] else "stopped")
         lines.append(f"  {row['project']:<34} {state:<9} containers={row['containers']} "
                      f"volumes={row['volumes']}")
+    planned = [row for row in payload.get("docker_plan", []) if row["action"]]
+    if planned:
+        lines += ["", "Docker sandbox plan (dry-run; nothing is executed):"]
+        for row in planned:
+            lines.append(f"  {row['project']}: {row['action']}")
+        lines.append("  shared images/build cache are left untouched (other agents use them)")
     locks = payload["git_locks"]
     stale_locks = [row for row in locks if row["stale"]]
     stale_slots = [lease for lease in payload["slots"]["leases"] if lease["stale"]]
@@ -339,12 +405,40 @@ def main(argv=None):
                         help="plan (or apply with --apply) pruning of old cache files")
     parser.add_argument("--days", type=int, default=30)
     parser.add_argument("--apply", action="store_true", help="actually delete planned cache files")
-    parser.add_argument("--yes", action="store_true", help="confirm --apply")
+    parser.add_argument("--yes", action="store_true", help="confirm --apply / --docker-apply")
+    parser.add_argument("--docker-apply", action="append", default=[], metavar="PROJECT",
+                        help="tear down exactly this sandbox Compose project (dry-run without --yes)")
+    parser.add_argument("--allow-owned", action="store_true",
+                        help="permit --docker-apply on a project owned by an existing worktree")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     try:
+        if args.docker_apply:
+            payload = inventory(stale_days=args.stale_days,
+                                lock_stale_minutes=args.lock_stale_minutes,
+                                jobs=args.jobs)
+            targets, refused = cleanup_targets(
+                payload["sandboxes"], args.docker_apply, args.allow_owned)
+            for row in targets:
+                command = f"docker compose -p {row['project']} down --volumes"
+                if not args.yes:
+                    print(f"Would run: {command}")
+                    continue
+                result = docker_cleanup(row["project"])
+                print(f"[{'ok' if result['returncode'] == 0 else 'FAIL'}] {command}")
+                if result["stdout"]:
+                    print(result["stdout"])
+                if result["stderr"]:
+                    print(result["stderr"], file=sys.stderr)
+                if result["returncode"] != 0:
+                    return result["returncode"]
+            for row in refused:
+                print(f"refused {row['project']}: {row['reason']}", file=sys.stderr)
+            if refused and not targets:
+                return 2
+            return 0
         if args.clean_cache:
             if args.apply and not args.yes:
                 print("refusing to delete cache files without --yes", file=sys.stderr)

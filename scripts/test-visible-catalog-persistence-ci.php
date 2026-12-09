@@ -56,8 +56,12 @@ foreach($rows as $row) {
     $ck($c['payload_sha256']===hash('sha256',$row['payload']));
     $ck($c['status']===($c['external_id']==='98'?'review':'blocked'));
     $ck(in_array('market-evidence-missing',$c['flags'],true) && in_array('shipping-cost-unknown',$c['flags'],true));
-    $evidenced=$observed::observedCandidate($row,$now+3,true,true);
-    $ck(!in_array('market-evidence-missing',$evidenced['flags'],true) && !in_array('shipping-cost-unknown',$evidenced['flags'],true));
+    $ck(in_array('acquisition-cost-unknown',$c['flags'],true));
+    $evidenced=$observed::observedCandidate($row,$now+3,true,true,true);
+    $ck(!in_array('market-evidence-missing',$evidenced['flags'],true) && !in_array('shipping-cost-unknown',$evidenced['flags'],true)
+        && !in_array('acquisition-cost-unknown',$evidenced['flags'],true));
+    $costed=$observed::observedCandidate($row,$now+3,false,false,true);
+    $ck(!in_array('acquisition-cost-unknown',$costed['flags'],true) && in_array('market-evidence-missing',$costed['flags'],true));
     $stale=$observed::observedCandidate($row,$now+86410);
     $ck($stale['status']==='blocked' && in_array('stale-observation',$stale['flags'],true));
     $future=$observed::observedCandidate($row,$now-60);

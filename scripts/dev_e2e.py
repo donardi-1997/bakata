@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import sys
 import time
 
@@ -21,10 +22,11 @@ import dev_common as common
 import dev_sandbox
 import dev_slot
 
-SCENARIOS = ("catalog", "analytics", "commerce", "account", "control-portal",
-             "intelligence", "customer-service")
-SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account"})
-OFFLINE_SCENARIOS = frozenset({"control-portal", "intelligence", "customer-service"})
+SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "release-recovery",
+             "control-portal", "intelligence", "customer-service", "provider-failures")
+SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery"})
+OFFLINE_SCENARIOS = frozenset({"release-recovery", "control-portal", "intelligence",
+                              "customer-service", "provider-failures"})
 
 
 @dataclass
@@ -68,6 +70,18 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("WhatsApp foundation", "php", ["scripts/test-whatsapp-foundation.php"]),
         ]
+    if name == "provider-failures":
+        return [
+            Step("Dynamo conditional-write failure mutations", "tool-python",
+                 ["scripts/test-research-pair-dynamo-mutations.py"]),
+        ]
+    if name == "release-recovery":
+        return [
+            Step("release identity, install, rollback and recovery", "wsl-python",
+                 ["scripts/test_bakata_prod_release_executor.py"]),
+            Step("composite runtime startup contract", "tool-python",
+                 ["scripts/test_bci_composite_runtime.py"]),
+        ]
     _require_sandbox(sandbox, root)
     if name == "catalog":
         return [
@@ -83,6 +97,11 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("analytics fixture", "wp-eval", script="scripts/analytics-fixtures-ci.php"),
             Step("analytics privacy E2E", "node", ["qa/analytics-privacy.mjs"]),
+        ]
+    if name == "recovery":
+        return [
+            Step("HPOS migration, rollback and DB restore", "wp-script",
+                 script="scripts/recovery-hpos-rollback.sh"),
         ]
     if name == "commerce":
         return [
@@ -145,6 +164,18 @@ def bash_executable():
         if candidate.is_file():
             return str(candidate)
     return common.which("bash")
+
+
+def to_wsl_path(path):
+    """Convert a Windows drive path to its WSL /mnt equivalent."""
+    resolved = Path(path).resolve()
+    if os.name != "nt":
+        return str(resolved)
+    posix = resolved.as_posix()
+    drive = resolved.drive.rstrip(":")
+    if not drive or len(drive) != 1:
+        return posix
+    return "/mnt/" + drive.lower() + posix[len(resolved.drive):]
 
 
 def ensure_fonts(root=common.ROOT):
@@ -222,6 +253,31 @@ def step_command(step, sandbox, values, context, root=None):
             raise RuntimeError("funnel report has no orderId; run the funnel step first")
         env = {"BAKATA_CI_FIXTURES": "1", "FUNNEL_ORDER_ID": order_id}
         return _compose_wp(sandbox, ["eval", php_eval_payload(step.script)], root, env), {}, common.ROOT
+    if step.kind == "wp-script":
+        script = Path(step.script).read_text(encoding="utf-8")
+        run_args = ["--profile", "tools", "run", "--rm", "-T"]
+        for key, value in {"BAKATA_CI_FIXTURES": "1", **step.env}.items():
+            run_args += ["-e", f"{key}={value}"]
+        argv = dev_sandbox.compose_argv(
+            sandbox, run_args + ["cli", "sh", "-eu", "-c", script], root=root,
+        )
+        return argv, {}, common.ROOT
+    if step.kind in {"tool-python", "wsl-python"}:
+        if step.kind == "wsl-python" and os.name == "nt" and common.which("wsl"):
+            inner = (
+                "cd " + shlex.quote(to_wsl_path(common.ROOT))
+                + " && PYTHONPATH=services/intelligence python3 "
+                + " ".join(shlex.quote(str(argument)) for argument in step.args)
+            )
+            return ["wsl", "-e", "bash", "-lc", inner], {}, common.ROOT
+        cache = common.cache_root()
+        candidate = cache / "pyenv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        executable = str(candidate) if candidate.exists() else sys.executable
+        environment = {
+            "PYTHONPATH": str(common.ROOT / "services" / "intelligence"),
+            **step.env,
+        }
+        return [executable] + list(step.args), environment, common.ROOT
     raise ValueError("unknown step kind: " + step.kind)
 
 

@@ -1,0 +1,82 @@
+"""Read-only BCS projection transport for Control.
+
+Runs exactly one fixed SSM read on the production node and validates the
+result with the BCS reference reader (via bcs_projection). No caller input
+reaches the shell command; the projection is never written back.
+"""
+import json
+import time
+
+import bcs_projection
+
+NODE = "mi-071156ed6317fad48"
+REGION = "us-east-1"
+MAX_OUTPUT = 65536
+HOST_COMMAND = r'''set -eu
+wp=
+for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; fi
+done
+test -n "$wp"
+exec docker exec "$wp" wp option get bakata_bcs_control_projection --format=json
+'''
+
+
+def _node(value):
+    if (not isinstance(value, str) or not value.startswith("mi-") or len(value) != 20
+            or not all(ch in "0123456789abcdef" for ch in value[3:])):
+        raise ValueError("invalid-node")
+    return value
+
+
+def read_projection(invocation, schema, node=NODE, now=None):
+    """``invocation(node, command, timeout)`` returns (status, stdout, code).
+
+    The caller supplies the transport so the read-only contract is testable
+    without AWS; the command itself is fixed.
+    """
+    _node(node)
+    if not callable(invocation):
+        raise ValueError("invalid-transport")
+    status, stdout, code = invocation(node, HOST_COMMAND, 60)
+    if status != "Success" or code != 0:
+        raise ValueError("host-read-failed")
+    if not isinstance(stdout, str) or not 0 < len(stdout.encode("utf-8")) <= MAX_OUTPUT:
+        raise ValueError("host-output-invalid")
+    result = bcs_projection.projection(stdout, schema, now=now)
+    result["transport"] = {"document": "AWS-RunShellScript", "node": node,
+                           "read_only": True, "option": "bakata_bcs_control_projection"}
+    return result
+
+
+def ssm_invocation(profile, node=NODE, region=REGION):
+    """Fixed AWS CLI transport; never prints command output or credentials."""
+    import subprocess
+
+    def invoke(target, command, timeout):
+        _node(target)
+        parameters = json.dumps({"commands": [command], "executionTimeout": [str(timeout)]})
+        command_id = subprocess.run(
+            ["aws", "--profile", profile, "--region", region, "ssm", "send-command",
+             "--instance-ids", target, "--document-name", "AWS-RunShellScript",
+             "--parameters", parameters, "--timeout-seconds", str(timeout),
+             "--comment", "Control read-only BCS projection",
+             "--query", "Command.CommandId", "--output", "text"],
+            capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+        if not command_id:
+            raise ValueError("invocation-failed")
+        for _ in range(25):
+            result = subprocess.run(
+                ["aws", "--profile", profile, "--region", region, "ssm", "get-command-invocation",
+                 "--command-id", command_id, "--instance-id", target, "--output", "json"],
+                capture_output=True, text=True)
+            if result.returncode:
+                time.sleep(3)
+                continue
+            row = json.loads(result.stdout)
+            if row.get("Status") not in ("Pending", "InProgress", "Delayed"):
+                return row.get("Status"), row.get("StandardOutputContent", ""), row.get("ResponseCode")
+            time.sleep(3)
+        raise ValueError("invocation-timeout")
+
+    return invoke

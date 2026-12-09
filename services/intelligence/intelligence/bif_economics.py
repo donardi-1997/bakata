@@ -7,7 +7,7 @@ import re
 from .bif_market import research, _digest
 from .research_receipts import timestamp
 from .scoring import MAX_MINOR, UnitEconomics, RUBRIC_VERSION
-from .economics_contract import COST_FIELDS, break_even_price
+from .economics_contract import COST_FIELDS, break_even_price, scenario_metrics
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,16 +46,16 @@ def _scenario(row, costs, price, at):
         ("bif-fixture", row["candidate_id"], row["page_sha256"]),
         costs.evidence_ref, at, "COP", price,
         *(getattr(costs, key) for key in COST_FIELDS))
-    contribution = economics.contribution_minor
+    values = scenario_metrics(economics, price)
     with localcontext() as ctx:
         ctx.prec = 28
         from decimal import ROUND_HALF_EVEN
         ctx.rounding = ROUND_HALF_EVEN
-        margin = str(economics.margin_pct.quantize(Decimal("0.01")))
-        roas = (str((Decimal(price) / contribution).quantize(Decimal("0.01")))
-                if contribution > 0 else None)
-    return dict(price_minor=price, contribution_minor=contribution,
-                margin_pct=margin, max_cpa_minor=max(0, contribution),
+        margin = str(values["margin_pct"].quantize(Decimal("0.01")))
+        roas = (str(values["breakeven_roas"].quantize(Decimal("0.01")))
+                if values["breakeven_roas"] is not None else None)
+    return dict(price_minor=price, contribution_minor=values["contribution_minor"],
+                margin_pct=margin, max_cpa_minor=values["max_cpa_minor"],
                 breakeven_roas=roas)
 
 
