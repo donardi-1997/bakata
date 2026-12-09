@@ -16,6 +16,7 @@ GITHUB_TTL_SECONDS = 600
 GITHUB_MAX_BYTES = 1048576
 GITHUB_TOKEN_CACHE = {}
 GITHUB_AUTH_REASON = None
+GITHUB_APP_PERMISSIONS = []
 GITHUB_AUTH_REASONS = frozenset({
     "invalid-key", "unsupported-key", "invalid-installation-token",
     "expired-installation-token", "installation-permissions-not-read-only",
@@ -533,8 +534,9 @@ def github_auth(now):
     but authentication failed; callers must not present public data as
     authenticated). GITHUB_AUTH_REASON carries a fixed, non-secret code.
     """
-    global GITHUB_AUTH_REASON
+    global GITHUB_AUTH_REASON, GITHUB_APP_PERMISSIONS
     GITHUB_AUTH_REASON = None
+    GITHUB_APP_PERMISSIONS = []
     arn = os.environ.get("GITHUB_APP_SECRET_ARN")
     if not arn:
         return None, "public"
@@ -555,6 +557,7 @@ def github_auth(now):
             github_fetch, app_id=os.environ["GITHUB_APP_ID"],
             installation_id=int(os.environ["GITHUB_INSTALLATION_ID"]), pem=secret,
             now=int(now.timestamp()), cache=GITHUB_TOKEN_CACHE)
+        GITHUB_APP_PERMISSIONS = list(result.get("permissions") or [])
         return result["token"], "app"
     except ValueError as exc:
         code = str(exc)
@@ -620,6 +623,8 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
                                                artifacts=artifacts, now=now_dt)
     overview["state"] = "available"
     overview["auth"] = auth
+    if auth == "app":
+        overview["app_permissions"] = list(GITHUB_APP_PERMISSIONS)
     if cache:
         pages = dict(pages or {})
         pages[str(page)] = overview
@@ -653,9 +658,15 @@ def overview(event, context):
         try:
             artifacts=(data["p1"].get("repository") or {}).get("store_artifacts")
             data["github"] = release_center_evidence(page=page, artifacts=artifacts)
-        except Exception:
+        except Exception as exc:
             # Never leak exception text, tokens or raw responses.
-            data["github"] = {"state": "unavailable", "reason": "github-unavailable"}
+            import urllib.error
+            if isinstance(exc, urllib.error.HTTPError):
+                reason = "github-http-" + str(exc.code)
+            else:
+                name = "".join(ch for ch in type(exc).__name__.lower() if ch.isalnum())[:30]
+                reason = "github-" + (name or "unavailable")
+            data["github"] = {"state": "unavailable", "reason": reason}
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
