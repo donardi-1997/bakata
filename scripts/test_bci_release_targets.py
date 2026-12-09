@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 import unittest
 
 import bakata_ops_targets as targets
@@ -72,6 +73,24 @@ class ReleaseTargetTests(unittest.TestCase):
             obs=inventory();obs[field]="wrong"
             with self.assertRaises(ValueError):
                 targets.validate_inventory("production",**obs)
+
+    def test_production_vhost_does_not_expose_application_port_or_legacy_host(self):
+        source = (Path(__file__).resolve().parents[1] / "infra/nginx/bakata-prod.conf").read_text()
+        self.assertIn("listen 80 default_server;", source)
+        self.assertIn("listen 443 ssl default_server;", source)
+        self.assertIn("ssl_reject_handshake on;", source)
+        self.assertIn("server_name bakata.store www.bakata.store;", source)
+        self.assertEqual(source.count("proxy_pass "), 1)
+        self.assertIn("proxy_pass http://127.0.0.1:8080;", source)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", source)
+        self.assertNotIn("$proxy_add_x_forwarded_for", source)
+        self.assertIn("proxy_set_header X-Forwarded-Proto https;", source)
+        self.assertIn('proxy_set_header Forwarded "";', source)
+        self.assertIn("ssl_protocols TLSv1.2 TLSv1.3;", source)
+        self.assertIn("access_log off;", source)
+        self.assertIn("location = /wp-config.php { return 404; }", source)
+        self.assertNotIn("dev.bakata.store", source)
+        self.assertNotIn("qa.bakata.store", source)
 
 
 if __name__=="__main__":

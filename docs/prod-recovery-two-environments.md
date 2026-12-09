@@ -51,3 +51,17 @@ Broker, Roles Anywhere, Intelligence, lector Dropi, backup remoto
 recurrente y automatizaciones no indispensables permanecen fuera del
 bloque P0 y deshabilitados donde corresponda. No recibir pagos, publicar
 productos ni enviar pedidos por el hecho de recuperar HTTPS.
+
+## Vhost preparado, no instalado
+
+`infra/nginx/bakata-prod.conf` define HTTP-01 mediante webroot, redirección
+canónica, rechazo de SNI desconocido, TLS 1.2/1.3, proxy exclusivamente
+127.0.0.1:8080 y reemplazo de cabeceras Forwarded/X-Forwarded-For/Proto.
+Prueba local en sandbox, con puertos loopback efímeros, certificado sintético
+y upstream HTTP desechable: nginx -t, redirects, HTTPS proxy, rechazo SNI,
+protección de wp-config.php y dotfiles, cabeceras y fixture ACME correctos.
+No es prueba del WordPress real ni certificado público. El listener 8080
+no existe aún en PROD; no usar IP dinámica de contenedor. Antes de instalar,
+revisar conflicto de default_server, certificado y renovación, establecer
+upstream local estable y comprobar aislamiento. El firewall 80/443 sigue
+cerrado. No exponer comercio hasta reconciliar los datos.
