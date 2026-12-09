@@ -49,7 +49,9 @@ En PHP 8.3 aislado pasan todos los `test-bcc-*.php`, incluido `test-bcc-agent-me
 
 `test-bcc-runtime.php` también pasa sobre WordPress + MariaDB + WooCommerce reales en Docker. Además de webhook, colas, privacidad, carrito y Woo CRUD/HPOS, cubre hooks nativos exporter/eraser, cron de retención/salud/Intelligence, alertas, intent logístico utility, campaña programada consentida y publicación agregada sin PII. La QA de navegador confirmó historial y asignación, configuración segura, 5 KPIs, rendimiento/atribución y ausencia de teléfono completo; un suscriptor recibe “Sorry, you are not allowed to access this page”.
 
-El borrado de privacidad elimina también asociaciones de conversaciones, consentimientos, outbox, atribuciones y eventos logísticos; los carritos quedan desvinculados. `test-bcc-privacy-retention.php` cubre esta garantía y la retención ampliada.
+El borrado de privacidad elimina también asociaciones de conversaciones, consentimientos, outbox, atribuciones y eventos logísticos; los carritos quedan desvinculados. Los payloads de `inbox` se eliminan por BSUID exacto (nunca por subcadena) y el resto permanece hasta su retención. `test-bcc-privacy-retention.php` cubre esta garantía y la retención ampliada.
+
+La solicitud de cancelación de pedido por BCC solo procede sobre pedidos no pagados y no cancelables por estado; un pedido pagado exige revisión de reembolso. El claim durable se crea antes de escribir, se completa únicamente tras verificar el estado y se libera solo ante un fallo conocido. Una lectura incierta conserva el claim y no se reintenta automáticamente. `test-bcc-commerce.php` cubre estos casos, incluidos conflictos de clave de deduplicación.
 
 ## Bloqueos externos documentados
 
