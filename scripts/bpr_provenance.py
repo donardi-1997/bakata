@@ -39,6 +39,15 @@ REQUIRED_CI_JOBS = frozenset({
     "browser_commerce",
     "checks",
 })
+
+# The currently reviewed six-lane topology. Serial controls are optional
+# diagnostics, not substitutes for required parallel jobs. New topologies
+# must be explicitly bound to the source commit before admission.
+CI_TOPOLOGY = "foundation-six-v1"
+OPTIONAL_CI_JOBS = frozenset(
+    "serial_" + name for name in REQUIRED_CI_JOBS if name != "checks"
+) | {"serial_control_gate"}
+
 PROVENANCE_SCHEMA = "bakata-bpr-run-bound-provenance-v1"
 RECEIPT_SCHEMA = "bakata-bpr-handoff-verification-v1"
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -173,7 +182,12 @@ def validate_ci_run(runs, jobs_by_run, source_commit: str) -> dict:
     for job in jobs:
         if not isinstance(job, dict) or not isinstance(job.get("name"), str):
             raise ProvenanceError("ci-jobs-query-invalid")
-        by_name.setdefault(job["name"], []).append(job)
+        name = job["name"]
+        if name not in REQUIRED_CI_JOBS and name not in OPTIONAL_CI_JOBS:
+            raise ProvenanceError("ci-job-topology-unsupported")
+        if name in by_name:
+            raise ProvenanceError("required-ci-job-not-successful")
+        by_name[name] = [job]
     for required in REQUIRED_CI_JOBS:
         rows = by_name.get(required, [])
         if len(rows) != 1 or rows[0].get("status") != "completed" or rows[0].get(

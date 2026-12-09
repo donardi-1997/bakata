@@ -80,3 +80,9 @@ performed by BCI.
 ## Alcance de la decisión BCO-10c
 
 El propietario ha elegido una solicitud explícita única para el futuro canal BCO de producción. El contrato offline de preparación registra esa preferencia sin aprobar ningún despliegue ni certificar reglas activas. La tabla y los gates BCI/BPR anteriores siguen aplicables a sus mecanismos existentes; no se altera `infra/ci/bci-security-policy.json` ni las validaciones de promociones. Antes de activar otro canal, reconciliar las políticas y verificar la configuración efectiva. No se otorgan permisos ni se eluden restricciones de ejecución.
+
+## Foundation topology transition (BCI v2 preparation)
+
+The active reviewed topology is `foundation-six-v1`: six required parallel lanes plus `checks`. The BPR provenance verifier and Control require each required job exactly once, completed successfully. Known serial-control names are optional and cannot substitute for required parallel jobs. Unexpected or duplicate jobs fail closed. Offline parity tests bind these inventories to the current Foundation aggregate and structural validator. This does not change authorization, workflow execution, or deployment eligibility beyond rejecting ambiguous evidence.
+
+Before introducing eight lanes (#213), bind the supported topology to authenticated, immutable source-SHA workflow evidence (not job presence, dates, or caller assertions), retain verification of reviewed six-lane history, and reject unknown versions and missing required jobs. Update the runtime gate, structural validator, BPR, Control and all consumers together with negative coverage and exact-SHA serial and parallel validation. No v2 topology is admitted by this preparatory change.
