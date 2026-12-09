@@ -6,6 +6,7 @@ import bakata_ops_targets as targets
 import bakata_ops_release as plan
 import bakata_ops_direct_release as direct
 import bakata_ops_release_identity as identity
+import bakata_prod_upstream as upstream
 
 
 def inventory():
@@ -91,6 +92,79 @@ class ReleaseTargetTests(unittest.TestCase):
         self.assertIn("location = /wp-config.php { return 404; }", source)
         self.assertNotIn("dev.bakata.store", source)
         self.assertNotIn("qa.bakata.store", source)
+
+
+def upstream_fixture():
+    net = {"Name": upstream.NETWORK, "Internal": True, "Driver": "bridge",
+           "Id": "network-id", "IPAM": {"Config": [{"Subnet": str(upstream.SUBNET)}]},
+           "Containers": {}}
+    rows = []
+    for name, image, ident, addr, volume, dest in (
+            (upstream.WP, upstream.WP_IMAGE, "wp-id", "172.20.0.3",
+             "bakata-recovery-wp-data-v3-20261208", "/var/www/html"),
+            (upstream.DB, upstream.DB_IMAGE, "db-id", "172.20.0.2",
+             "bakata-recovery-db-data-v3-20261208", "/var/lib/mysql")):
+        net["Containers"][ident] = {"Name": name, "IPv4Address": addr + "/16"}
+        mounts = [{"Destination": dest, "Type": "volume", "Name": volume, "RW": True}]
+        if name == upstream.WP:
+            for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core"):
+                mounts.append({"Destination": dest + "/" + relative, "Type": "bind",
+                               "Source": upstream.RELEASE + "/" + relative, "RW": False})
+        rows.append({"id": ident, "name": "/" + name, "image": image,
+                     "purpose": upstream.PURPOSE, "running": True,
+                     "network": upstream.NETWORK, "ports": {},
+                     "networks": {upstream.NETWORK: {"IPAddress": addr, "NetworkID": net["Id"]}},
+                     "mounts": mounts})
+    return net, *rows
+
+
+class PrivateUpstreamTests(unittest.TestCase):
+    def test_resolves_wordpress_not_database(self):
+        self.assertEqual(upstream.resolve(*upstream_fixture()), "172.20.0.3:80")
+
+    def test_rejects_drift(self):
+        for field, value in (("name", "/unknown"), ("image", "wordpress:latest"),
+                             ("running", False), ("purpose", "unknown"),
+                             ("ports", {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}]})):
+            net, wp, db = upstream_fixture()
+            wp[field] = value
+            with self.assertRaises(ValueError):
+                upstream.resolve(net, wp, db)
+        for mutation in ("noninternal", "foreign-member", "external-network",
+                         "wrong-address", "mutable-release", "wrong-volume", "wrong-subnet"):
+            net, wp, db = upstream_fixture()
+            if mutation == "noninternal":
+                net["Internal"] = False
+            elif mutation == "foreign-member":
+                net["Containers"]["foreign"] = {}
+            elif mutation == "external-network":
+                wp["networks"]["other"] = {}
+            elif mutation == "wrong-address":
+                wp["networks"][upstream.NETWORK]["IPAddress"] = "192.0.2.1"
+            elif mutation == "mutable-release":
+                wp["mounts"][1]["RW"] = True
+            elif mutation == "wrong-volume":
+                db["mounts"][0]["Name"] = "unknown"
+            else:
+                net["IPAM"]["Config"][0]["Subnet"] = "172.21.0.0/16"
+            with self.assertRaises(ValueError):
+                upstream.resolve(net, wp, db)
+
+    def test_socket_and_proxy_are_local_and_separated(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx/systemd"
+        sock = (root / "bakata-wordpress-upstream.socket").read_text()
+        proxy = (root / "bakata-wordpress-upstream.service").read_text()
+        prep = (root / "bakata-wordpress-upstream-prepare.service").read_text()
+        self.assertIn("ListenStream=127.0.0.1:8080", sock)
+        self.assertEqual(sock.count("ListenStream="), 1)
+        self.assertIn("DynamicUser=yes", proxy)
+        self.assertIn("IPAddressDeny=any", proxy)
+        self.assertIn("EnvironmentFile=/run/bakata-wordpress-upstream/endpoint.env", proxy)
+        self.assertNotIn("docker.sock", proxy)
+        self.assertIn("RemainAfterExit=yes", prep)
+        self.assertIn("RuntimeDirectory=bakata-wordpress-upstream", prep)
+        self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", sock)
+        self.assertIn("BindsTo=bakata-wordpress-upstream-prepare.service", proxy)
 
 
 if __name__=="__main__":

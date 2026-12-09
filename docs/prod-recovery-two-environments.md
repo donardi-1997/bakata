@@ -65,3 +65,29 @@ no existe aún en PROD; no usar IP dinámica de contenedor. Antes de instalar,
 revisar conflicto de default_server, certificado y renovación, establecer
 upstream local estable y comprobar aislamiento. El firewall 80/443 sigue
 cerrado. No exponer comercio hasta reconciliar los datos.
+
+## Upstream local persistente — diseño para aceptación
+
+La publicación Docker sobre una red internal fue declarada por Docker pero
+inaccesible en el ensayo desechable (SSM d54511a2-b3c8-4754-bf81-3704023ae136).
+La prueba TLS temporal sobre el IP interno observado pasó (SSM
+ a714e345-4d87-4dbc-a8b9-9799020180af). No usar ese IP como constante.
+La propuesta mantiene Nginx en 127.0.0.1:8080 mediante socket activation
+con systemd-socket-proxyd, sin modificar los contenedores. Resolver root
+oneshot consulta solo campos permitidos de Docker; valida el par WP/DB,
+red internal, subnet, endpoints, imágenes y mounts. Escribe binding efímero
+en /run; proxy DynamicUser no consulta Docker ni credenciales.
+
+**No instalar ni habilitar hasta Full CI del SHA exacto y prueba privada.**
+La relación BindsTo cubre parada de Docker y del servicio de preparación,
+no eventos de recreate individuales. Antes de modificar/recrear WP o DB,
+detener Nginx, socket, proxy y preparación; volver a resolver y validar antes
+de exponer. No habilitar restart automático de contenedores sin reconciliar
+este ciclo de vida. El binding no autoriza comercio, ni demuestra ausencia
+de datos desactualizados. Red y volúmenes continúan intactos.
+
+SSM f69c9db7-60f2-49cd-93f1-c79762162fc7 Success/0 comprobó constantes
+runtime DISABLE_WP_CRON, WP_HTTP_BLOCK_EXTERNAL, DISALLOW_FILE_MODS,
+AUTOMATIC_UPDATER_DISABLED verdaderas y environment staging; broker/socket
+inactivo, censo inactivo; no sustituye revisión de gateways, endpoints,
+colas, datos ni autorización de publicación. Firewall solo SSH22.
