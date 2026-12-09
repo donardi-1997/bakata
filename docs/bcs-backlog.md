@@ -38,6 +38,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-03 | Métricas de conversión asistida y calidad ya existen parcialmente | Proyección Control con esos agregados (hecho) |
 | BCS-P1-04 | Clasificación de reclamaciones, escalamiento, FAQ configurable | `IntentEngine` determinista, `EscalationPolicy` con cola/prioridad y auditoría sin PII, `FaqResponder` sin invención |
 | BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
+| BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
 
 ### P2
 
