@@ -34,10 +34,13 @@ foreach ($zone->get_shipping_methods() as $method) {
 if ($flat === null) {
     $instance = $zone->add_shipping_method('flat_rate');
     if (!$instance) { throw new RuntimeException('Missing funnel shipping method'); }
-    update_option('woocommerce_flat_rate_' . $instance . '_settings', [
-        'title' => 'CI Funnel Delivery', 'tax_status' => 'none', 'cost' => '12000',
-    ]);
+    $flatId = $instance;
+} else {
+    $flatId = $flat->instance_id;
 }
+update_option('woocommerce_flat_rate_' . $flatId . '_settings', [
+    'title' => 'CI Funnel Delivery', 'tax_status' => 'none', 'cost' => '12000',
+]);
 $settings = get_option('woocommerce_bacs_settings', []);
 $settings['enabled'] = 'yes';
 $settings['title'] = 'CI Funnel Offline payment';
@@ -47,6 +50,12 @@ update_option('woocommerce_bacs_settings', $settings);
 $existing = wc_get_products(['name' => 'CI Funnel Product', 'limit' => 1, 'status' => 'publish', 'return' => 'objects']);
 if ($existing) {
     $product = $existing[0];
+    $product->set_status('publish');
+    $product->set_regular_price('45900');
+    $product->set_manage_stock(true);
+    $product->set_stock_quantity(5);
+    $product->set_stock_status('instock');
+    $product->save();
 } else {
     $product = new WC_Product_Simple();
     $product->set_name('CI Funnel Product');
