@@ -116,11 +116,9 @@ def approve(approval, *, now, observed_hostname=None, observed_addresses=()):
     return record
 
 
-def install(approval, *, now, path=RECORD, replace=False, observed_hostname=None,
-            observed_addresses=()):
-    """Idempotent installation; a migration archives the previous record first."""
-    record = approve(approval, now=now, observed_hostname=observed_hostname,
-                     observed_addresses=observed_addresses)
+def store(record, *, path=RECORD, replace=False, archive_name=ARCHIVE, reader=None):
+    """Idempotent publication; migration archives the previous record once."""
+    reader = read if reader is None else reader
     path = Path(path)
     parent = path.parent
     info = parent.lstat()
@@ -128,14 +126,14 @@ def install(approval, *, now, path=RECORD, replace=False, observed_hostname=None
             or info.st_uid != 0 or info.st_mode & 0o077):
         raise ValueError("Private root-only admission directory required")
     if os.path.lexists(path):
-        current = read(path)
+        current = reader(path)
         if current == record:
-            return {"state": "unchanged", "hostname": record["hostname"]}
+            return {"state": "unchanged", "approval_ref": record["approval_ref"]}
         if not replace:
-            raise ValueError("Existing host record differs; explicit migration required")
-        archive = path.with_name(ARCHIVE)
+            raise ValueError("Existing admission differs; explicit migration required")
+        archive = path.with_name(archive_name)
         if os.path.lexists(archive):
-            raise ValueError("Previous host record already archived; review before migration")
+            raise ValueError("Previous admission already archived; review before migration")
         os.rename(path, archive)
     fd, temporary = tempfile.mkstemp(dir=parent, prefix=".production-host-")
     try:
@@ -153,7 +151,13 @@ def install(approval, *, now, path=RECORD, replace=False, observed_hostname=None
     finally:
         if os.path.lexists(temporary):
             os.unlink(temporary)
-    if read(path) != record:
-        raise ValueError("Host admission readback mismatch")
-    return {"state": "installed", "hostname": record["hostname"],
-            "approval_ref": record["approval_ref"]}
+    if reader(path) != record:
+        raise ValueError("Admission readback mismatch")
+    return {"state": "installed", "approval_ref": record["approval_ref"]}
+
+
+def install(approval, *, now, path=RECORD, replace=False, observed_hostname=None,
+            observed_addresses=()):
+    record = approve(approval, now=now, observed_hostname=observed_hostname,
+                     observed_addresses=observed_addresses)
+    return store(record, path=path, replace=replace)

@@ -22,6 +22,11 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
 | `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los seis lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
+| `python scripts/bci.py preflight` | Preflight local: diagnóstico de entorno, caché y cupos antes de una suite pesada. |
+| `python scripts/bci.py quick [--domain auto]` | `fast` + tests del toolkit dentro de un cupo compartido; `auto` añade dominios según los archivos modificados. |
+| `python scripts/bci.py domain <scripts\|php\|compose\|security\|docs\|qa>` | Suite local por dominio; `--strict` hace bloqueante el análisis estático advisory (zizmor). |
+| `python scripts/bci.py evidence` / `bench` | Evidencia JSON del entorno o mediciones reproducibles de rendimiento. |
+| `python scripts/bci.py sandbox …` / `slots …` | Sandboxes aislados Control/Intelligence/PROD local y cupos de concurrencia. |
 
 OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
 checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar
@@ -34,3 +39,17 @@ diagnosticar primero. `nightly` es diagnóstico extendido, no reemplaza el gate
 de Full CI. `control` es un modo de medición explícito que necesita minutos
 adicionales: primero exige Full CI paralelo y su `checks` exitoso, y después
 ejecuta la misma cobertura serial en el SHA fijado.
+
+## Developer Toolkit local
+
+- Diagnóstico: `python scripts/dev_doctor.py` (`--json`, `--strict`, `--fix-path`, `--fix-eol`).
+- Sesión: `. .\scripts\dev_env.ps1` (PowerShell) o `source scripts/dev_env.sh`.
+- Cupos de pruebas pesadas: `python scripts/dev_slot.py status` y
+  `python scripts/dev_slot.py run --timeout 900 -- <comando>`. Son comunes a
+  todos los worktrees del usuario; por defecto 2 en este equipo.
+- Sandboxes aislados Control/Intelligence/PROD local:
+  `python scripts/dev_sandbox.py list|init|up|bootstrap|status|down`.
+- No detener contenedores de otros agentes ni reiniciar Docker/WSL. Usar solo
+  el proyecto `bakata-sbx-<instancia>-<entorno>` propio.
+- El toolkit acelera la iteración; Full CI sigue siendo la validación oficial.
+- Referencia completa: `docs/developer-toolkit.md`. Skills: `.opencode/skills/`.

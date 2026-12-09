@@ -1,0 +1,21 @@
+# Keep the working tree byte-identical to the repository contents on every OS.
+# CRLF checkouts break digest checks (e.g. BCI topology) and shell scripts under WSL.
+* text=auto eol=lf
+
+# Binary assets must never be normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.phar binary
+*.sqlite binary
+*.duckdb binary

@@ -141,6 +141,8 @@ def no_pilot():
 def inspect_production():
     require(os.geteuid()==0,"Exact production host required")
     verify_production_host()
+    from intelligence.reader_admission import verify as verify_reader_admission
+    verify_reader_admission()
     _directory(BASE,0,0,0o700)
     require(absent(BASE/"live-egress"),"Unexpected live egress state")
     require(absent(Path("/opt/bakata/research-boot")),"Release root already exists; review separately")
