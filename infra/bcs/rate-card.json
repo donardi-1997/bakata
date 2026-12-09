@@ -29,9 +29,21 @@
     "meta_fee_note": "AWS charges Meta's fee using Meta's INR rate card converted to USD; the Meta USD list rate is used here as a lower bound."
   },
   "bedrock": {
+    "amazon.nova-micro-v1:0": {
+      "input_per_mtok": 0.035,
+      "output_per_mtok": 0.14
+    },
     "amazon.nova-lite-v1:0": {
       "input_per_mtok": 0.06,
       "output_per_mtok": 0.24
+    },
+    "anthropic.claude-haiku-5-5": {
+      "input_per_mtok": 0.11,
+      "output_per_mtok": 0.55
+    },
+    "anthropic.claude-haiku-4-5": {
+      "input_per_mtok": 1.1,
+      "output_per_mtok": 5.5
     }
   },
   "aws_infrastructure": {

@@ -75,6 +75,8 @@ check($homePages['bakata-catalog-review']['reader']===\Bakata\Core\Intelligence\
 check($homePages['bakata-alert-dashboard']['reader']===\Bakata\Core\Intelligence\AlertDashboardPublishedView::class,'alert reader preserved');
 check($homePages['bakata-operational-center']['reader']===\Bakata\Core\Intelligence\OperationalPublishedView::class,'operational reader preserved');
 check($homePages['bakata-marketing-center']['reader']===\Bakata\Core\Intelligence\MarketingPublishedView::class,'marketing reader preserved');
+check($homePages['bakata-funnel']['reader']===\Bakata\Core\Intelligence\FunnelPublishedView::class,'funnel reader preserved');
+check($homePages['bakata-marketing-portfolio']['reader']===\Bakata\Core\Intelligence\MarketingPortfolioView::class,'portfolio reader preserved');
 foreach ($expected as $slug) {
     check($registry::contains($slug),'stylesheet membership');
     $doc=xml(C::navigation($slug,static fn(string $s):string=>'/wp-admin/admin.php?page='.$s));
