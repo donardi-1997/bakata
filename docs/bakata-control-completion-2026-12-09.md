@@ -188,3 +188,22 @@ suspendidas hasta que comunique el cierre.
 - Cargar la clave de la GitHub App (acción del propietario) para habilitar
   escrituras autenticadas desde el backend.
 - Backups recurrentes independientes, Intelligence/lector Dropi, TLS público.
+
+## BCO-12b - contrato del adaptador de despliegue a PROD
+
+Rama `feat/control-prod-deploy-adapter` desde `origin/main` `d8a3738`.
+
+- `infra/ssm/Bakata-Prod-Deploy.json`: documento SSM schema 2.2 con exactamente
+  dos parámetros estrictos (`Sha` 40 hex, `CorrelationId` 64 hex,
+  `interpolationType: ENV_VAR`), un único paso y `exec` fijo a
+  `/usr/local/sbin/bakata-prod-release`. Sin comandos, rutas ni entorno
+  suministrados por el invocador.
+- `infra/ops-control/prod-deploy-adapter-binding.json`: binding de cuenta,
+  región, instancia, nodo SSM, documento no instalado, rol OIDC no configurado
+  y coordinación con el Agente 3 (lock compartido, marcador, raíz de respaldo,
+  releases, puntero y journal). Activación `blocked`.
+- Pruebas: `scripts/test_bci_prod_deploy_document.py` 3/3 (parámetros,
+  ejecutable único, binding contra las constantes del ejecutor).
+- Pendiente para activar: crear el documento y el rol OIDC (IAM), instalar el
+  wrapper en el host y cargar el artefacto; todo dentro de la ventana
+  coordinada de PROD.

@@ -1,0 +1,67 @@
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "infra/ops-control"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import bakata_prod_release_executor as executor  # noqa: E402
+
+DOCUMENT = ROOT / "infra/ssm/Bakata-Prod-Deploy.json"
+BINDING = ROOT / "infra/ops-control/prod-deploy-adapter-binding.json"
+
+
+class ProdDeployDocumentTests(unittest.TestCase):
+    def setUp(self):
+        self.document = json.loads(DOCUMENT.read_text(encoding="utf-8"))
+        self.binding = json.loads(BINDING.read_text(encoding="utf-8"))
+
+    def test_parameters_are_strict_and_interpolated(self):
+        parameters = self.document["parameters"]
+        self.assertEqual(set(parameters), {"Sha", "CorrelationId"})
+        self.assertEqual(parameters["Sha"]["allowedPattern"], "^[0-9a-f]{40}$")
+        self.assertEqual(parameters["CorrelationId"]["allowedPattern"], "^[0-9a-f]{64}$")
+        for parameter in parameters.values():
+            self.assertEqual(parameter["type"], "String")
+            self.assertEqual(parameter["interpolationType"], "ENV_VAR")
+            self.assertNotIn("default", parameter)
+            self.assertNotIn("allowedValues", parameter)
+        self.assertEqual(self.document["schemaVersion"], "2.2")
+        self.assertNotIn("{{", json.dumps(self.document))
+
+    def test_single_fixed_executable(self):
+        steps = self.document["mainSteps"]
+        self.assertEqual(len(steps), 1)
+        step = steps[0]
+        self.assertEqual(step["action"], "aws:runShellScript")
+        self.assertLessEqual(int(step["inputs"]["timeoutSeconds"]), 1800)
+        command = step["inputs"]["runCommand"]
+        execs = [line for line in command if line.startswith("exec ")]
+        self.assertEqual(execs, ['exec /usr/local/sbin/bakata-prod-release "$SSM_Sha" "$SSM_CorrelationId"'])
+        joined = "\n".join(command)
+        for forbidden in ("curl", "wget", "git ", "docker", "rm ", "bash -c", "sh -c", "eval"):
+            self.assertNotIn(forbidden, joined)
+        self.assertNotIn("Bakata-DeployDev", joined)
+        self.assertNotIn("BakataGitHubDeployDevRole", joined)
+
+    def test_binding_matches_executor_contract(self):
+        self.assertEqual(self.binding["managed_node"], "mi-071156ed6317fad48")
+        self.assertEqual(self.binding["document"]["name"], "Bakata-Prod-Deploy")
+        self.assertFalse(self.binding["document"]["installed"])
+        self.assertFalse(self.binding["dispatch_identity"]["configured"])
+        self.assertIsNone(self.binding["dispatch_identity"]["oidc_role"])
+        self.assertEqual(self.binding["activation"], "blocked")
+        coordination = self.binding["coordination"]
+        self.assertEqual(coordination["shared_lock"], executor.LOCK.as_posix())
+        self.assertEqual(coordination["installation_marker"], executor.MARKER.as_posix())
+        self.assertEqual(coordination["backup_root"], executor.BACKUP_ROOT.as_posix())
+        self.assertEqual(coordination["release_root"], executor.RELEASES.as_posix())
+        self.assertEqual(coordination["current_pointer"], executor.CURRENT.as_posix())
+        self.assertEqual(coordination["journal"], executor.JOURNAL.as_posix())
+        self.assertFalse(self.binding["commercial_activation_authorized"])
+
+
+if __name__ == "__main__":
+    unittest.main()
