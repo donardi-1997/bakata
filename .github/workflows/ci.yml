@@ -806,6 +806,18 @@ jobs:
           export BAKATA_CI_OTHER_ORDER="$(printf '%s\n' "$fixture" | sed -n 's/^BAKATA_CI_OTHER_ORDER=\([0-9]*\)$/\1/p')"
           node --check qa/account.mjs
           node qa/account.mjs
+      - name: Browser QA — full funnel sale with simulated payment
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/funnel-fixtures-ci.php
+          php -l scripts/funnel-order-verify.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
+          node --check qa/funnel-e2e.mjs
+          node qa/funnel-e2e.mjs
+          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
+          test -n "$order"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1636,6 +1648,18 @@ jobs:
           export BAKATA_CI_OTHER_ORDER="$(printf '%s\n' "$fixture" | sed -n 's/^BAKATA_CI_OTHER_ORDER=\([0-9]*\)$/\1/p')"
           node --check qa/account.mjs
           node qa/account.mjs
+      - name: Browser QA — full funnel sale with simulated payment
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        run: |
+          php -l scripts/funnel-fixtures-ci.php
+          php -l scripts/funnel-order-verify.php
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
+          node --check qa/funnel-e2e.mjs
+          node qa/funnel-e2e.mjs
+          order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
+          test -n "$order"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e FUNNEL_ORDER_ID="$order" cli wp eval "$(tail -n +2 scripts/funnel-order-verify.php)"
       - name: Upload browser QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
