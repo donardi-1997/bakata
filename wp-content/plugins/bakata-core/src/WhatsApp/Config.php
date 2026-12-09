@@ -45,6 +45,7 @@ final class Config
         'live_send' => false,
         'campaigns' => false,
         'order_writes' => false,
+        'auto_reply' => false,
         'ai_external' => false,
         'media_ai' => false,
         'ai_provider' => 'rules',

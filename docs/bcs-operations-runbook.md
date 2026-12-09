@@ -34,6 +34,10 @@ SELECT k, n, expires_at FROM wp_bakata_bcc_counters;
 | Desactivar campañas | `campaigns=false` |
 | Desactivar IA externa | `ai_external=false` |
 | Desactivar escrituras de pedido | `order_writes=false` |
+| Auto-respuesta | `auto_reply=false` (por defecto); aun activa solo **encola** y el Dispatcher aplica consentimiento, ventana, presupuesto y breaker |
+
+Las respuestas del agente se guardan como borradores `suggested` en el historial;
+un operador puede revisarlas antes de que exista cualquier envío.
 
 El kill switch gana sobre todas las banderas. Verificar el estado en la
 pantalla de configuración después de cambiarlo.
