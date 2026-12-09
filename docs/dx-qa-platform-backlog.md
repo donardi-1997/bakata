@@ -42,8 +42,8 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | WooCommerce E2E | done | `e2e run catalog|commerce|account` pass against sandbox |
 | Customer Service E2E | done | `e2e run customer-service`: WhatsApp foundation contract |
 | Reusable E2E runner + isolated base URL | done | `dev_e2e.py`; all browser scripts honor `BAKATA_QA_BASE_URL` |
-| Migrations / HPOS / rollback / recovery | next | Extend domain suites with existing backup drills |
-| Provider failure fixtures | next | Moto is available in `.cache/bakata/pyenv` |
+| Migrations / HPOS / rollback / recovery | done | `e2e run recovery`: HPOS enable/sync/mutate/disable + DB export/import restore |
+| Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
@@ -69,7 +69,8 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Sandbox `control` memory | 151.7 MiB (cap 1408 MiB) |
 | Local E2E `catalog` / `commerce` / `account` | 94.2 s / 145.2 s / 191.8 s (all pass) |
 | Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
-| Local E2E `control-portal` | 5.4 s (pass) |
+| Local E2E `account` / `recovery` | 191.8 s / 86.0 s (both pass) |
+| Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
 
 ## Conventions
 
