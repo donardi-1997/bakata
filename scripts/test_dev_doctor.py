@@ -80,6 +80,18 @@ class ProbeTest(unittest.TestCase):
 
 
 class SummaryTest(unittest.TestCase):
+    def test_core_worktree_posix_path_fails_on_windows(self):
+        check = dev_doctor.core_worktree_check("/mnt/c/Users/x/Bakata", "win32")
+        self.assertEqual(check.status, "fail")
+        self.assertIn("/mnt/c", check.detail)
+
+    def test_core_worktree_windows_path_is_informational(self):
+        self.assertEqual(
+            dev_doctor.core_worktree_check("C:/Users/x/Bakata", "win32").status, "info")
+        self.assertEqual(dev_doctor.core_worktree_check("", "win32").status, "ok")
+        self.assertEqual(dev_doctor.core_worktree_check("relative/dir", "win32").status, "warn")
+        self.assertEqual(dev_doctor.core_worktree_check("/home/x", "linux").status, "info")
+
     def test_summary_exit_codes(self):
         ok = [Check("a", "ok", ""), Check("b", "info", "")]
         warn = ok + [Check("c", "warn", "")]

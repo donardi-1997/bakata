@@ -58,6 +58,27 @@ uv venv .cache/bakata/pyenv
 uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" duckdb boto3
 ```
 
+## Comandos BCI locales
+
+`scripts/bci.py` conserva los comandos existentes (`fast`, `affected`, `full`,
+`control`, `nightly`, `resume`) y añade aceleradores locales:
+
+| Comando | Uso |
+|---|---|
+| `python scripts/bci.py doctor --json` | diagnóstico del entorno |
+| `python scripts/bci.py preflight` | doctor + caché + cupos antes de una suite pesada |
+| `python scripts/bci.py quick` | `fast` + tests del toolkit dentro de un cupo |
+| `python scripts/bci.py quick --domain auto` | además ejecuta los dominios implicados por los archivos modificados |
+| `python scripts/bci.py domain scripts\|php\|compose\|security\|docs\|qa\|all` | suite local por dominio (`--strict` para zizmor) |
+| `python scripts/bci.py evidence --label <nombre>` | evidencia JSON de entorno, git, caché y cupos |
+| `python scripts/bci.py bench --repeat 2` | medición reproducible de operaciones locales |
+| `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
+
+`bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
+`SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
+de symlink, con el motivo explícito. Cualquier otro fallo sigue siendo `FAIL`.
+En POSIX no hay skips por plataforma.
+
 ## Dev Doctor
 
 `scripts/dev_doctor.py` inspecciona sin arrancar contenedores ni cambiar
@@ -109,6 +130,21 @@ python scripts\dev_doctor.py --fix-eol
 
 `--fix-eol` solo reescribe copias de trabajo cuyo índice git ya es LF; no toca el
 índice, no ejecuta una renormalización masiva y no modifica `core.autocrlf`.
+
+### core.worktree y rutas /mnt
+
+Un `core.worktree` apuntando a `/mnt/c/...` deja el checkout ilegible para git de
+Windows. Sucede cuando git de WSL escribe configuración compartida. Prevención:
+
+- no ejecutar `git config core.worktree ...` desde WSL sobre un repositorio en
+  `/mnt`;
+- usar `git -C <ruta>` sin fijar `core.worktree`;
+- los tests del toolkit eliminan `GIT_DIR`/`GIT_WORK_TREE` heredados
+  (`dev_common.sanitized_env`), para que un test no escriba en el repositorio
+  del agente;
+- `dev_doctor` comprueba `git config --show-origin --get core.worktree` y falla
+  si ve una ruta POSIX en Windows. La corrección se hace en el scope que lo
+  definió; si es configuración compartida, se coordina antes de editarla.
 
 ## Dev Slot
 
@@ -206,17 +242,46 @@ Equipo: Windows, Xeon E5-2680 v4, 16 GB RAM, Docker Desktop. Fecha 2026-12-09.
 
 | Operación | Antes | Después | Nota |
 |---|---|---|---|
-| `dev_doctor` completo | n/a | **4.34 s** | 25 ok, 5 warn, 4 info |
-| Unit tests del toolkit | n/a | **2.21 s** (65 tests) | solo stdlib |
+| `dev_doctor` completo | 4.34 s | **3.43 s** | mediana de 2; escaneo de caché con `scandir` |
+| `bci.py preflight` | **14.70 s** | **3.65 s** | **−75.2 %**: una sola lectura de caché y escaneo eficiente |
+| Unit tests del toolkit | 2.21 s (65) | **4.70 s** (87) | más cobertura: bench, dominios, skills |
+| `bci_local_tests` BCI | 6.86 s y **falla** (5 errores) | **8.99 s**, 29 pass / 3 skip / 0 fail | los 3 skips son POSIX-only y explícitos |
+| `bci.py quick --domain auto` | n/a | **30.44 s** | `fast` + toolkit + 3 dominios bajo un cupo |
 | Sandbox `control` arriba, imágenes frías | n/a | **30.85 s** | incluye pull de Mailpit |
 | Sandbox `control` arriba, imágenes calientes | n/a | **22.71 s** | healthchecks incluidos |
 | Bootstrap WordPress + WooCommerce | n/a | **57.37 s** (primera), **55.93 s** (segunda) | descarga de WooCommerce |
 | Memoria sandbox (3 servicios) | n/a | **151.7 MiB** | límites suman 1408 MiB |
 | `test_bci_topology` | error por CRLF | **0.014 s** (5 tests) | tras normalizar copia de trabajo |
-| `python scripts/bci.py fast` | **6.86 s, falla** en Windows | pendiente de la siguiente iteración | tests POSIX-only y PATH |
+
+Las medianas de `dev_bench --repeat 2` se guardan en
+`qa/reports/dev-toolkit/bench-*.json` (ignorado por git). La línea base local se
+puede conservar con `--baseline` y comparar con `--compare`.
 
 La evidencia cruda de cada corrida se escribe con `--json`/`--report` bajo
 `.cache/bakata` o `qa/reports/dev-toolkit` (ignorados por git).
+
+## Coordinación entre agentes
+
+Cinco agentes comparten esta máquina: agentes 1, 2, 3, Customer Service
+(worktree `Bakata-WA`) y el agente de este worktree. No hay estado compartido de
+aplicación: la coordinación es por sistema operativo y git.
+
+- **Dev Slot** es común a todos: `%LOCALAPPDATA%\Bakata\slots` en Windows. Cada
+  agente etiqueta su lease (`--owner`, o `OPENCODE_SESSION_ID` por defecto);
+  `dev_slot.py status` muestra owner/PID y `prune` solo elimina leases obsoletos.
+- **Dev Sandbox** es por worktree: `python scripts/dev_sandbox.py instances`
+  enumera todos los worktrees con su hash y sandboxes sin escribir nada.
+- **Regla**: operar únicamente el proyecto propio
+  `bakata-sbx-<instancia>-<entorno>`; nunca detener otro proyecto ni ejecutar
+  `docker prune` global.
+
+Instancias observadas en este equipo:
+
+| Worktree | Rama | Instancia |
+|---|---|---|
+| `jolly-moon` (este agente) | `dev-toolkit/03-bci-integration` | `a40d48` |
+| `Bakata-DX` | `feat/local-developer-toolkit` | `33f105` |
+| `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `cfcf08` |
 
 ## Uso desde OpenCode
 

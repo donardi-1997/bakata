@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 const require = createRequire(import.meta.url);
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
 const base = new URL('http://localhost:8080/');
 const reports = new URL('./reports/',import.meta.url);
 await mkdir(reports,{recursive:true});
-const out = name => new URL(name,reports).pathname;
+const out = name => fileURLToPath(new URL(name,reports));
 const browser = await chromium.launch();
 const results = [], failures = [];
 const tags = ['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'];

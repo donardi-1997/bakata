@@ -22,6 +22,11 @@ Desde la raíz del repositorio (PowerShell: `python`; Linux/macOS: `python3`):
 | `python scripts/bci.py full` | Despacha y espera el workflow autoritativo `ci.yml`; requiere `gh auth login`. Obligatorio antes de integrar o desplegar. |
 | `python scripts/bci.py control` | Medición manual: corre Full CI y luego repite en serie los seis lanes; no sustituye el gate. |
 | `python scripts/bci.py nightly` | Despacha validaciones extendidas y diagnóstico Lighthouse contra `main`. |
+| `python scripts/bci.py preflight` | Preflight local: diagnóstico de entorno, caché y cupos antes de una suite pesada. |
+| `python scripts/bci.py quick [--domain auto]` | `fast` + tests del toolkit dentro de un cupo compartido; `auto` añade dominios según los archivos modificados. |
+| `python scripts/bci.py domain <scripts\|php\|compose\|security\|docs\|qa>` | Suite local por dominio; `--strict` hace bloqueante el análisis estático advisory (zizmor). |
+| `python scripts/bci.py evidence` / `bench` | Evidencia JSON del entorno o mediciones reproducibles de rendimiento. |
+| `python scripts/bci.py sandbox …` / `slots …` | Sandboxes aislados Control/Intelligence/PROD local y cupos de concurrencia. |
 
 OpenCode y Codex que trabajen en este checkout, y BBA cuando opere con un
 checkout de desarrollo, deben ejecutar `fast` durante iteraciones; pueden usar

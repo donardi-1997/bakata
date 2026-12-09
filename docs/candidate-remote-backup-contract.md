@@ -1,5 +1,13 @@
 # Backups remotos de la candidata
 
+> **Actualización 2026-12-09:** el backup de aplicación
+> `backup-20261209T130701Z` fue publicado en S3 con permisos mínimos
+> temporales y restaurado aisladamente (72 tablas, 10100 archivos, red
+> `none`). Las identidades temporales ya fueron revocadas. Evidencia
+> completa, RPO/RTO y matriz GO/NO-GO en
+> [`commercial-activation-readiness-2026-12-09.md`](commercial-activation-readiness-2026-12-09.md).
+> Las secciones siguientes describen el contrato previo y su historia.
+
 Estado: infraestructura S3 creada y comprobada; **ningún backup de aplicación
 publicado todavía**. El binding observado está en
 `infra/ops-control/candidate-backup-storage.json`. No es una plantilla para

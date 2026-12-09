@@ -232,6 +232,26 @@ def probe_tool(spec, which, runner):
     return Check(spec.name, "ok", f"{version}  {path}")
 
 
+def core_worktree_check(value, platform_name):
+    """A POSIX core.worktree makes a Windows checkout unreadable."""
+    value = (value or "").strip()
+    windows = platform_name.startswith("win")
+    if not value:
+        return Check("git-core-worktree", "ok", "core.worktree is not set")
+    if windows and value.startswith("/"):
+        return Check(
+            "git-core-worktree", "fail", f"core.worktree={value} (POSIX path on Windows)",
+            "git config --show-origin --get core.worktree; unset it in its own scope "
+            "(coordinate before editing shared config)",
+        )
+    if windows and not re.match(r"^[A-Za-z]:[\\/]|^\\\\", value):
+        return Check(
+            "git-core-worktree", "warn", f"core.worktree={value} (relative/non-Windows path)",
+            "prefer leaving core.worktree unset in linked worktrees",
+        )
+    return Check("git-core-worktree", "info", f"core.worktree={value}")
+
+
 def path_audit(repo, process_path, user_path, windows=None):
     windows = os.name == "nt" if windows is None else windows
     process = dedupe_paths(path_entries(process_path), windows)
@@ -299,7 +319,8 @@ def append_user_path(directories, backup_root=None):
 
 
 def collect_checks(repo=common.ROOT, runner=common.run_capture, which=None,
-                   platform_name=None, ports=None, do_path_fix=False, do_eol_fix=False):
+                   platform_name=None, ports=None, do_path_fix=False, do_eol_fix=False,
+                   include_cache=True):
     repo = Path(repo)
     platform_name = platform_name or sys.platform
     windows = platform_name.startswith("win") or os.name == "nt"
@@ -356,6 +377,8 @@ def collect_checks(repo=common.ROOT, runner=common.run_capture, which=None,
         + (f" · core.autocrlf={autocrlf}" if autocrlf else ""),
         "" if not crlf else "python scripts/dev_doctor.py --fix-eol (index content is not changed)",
     ))
+    core_worktree = runner(["git", "config", "--get", "core.worktree"], cwd=repo, timeout=20)["stdout"]
+    checks.append(core_worktree_check(core_worktree, platform_name))
 
     unpinned = unpinned_images(compose_files(repo))
     checks.append(Check(
@@ -433,7 +456,7 @@ def collect_checks(repo=common.ROOT, runner=common.run_capture, which=None,
     else:
         checks.append(Check("path-user", "ok", "toolkit directories are present in the user PATH"))
 
-    if dev_cache is not None:
+    if include_cache and dev_cache is not None:
         cache = dev_cache.stats()
         checks.append(Check("cache", "info",
                             f"{common.human_bytes(cache['total']['bytes'])} in {cache['total']['path']}",
