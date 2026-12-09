@@ -5,6 +5,7 @@ if (!defined('WP_CLI') || !WP_CLI || getenv('BAKATA_CI_FIXTURES')!=='1'
 $panel=\Bakata\Core\Intelligence\VisibleCatalogPanel::class;
 $request=\Bakata\Core\Intelligence\ObservedResearchRequest::class;
 $now=time();
+wp_set_current_user(1);
 $data=['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s',$now).'.000Z','rows'=>[
     ['external_id'=>'961','sku'=>'UX-CI-961','title'=>'UX fixture candidato','display_price'=>'7.000','suggested_price'=>'17.000','display_stock'=>'12','category'=>'Hogar','warehouse'=>'Norte','store'=>'CI fixture'],
     ['external_id'=>'962','sku'=>'UX-CI-962','title'=>'UX fixture retenido','display_price'=>'8.000','suggested_price'=>'18.000','display_stock'=>'0','category'=>'Hogar','warehouse'=>'Norte','store'=>'CI fixture'],
@@ -14,6 +15,20 @@ if ($panel::persist($decoded,1)['inserted']!==2) throw new RuntimeException('Fix
 $row=$panel::observedSearch(['bk_q'=>'UX-CI-961'],1,$now)['rows'][0];
 $latest=$panel::observedLatest($row['identity']);
 if ($request::request($latest['identity'],$latest['observed_at'],$latest['digest'],1,$now)!=='saved') throw new RuntimeException('Fixture request');
+$at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
+$status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
+    'capture'=>['discovered'=>2,'captured_pages'=>1,'captured_observations'=>2,'new'=>2,'updated'=>0,
+        'unchanged'=>0,'pending_reference'=>9997,'failed_windows'=>0,'uncertain_windows'=>0,
+        'duplicates'=>0,'repeated_observations'=>0,'speed_products_per_hour'=>1200.0,
+        'last_checkpoint_at'=>$at,'eta_seconds'=>3600,'eta_basis'=>'reference','next_page'=>2,
+        'state'=>'incomplete','reference_total'=>9999,'coverage_verified'=>false,
+        'provider_total_verified'=>false,'global_snapshot'=>false],
+    'history'=>[['window'=>1,'run'=>'pilot-uxfixture','kind'=>'runtime','pages'=>1,'products'=>2,
+        'captured_at'=>$at,'reader_state'=>'reader-disabled-verified',
+        'aws_services'=>['sts','rolesanywhere','scheduler']]],
+    'components'=>['reader'=>'disabled-verified','aws'=>['sts'=>'verified',
+        'rolesanywhere'=>'verified','scheduler'=>'verified','secretsmanager'=>'unknown']]];
+$panel::storeStatus($status,$now);
 $db=new \Bakata\Core\WhatsApp\WpdbDb($GLOBALS['wpdb']);
 (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
 $store=new \Bakata\Core\WhatsApp\Store($db,new \Bakata\Core\WhatsApp\SystemClock(),\Bakata\Core\WhatsApp\Config::fromWordPress());

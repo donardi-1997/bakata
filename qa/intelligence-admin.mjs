@@ -221,20 +221,37 @@ try {
   await page.screenshot({path:new URL('commercial-center.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='cleared'),page.locator('#bk_center_clear').click()]);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
-  // Capture control reuses the existing request contract; fixtures never dispatch AWS.
+  // Capture control and telemetry reuse the existing request/status contracts;
+  // fixtures never dispatch AWS or contact the provider.
   await page.goto(captureUrl);
   await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
   assert.equal(await page.locator('#bk-capture-progress .bk-kpi').count(),3);
   assert.equal(await page.locator('#bk-capture-reference-progress').getAttribute('max'),'9999');
-  await page.getByText('Sin telemetría operativa verificada en esta vista.',{exact:true}).waitFor();
+  const telemetry=page.locator('#bk-capture-telemetry');
+  await telemetry.getByRole('heading',{name:'Telemetría del coordinador'}).waitFor();
+  assert.equal(await telemetry.locator('.bk-kpi').count(),8);
+  const telemetryText=await telemetry.innerText();
+  assert(telemetryText.includes('Descubiertos'));
+  assert(telemetryText.includes('1.200 prod/h'));
+  assert(telemetryText.includes('1 h 0 min'));
+  assert(telemetryText.includes('Deshabilitado y verificado'));
+  assert(!telemetryText.includes('Sin telemetría publicada'));
+  assert.equal(await telemetry.locator('table.widefat tbody tr').count(),1);
   assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_census_request',bk_census_action:'start'}})).status(),403);
-  await page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).waitFor();
-  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).click()]);
+  const controls=page.locator('#bk-capture-controls');
+  await controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).click()]);
   assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
-  await page.getByText(/Solicitud registrada; la ejecución depende/).waitFor();
-  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.getByRole('button',{name:'Pausar nuevas ventanas',exact:true}).click()]);
-  await page.getByText(/Solicitud pausada, vencida o no válida/).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Leer todo el catálogo',exact:true}).count(),0);
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Reanudar',exact:true}).waitFor();
+  await controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Reanudar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).click()]);
+  await page.getByText(/Cancelación registrada/).waitFor();
+  assert.equal(await controls.getByRole('button').count(),0);
   // Actual local observed catalog, distinct from synthetic exports.
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from intelligence.catalog_census_coordinator import (
     adopt_pilot, initialize, materialize_window, read_policy,
-    reconcile_active, status, tick,
+    reconcile_active, snapshot, status, tick,
 )
 from intelligence.dropify_bridge import BridgeArchive
 from intelligence.dropify_capture import policy
@@ -235,6 +235,52 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["tick_state"], "authorization-budget-or-deadline-limit")
         self.assertEqual(runtime.executions, 0)
         self.assertEqual(result["budget_charged"], 3)
+
+    def test_snapshot_reports_durable_progress_without_inventing_totals(self):
+        runtime = OfflineRuntime()
+        tick(self.root, policy_path=self.policy, now=1795748600,
+             adapter=runtime, clock=lambda: runtime.now)
+        result = snapshot(self.root, now=runtime.now)
+        self.assertEqual(result["schema"], "bakata-catalog-capture-status-v1")
+        self.assertIsNone(result["source_sha"])
+        capture = result["capture"]
+        self.assertEqual((capture["discovered"], capture["captured_pages"],
+                          capture["captured_observations"], capture["new"]),
+                         (130, 13, 130, 100))
+        self.assertEqual((capture["updated"], capture["unchanged"], capture["duplicates"],
+                          capture["repeated_observations"]), (0, 0, 0, 0))
+        self.assertEqual(capture["pending_reference"], 9999-130)
+        self.assertEqual((capture["failed_windows"], capture["uncertain_windows"]), (0, 0))
+        self.assertEqual(capture["next_page"], 14)
+        self.assertGreater(capture["speed_products_per_hour"], 0)
+        self.assertGreater(capture["eta_seconds"], 0)
+        self.assertEqual(capture["eta_basis"], "reference")
+        self.assertFalse(capture["coverage_verified"])
+        self.assertFalse(capture["provider_total_verified"])
+        self.assertEqual([entry["window"] for entry in result["history"]], [1, 2])
+        self.assertIsNone(result["history"][0]["products"])
+        self.assertEqual(result["history"][1]["products"], 100)
+        self.assertEqual(result["components"], {
+            "reader": "disabled-verified",
+            "aws": {"sts": "verified", "rolesanywhere": "verified",
+                    "scheduler": "verified", "secretsmanager": "unknown"}})
+
+    def test_pause_cancel_and_invalid_control_never_reserve_or_charge(self):
+        runtime = OfflineRuntime()
+        before = status(self.root, now=1795748600)
+        for control, expected in (("pause", "paused"), ("cancel", "cancelled")):
+            result = tick(self.root, policy_path=self.policy, now=1795748600,
+                          adapter=runtime, control_check=lambda now, c=control: c,
+                          clock=lambda: runtime.now)
+            self.assertEqual(result["tick_state"], expected)
+            self.assertEqual(runtime.executions, 0)
+            self.assertEqual(status(self.root, now=1795748600)["budget_charged"],
+                             before["budget_charged"])
+        with self.assertRaisesRegex(ValueError, "capture control"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, control_check=lambda now: "resume",
+                 clock=lambda: runtime.now)
+        self.assertEqual(runtime.executions, 0)
 
 
 

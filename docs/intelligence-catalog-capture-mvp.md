@@ -1,4 +1,4 @@
-# Captura de productos — MVP y reutilización AWS
+# Captura de productos - MVP, telemetría y reutilización AWS
 
 Fecha: 2026-12-09. Objetivo del operador: recorrer el catálogo completo; referencia
 visual informada de 9.999 productos, no total certificado. La base restaurada
@@ -8,44 +8,125 @@ en todos). Los tres directorios de evidencia del censo anterior están ausentes
 en PROD. No reconstruir checkpoint ni conceder presupuesto a partir del conteo
 WordPress. Verificar recuperación de recibos antes de adoptar un historial.
 
-## Primer incremento
+## Estado de la infraestructura existente
 
-Nueva ruta bakata-catalog-capture registrada en el mismo AdminNavigation
-y menú WP. Progreso de identidades respecto a referencia, separado de cobertura
-y de ejecución; métricas locales de summary(), no valores históricos fijos.
-Se mueve el formulario existente de solicitud/pausa y se conserva el contrato
-de opciones, nonce, capability, lock, expiración, no reemplazo y pausa durable.
-El POST redirige a la nueva sección. No hay telemetría AWS fingida.
-La cifra de referencia es una constante de presentación, no política ni cuota.
-La prueba de navegador usa solo la instalación desechable de CI.
+La fundación `bakata-research-foundation` existe en `us-east-1`. S3 y DynamoDB
+son persistentes; ECS está activo con cero tareas/servicios y ninguna task
+definition activa. Lambda coordinator `State=Active` pero
+`ReservedConcurrentExecutions=0` y plantilla `index.handler` placeholder
+deshabilitada. El ledger describe cuatro items (conteo aproximado de
+DescribeTable); el bucket tiene cuatro objetos bajo `fixture-research`.
+Los repositorios originales contienen imágenes fixture (coordinator, MariaDB,
+worker); los repositorios live nuevos no tienen imágenes. El perfil y anchor
+del lector están deshabilitados; el grupo watchdog no tiene schedules.
+Esto no equivale a infraestructura live admitida ni a autorización.
 
-## Inventario AWS de solo lectura
+Reutilizar cluster, ledger y bucket de evidencia preservando el prefijo
+`fixture-research`. Estudiar los adaptadores `research_pair_dynamo_ledger` y
+worker/proxy AWS existentes. Antes de ejecución real, revisar contrato de red,
+identidad, imágenes y costos, y publicar artefactos por el pipeline autorizado
+con digest y evidencia del SHA.
 
-La fundación bakata-research-foundation existe en us-east-1. S3 y DynamoDB
-son persistentes; ECS activo con cero tareas/servicios y ninguna task
-definition activa. Lambda coordinator State=Active pero ReservedConcurrentExecutions=0
-y plantilla index.handler placeholder disabled. El ledger describe cuatro items
-(conteo aproximado de DescribeTable); bucket cuatro objetos bajo fixture-research.
-Los tres repositorios originales contienen 2 imágenes coordinator fixture,
-1 MariaDB fixture y 1 worker fixture, respectivamente. Los repositorios nuevos
-research-live-worker, live-proxy, coordinator y research-worker no tienen imágenes.
-El perfil y anchor lector están deshabilitados; grupo watchdog sin schedules.
-No equivale a infraestructura live admitida ni a autorización.
+## Contrato de telemetría de captura
 
-## Siguiente incremento — reutilización de ECS
+El coordinador del host es la autoridad del checkpoint. Intelligence no
+reconstruye progreso desde WordPress ni desde la referencia 9.999.
 
-Reutilizar cluster, ledger y evidence bucket, preservando el prefijo fixture;
-estudiar los adaptadores research_pair_dynamo_ledger y worker/proxy AWS existentes.
-Antes de ejecución real, revisar contrato de red, identidad, imágenes y costos,
-y publicar artefactos por el pipeline autorizado con digest y evidencia del SHA.
-El coordinador actual no despacha tareas: necesita un contrato operativo revisado.
-Empezar con una tarea sintética aislada, luego una ventana real autorizada,
-con una reserva por página, deduplicación, verificación de evidencia y checkpoint.
-No paralelizar llamadas al proveedor hasta tener un límite documentado/admitido.
-Una referencia 9999 implica aproximadamente 1000 páginas si son de 10 filas;
-no afirma presupuesto ni terminal. Debe verificarse el historial, la paginación,
-el máximo autorizado, la caducidad, pausa y tratamiento de intentos inciertos.
-Mantener el timer/identidad live apagados hasta aceptación. La UI no concede
-permisos AWS ni modifica credenciales. El camino de instalación/activación del
-broker no se implementa en este cambio. No publicar productos ni enviar pedidos.
-No cambiar TEST ni comercio. No se mutó AWS en esta auditoría.
+- Esquema: `bakata-catalog-capture-status-v1`, opción de WordPress
+  `bakata_catalog_capture_status_v1` (`autoload=false`), máximo 32 KiB.
+- El publicador fijo `infra/research-worker/catalog-census-publication.php`
+  acepta el modo `status`; valida el payload con
+  `VisibleCatalogPanel::decodeStatus()`, lo guarda y exige lectura de vuelta.
+  No acepta HTML, secretos, rutas, comandos ni identidades de proveedor.
+- El coordinador lo emite con
+  `catalog_census_runtime --publish-status` (lee `snapshot()` y publica por el
+  mismo canal docker-exec ya usado para las páginas). Requiere que el runtime
+  instalado y el publicador sean el mismo SHA revisado.
+- La UI solo muestra el payload validado. Si falta, está vencido o es inválido,
+  muestra «Sin telemetría publicada»; nunca inventa valores.
+
+Campos agregados (`capture`): `discovered`, `captured_pages`,
+`captured_observations`, `new`, `updated`, `unchanged`, `pending_reference`,
+`failed_windows`, `uncertain_windows`, `duplicates`, `repeated_observations`,
+`speed_products_per_hour`, `last_checkpoint_at`, `eta_seconds`, `eta_basis`,
+`next_page`, `state`, `reference_total`, `coverage_verified`,
+`provider_total_verified`, `global_snapshot`. Los tres últimos son siempre
+`false`: la referencia no certifica cobertura ni total del proveedor.
+
+Definiciones:
+
+- Descubiertos: identidades únicas del recorrido contiguo auditado.
+- Capturados: observaciones presentes en el archivo puente, ya publicadas en
+  WordPress y verificadas por hash de página.
+- Actualizados: identidades cuya observación difiere de la anterior.
+- Pendientes: `max(referencia - descubiertos, 0)`; es una brecha respecto a la
+  referencia del operador, no un saldo del proveedor.
+- Velocidad y ETA: derivadas de la cronología real del archivo (`MIN(at)` a
+  `MAX(at)`); la ETA se etiqueta `reference` o `goal` y solo aparece cuando la
+  tasa es medible. No es una promesa.
+- Duplicados: conflictos de identidad rechazados por el checkpoint. Las
+  reobservaciones históricas se informan aparte (`repeated_observations`).
+
+## Controles del operador
+
+En «Captura de productos»: Iniciar captura completa, Pausar, Reanudar, Cancelar
+de forma segura, Actualizar estado y Actualizar catálogo. Todos los POST exigen
+capacidad `manage_options`, nonce, método POST y lock SQL; no hay botones
+decorativos.
+
+- Iniciar registra una solicitud `catalog-<32 hex>` con caducidad de siete días.
+- Pausar impide nuevas ventanas; no interrumpe una ventana ya reservada.
+- Reanudar solo retira la pausa local; no reinicia presupuesto ni checkpoint.
+- Cancelar registra la cancelación y bloquea nuevas ventanas (`censusRequest()`
+  devuelve null). No termina una ventana reservada ni borra evidencia.
+- Otra ronda tras cancelar o consumir la solicitud exige conciliación del
+  operador y una política root nueva.
+
+La ejecución continúa en el host aunque el navegador se cierre: el timer del
+sistema y el checkpoint durable son los responsables, no la sesión web.
+
+## Flujo de captura y límites
+
+- Descubrimiento por páginas del conector autorizado; tamaño máximo de página
+  10 en el contrato actual, con IDs crecientes y sin solapamiento entre
+  ventanas. Una página parcial/vacía es un fin observado, no prueba de
+  cobertura.
+- Deduplicación por `(tienda, ID)` con historial por instante; nunca se fusionan
+  productos ni se descarta una observación.
+- Checkpoint SQLite privado con ventanas adoptadas, presupuesto cargado antes
+  de activar, pausa durable, recuperación de ventana incierta sin reintento.
+- Concurrencia: lock local exclusivo, una ventana a la vez, pausa mínima de
+  10 s entre páginas.
+- Sin reintento automático de una página incierta ni de errores 429/5xx del
+  proveedor. La reconciliación es explícita y conserva el cargo.
+- Captura incremental en modo mantenimiento con una política separada; no se
+  activa como continuación implícita de la fase inicial.
+- Errores: ventanas fallidas e inciertas quedan contadas; la evidencia vive en
+  el directorio privado del coordinador y el catálogo registrado.
+- Cobertura: solo se declara el estado observado. No hay snapshot global ni
+  total certificado del proveedor.
+
+## Dependencias y separación
+
+El plugin comercial Dropify y su conectividad con Dropi son responsabilidad del
+agente comercial. Este PR no modifica el plugin comercial, sus credenciales, la
+red de PROD ni permisos IAM. El lector de Intelligence consume únicamente las
+páginas proyectadas por el conector endurecido ya revisado.
+
+Una captura real del catálogo completo requiere: conectividad comercial
+autorizada, identidad del controlador y ventana de lector admitidas, política
+root aprobada y runtime instalado. Sin esas dependencias se validan los
+contratos offline y con fixtures; no se declara captura real ni cobertura.
+
+## Validación
+
+- Python (WSL/Linux): `test_dropify_*`, `test_catalog_census_*`,
+  `test_catalog_census_host_runtime`.
+- PHP: `php -l` de archivos cambiados y
+  `php scripts/test-visible-catalog-panel.php`.
+- Navegador CI: `qa/intelligence-admin.mjs` sobre la instalación desechable,
+  con fixture de estado y controles; no consulta AWS ni al proveedor.
+- BCI Fast durante el desarrollo y BCI Full para el SHA definitivo antes de
+  integrar o desplegar.
+- Pendiente de autorización real: piloto de captura, pausa, reanudación y
+  recuperación contra Dropi, y censo completo.

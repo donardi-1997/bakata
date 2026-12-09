@@ -32,3 +32,42 @@ foreach (['operator_id'=>'1','request_id'=>'anything','expires_at'=>$now+604801,
 }
 $bad=$req;$bad['command']='docker run';ck(!Panel::censusRequestValid($bad,$now));
 echo "Catalog census request validation PASS\n";
+
+$at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
+$status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
+ 'capture'=>['discovered'=>130,'captured_pages'=>13,'captured_observations'=>130,'new'=>100,
+  'updated'=>0,'unchanged'=>0,'pending_reference'=>9999-130,'failed_windows'=>0,
+  'uncertain_windows'=>0,'duplicates'=>0,'repeated_observations'=>0,
+  'speed_products_per_hour'=>4254.55,'last_checkpoint_at'=>$at,'eta_seconds'=>8354,
+  'eta_basis'=>'reference','next_page'=>14,'state'=>'incomplete','reference_total'=>9999,
+  'coverage_verified'=>false,'provider_total_verified'=>false,'global_snapshot'=>false],
+ 'history'=>[['window'=>1,'run'=>'pilot-abcdef','kind'=>'runtime','pages'=>10,'products'=>100,
+  'captured_at'=>$at,'reader_state'=>'reader-disabled-verified','aws_services'=>['sts','rolesanywhere']]],
+ 'components'=>['reader'=>'disabled-verified','aws'=>['sts'=>'verified','rolesanywhere'=>'verified',
+  'scheduler'=>'verified','secretsmanager'=>'unknown']]];
+$statusDecode=static fn($d)=>Panel::decodeStatus(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($statusDecode($status)===$status);
+foreach ([
+ ['capture','reference_total',10000],['capture','coverage_verified',true],
+ ['capture','provider_total_verified',true],['capture','global_snapshot',true],
+ ['capture','state','Bad State'],['capture','next_page',0],['capture','uncertain_windows',2],
+ ['capture','eta_basis','other'],['published_at',null,$now+301],['schema',null,'other'],
+ ['source_sha',null,'xyz'],['components','reader','enabled'],
+] as [$section,$key,$value]) {
+ $bad=$status;
+ if ($section==='published_at') $bad['published_at']=$value;
+ elseif ($section==='schema') $bad['schema']=$value;
+ elseif ($section==='source_sha') $bad['source_sha']=$value;
+ else $bad[$section][$key]=$value;
+ try {$statusDecode($bad);throw new RuntimeException('accepted invalid status');} catch(InvalidArgumentException) {}
+}
+$bad=$status;$bad['capture']['extra']=1;
+try {$statusDecode($bad);throw new RuntimeException('accepted extra field');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history'][0]['aws_services']=['ec2'];
+try {$statusDecode($bad);throw new RuntimeException('accepted unknown service');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history'][0]['window']=0;
+try {$statusDecode($bad);throw new RuntimeException('accepted invalid window');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history']=array_fill(0,21,$status['history'][0]);
+try {$statusDecode($bad);throw new RuntimeException('accepted oversized history');} catch(InvalidArgumentException) {}
+try {Panel::decodeStatus(str_repeat('x',32769),$now);throw new RuntimeException('accepted oversized status');} catch(InvalidArgumentException) {}
+echo "Catalog capture status validation PASS\n";
