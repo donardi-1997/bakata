@@ -188,3 +188,45 @@ suspendidas hasta que comunique el cierre.
 - Cargar la clave de la GitHub App (acción del propietario) para habilitar
   escrituras autenticadas desde el backend.
 - Backups recurrentes independientes, Intelligence/lector Dropi, TLS público.
+
+## BCO-12b - contrato del adaptador de despliegue a PROD
+
+Rama `feat/control-prod-deploy-adapter` desde `origin/main` `d8a3738`.
+
+- `infra/ssm/Bakata-Prod-Deploy.json`: documento SSM schema 2.2 con exactamente
+  dos parámetros estrictos (`Sha` 40 hex, `CorrelationId` 64 hex,
+  `interpolationType: ENV_VAR`), un único paso y `exec` fijo a
+  `/usr/local/sbin/bakata-prod-release`. Sin comandos, rutas ni entorno
+  suministrados por el invocador.
+- `infra/ops-control/prod-deploy-adapter-binding.json`: binding de cuenta,
+  región, instancia, nodo SSM, documento no instalado, rol OIDC no configurado
+  y coordinación con el Agente 3 (lock compartido, marcador, raíz de respaldo,
+  releases, puntero y journal). Activación `blocked`.
+- Pruebas: `scripts/test_bci_prod_deploy_document.py` 3/3 (parámetros,
+  ejecutable único, binding contra las constantes del ejecutor).
+- Pendiente para activar: crear el documento y el rol OIDC (IAM), instalar el
+  wrapper en el host y cargar el artefacto; todo dentro de la ventana
+  coordinada de PROD.
+
+## BCO-12c - verificación independiente de la publicación del portal
+
+Rama `feat/control-publication-verifier`.
+
+`scripts/verify_control_portal_publication.py` correlaciona tres hechos
+independientes para la versión exacta desplegada, en solo lectura:
+
+1. Puntero del stack `bakata-control-portal` (`PackageBucket`, `PackageKey`,
+   `PackageVersion`), con clave `releases/<sha>/<sha256>/portal.zip`.
+2. Objeto S3 exacto por `--version-id` con checksum, longitud, cifrado y SHA-256
+   recalculado sobre los bytes descargados.
+3. Bytes realmente servidos por `https://control.bakata.store` (`/`, `/app.js`,
+   `/config.json`): app y shell idénticos al paquete, configuración con origen
+   exacto y sin claves extra, y presencia del marcador del Release Center.
+
+Cualquier discrepancia produce NO-GO; un parámetro de stack por sí solo no se
+acepta como prueba. Ejecución real 2026-12-09: NO-GO con causa precisa
+`release-center-marker-missing`, coherente con que la versión publicada aún no
+contiene el Release Center. Pruebas: `test_verify_control_portal_publication.py`
+8/8 (paquete nuevo y antiguo, bytes servidos distintos, marcador ausente,
+configuración inválida, cuenta incorrecta, puntero/objeto inexactos, origen
+fijo y límite de tamaño).
