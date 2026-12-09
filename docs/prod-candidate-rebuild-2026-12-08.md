@@ -221,6 +221,22 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   offline asegura que incluso un fixture con todos los checks en `true`
   no pueda afirmar autorización, activación ni cutover. No tratar el
   exit 2 deliberado como fallo de restauración ni el checklist como GO.
+- PKI independiente de la candidata: SSM `d5be66e0-1fbd-4838-8767-e2e363fffbec`
+  creó CA y cliente nuevos sin copiar claves; el primer certificado CA
+  conservó la vigencia histórica incorrecta de 10 años. Se corrigió **solo
+  el certificado público**, conservando la clave CA, con
+  `scripts/bakata_candidate_pki_correct_validity.py` (SSM
+  `d577f8cc-588a-411c-86da-babda537bc91`, `Success/0`). Recibo root-only
+  SHA-256 `30a8899e6701dbf436031582e55a85c488434cb88cbe1781f9dc7eefe348d27f`;
+  fingerprint CA final `f2d97e92047ab1b710336a0d53390bd621f6e2885e1a75e2480180d7d67c7d82`.
+  Verificación independiente SSM `ff91e810-9045-4d18-b669-65e69c659ea9`
+  `Success/0`: CA restante 364.9998 días, hoja 89.9978 días, cadena
+  clientAuth válida, CA key `0400`, recibo `0600`, socket ausente.
+  SSM `5045c410-719f-4d7e-a3ba-0d9e2df08239` confirmó broker puede
+  leer cliente pero no CA, `www-data` no puede leer clave cliente.
+  Trust anchor AWS sin modificar; no hay acceso comercial ni recibo de
+  activación. El recibo inicial 10 años se conserva como evidencia histórica
+  y **no** debe usarse para aprobar la vigencia actual.
 
 ## Gates pendientes
 

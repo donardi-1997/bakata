@@ -129,7 +129,7 @@ script verifies the existing `client.csr` signature, exact subject and
 public-key match to `client.key`; never prints or exports the private key.
 The new RSA-3072 CA key is root-owned, mode 0400, inside a mode-0700
 root-only authority directory. Its self-signed CA certificate is valid for
-10 years, CA:TRUE/pathlen:0, keyCertSign+CRLSign. The existing client key and
+365 days, CA:TRUE/pathlen:0, keyCertSign+CRLSign. The existing client key and
 CSR are reused; the broker leaf is valid for 90 days, digitalSignature and
 clientAuth, with the exact subject above. The new public CA certificate
 replaces the source on the existing disabled trust anchor; no new anchor is
@@ -142,9 +142,9 @@ and atomically renews the leaf when 30 days remain. It reuses the existing
 client key/CSR and does not call Dropi or AWS. The credential-process provider
 obtains fresh 900-second sessions; the broker SDK refreshes them without
 permanent credentials or access to SSM agent credential files. The root CA is
-not automatically rotated: the daily unit logs an expiry warning a year
+not automatically rotated: the daily unit logs an expiry warning 60 days
 before CA expiry; perform a controlled same-anchor CA rotation well before
-then. Leaf certificates are capped so they cannot outlive the CA.
+expiry. Leaf certificates are capped so they cannot outlive the CA.
 
 For emergency certificate revocation, first disable the profile and trust
 anchor, then stop/disable the socket. This single-purpose anchor has only this

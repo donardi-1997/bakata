@@ -26,10 +26,10 @@ except ImportError:  # Windows can run the offline fixtures without Unix groups.
 ROOT = Path("/etc/bakata/credential-broker")
 CA_SUBJECT = "CN=bakata-prod-dropi-credential-ca"
 CLIENT_SUBJECT = "CN=bakata-prod-dropi-credential-broker"
-CA_VALID_DAYS = 3650
+CA_VALID_DAYS = 365
 CLIENT_VALID_DAYS = 90
 RENEW_BEFORE = dt.timedelta(days=30)
-CA_ROTATION_WARNING = dt.timedelta(days=365)
+CA_ROTATION_WARNING = dt.timedelta(days=60)
 BROKER_GROUP = "bakata-credential-broker"
 LEAF_EXTENSIONS = """\
 [dropi_client]

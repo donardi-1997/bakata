@@ -7,6 +7,7 @@ import bakata_candidate_runtime_layer as runtime
 import bakata_candidate_rollback_drill as rollback
 import bakata_candidate_admin_drill as admin
 import bakata_candidate_readiness as readiness
+import bakata_candidate_pki_provision as pki
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -81,6 +82,13 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertTrue(all(result["checks"].values()))
         self.assertFalse(readiness.evaluate({})["checks"]["tls_chain_present"])
         self.assertFalse(readiness.isolated({}, drill.NETWORK))
+
+    def test_pki_bootstrap_is_candidate_private_and_source_pinned(self):
+        self.assertEqual(pki.ROOT.parts[-3:], ("etc", "bakata", "credential-broker"))
+        self.assertEqual(pki.PARENT, pki.ROOT.parent)
+        self.assertEqual(pki.RECEIPT.parent, drill.STATE)
+        self.assertEqual(len(pki.SOURCE_SHA), 64)
+        self.assertEqual(pki.NAME, "bakata-credential-broker")
 
 
 if __name__ == "__main__":
