@@ -61,3 +61,16 @@ class CopCostModel:
         return self.economics(sale_price_minor, key=key, evidence_ref=evidence_ref,
                               reviewed_at=reviewed_at).loaded_margin_pct(
                                   self.advertising_minor)
+
+    def as_policy_inputs(self, sale_price_minor):
+        """Flat reviewed inputs for recommendation_policy; unknown stays unknown."""
+        if type(sale_price_minor) is not int or not 0 < sale_price_minor <= MAX_MINOR:
+            raise ValueError("Positive sale price required")
+        return {"sale_price_minor": sale_price_minor,
+                "supplier_cost_minor": self.supplier_cost_minor,
+                "shipping_minor": self.shipping_minor,
+                "fixed_fee_minor": self.cod_fee_minor+self.fixed_fee_minor,
+                "return_reserve_minor": self.return_reserve_minor,
+                "other_cost_minor": self.other_cost_minor,
+                "variable_deduction_bps": self.payment_fee_bps,
+                "ad_cost_minor": self.advertising_minor}

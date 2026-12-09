@@ -5,6 +5,7 @@ import unittest
 from intelligence.cost_model import CopCostModel
 from intelligence.scoring import MAX_MINOR
 
+NOW = 1796830000
 AT = datetime(2026, 12, 9, tzinfo=timezone.utc)
 KEY = ("dropify", "96", "2026-12-09T00:00:00+00:00")
 
@@ -51,6 +52,23 @@ class CopCostModelTests(unittest.TestCase):
         costs = CopCostModel(supplier_cost_minor=4000, shipping_minor=1000)
         self.assertEqual(costs.economics(10000, key=KEY, evidence_ref="r",
                          reviewed_at=AT).contribution_minor, 5000)
+
+    def test_policy_inputs_match_the_named_model(self):
+        from intelligence.recommendation_policy import Evidence, evaluate
+        costs = model()
+        inputs = costs.as_policy_inputs(100000)
+        self.assertEqual(inputs["fixed_fee_minor"], 2000)
+        self.assertEqual(inputs["variable_deduction_bps"], 250)
+        self.assertEqual(inputs["ad_cost_minor"], 5000)
+        evidence = Evidence(product_ref="dropi-1-96", observed_at=NOW-60,
+            traceability_ref="trace-1", safety_blocked=False, quality_flags=(),
+            stock_reported=10, demand_score=80, competition_score=70, supplier_score=90,
+            logistics_score=60, advertising_score=50, **inputs)
+        result = evaluate(evidence, now=NOW)
+        self.assertEqual(result["economics"]["loaded_contribution_minor"], 37500)
+        self.assertEqual(result["total"], 83)
+        self.assertEqual(costs.loaded_contribution_minor(100000, key=KEY,
+            evidence_ref="review-1", reviewed_at=AT), 37500)
 
     def test_invalid_components_rejected(self):
         for bad in ({"cod_fee_minor": -1}, {"cod_fee_minor": True},
