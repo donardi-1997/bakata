@@ -67,6 +67,8 @@ final class Config
         'price_authentication_minor' => 0,
         'price_service_minor' => 0,
         'checkout_base_url' => '',
+        'catalog_base_url' => '',
+        'faq_auto_handoff_after' => 3,
         'policy_shipping' => '',
         'policy_returns' => '',
         'policy_payment' => 'Pago contra entrega en efectivo al recibir el pedido.',
@@ -135,7 +137,7 @@ final class Config
         if (!in_array($out['ai_provider'], ['rules', 'openai_compatible', 'anthropic', 'bedrock'], true)) {
             $out['ai_provider'] = 'rules';
         }
-        foreach (['ai_endpoint', 'checkout_base_url'] as $url) {
+        foreach (['ai_endpoint', 'checkout_base_url', 'catalog_base_url'] as $url) {
             if ($out[$url] !== '' && preg_match('#\Ahttps://[^\s]+\z#', (string) $out[$url]) !== 1) {
                 $out[$url] = '';
             }
@@ -159,6 +161,7 @@ final class Config
         $out['marketing_per_contact_days'] = max(1, min(90, (int) $out['marketing_per_contact_days']));
         $out['breaker_threshold'] = max(1, min(100, (int) $out['breaker_threshold']));
         $out['breaker_cooldown'] = max(60, min(86400, (int) $out['breaker_cooldown']));
+        $out['faq_auto_handoff_after'] = max(1, min(10, (int) $out['faq_auto_handoff_after']));
         return $out;
     }
 
