@@ -17,6 +17,7 @@ import stat
 import time
 
 from .dropify_capture import durable, policy, read_record
+from .dropify_catalog import MAX_BYTES
 from .dropify_bridge import decode
 from .dropify_census import audit
 from .research_local_autocensus import _lock
@@ -30,6 +31,7 @@ ROOT = Path("/var/lib/bakata-research/catalog-census")
 POLICY = Path("/etc/bakata/research/catalog-census-policy.json")
 KEY = {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": "CENSUS"}}
 MAX_WINDOW = 10
+MAX_SEED_BYTES = 32 * 1024 * 1024
 REFERENCE_TOTAL = 9999
 STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
 MAX_HISTORY = 20
@@ -231,7 +233,7 @@ def snapshot(root, *, now, reference=REFERENCE_TOTAL):
 def adopt_pilot(root, pilot_path, *, now):
     """Adopt archived BIF-01 evidence, never reissue a consumed reader page."""
     root = private_root(root)
-    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path))) as pilot:
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
         state = r._read(KEY)
         if state is None or state["windows"] or state["active"] is not None:
             raise ValueError("Historical seed requires a pristine census checkpoint")
@@ -402,51 +404,120 @@ def materialize_window(directory, pilot):
         durable(directory/"closed.json", encode(pilot.seal_window()).encode())
 
 
-def adopt_windows(root, directories, pilot_path, *, now):
-    """Adopt a previously reconciled traversal (including sealed handoffs)."""
-    root = private_root(root)
-    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path))) as pilot:
-        state = r._read(KEY)
-        if state["windows"] or state["active"] is not None or not directories:
-            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
-        with closing(sqlite3.connect(Path(state["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
-            result = audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
-        last_plan = json.loads(read_record(Path(directories[-1])/"run.json", 8192))
-        if (_plan_from_ledger(pilot) != last_plan or last_plan["store"] != "1"
-                or pilot.status()["state"] not in ("pilot-limit", "terminal-page-observed")):
-            raise ValueError("Exact final closed seed ledger required")
-        last_rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
-        if (not last_rows or any(row["state"] != "archived" or
-                read_record(Path(directories[-1])/f"page-{row['page']:03d}.json", 262144) != row["raw"]
-                or hashlib.sha256(row["raw"]).hexdigest() != row["sha"] for row in last_rows)):
+def _historical_audit(archive, directories, *, now):
+    with closing(sqlite3.connect(Path(archive).as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Historical archive integrity failure")
+        return audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
+
+
+def _historical_snapshot(directories):
+    """Read only the bounded, canonical records already admitted by audit."""
+    snapshots = []
+    total_bytes = 0
+    for directory in directories:
+        source = Path(directory)
+        raw = read_record(source/"run.json", 8192)
+        plan = json.loads(raw)
+        if plan != policy(plan["run"], plan["store"], plan["first"], plan["last"],
+                          plan["until"], plan["operator"], plan["source_ref"]):
+            raise ValueError("Invalid historical snapshot plan")
+        records = {"run.json": raw}
+        hashes, times = [], []
+        for page in range(plan["first"], plan["last"]+1):
+            path = source/f"page-{page:03d}.json"
+            marker = source/f"attempt-{page:03d}.json"
+            if not os.path.lexists(path):
+                if os.path.lexists(marker):
+                    raise ValueError("Uncertain historical reservation")
+                break
+            page_raw = read_record(path, MAX_BYTES)
+            attempt_raw = read_record(marker, 8192)
+            records[path.name] = page_raw
+            records[marker.name] = attempt_raw
+            hashes.append(hashlib.sha256(page_raw).hexdigest())
+            times.append(json.loads(attempt_raw)["at"])
+        close = source/"closed.json"
+        if os.path.lexists(close):
+            records[close.name] = read_record(close, 8192)
+        total_bytes += sum(len(value) for value in records.values())
+        if total_bytes > MAX_SEED_BYTES:
+            raise ValueError("Historical snapshot exceeds bounded adoption size")
+        snapshots.append((plan, records, hashes, times))
+    return snapshots
+
+
+def _verify_final_seed(pilot, snapshot, result, *, now):
+    plan, records, hashes, times = snapshot
+    state = pilot.status()
+    rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+    if (_plan_from_ledger(pilot) != plan or plan["store"] != "1"
+            or state["state"] not in ("pilot-limit", "terminal-page-observed")
+            or not rows or len(rows) != len(hashes)
+            or [row["page"] for row in rows] != list(range(plan["first"], state["next_page"]))
+            or (state["state"] == "pilot-limit" and state["next_page"] != plan["last"]+1)
+            or "closed.json" in records):
+        raise ValueError("Exact final closed seed ledger required")
+    for row, digest, reserved_at in zip(rows, hashes, times):
+        raw = records[f"page-{row['page']:03d}.json"]
+        at, page = decode(raw, datetime.fromtimestamp(now, timezone.utc))
+        if (row["state"] != "archived" or row["raw"] != raw
+                or row["sha"] != digest or row["reserved_at"] != reserved_at
+                or row["rows"] != len(page["rows"])
+                or row["captured_at"] != int(datetime.fromisoformat(at).timestamp())):
             raise ValueError("Final seed ledger differs from audited evidence")
+    if (state["last_at"] != rows[-1]["captured_at"]
+            or (state["state"] == "terminal-page-observed") != (result["state"] == "terminal-page-observed")
+            or (result["next_page"] is not None and state["next_page"] != result["next_page"])):
+        raise ValueError("Final seed boundary mismatch")
+    # Empty terminal pages retain the preceding ID; compare the last nonempty
+    # row in the final window when present. Audit checks the global ordering.
+    for row in reversed(rows):
+        _, page = decode(row["raw"], datetime.fromtimestamp(now, timezone.utc))
+        if page["rows"]:
+            if state["last_id"] != page["rows"][-1]["external_id"]:
+                raise ValueError("Final seed ID mismatch")
+            break
+
+
+def adopt_windows(root, directories, pilot_path, *, now):
+    """Adopt an audited closed traversal; never replay or repair source evidence."""
+    root = private_root(root)
+    directories = tuple(Path(p) for p in directories)
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
+        state = r._read(KEY)
+        if (state is None or state["windows"] or state["active"] is not None
+                or not directories or state["requests_observed"] or state["requests_new"]
+                or state["budget_charged"]):
+            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
+        verified(root, r, state, now=now)  # revalidate the pinned archive inode
+        if any(os.path.lexists(root/f"window-{n:04d}") for n in range(1, len(directories)+1)):
+            raise ValueError("Existing seed destination; never overwrite evidence")
+        result = _historical_audit(state["archive"], directories, now=now)
+        snapshots = _historical_snapshot(directories)
+        _verify_final_seed(pilot, snapshots[-1], result, now=now)
+        if sum(len(s[2]) for s in snapshots) != result["pages_archived"]:
+            raise ValueError("Seed inventory differs from audit")
         claim = dict(state, active={"kind": "historical-traversal"}, state="adopting")
         r._txn(r._put(KEY, state, claim))
-        operations = []
-        times = []
-        for n, source in enumerate(directories, 1):
-            source = Path(source)
-            plan = json.loads(read_record(source/"run.json", 8192))
+        operations, times, copied = [], [], []
+        for n, (plan, records, hashes, attempts) in enumerate(snapshots, 1):
             directory = root/f"window-{n:04d}"
             directory.mkdir(mode=0o700)
-            durable(directory/"run.json", encode(plan).encode())
-            hashes = []
-            for page in range(plan["first"], plan["last"]+1):
-                path = source/f"page-{page:03d}.json"
-                if not path.exists():
-                    break
-                raw = read_record(path, 262144)
-                marker = read_record(source/f"attempt-{page:03d}.json", 8192)
-                times.append(json.loads(marker)["at"])
-                durable(directory/path.name, raw)
-                durable(directory/f"attempt-{page:03d}.json", marker)
-                hashes.append(hashlib.sha256(raw).hexdigest())
-            if (source/"closed.json").exists():
-                durable(directory/"closed.json", read_record(source/"closed.json", 8192))
+            for name, raw in records.items():
+                durable(directory/name, raw)
+            copied.append(directory)
+            times.extend(attempts)
             receipt = {"state": "adopted", "kind": "historical-seed", "directory": directory.name,
                        "run": plan["run"], "pages": len(hashes), "page_hashes": hashes,
                        "pilot_ledger": str(pilot.path) if n == len(directories) else None}
             operations.append(r._put(window_key(n), None, receipt))
+        # Re-audit the actual durable copies before advancing the checkpoint.
+        # On failure the active adoption claim persists for manual review.
+        if (_historical_snapshot(copied) != snapshots
+                or _historical_audit(state["archive"], copied, now=now) != result
+                or _historical_snapshot(directories) != snapshots):
+            raise ValueError("Historical source or durable copy changed")
         updated = dict(state, windows=len(directories), active=None, state=result["state"],
                        next_page=result["next_page"], pages_completed=result["pages_archived"],
                        unique_products=result["unique_products_observed"], requests_observed=len(times),
