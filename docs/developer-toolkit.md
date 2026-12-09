@@ -184,9 +184,11 @@ Liberación automática:
 
 Aislamiento efectivo:
 
-- **Por worktree**: el nombre de proyecto incluye un hash estable del checkout.
-  Este worktree es `a40d48`; otro checkout es `33f105`, por lo que ambos pueden
-  ejecutar `control` a la vez sin compartir contenedores, red ni volúmenes.
+- **Por worktree**: el nombre de proyecto incluye un hash estable de la raíz de
+  sandbox efectiva. Este worktree es `55319b`; otro checkout es `c330e3`, y el
+  worktree de Customer Service `9d72cd`, por lo que todos pueden ejecutar
+  `control` a la vez sin compartir contenedores, red ni volúmenes. Un
+  `BAKATA_SANDBOX_DIR` distinto obtiene automáticamente otra identidad.
 - **Por sandbox**: `bakata-sbx-<instancia>-<entorno>` con red, volúmenes,
   base de datos, credenciales generadas y perfil de navegador independientes.
 - **Puertos**: bloque asignado por hash y verificado libre al inicializar
@@ -216,8 +218,8 @@ Comprobación de aislamiento:
 
 ```powershell
 docker compose ls --format json
-docker ps --filter "label=com.docker.compose.project=bakata-sbx-a40d48-control"
-docker volume ls --filter "label=com.docker.compose.project=bakata-sbx-a40d48-control"
+docker ps --filter "label=com.docker.compose.project=bakata-sbx-55319b-control"
+docker volume ls --filter "label=com.docker.compose.project=bakata-sbx-55319b-control"
 ```
 
 Reglas: no detener proyectos ajenos, no reiniciar Docker/WSL, no usar el
@@ -279,9 +281,9 @@ Instancias observadas en este equipo:
 
 | Worktree | Rama | Instancia |
 |---|---|---|
-| `jolly-moon` (este agente) | `dev-toolkit/03-bci-integration` | `a40d48` |
-| `Bakata-DX` | `feat/local-developer-toolkit` | `33f105` |
-| `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `cfcf08` |
+| `jolly-moon` (este agente) | `dev-toolkit/03-bci-integration` | `55319b` |
+| `Bakata-DX` | `feat/local-developer-toolkit` | `c330e3` |
+| `Bakata-WA` (Customer Service) | `feat/whatsapp-customer-service` | `9d72cd` |
 
 ## Uso desde OpenCode
 

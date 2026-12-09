@@ -53,6 +53,26 @@ class SandboxIdentityTest(unittest.TestCase):
             self.assertNotEqual(argv_one[argv_one.index("--env-file") + 1],
                                 argv_two[argv_two.index("--env-file") + 1])
 
+    def test_relocated_credentials_cannot_target_the_original_project(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            one, two = Path(first), Path(second)
+            dev_sandbox.init("control", one)
+            shutil.copytree(one / "control", two / "control")
+            with self.assertRaisesRegex(ValueError, "project name"):
+                dev_sandbox.load("control", two)
+
+    def test_credentials_from_another_worktree_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "sandboxes"
+            dev_sandbox.init("control", root)
+            path = dev_sandbox.env_path("control", root)
+            values = dev_sandbox.common.read_env_file(path)
+            values["BAKATA_WORKTREE"] = str(Path(root).anchor)
+            dev_sandbox.common.write_env_file(path, values)
+            with self.assertRaisesRegex(ValueError, "another worktree"):
+                dev_sandbox.load("control", root)
+
 
 class SandboxFilesTest(unittest.TestCase):
     def setUp(self):
@@ -85,7 +105,7 @@ class SandboxFilesTest(unittest.TestCase):
         prod, _ = dev_sandbox.init("prod", self.root)
         for key in ("COMPOSE_PROJECT_NAME", "WP_PORT", "WP_URL", "DB_NAME", "DB_USER",
                     "DB_PASSWORD", "DB_ROOT_PASSWORD", "MAILPIT_HTTP_PORT",
-                    "MAILPIT_SMTP_PORT", "BAKATA_BROWSER_PROFILE"):
+                    "MAILPIT_SMTP_PORT", "BAKATA_BROWSER_PROFILE", "BAKATA_WORKTREE"):
             self.assertIn(key, control)
         self.assertNotEqual(control["COMPOSE_PROJECT_NAME"], prod["COMPOSE_PROJECT_NAME"])
         self.assertNotEqual(control["DB_NAME"], prod["DB_NAME"])

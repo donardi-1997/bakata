@@ -39,13 +39,19 @@ def validate_name(name):
 
 
 def instance_id(root=None):
-    """Stable per-worktree identity so two checkouts never share containers."""
+    """Stable identity of the effective sandbox root (default: this worktree).
+
+    Hashing the sandbox root, not the process cwd, means an explicit
+    BAKATA_SANDBOX_DIR or --root gets its own Compose project and can never
+    operate on another checkout's containers.
+    """
     override = os.environ.get("BAKATA_SANDBOX_INSTANCE")
     if override is not None:
         if not INSTANCE.fullmatch(override):
             raise ValueError("BAKATA_SANDBOX_INSTANCE must match [a-z0-9][a-z0-9-]{3,15}")
         return override
-    seed = str(Path(root if root is not None else ROOT).resolve()).replace("\\", "/").lower()
+    seed_path = Path(root) if root is not None else common.sandbox_root()
+    seed = str(seed_path.resolve()).replace("\\", "/").lower()
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:6]
 
 
@@ -99,6 +105,7 @@ def generated_env(name, root=None):
         "COMPOSE_PROJECT_NAME": project(name, root),
         "BAKATA_SANDBOX_NAME": name,
         "BAKATA_SANDBOX_INSTANCE": instance_id(root),
+        "BAKATA_WORKTREE": str(ROOT.resolve()),
         "WP_PORT": str(allocated["WP_PORT"]),
         "WP_URL": f"http://localhost:{allocated['WP_PORT']}",
         "WP_TITLE": f"Bakata {name} sandbox",
@@ -155,6 +162,9 @@ def load(name, root=None):
     values = common.read_env_file(path)
     if values.get("COMPOSE_PROJECT_NAME") != project(name, root):
         raise ValueError(f"sandbox '{name}' has an unexpected Compose project name")
+    recorded = values.get("BAKATA_WORKTREE")
+    if recorded and Path(recorded).resolve() != ROOT.resolve():
+        raise ValueError(f"sandbox '{name}' belongs to another worktree: {recorded}")
     return values
 
 
@@ -377,7 +387,7 @@ def instances():
             "path": str(path),
             "branch": entry.get("branch") or "detached",
             "head": entry.get("head"),
-            "instance": instance_id(path),
+            "instance": instance_id(path / ".sandbox"),
             "sandboxes": sorted(
                 directory.name for directory in sandbox_root.iterdir()
                 if directory.is_dir() and (directory / ".env").exists()

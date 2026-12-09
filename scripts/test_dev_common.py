@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import dev_common
 
@@ -69,6 +70,11 @@ class FormattingTest(unittest.TestCase):
         base = {"PATH": "x", "GIT_DIR": "wrong", "GIT_WORK_TREE": "wrong", "KEEP": "yes"}
         cleaned = dev_common.sanitized_env(base)
         self.assertEqual(cleaned, {"PATH": "x", "KEEP": "yes"})
+
+    def test_lock_root_honors_an_explicit_directory(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.dict(os.environ, {dev_common.LOCK_ENV: temporary}):
+            self.assertEqual(dev_common.lock_root(), Path(temporary))
 
 
 class CrlfReproducibilityTest(unittest.TestCase):
