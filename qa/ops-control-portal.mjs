@@ -132,12 +132,16 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await config.innerText(),/Activación: no configurada/);
   assert.match(await config.innerText(),/Activación: pausada/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
+  assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
   const bcs=page.locator("#bcs");
   assert.match(await bcs.innerText(),/Customer Service \(BCS\)/i);
   assert.match(await bcs.innerText(),/Conversaciones abiertas/i);
   assert.match(await bcs.innerText(),/Atención humana/i);
   assert.match(await bcs.innerText(),/Beneficio: sin COGS/i);
   assert.match(await bcs.innerText(),/ninguna bandera activa/i);
+  data.bcs=null;
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await bcs.innerText(),/Proyección no disponible/);
   assert.equal(await releases.locator("[data-target]").count(),2);
   assert.match(await releases.innerText(),/Versiones y commits de main/);
   assert.match(await releases.innerText(),/acceso público sin credencial/);
