@@ -280,5 +280,41 @@ class PrelaunchBoundaryTests(unittest.TestCase):
             self.assertNotIn(item, page)
 
 
+class MvpAdminBoundaryTests(unittest.TestCase):
+    def test_public_routes_and_native_auth_contract(self):
+        root = Path(__file__).resolve().parents[1] / "infra/nginx"
+        config = (root / "bakata-prod-mvp-admin.conf").read_text()
+        public, private = config.split("# Private preview:")
+        PrelaunchBoundaryTests().assert_destination_listeners(public, private)
+        self.assertIn("location = /wp-login.php", public)
+        self.assertIn("limit_req zone=bakata_mvp_login", public)
+        self.assertIn("location = /wp-admin/", public)
+        self.assertIn("location ^~ /wp-json/", public)
+        self.assertIn("location / {\n        return 503;", public)
+        self.assertIn("try_files /index.html =503;", public)
+        self.assertNotIn("wp-content/uploads/", public)
+        self.assertNotIn("http_cookie", public)
+        self.assertNotIn("location ~ \\.php", public)
+        self.assertEqual(public.count("proxy_pass http://127.0.0.1:8080;"), 5)
+        guard = (root / "prelaunch/bakata-mvp-admin-guard.php").read_text()
+        for item in ("current_user_can('manage_options')", "wp_doing_ajax()",
+                     "'admin-post.php'", "'async-upload.php'",
+                     "rest_authentication_errors", "is_wp_error($result)",
+                     "wp_is_application_passwords_available"):
+            self.assertIn(item, guard)
+        self.assertIn("['response' => 403]", guard)
+
+    def test_php_guard_fixtures(self):
+        import shutil
+        import subprocess
+        php = shutil.which("php")
+        if not php:
+            self.skipTest("PHP CLI unavailable; run standalone fixture in PHP environment")
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([php, str(root / "scripts/test-mvp-admin-guard.php")],
+                                check=True, capture_output=True, text=True)
+        self.assertIn("MVP_ADMIN_GUARD_FIXTURES_PASS", result.stdout)
+
+
 if __name__=="__main__":
     unittest.main()
