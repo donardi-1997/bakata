@@ -53,7 +53,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Item | Status | Evidence / next action |
 |---|---|---|
 | RAM limits for heavy work | done | `dev_slot` (2 slots on 16 GB), sandbox memory caps |
-| CPU/Docker disk optimization | in-progress | Inventory reports 8.54 GB reclaimable images + 2.4 GB build cache |
+| CPU/Docker disk optimization | in-progress | Inventory reports shared reclaimable space; guarded per-project cleanup (`--docker-apply`, dry-run default) delivered; pruning shared images/build cache still needs operator authorization |
 | Tool evaluation | done | Composer, WP-CLI, Mailpit, Moto, DuckDB, Playwright, Trivy, zizmor, actionlint |
 | Reduce manual diagnosis | done | `dev_doctor` 3.4 s, `preflight` 3.7 s |
 | Operational documentation | in-progress | `docs/developer-toolkit.md` kept with measurements |
