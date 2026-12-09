@@ -32,7 +32,8 @@ final class Config
 {
     public const OPTION = 'bakata_bcc_settings';
     public const KILL_OPTION = 'bakata_bcc_kill_switch';
-    public const SECRETS = ['ACCESS_TOKEN', 'APP_SECRET', 'VERIFY_TOKEN', 'AI_API_KEY', 'HASH_KEY'];
+    public const SECRETS = ['ACCESS_TOKEN', 'APP_SECRET', 'VERIFY_TOKEN', 'AI_API_KEY', 'HASH_KEY',
+        'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'];
     public const FLAGS = ['live_send', 'campaigns', 'order_writes', 'ai_external', 'media_ai'];
 
     public const DEFAULTS = [
@@ -49,6 +50,13 @@ final class Config
         'ai_provider' => 'rules',
         'ai_model' => '',
         'ai_endpoint' => '',
+        'bedrock_region' => 'us-east-1',
+        'bedrock_model_id' => 'amazon.nova-lite-v1:0',
+        'ai_max_output_tokens' => 400,
+        'ai_timeout_seconds' => 15,
+        'ai_budget_micros_usd' => 0,
+        'ai_input_price_micros_per_mtok' => 60000,
+        'ai_output_price_micros_per_mtok' => 240000,
         'monthly_budget_minor' => 0,
         'daily_message_cap' => 200,
         'marketing_per_contact_days' => 7,
@@ -124,7 +132,7 @@ final class Config
                 $out[$id] = '';
             }
         }
-        if (!in_array($out['ai_provider'], ['rules', 'openai_compatible', 'anthropic'], true)) {
+        if (!in_array($out['ai_provider'], ['rules', 'openai_compatible', 'anthropic', 'bedrock'], true)) {
             $out['ai_provider'] = 'rules';
         }
         foreach (['ai_endpoint', 'checkout_base_url'] as $url) {
@@ -132,6 +140,17 @@ final class Config
                 $out[$url] = '';
             }
         }
+        if (preg_match('/\A[a-z]{2}(?:-[a-z]+)+-\d\z/', (string) $out['bedrock_region']) !== 1) {
+            $out['bedrock_region'] = self::DEFAULTS['bedrock_region'];
+        }
+        if (preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9._:-]{1,120}\z/', (string) $out['bedrock_model_id']) !== 1) {
+            $out['bedrock_model_id'] = self::DEFAULTS['bedrock_model_id'];
+        }
+        $out['ai_max_output_tokens'] = max(64, min(4096, (int) $out['ai_max_output_tokens']));
+        $out['ai_timeout_seconds'] = max(3, min(30, (int) $out['ai_timeout_seconds']));
+        $out['ai_budget_micros_usd'] = max(0, min(1_000_000_000_000, (int) $out['ai_budget_micros_usd']));
+        $out['ai_input_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_input_price_micros_per_mtok']));
+        $out['ai_output_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_output_price_micros_per_mtok']));
         foreach (['policy_shipping', 'policy_returns', 'policy_payment'] as $text) {
             $out[$text] = mb_substr((string) $out[$text], 0, 1000);
         }
@@ -188,8 +207,20 @@ final class Config
 
     public function externalAiAllowed(): bool
     {
-        return !$this->killSwitch && $this->settings['ai_external'] === true && $this->hasSecret('AI_API_KEY')
-            && $this->settings['ai_provider'] !== 'rules';
+        if ($this->killSwitch || $this->settings['ai_external'] !== true) {
+            return false;
+        }
+        return match ($this->settings['ai_provider']) {
+            'bedrock' => $this->hasSecret('AWS_ACCESS_KEY_ID') && $this->hasSecret('AWS_SECRET_ACCESS_KEY'),
+            'openai_compatible', 'anthropic' => $this->hasSecret('AI_API_KEY'),
+            default => false,
+        };
+    }
+
+    /** Bedrock additionally requires the explicit bedrock provider; rules remain the default. */
+    public function bedrockAllowed(): bool
+    {
+        return $this->externalAiAllowed() && $this->settings['ai_provider'] === 'bedrock';
     }
 
     public function mediaAiAllowed(): bool

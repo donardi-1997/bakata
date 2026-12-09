@@ -1,0 +1,87 @@
+<?php
+declare(strict_types=1);
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Bedrock.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Control.php';
+use Bakata\Core\WhatsApp\{AiBudget,Config,ContractValidator,ControlProjection,FixedClock,IdentityVerifier,Migrator,PdoDb,Store};
+
+function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC control contract: '.$label);}
+
+$schemaPath=__DIR__.'/../services/contracts/bcs/control-projection-v1.schema.json';
+co(is_file($schemaPath),'versioned schema exists');
+$schema=json_decode((string)file_get_contents($schemaPath),true);
+co(is_array($schema)&&($schema['$schema']??'')==='https://json-schema.org/draft/2020-12/schema','schema is draft 2020-12 JSON');
+co(($schema['properties']['privacy']['properties']['contains_pii']['const']??null)===false,'schema forbids PII');
+
+$db=PdoDb::memory();$clock=new FixedClock(1700000000);
+$cfg=new Config([],static fn(string $n):?string=>$n==='HASH_KEY'?'control-test-key':null);
+(new Migrator($db))->migrate();
+$store=new Store($db,$clock,$cfg);
+$control=new ControlProjection($store,$cfg);
+
+// Empty but healthy database: a complete, valid, non-PII document.
+$p=$control->build(0,$clock->now()+1);
+co($p['schema']==='bakata-bcs-control-v1','schema id');
+co(ContractValidator::validate($p,$schema)===[],'empty projection validates: '.implode('; ',ContractValidator::validate($p,$schema)));
+co(ContractValidator::piiFindings($p)===[],'empty projection has no PII');
+co($p['privacy']===['aggregate_only'=>true,'contains_pii'=>false],'privacy invariants');
+foreach(['live_send','campaigns','order_writes','ai_external','kill_switch'] as $flag)co($p['activation'][$flag]===false,'activation false: '.$flag);
+co($p['activation']['ai_provider']==='rules'&&$p['health']['ok']===true,'safe defaults and healthy empty state');
+co($p['messages']['recorded']===0&&$p['conversations']['total']===0,'zeroed counters');
+
+// Populate operational data through the public store API only.
+$contact=$store->contact('CO.control','573001112233','Ana');
+$conversation=$store->conversation((int)$contact['id']);
+$store->addMessage($conversation,'in','text','hola','customer','wamid.in.1');
+$store->addMessage($conversation,'out','text','respuesta','agent','wamid.out.1',null,null,'sent');
+$store->setMode((int)$conversation['id'],'human',7,'test');
+$store->audit('system','ai.injection_blocked','agent','guard');
+$store->audit('system','ai.fallback','agent','rules',['reason'=>'bedrock_http_500']);
+$store->bump(AiBudget::KEY,86400,120);
+$store->bump('identity:fail:'.$contact['id'],IdentityVerifier::LOCK_SECONDS,IdentityVerifier::MAX_FAILURES);
+$db->insert('attributions',['order_id'=>91,'contact_id'=>(int)$contact['id'],'source'=>'cart_recovery','outbox_id'=>0,'revenue_minor'=>125000,'created_at'=>$clock->now()]);
+
+$p=$control->build(0,$clock->now()+1);
+co(ContractValidator::validate($p,$schema)===[],'populated projection validates');
+co($p['conversations']['total']===1&&$p['conversations']['human']===1&&$p['conversations']['assigned']===1,'conversation aggregates');
+co($p['messages']['recorded']===2&&$p['messages']['inbound']===1&&$p['messages']['outbound']===1&&$p['messages']['sent']===1,'message aggregates');
+co($p['quality']['injection_blocked']===1&&$p['quality']['ai_fallbacks']===1,'quality aggregates');
+co($p['ai']['spent_micros_usd']===120,'AI spend aggregate');
+co($p['health']['identity_locked']===1,'identity lock aggregate');
+co($p['commerce']['recovered_revenue_minor']===125000&&$p['commerce']['profitability_minor']===null,'commerce aggregates with explicit unknown profitability');
+
+// The projection never contains the seeded identity or message body.
+$json=json_encode($p,JSON_UNESCAPED_UNICODE);
+foreach(['573001112233','CO.control','Ana','hola','respuesta','wamid.in.1'] as $sensitive)co(!str_contains($json,$sensitive),'projection omits: '.$sensitive);
+
+// Publisher does not require WordPress in CLI context and returns the document.
+co($control->publish(0,$clock->now()+1)['schema']==='bakata-bcs-control-v1','publish returns document without WordPress');
+$export=json_decode($control->export(0,$clock->now()+1),true);
+co(is_array($export)&&ContractValidator::validate($export,$schema)===[],'JSON export validates');
+
+// Negative contract tests: the validator rejects real violations.
+$missing=$p;unset($missing['health']['ok']);
+co(ContractValidator::validate($missing,$schema)!==[],'missing required field rejected');
+$wrong=$p;$wrong['messages']['sent']='1';
+co(ContractValidator::validate($wrong,$schema)!==[],'wrong type rejected');
+$extra=$p;$extra['health']['phone']='x';
+co(ContractValidator::validate($extra,$schema)!==[],'additional property rejected');
+$const=$p;$const['schema']='bakata-bcs-control-v0';
+co(ContractValidator::validate($const,$schema)!==[],'const mismatch rejected');
+$enum=$p;$enum['activation']['ai_provider']='meta-agent';
+co(ContractValidator::validate($enum,$schema)!==[],'enum mismatch rejected');
+
+// PII scanner catches leaked identities in any string position.
+$leak=$p;$leak['quality']['avg_response_seconds']='573001112233';
+co(ContractValidator::piiFindings($leak)!==[],'phone-like value detected');
+$leak=$p;$leak['activation']['ai_provider']='cliente@example.com';
+co(ContractValidator::piiFindings($leak)!==[],'email value detected');
+$leak=$p;$leak['activation']['ai_provider']='CO.abc123';
+co(ContractValidator::piiFindings($leak)!==[],'BSUID value detected');
+$leak=$p;$leak['health']['contact_name']='Ana';
+co(ContractValidator::piiFindings($leak)!==[],'forbidden key detected');
+
+echo "BCC control contract: OK\n";

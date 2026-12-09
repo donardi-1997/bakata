@@ -212,6 +212,7 @@ jobs:
             php -d zend.assertions=1 "$t"
           done
           for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
+          python3 -m unittest discover -s scripts -p 'test_bcs_*.py' -v
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
@@ -1134,6 +1135,7 @@ jobs:
             php -d zend.assertions=1 "$t"
           done
           for f in wp-content/plugins/bakata-core/src/WhatsApp/*.php; do php -l "$f"; done
+          python3 -m unittest discover -s scripts -p 'test_bcs_*.py' -v
       - name: Commercial intelligence center — Python/PHP contract
         env:
           PYTHONPATH: services/intelligence
