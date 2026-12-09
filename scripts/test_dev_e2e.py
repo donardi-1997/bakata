@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +57,9 @@ class PlanTest(unittest.TestCase):
         provider = dev_e2e.plan_scenario("provider-failures")
         self.assertEqual(provider[0].kind, "tool-python")
         self.assertEqual(provider[0].args, ["scripts/test-research-pair-dynamo-mutations.py"])
+        release = dev_e2e.plan_scenario("release-recovery")
+        self.assertEqual([step.kind for step in release], ["wsl-python", "tool-python"])
+        self.assertEqual(release[0].args, ["scripts/test_bakata_prod_release_executor.py"])
 
     def test_unknown_scenario_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -77,6 +81,12 @@ class EnvironmentTest(unittest.TestCase):
         self.assertIn("PLAYWRIGHT_BROWSERS_PATH", environment)
         self.assertNotIn("BAKATA_CI_FIXTURES", environment)
         self.assertNotIn("BAKATA_QA_BASE_URL", environment)
+
+    def test_to_wsl_path_maps_windows_drives(self):
+        if os.name != "nt":
+            self.skipTest("drive mapping only applies on Windows")
+        self.assertEqual(dev_e2e.to_wsl_path(Path("C:/Users/example")),
+                         "/mnt/c/Users/example")
 
     def test_account_fixture_output_is_parsed_strictly(self):
         output = ("BAKATA_CI_OWN_ORDER=12\nBAKATA_CI_OTHER_ORDER=34\n"
