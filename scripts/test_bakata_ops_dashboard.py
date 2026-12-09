@@ -8,13 +8,19 @@ def instance(name, tag="development"):
             "location":{"regionName":"us-east-1"}, "state":{"name":"running"}, "isStaticIp":True}
 
 class ControlTests(unittest.TestCase):
-    def test_two_aliases(self):
-        result = ops.select_instances([instance("bakata-dev-2gb"), instance("bakata-qa-2gb","qa")])
+    def test_two_environments(self):
+        result = ops.select_instances([instance("bakata-prod-2gb"), instance("bakata-qa-2gb","qa")])
         self.assertEqual(set(result), {"production","qa"})
-        self.assertEqual(result["production"]["actual"], "bakata-dev-2gb")
+        self.assertEqual(result["production"]["actual"], "bakata-prod-2gb")
         self.assertEqual(result["qa"]["tag"], "qa")
-    def test_ambiguity_fails_closed(self):
+    def test_deleted_legacy_name_is_not_production(self):
+        # bakata-dev-2gb was deleted by the owner; the historical name must not
+        # shadow or ambiguate the surviving production instance.
         result = ops.select_instances([instance("bakata-dev-2gb"), instance("bakata-prod-2gb")])
+        self.assertEqual(result["production"]["actual"], "bakata-prod-2gb")
+        self.assertIsNone(ops.select_instances([instance("bakata-dev-2gb")])["production"]["actual"])
+    def test_ambiguity_fails_closed(self):
+        result = ops.select_instances([instance("bakata-prod-2gb"), instance("bakata-prod-2gb")])
         self.assertEqual(result["production"]["state"],"unknown")
         self.assertIsNone(result["production"]["actual"])
     def test_account_guard(self):
@@ -28,7 +34,7 @@ class ControlTests(unittest.TestCase):
         self.assertIsNone(ops.deployment_summary({"environment":"bqi-qa-deploy","sha":"a"*40},[]))
         self.assertEqual(ops.deployment_summary({"environment":"production","sha":"a"*40},[])["state"],"unknown")
     def test_escape_and_no_fabricated_runtime(self):
-        data={"instances":ops.select_instances([instance("bakata-dev-2gb")]),"runs":[ops.run_summary({"id":7,"name":"<script>alert(1)</script>","head_sha":"a"*40,"conclusion":"success"})]}
+        data={"instances":ops.select_instances([instance("bakata-prod-2gb")]),"runs":[ops.run_summary({"id":7,"name":"<script>alert(1)</script>","head_sha":"a"*40,"conclusion":"success"})]}
         page=ops.render(data)
         self.assertIn("&lt;script&gt;",page)
         self.assertNotIn("<script>",page)
@@ -41,22 +47,22 @@ class ControlTests(unittest.TestCase):
         self.assertIsNone(ops.select_instances([row])["production"]["actual"])
 
     def test_host_binding(self):
-        rows=[dict(instance("bakata-dev-2gb"),privateIpAddress="172.26.1.7")]
-        managed=[{"InstanceId":"mi-"+"a"*17,"ComputerName":"ip-172-26-1-7.ec2.internal","PingStatus":"Online"}]
-        self.assertEqual(ops.host_targets(rows,managed)["production"][1],"ip-172-26-1-7")
+        rows=[dict(instance("bakata-prod-2gb"),privateIpAddress="172.26.0.229")]
+        managed=[{"InstanceId":"mi-"+"a"*17,"ComputerName":"ip-172-26-0-229.ec2.internal","PingStatus":"Online"}]
+        self.assertEqual(ops.host_targets(rows,managed)["production"][1],"ip-172-26-0-229")
         self.assertEqual(ops.host_targets(rows,managed*2),{})
         self.assertEqual(ops.host_targets(rows,[dict(managed[0],PingStatus="ConnectionLost")]),{})
     def test_observation_and_expiry(self):
-        raw="HOST ip-172-26-1-7\nHEAD "+"a"*40+"\nTRACKED_DIRTY 0\nRAM_KIB 100\nRAM_AVAILABLE_KIB 60\nDISK 100 85\nWP running healthy\nDB running healthy\nHTTP 200\n"
+        raw="HOST ip-172-26-0-229\nHEAD "+"a"*40+"\nTRACKED_DIRTY 0\nRAM_KIB 100\nRAM_AVAILABLE_KIB 60\nDISK 100 85\nWP running healthy\nDB running healthy\nHTTP 200\n"
         result={"Status":"Success","ResponseCode":0,"StandardOutputContent":raw,"ExecutionEndDateTime":"2026-12-06T22:00:00Z"}
-        o=ops.parse_observation(result,"ip-172-26-1-7","bakata-dev-2gb")
+        o=ops.parse_observation(result,"ip-172-26-0-229","bakata-prod-2gb")
         self.assertEqual((o["ram_pct"],o["disk_pct"]),(40,15))
         now=dt.datetime(2026,12,6,22,5,tzinfo=dt.timezone.utc)
-        self.assertTrue(ops.observation_fresh(o,"bakata-dev-2gb",now))
-        self.assertFalse(ops.observation_fresh(o,"bakata-prod-2gb",now))
-        self.assertFalse(ops.observation_fresh(o,"bakata-dev-2gb",now+dt.timedelta(minutes=20)))
-        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw+"HTTP 200\n"),"ip-172-26-1-7","bakata-dev-2gb"))
-        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw.replace("RAM_AVAILABLE_KIB 60","RAM_AVAILABLE_KIB 101")),"ip-172-26-1-7","bakata-dev-2gb"))
+        self.assertTrue(ops.observation_fresh(o,"bakata-prod-2gb",now))
+        self.assertFalse(ops.observation_fresh(o,"bakata-qa-2gb",now))
+        self.assertFalse(ops.observation_fresh(o,"bakata-prod-2gb",now+dt.timedelta(minutes=20)))
+        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw+"HTTP 200\n"),"ip-172-26-0-229","bakata-prod-2gb"))
+        self.assertIsNone(ops.parse_observation(dict(result,StandardOutputContent=raw.replace("RAM_AVAILABLE_KIB 60","RAM_AVAILABLE_KIB 101")),"ip-172-26-0-229","bakata-prod-2gb"))
     def test_probe_is_fixed(self):
         self.assertIn("git status --porcelain --untracked-files=no",ops.probe_command("qa","ip-172-26-4-126"))
         with self.assertRaises(ValueError):
@@ -66,8 +72,9 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(aws.call_count,1)
 
     def test_network_binding(self):
-        instances=ops.select_instances([instance("bakata-dev-2gb"),instance("bakata-qa-2gb","qa")])
-        addresses=[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-dev-2gb","ipAddress":"203.0.113.10"},
+        instances=ops.select_instances([instance("bakata-prod-2gb"),instance("bakata-qa-2gb","qa")])
+        # The static IP resource deliberately keeps its historical name.
+        addresses=[{"name":"bakata-dev-ip","isAttached":True,"attachedTo":"bakata-prod-2gb","ipAddress":"203.0.113.10"},
                    {"name":"bakata-qa-ip","isAttached":True,"attachedTo":"bakata-qa-2gb"}]
         network=ops.network_summary(instances,addresses)
         self.assertEqual(network["production"]["state"],"verified")
@@ -127,7 +134,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(assess(dict(obs,sha="b"*40),True)[0],"blocked")
         self.assertEqual(assess(dict(obs,dirty=1),True)[0],"blocked")
         self.assertEqual(assess(dict(obs,journal="reconciliation-required"),True)[0],"blocked")
-        self.assertIn("bakata-production-release",ops.probe_command("production","ip-172-26-1-7"))
+        self.assertIn("bakata-production-release",ops.probe_command("production","ip-172-26-0-229"))
         self.assertNotIn("bakata-production-release",ops.probe_command("qa","ip-172-26-4-126"))
 
     def test_attempt_scoped_job_metadata(self):
