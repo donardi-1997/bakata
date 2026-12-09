@@ -126,6 +126,29 @@ def sandbox_rows(worktrees, projects):
     return rows
 
 
+def docker_plan(rows):
+    """Dry-run suggestions only: never executes Docker commands."""
+    plan = []
+    for row in rows:
+        action = None
+        if row["orphaned"] and row["running"]:
+            action = "inspect: orphaned project still has running containers"
+        elif row["orphaned"] and (row["containers"] or row["volumes"]):
+            action = (f"docker compose -p {row['project']} down --volumes "
+                      "# only after confirming no agent owns it")
+        plan.append({
+            "project": row["project"],
+            "instance": row["instance"],
+            "environment": row["environment"],
+            "orphaned": row["orphaned"],
+            "running": row["running"],
+            "containers": row["containers"],
+            "volumes": row["volumes"],
+            "action": action,
+        })
+    return plan
+
+
 def git_dir(path):
     dotgit = Path(path) / ".git"
     if dotgit.is_dir():
@@ -259,13 +282,15 @@ def inventory(root=common.ROOT, stale_days=90, lock_stale_minutes=15, jobs=8):
     worktrees = worktree_rows(root, jobs=jobs)
     resources = docker_resources()
     slots = dev_slot.SlotManager().status()
+    sandboxes = sandbox_rows(worktrees, resources)
     return {
         "schema": "bakata.dev.inventory.v1",
         "generated_at": common.utc_now(),
         "root": str(root),
         "worktrees": worktrees,
         "branches": branch_rows(stale_days=stale_days),
-        "sandboxes": sandbox_rows(worktrees, resources),
+        "sandboxes": sandboxes,
+        "docker_plan": docker_plan(sandboxes),
         "git_locks": git_lock_rows(worktrees, lock_stale_minutes),
         "docker_space": docker_space(),
         "slots": slots,
@@ -307,6 +332,12 @@ def render(payload):
         state = "orphaned" if row["orphaned"] else ("running" if row["running"] else "stopped")
         lines.append(f"  {row['project']:<34} {state:<9} containers={row['containers']} "
                      f"volumes={row['volumes']}")
+    planned = [row for row in payload.get("docker_plan", []) if row["action"]]
+    if planned:
+        lines += ["", "Docker sandbox plan (dry-run; nothing is executed):"]
+        for row in planned:
+            lines.append(f"  {row['project']}: {row['action']}")
+        lines.append("  shared images/build cache are left untouched (other agents use them)")
     locks = payload["git_locks"]
     stale_locks = [row for row in locks if row["stale"]]
     stale_slots = [lease for lease in payload["slots"]["leases"] if lease["stale"]]

@@ -64,6 +64,25 @@ class SandboxProjectTest(unittest.TestCase):
         self.assertTrue(by_project["bakata-sbx-bbbb22-prod"]["orphaned"])
 
 
+class DockerPlanTest(unittest.TestCase):
+    def test_plans_only_orphaned_projects_and_never_executes(self):
+        rows = [
+            {"project": "bakata-sbx-aaaa11-control", "instance": "aaaa11",
+             "environment": "control", "orphaned": False, "running": 0,
+             "containers": 0, "volumes": 2},
+            {"project": "bakata-sbx-bbbb22-prod", "instance": "bbbb22",
+             "environment": "prod", "orphaned": True, "running": 0,
+             "containers": 0, "volumes": 2},
+            {"project": "bakata-sbx-cccc33-control", "instance": "cccc33",
+             "environment": "control", "orphaned": True, "running": 1,
+             "containers": 1, "volumes": 0},
+        ]
+        plan = {row["project"]: row for row in dev_inventory.docker_plan(rows)}
+        self.assertIsNone(plan["bakata-sbx-aaaa11-control"]["action"])
+        self.assertIn("down --volumes", plan["bakata-sbx-bbbb22-prod"]["action"])
+        self.assertTrue(plan["bakata-sbx-cccc33-control"]["action"].startswith("inspect"))
+
+
 class BranchInventoryTest(unittest.TestCase):
     def test_classifies_merged_gone_and_stale_branches(self):
         now = 1_800_000_000
