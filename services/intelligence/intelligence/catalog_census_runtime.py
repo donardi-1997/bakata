@@ -624,6 +624,12 @@ def main():
         else:
             result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time,
                           request_check=require_admin_request)
+        # Telemetry is best effort and never turns a completed capture into a failure.
+        try:
+            from .catalog_census_coordinator import snapshot
+            result["status_publication"] = adapter.publish_status(snapshot(args.root, now=int(time.time())))
+        except Exception as error:
+            result["status_publication"] = {"state": "not-published", "error": type(error).__name__}
     print(encode(result))
 
 
