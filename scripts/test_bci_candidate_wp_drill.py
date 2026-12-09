@@ -4,6 +4,7 @@ import unittest
 
 import bakata_candidate_wp_drill as drill
 import bakata_candidate_runtime_layer as runtime
+import bakata_candidate_rollback_drill as rollback
 
 
 class CandidateWpDrillTests(unittest.TestCase):
@@ -36,6 +37,25 @@ class CandidateWpDrillTests(unittest.TestCase):
         self.assertEqual([item["path"] for item in manifest["files"]], ["a.php", "z.php"])
         self.assertEqual([item["bytes"] for item in manifest["files"]], [1, 1])
         self.assertEqual(runtime.COMMIT, drill.COMMIT)
+
+    def test_rollback_mount_contract_uses_exact_volume_and_readonly_sources(self):
+        def layout(release):
+            return {"Mounts": [
+                {"Destination": "/var/www/html", "Name": drill.WP_VOLUME},
+                *[{"Destination": "/var/www/html/" + relative,
+                   "Source": str(release / relative), "Type": "bind", "RW": False}
+                  for relative in ("wp-content/themes/bakata",
+                                   "wp-content/plugins/bakata-core")]]}
+
+        rollback.expected_mounts(layout(drill.RELEASE), drill.RELEASE)
+        with self.assertRaises(ValueError):
+            rollback.expected_mounts(layout(drill.BASE_RELEASE), drill.RELEASE)
+        tampered = layout(drill.RELEASE)
+        tampered["Mounts"][1]["RW"] = True
+        with self.assertRaises(ValueError):
+            rollback.expected_mounts(tampered, drill.RELEASE)
+        self.assertEqual(rollback.STANDBY, drill.WP + "-rollback-standby")
+        self.assertEqual(rollback.TRIAL, drill.WP + "-rollback-trial")
 
 
 if __name__ == "__main__":

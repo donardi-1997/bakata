@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Restore an isolated, read-only-to-the-DB WordPress candidate on a private Docker network.
+"""Restore an isolated WordPress candidate on a private Docker network.
 
-No public ports, DNS/public egress, cron, commercial writes or original
-production secrets. A successful drill leaves the isolated containers for
-subsequent functional/restart checks; it does not activate production.
+DB permissions are bounded to the rehearsal schema: historical Bakatá Core
+requires writes and DDL during bootstrap. No public ports, public egress,
+cron, original production secrets or intentional commercial operations.
+A successful drill leaves the isolated containers for functional checks;
+it does not activate production.
 """
 from __future__ import annotations
 
@@ -82,7 +84,7 @@ def db_input(raw):
         proc.stdin.write(raw)
         proc.stdin.close()
         if proc.wait(timeout=30):
-            raise RuntimeError("database-readonly-grant-failed")
+            raise RuntimeError("database-clone-grant-failed")
 
 
 def verify_source():

@@ -136,13 +136,29 @@ No mover IP, activar servicios comerciales ni corregir el marcador viejo.
   `85d2ca58-87d3-4cc3-af19-4dc82de93b3e` Success/0: los 147 archivos
   de la release compuesta conservan propietario, tipos, modos, conjunto
   exacto y bytes frente al artefacto BPR más el manifest auxiliar.
+- Rollback negativo y real **solo de contenedor de ensayo**:
+  `scripts/bakata_candidate_rollback_drill.py`, SSM
+  `59b39382-0fcf-44d8-8cd2-986da390f2ea` Success/0. Una prueba
+  BPR-only reemplazó temporalmente al WP aislado con los mismos volumen,
+  imagen y red, pero mounts concretos sin fonts; el gate rechazó la
+  ausencia de `inter.woff2`. Se retiró el trial y se restauró el **mismo ID**
+  de contenedor original, su font y el HTTP home 200. Journal root-only
+  `wp-rollback-journal.json`, estado `rolled-back`, SHA-256
+  `0f4933cc3b0d0f2725dc9cedfc4a79f890812e91d5d827b625ba82f0d695606b`.
+  Comprobación independiente `43ad6454-88b9-48db-940f-cdacf1ad0f63`
+  Success/0: mounts compuestos read-only, WP y DB activos en red interna
+  sin puertos, identidad original y ausencia de standby/trial. Esto
+  demuestra rollback mecánico de un switch fallido, **no** compatibilidad
+  de versiones históricas, rollback de DB, DNS/IP ni activación comercial.
 
 ## Gates pendientes
 
-1. Completar ensayos de administración autenticada, recursos multimedia
-   completos, cero egress de todos los procesos comerciales y rollback.
-   WP/MariaDB ya arrancaron aislados; el ensayo funcional **no** prueba
-   autenticación administrativa ni rollback. `scripts/bakata_candidate_wp_drill.py`
+1. Completar ensayos de administración autenticada, cero egress de todos los
+   procesos comerciales y rollback transaccional de código+datos+infra.
+   Los siete medios imagen fueron validados por HTTP interno (`10ce0bb7-...`,
+   7/7 códigos 200 y longitudes exactas). El rollback aislado de mounts
+   descrito arriba no prueba rollback de datos ni cambio comercial.
+   `scripts/bakata_candidate_wp_drill.py`
    prepara una prueba separada: red
    Docker `internal`, ningún puerto publicado, límites de memoria, MariaDB
    con scheduler apagado, usuario WP con permisos restringidos al esquema
