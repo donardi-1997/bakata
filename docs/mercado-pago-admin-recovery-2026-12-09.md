@@ -134,3 +134,9 @@ respuesta exitosa de pago. No interceptar globalmente `WP_Error` para fabricar
 HTTP 200/401. Debe probarse el arranque completo Woo/Blocks y admin con caída
 del proveedor antes de habilitar comercio. El shim DOM no puede corregir un
 fatal anterior al render.
+
+Candidato posterior preparado, todavía no instalado:
+`mercado-pago-provider-outage-candidate-2026-12-09.md`. Corrige la ruta PHP
+en una copia exacta generada del ZIP y prueba Woo/Blocks/admin reales en
+sandbox con fallos inyectados. No equivale a parche desplegado ni pago sandbox
+real validado.
