@@ -45,7 +45,8 @@ final class InboundProcessor
         if($this->agent===null||($conversation['mode']??'ai')!=='ai'||$text===''||$preference!==null
             ||$this->policy->isSuppressed($contact,'all'))return;
         try{
-            $reply=$this->agent->respond(['conversation_id'=>(int)$conversation['id']],$text,[]);
+            // Contact stays in-process for identity checks; it is never persisted by the agent.
+            $reply=$this->agent->respond(['conversation_id'=>(int)$conversation['id'],'contact'=>$contact],$text,[]);
             $body=mb_substr(trim((string)($reply['text']??'')),0,2000);
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.

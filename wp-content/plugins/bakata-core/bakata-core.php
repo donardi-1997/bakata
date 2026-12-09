@@ -55,7 +55,10 @@ add_action('rest_api_init', static function (): void {
                 new \Bakata\Core\WhatsApp\GroundedRecommender($config)
             ),
             \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
-            new \Bakata\Core\WhatsApp\RuleBasedAgent()
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
         ),
         $config,
         $store,
