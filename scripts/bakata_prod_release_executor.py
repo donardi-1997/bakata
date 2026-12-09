@@ -162,6 +162,10 @@ def _point(current, target):
 
 def write_journal(path, row):
     path = Path(path)
+    parent = path.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        raise ValueError("unsafe-journal-directory")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
     staging = path.with_name(path.name + ".tmp")
     fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
