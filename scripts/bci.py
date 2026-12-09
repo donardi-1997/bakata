@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified local BCI entry point; full/nightly commands use read-only GitHub dispatch."""
+"""Unified local BCI entry point; dispatch validation only, resume is read-only."""
 import argparse
 import json
 from pathlib import Path
@@ -15,6 +15,9 @@ BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,240}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 WORKFLOWS = frozenset({"ci.yml", "bci-nightly.yml"})
 DISPATCH_ATTEMPTS = 12
+POLL_INTERVAL = 30
+MAX_POLLS = 120
+REPOSITORY = "donardi-1997/bakata"
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -139,6 +142,82 @@ def find_dispatch_run(rows, request_id, expected_sha=None):
     return matches[0]
 
 
+class TrackingInterrupted(RuntimeError):
+    """Run outcome unknown to this client; never dispatch again automatically."""
+
+
+def recovery_command(workflow, ref, sha, run_id, request_id, attempt=1):
+    return (f"py -3 scripts/bci.py resume {run_id} --workflow {workflow} "
+            f"--ref {ref} --sha {sha} --request-id {request_id} --attempt {attempt}")
+
+
+def read_run(run_id):
+    try:
+        result = subprocess.run(
+            ["gh", "api", f"repos/{REPOSITORY}/actions/runs/{run_id}"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+            encoding="utf-8", timeout=60,
+        )
+        return json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # Do not retry a quota/permission failure or reveal arbitrary CLI output.
+        raise TrackingInterrupted("GitHub run read interrupted; outcome unknown") from exc
+
+
+def validate_run(row, workflow, ref, sha, run_id, request_id, attempt):
+    if (type(row) is not dict or type(row.get("id")) is not int
+            or row["id"] != run_id or row.get("head_sha") != sha
+            or row.get("head_branch") != ref or row.get("event") != "workflow_dispatch"
+            or type(row.get("path")) is not str
+            or row["path"].split("@", 1)[0] != f".github/workflows/{workflow}"
+            or row.get("display_title") != "BCI dispatch " + request_id
+            or type(row.get("run_attempt")) is not int or row["run_attempt"] != attempt
+            or type(row.get("repository")) is not dict
+            or row["repository"].get("full_name") != REPOSITORY
+            or type(row.get("head_repository")) is not dict
+            or row["head_repository"].get("full_name") != REPOSITORY):
+        raise RuntimeError("run identity does not match exact BCI dispatch, SHA and attempt")
+
+
+def watch_run(workflow, ref, sha, run_id, request_id, attempt=1):
+    if (workflow not in WORKFLOWS or not isinstance(ref, str)
+            or not BRANCH.fullmatch(ref) or ref.startswith("-")
+            or not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or type(run_id) is not int or run_id < 1
+            or not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id)
+            or type(attempt) is not int or attempt < 1):
+        raise ValueError("invalid BCI resume identity")
+    sha = sha.lower()
+    print("Resume without dispatch: " + recovery_command(
+        workflow, ref, sha, run_id, request_id, attempt), flush=True)
+    last_status = None
+    for index in range(MAX_POLLS):
+        row = read_run(run_id)
+        validate_run(row, workflow, ref, sha, run_id, request_id, attempt)
+        status = row.get("status")
+        if status == "completed":
+            conclusion = row.get("conclusion")
+            if conclusion != "success":
+                raise RuntimeError("BCI run completed without success")
+            # Keep the existing clean-checkout and exact-current-ref checks.
+            try:
+                verify_full_ci_ref(workflow, ref, sha)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise TrackingInterrupted(
+                    "run succeeded but current-ref verification was interrupted"
+                ) from exc
+            print(f"BCI run {run_id} completed with success (SHA {sha}, attempt {attempt})")
+            return
+        if status not in {"queued", "in_progress", "waiting", "requested", "pending"}:
+            raise TrackingInterrupted("unknown GitHub run status; outcome unverified")
+        if status != last_status:
+            print(f"BCI run {run_id}: {status}", flush=True)
+            last_status = status
+        if index + 1 < MAX_POLLS:
+            time.sleep(POLL_INTERVAL)
+    raise TrackingInterrupted("BCI polling budget exhausted; outcome unverified")
+
+
 def dispatch_and_watch(workflow, ref, request_id=None):
     if workflow not in WORKFLOWS:
         raise ValueError("unsupported BCI workflow")
@@ -154,6 +233,9 @@ def dispatch_and_watch(workflow, ref, request_id=None):
     request_id = request_id or secrets.token_hex(12)
     if not REQUEST_ID.fullmatch(request_id):
         raise ValueError("invalid workflow request ID")
+    # Emit correlation before the write; even an ambiguous dispatch response
+    # must not cause an automatic second workflow_dispatch.
+    print(f"BCI dispatch identity: {workflow} {ref} {expected_sha} {request_id}", flush=True)
     run(["gh", "workflow", "run", workflow, "--ref", ref,
          "--field", "bci_request_id=" + request_id])
     encoded_ref = quote(ref, safe="")
@@ -163,26 +245,30 @@ def dispatch_and_watch(workflow, ref, request_id=None):
     )
     selected = None
     for attempt in range(DISPATCH_ATTEMPTS):
-        result = subprocess.run(
-            ["gh", "api", endpoint],
-            cwd=ROOT, check=True, stdout=subprocess.PIPE,
-            text=True, encoding="utf-8", timeout=60,
-        )
-        payload = json.loads(result.stdout)
+        try:
+            result = subprocess.run(
+                ["gh", "api", endpoint],
+                cwd=ROOT, check=True, stdout=subprocess.PIPE,
+                text=True, encoding="utf-8", timeout=60,
+            )
+            payload = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise TrackingInterrupted(
+                "dispatch submitted; locate its unique request ID in Actions, then resume by run ID"
+            ) from exc
         selected = find_dispatch_run(payload.get("workflow_runs"), request_id, expected_sha)
         if selected:
             break
         if attempt + 1 < DISPATCH_ATTEMPTS:
-            time.sleep(5)
+            time.sleep(POLL_INTERVAL)
     if selected is None:
-        raise RuntimeError("workflow dispatch was accepted but its unique run ID was not found")
+        raise TrackingInterrupted("dispatch submitted; unique run ID not located; do not redispatch")
     print(
         f"Watching {selected.get('html_url', 'GitHub Actions run')} "
         f"(SHA {expected_sha})",
         flush=True,
     )
-    run(["gh", "run", "watch", str(selected["id"]), "--exit-status"])
-    verify_full_ci_ref(workflow, ref, expected_sha)
+    watch_run(workflow, ref, expected_sha, selected["id"], request_id)
 
 
 def main():
@@ -201,6 +287,13 @@ def main():
     control_parser.add_argument("--ref", help="GitHub ref (defaults to current branch)")
     nightly_parser = subparsers.add_parser("nightly", help="dispatch and wait for extended/nightly diagnostics")
     nightly_parser.add_argument("--ref", default="main")
+    resume_parser = subparsers.add_parser("resume", help="read-only follow-up of an exact BCI dispatch; never dispatch")
+    resume_parser.add_argument("run_id", type=int)
+    resume_parser.add_argument("--workflow", required=True, choices=sorted(WORKFLOWS))
+    resume_parser.add_argument("--ref", required=True)
+    resume_parser.add_argument("--sha", required=True)
+    resume_parser.add_argument("--request-id", required=True)
+    resume_parser.add_argument("--attempt", type=int, default=1)
     args = parser.parse_args()
     try:
         if args.command == "fast":
@@ -234,6 +327,14 @@ def main():
             dispatch_and_watch("ci.yml", ref, request_id=request_id)
         elif args.command == "nightly":
             dispatch_and_watch("bci-nightly.yml", args.ref)
+        elif args.command == "resume":
+            watch_run(args.workflow, args.ref, args.sha, args.run_id, args.request_id, args.attempt)
+    except TrackingInterrupted as exc:
+        print(f"BCI tracking interrupted: {exc}. No new dispatch was attempted; resume the existing run.", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("BCI interrupted locally; an existing GitHub run may still be active. Do not redispatch.", file=sys.stderr)
+        return 2
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
         print(f"BCI command failed: {exc}", file=sys.stderr)
         return 1
