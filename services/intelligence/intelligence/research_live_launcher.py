@@ -16,6 +16,8 @@ import subprocess
 import time
 
 from .research_live_pilot import PilotLedger
+from .dropify_bridge import MAX_CATALOG_PAGE
+from .dropify_capture import MAX_PAGES_PER_RUN
 from .research_live_resources import STANDARD, COMPACT_LAB, memory_args, validate_profile, require_capacity
 
 DOCKER=("/usr/bin/docker","--host","unix:///var/run/docker.sock")
@@ -57,13 +59,14 @@ class RuntimeBinding:
             raise ValueError("Pilot PKI must remain in its private runtime root")
 
 
-def create_arguments(binding,scope,last,*,profile=STANDARD):
+def create_arguments(binding,scope,last,*,profile=STANDARD,first=1):
     validate_profile(profile)
     if (scope["run"]!=binding.run or scope["until"]!=binding.until
         or not re.fullmatch(r"[1-9][0-9]{0,9}",scope["store"])
         or not re.fullmatch(r"[0-9a-f]{32}",scope["attempt"])
         or type(scope["page"]) is not int or type(last) is not int
-        or not 1<=scope["page"]<=last<=3):
+        or type(first) is not int or not 1<=first<=scope["page"]<=last<=MAX_CATALOG_PAGE
+        or last-first>=MAX_PAGES_PER_RUN):
         raise ValueError("Reserved page scope mismatch")
     args=["create","--pull=never","--name","bk-pilot-page-"+scope["attempt"],"--interactive",
           "--network","container:"+binding.database,"--restart=no","--read-only",
@@ -80,7 +83,8 @@ def create_arguments(binding,scope,last,*,profile=STANDARD):
         args+=["--mount",f"type=bind,src={src},dst={dst},readonly"]
     for key,value in (("BAKATA_RESEARCH_LIVE_PILOT","1"),("BAKATA_PILOT_RUN",binding.run),
                       ("BAKATA_PILOT_STORE",scope["store"]),("BAKATA_PILOT_LAST",str(last)),
-                      ("BAKATA_PILOT_UNTIL",str(binding.until))):
+                      ("BAKATA_PILOT_UNTIL",str(binding.until)),
+                      ("BAKATA_PILOT_FIRST",str(first))):
         args+=["-e",key+"="+value]
     return args+[binding.worker_image,"page",scope["run"],scope["store"],str(scope["page"]),scope["attempt"]]
 
@@ -208,7 +212,7 @@ def _remove(ident):
         raise ValueError("Worker absence unconfirmed")
 
 
-def verify_created_worker(obj,binding,scope,last,*,profile=STANDARD):
+def verify_created_worker(obj,binding,scope,last,*,profile=STANDARD,first=1):
     """Reject runtime drift before starting a worker or handing it a secret."""
     validate_profile(profile)
     cfg=obj["Config"]
@@ -221,6 +225,7 @@ def verify_created_worker(obj,binding,scope,last,*,profile=STANDARD):
     expected_env={
         "BAKATA_RESEARCH_LIVE_PILOT":"1","BAKATA_PILOT_RUN":binding.run,
         "BAKATA_PILOT_STORE":scope["store"],"BAKATA_PILOT_LAST":str(last),
+        "BAKATA_PILOT_FIRST":str(first),
         "BAKATA_PILOT_UNTIL":str(binding.until),
     }
     env_entries=cfg["Env"] or []
@@ -296,14 +301,14 @@ class DockerPageLauncher:
             require_capacity(self.profile,active=("database","proxy"))
             left=deadline-time.monotonic()
             if left<=0:raise TimeoutError()
-            created=_command(create_arguments(self.binding,scope,s["last"],profile=self.profile),timeout=min(left,8))
+            created=_command(create_arguments(self.binding,scope,s["last"],profile=self.profile,first=s.get("first",1)),timeout=min(left,8))
             value=created.stdout.decode().strip()
             if created.returncode or not re.fullmatch(r"[0-9a-f]{64}",value):
                 # Creation outcome may be ambiguous. Keep reservation; do not
                 # guess a container ID or retry. External supervisor reconciles.
                 raise ValueError("Worker creation uncertain")
             obj=_inspect("container",value)
-            verify_created_worker(obj,self.binding,scope,s["last"],profile=self.profile)
+            verify_created_worker(obj,self.binding,scope,s["last"],profile=self.profile,first=s.get("first",1))
             ident=value
             if deadline<=time.monotonic():raise TimeoutError()
             return _attach(ident,stdin,deadline)

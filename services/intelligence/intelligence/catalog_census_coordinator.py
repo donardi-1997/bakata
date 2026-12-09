@@ -1,0 +1,729 @@
+"""Private real-catalog census checkpoints; no implicit reader authorization.
+
+Reuse the bounded connector archive/audit and local autocensus lock. Fixture
+receipts/schedules remain fixture-only. A tick cannot invoke a missing or
+unapproved live window adapter.
+"""
+import argparse
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import time
+
+from .dropify_capture import durable, policy, read_record
+from .dropify_catalog import MAX_BYTES
+from .dropify_bridge import decode
+from .dropify_census import audit
+from .research_local_autocensus import _lock
+from .research_local_history import changed
+from .research_local_receipts import LocalReceipts
+from .research_local_schedule import MIN_INTERVAL, MAX_INTERVAL
+from .research_live_pilot import PilotLedger
+from .storage import encode
+
+ROOT = Path("/var/lib/bakata-research/catalog-census")
+POLICY = Path("/etc/bakata/research/catalog-census-policy.json")
+KEY = {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": "CENSUS"}}
+MAX_WINDOW = 10
+MAX_SEED_BYTES = 32 * 1024 * 1024
+REFERENCE_TOTAL = 9999
+STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
+MAX_HISTORY = 20
+STATUS_AWS_SERVICES = ("sts", "rolesanywhere", "scheduler", "secretsmanager")
+
+
+def private_root(root):
+    root = Path(root)
+    LocalReceipts._path(root/"coordinator.sqlite")
+    return root
+
+
+@contextmanager
+def ledger(root):
+    with closing(LocalReceipts(private_root(root)/"coordinator.sqlite")) as receipts:
+        yield receipts
+
+
+def initialize(root, *, name, archive, now):
+    root = private_root(root)
+    if not re.fullmatch(r"catalog-[a-z0-9-]{1,40}", name):
+        raise ValueError("Explicit catalog census identity required")
+    archive = Path(archive)
+    if not archive.is_absolute() or archive.is_symlink() or not archive.is_file():
+        raise ValueError("Existing private bridge archive required")
+    info = archive.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+        raise ValueError("Private bridge archive required")
+    if any(root.iterdir()):
+        raise ValueError("Fresh coordinator root required; never reset a checkpoint")
+    with closing(LocalReceipts.initialize(root/"coordinator.sqlite")) as r:
+        state = {"schema": "bakata-real-census-checkpoint-v1", "name": name,
+                 "archive": str(archive), "archive_device": info.st_dev,
+                 "archive_inode": info.st_ino, "windows": 0, "active": None,
+                 "state": "ready", "next_page": 1, "pages_completed": 0,
+                 "unique_products": 0, "requests_observed": 0, "requests_new": 0,
+                  "errors": 0, "duplicates": 0, "initialized_at": now,
+                  "budget_charged": 0, "budget_days": {}, "policy_digest": None,
+                 "next_due": None, "recurrence_authorized": False,
+                  "goal_reached": False, "history_new": 0, "history_updated": 0,
+                  "history_unchanged": 0, "last_checkpoint_at": None,
+                  "authorized_total": None, "authorized_max_page": None,
+                  "authorized_goal": None}
+        r._txn(r._put(KEY, None, state))
+    return status(root, now=now)
+
+
+def window_key(number):
+    return {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": f"WINDOW#{number:04d}"}}
+
+
+def verified(root, r, state, *, now):
+    archive = Path(state["archive"])
+    info = archive.lstat()
+    if (archive.is_symlink() or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+            or (info.st_dev, info.st_ino) != (state["archive_device"], state["archive_inode"])):
+        raise ValueError("Archive identity changed")
+    windows = []
+    for n in range(1, state["windows"]+1):
+        receipt = r._read(window_key(n))
+        if receipt is None or receipt["state"] != "adopted":
+            raise ValueError("Window receipt missing or unresolved")
+        directory = root/receipt["directory"]
+        if directory.parent != root or directory.is_symlink():
+            raise ValueError("Window outside coordinator root")
+        windows.append(directory)
+    if not windows:
+        return None, None
+    with closing(sqlite3.connect(archive.as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Archive integrity failure")
+        result = audit(db, windows, now=datetime.fromtimestamp(now, timezone.utc))
+        archive_counts = {
+            "pages": db.execute("SELECT COUNT(*) FROM pages").fetchone()[0],
+            "observations": db.execute("SELECT COUNT(*) FROM observations").fetchone()[0],
+            "identities": db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0],
+            "first_at": db.execute("SELECT MIN(at) FROM pages").fetchone()[0],
+            "last_at": db.execute("SELECT MAX(at) FROM pages").fetchone()[0],
+        }
+    if (result["pages_archived"] != state["pages_completed"]
+            or result["unique_products_observed"] != state["unique_products"]
+            or result["next_page"] != state["next_page"]):
+        raise ValueError("Checkpoint differs from reverified census")
+    return result, archive_counts
+
+
+def status(root, *, now):
+    root = private_root(root)
+    with ledger(root) as r:
+        state = r._read(KEY)
+        if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
+            raise ValueError("Missing real census checkpoint")
+        result, archive = verified(root, r, state, now=now)
+        return {**state, "audit": result, "archive": archive,
+                "coverage_verified": False, "provider_total_verified": False,
+                "global_snapshot": False, "provider_calls_this_execution": 0}
+
+
+def window_history(root, r, state, limit=MAX_HISTORY):
+    """Bounded adopted-window receipts; missing fields remain unknown."""
+    rows = []
+    for n in range(max(1, state["windows"]-limit+1), state["windows"]+1):
+        receipt = r._read(window_key(n))
+        if receipt is None or receipt.get("state") != "adopted":
+            raise ValueError("Window receipt missing or unresolved")
+        rows.append({"window": n, "run": receipt.get("run"), "kind": receipt.get("kind"),
+                     "pages": receipt.get("pages"), "products": receipt.get("products"),
+                     "captured_at": receipt.get("captured_at"),
+                     "reader_state": receipt.get("reader_state"),
+                     "aws_services": receipt.get("aws_services")})
+    return rows
+
+
+def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
+    """Derived progress from durable records only; never a provider total."""
+    archive = archive or {}
+    def count(name):
+        value = state.get(name)
+        return value if type(value) is int and value >= 0 else None
+    discovered = count("unique_products")
+    observations = archive.get("observations") if type(archive.get("observations")) is int else None
+    identities = archive.get("identities") if type(archive.get("identities")) is int else None
+    repeated = (observations-identities if observations is not None and identities is not None
+                and observations >= identities else None)
+    pending = max(reference-discovered, 0) if discovered is not None else None
+    speed = eta = basis = None
+    first_at, last_at = archive.get("first_at"), archive.get("last_at")
+    if observations and isinstance(first_at, str) and isinstance(last_at, str):
+        try:
+            elapsed = (datetime.fromisoformat(last_at.replace("Z", "+00:00"))
+                       - datetime.fromisoformat(first_at.replace("Z", "+00:00"))).total_seconds()
+        except (ValueError, TypeError):
+            elapsed = 0
+        if elapsed >= 60:
+            rate = observations/elapsed
+            speed = round(rate*3600, 2)
+            goal = state.get("authorized_goal")
+            if type(goal) is int and discovered is not None and goal > discovered:
+                target, basis = goal, "goal"
+            else:
+                target, basis = reference, "reference"
+            if discovered is not None and target > discovered:
+                estimate = int(round((target-discovered)/rate))
+                eta = estimate if estimate <= 100*366*86400 else None
+    audit = state.get("audit") if isinstance(state.get("audit"), dict) else {}
+    stock_unknown = audit.get("stock_unknown") if type(audit.get("stock_unknown")) is int else None
+    state_name = state.get("state")
+    return {
+        "discovered": discovered,
+        "captured_pages": count("pages_completed"),
+        "captured_observations": observations,
+        "new": count("history_new"),
+        "updated": count("history_updated"),
+        "unchanged": count("history_unchanged"),
+        "pending_reference": pending,
+        "failed_windows": count("errors"),
+        "uncertain_windows": 1 if state.get("active") is not None else 0,
+        "duplicates": count("duplicates"),
+        "repeated_observations": repeated,
+        "stock_unknown": stock_unknown,
+        "speed_products_per_hour": speed,
+        "last_checkpoint_at": (last_at if isinstance(last_at, str) else state.get("last_checkpoint_at")),
+        "eta_seconds": eta,
+        "eta_basis": basis,
+        "next_page": state.get("next_page") if type(state.get("next_page")) is int else None,
+        "state": state_name if isinstance(state_name, str) else "unknown",
+        "reference_total": reference,
+        "coverage_verified": False,
+        "provider_total_verified": False,
+        "global_snapshot": False,
+    }
+
+
+def snapshot(root, *, now, reference=REFERENCE_TOTAL):
+    """Read-only operator status contract; no provider or commerce access."""
+    root = private_root(root)
+    with ledger(root) as r:
+        state = r._read(KEY)
+        if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
+            raise ValueError("Missing real census checkpoint")
+        result, archive = verified(root, r, state, now=now)
+        history = window_history(root, r, state)
+        capture = metrics({**state, "audit": result}, archive, history, reference=reference)
+        reader = "unknown"
+        services = {name: "unknown" for name in STATUS_AWS_SERVICES}
+        for item in reversed(history):
+            if item["reader_state"] == "reader-disabled-verified":
+                reader = "disabled-verified"
+            for name in item["aws_services"] or []:
+                if name in services:
+                    services[name] = "verified"
+        return {"schema": STATUS_SCHEMA, "published_at": now,
+                "source_sha": state.get("source_sha"),
+                "capture": capture, "history": history,
+                "components": {"reader": reader, "aws": services}}
+
+
+def adopt_pilot(root, pilot_path, *, now):
+    """Adopt archived BIF-01 evidence, never reissue a consumed reader page."""
+    root = private_root(root)
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
+        state = r._read(KEY)
+        if state is None or state["windows"] or state["active"] is not None:
+            raise ValueError("Historical seed requires a pristine census checkpoint")
+        s = pilot.status()
+        if (s["store"] != "1" or s["state"] not in ("pilot-limit", "terminal-page-observed")
+                or s["next_page"] != s["last"]+1 or not 1 <= s["last"] <= 3):
+            raise ValueError("Closed dedicated-reader pilot required")
+        rows = pilot.db.execute(
+            "SELECT page,reserved_at,state,raw,sha,rows FROM pages ORDER BY page"
+        ).fetchall()
+        if len(rows) != s["last"] or [row["page"] for row in rows] != list(range(1, s["last"]+1)):
+            raise ValueError("Incomplete pilot page sequence")
+        plan = policy(s["run"], s["store"], 1, s["last"], s["until"],
+                      s["operator"], s["source_ref"])
+        claim = dict(state, state="adopting", active={"kind": "historical-seed", "run": s["run"]})
+        r._txn(r._put(KEY, state, claim))
+        directory = root/"window-0001"
+        directory.mkdir(mode=0o700)
+        durable(directory/"run.json", encode(plan).encode())
+        hashes = []
+        for row in rows:
+            raw = row["raw"]
+            if (row["state"] != "archived" or not isinstance(raw, bytes)
+                    or hashlib.sha256(raw).hexdigest() != row["sha"]):
+                raise ValueError("Pilot evidence not archived or changed; claim retained")
+            page = row["page"]
+            durable(directory/f"attempt-{page:03d}.json",
+                    encode({"run": s["run"], "page": page, "at": row["reserved_at"]}).encode())
+            durable(directory/f"page-{page:03d}.json", raw)
+            hashes.append(row["sha"])
+        with closing(sqlite3.connect(Path(state["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
+            result = audit(db, [directory], now=datetime.fromtimestamp(now, timezone.utc))
+        receipt = {"state": "adopted", "directory": directory.name, "kind": "historical-seed",
+                   "run": s["run"], "pages": len(rows), "page_hashes": hashes,
+                   "pilot_ledger": str(pilot.path),
+                   "provider_calls_this_execution": 0, "original_requests": len(rows)}
+        updated = dict(state, windows=1, state=result["state"], active=None,
+                       next_page=result["next_page"], pages_completed=result["pages_archived"],
+                       unique_products=result["unique_products_observed"],
+                       requests_observed=len(rows), budget_charged=len(rows),
+                       budget_days=_days([row["reserved_at"] for row in rows]))
+        r._txn(r._put(window_key(1), None, receipt), r._put(KEY, claim, updated))
+    return status(root, now=now)
+
+
+def compare_observations(previous, current):
+    """Reuse existing history semantics without treating fixture rounds as real."""
+    before = {row["external_id"]: row for row in previous}
+    after = {}
+    result = {"new": 0, "updated": 0, "unchanged": 0, "duplicates": 0}
+    for row in current:
+        ident = row["external_id"]
+        if ident in after:
+            raise ValueError("Duplicate current observation; never silently deduplicate")
+        after[ident] = row
+        key = "new" if ident not in before else "updated" if changed(before[ident], row) else "unchanged"
+        result[key] += 1
+    # A bounded or partial window cannot establish supplier deletions/absence.
+    return {**result, "absence_assessed": False}
+
+
+def mode_policy(data, *, now):
+    """Validated separate policy modes; approval is never inferred from mode."""
+    expected = {"schema", "mode", "approved", "store", "interval_seconds", "pages_per_window",
+                "max_requests_per_day", "total_request_budget", "max_catalog_page",
+                "valid_until", "approval_ref", "goal_unique_products"}
+    if set(data) != expected or data["schema"] != "bakata-real-census-policy-v2":
+        raise ValueError("Unexpected modal census policy")
+    mode = data["mode"]
+    if mode not in ("initial", "maintenance"):
+        raise ValueError("Explicit initial or maintenance mode required")
+    if data["approved"] is not True:
+        return None
+    ints = ("interval_seconds", "pages_per_window", "max_requests_per_day",
+            "total_request_budget", "max_catalog_page", "valid_until")
+    if any(type(data[k]) is not int for k in ints):
+        raise ValueError("Invalid numeric authorization")
+    if mode == "initial":
+        valid = (data["interval_seconds"] == 300 and data["pages_per_window"] == MAX_WINDOW
+                 and 10 <= data["max_requests_per_day"] <= 2880
+                 and data["max_requests_per_day"] <= data["total_request_budget"] <= 20160
+                 and type(data["goal_unique_products"]) is int
+                 and 1 <= data["goal_unique_products"] <= 20000)
+    else:
+        valid = (MIN_INTERVAL <= data["interval_seconds"] <= MAX_INTERVAL
+                 and 1 <= data["pages_per_window"] <= MAX_WINDOW
+                 and data["pages_per_window"] <= data["max_requests_per_day"] <= 40
+                 and data["max_requests_per_day"] <= data["total_request_budget"] <= 280
+                 and data["goal_unique_products"] is None)
+    if (not valid or data["store"] != "1" or not 1 <= data["max_catalog_page"] <= 2000
+            or not now < data["valid_until"] <= now+7*86400
+            or not isinstance(data["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["approval_ref"])):
+        raise ValueError("Expired, missing or excessive modal authorization")
+    return data
+
+
+def read_policy(path, *, now):
+    path = Path(path)
+    info = path.lstat()
+    if (path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+        raise ValueError("Root-only explicit census policy required")
+    data = json.loads(read_record(path, 8192))
+    if data.get("schema") == "bakata-real-census-policy-v2":
+        return mode_policy(data, now=now)
+    expected = {"schema", "approved", "store", "interval_seconds", "pages_per_window",
+                "max_requests_per_day", "total_request_budget", "max_catalog_page",
+                "valid_until", "approval_ref"}
+    if set(data) != expected or data["schema"] != "bakata-real-census-policy-v1":
+        raise ValueError("Unexpected census policy")
+    if data["approved"] is not True:
+        return None
+    ints = ("interval_seconds", "pages_per_window", "max_requests_per_day",
+            "total_request_budget", "max_catalog_page", "valid_until")
+    if (any(type(data[k]) is not int for k in ints) or data["store"] != "1"
+            or not MIN_INTERVAL <= data["interval_seconds"] <= MAX_INTERVAL
+            or not 1 <= data["pages_per_window"] <= MAX_WINDOW
+            or not data["pages_per_window"] <= data["max_requests_per_day"] <= 40
+            or not data["max_requests_per_day"] <= data["total_request_budget"] <= 280
+            or not 1 <= data["max_catalog_page"] <= 2000
+            or not now < data["valid_until"] <= now+7*86400
+            or not isinstance(data["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["approval_ref"])):
+        raise ValueError("Expired, missing or excessive recurrent authorization")
+    return data
+
+
+def _day(now):
+    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _days(times):
+    result = {}
+    for at in times:
+        day = _day(at)
+        result[day] = result.get(day, 0)+1
+    return result
+
+
+def _plan_from_ledger(pilot):
+    s = pilot.status()
+    return policy(s["run"], s["store"], s.get("first", 1), s["last"],
+                  s["until"], s["operator"], s["source_ref"])
+
+
+def materialize_window(directory, pilot):
+    """Only immutable archived evidence; never call a transport or retry a page."""
+    s = pilot.status()
+    if s["state"] not in ("pilot-limit", "terminal-page-observed", "window-sealed"):
+        raise ValueError("Close/reconcile the runtime before publishing its checkpoint")
+    rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+    if (not rows or [r["page"] for r in rows] != list(range(s.get("first", 1), s["next_page"]))
+            or any(r["state"] != "archived" or hashlib.sha256(r["raw"]).hexdigest() != r["sha"] for r in rows)):
+        raise ValueError("Uncertain or changed page; never skip it")
+    plan_raw = encode(_plan_from_ledger(pilot)).encode()
+    plan_path = directory/"run.json"
+    if os.path.lexists(plan_path):
+        if read_record(plan_path, 8192) != plan_raw:
+            raise ValueError("Reserved plan changed")
+    else:
+        durable(plan_path, plan_raw)
+    for row in rows:
+        durable(directory/f"attempt-{row['page']:03d}.json",
+                encode({"run": s["run"], "page": row["page"], "at": row["reserved_at"]}).encode())
+        durable(directory/f"page-{row['page']:03d}.json", row["raw"])
+    if s["state"] == "window-sealed":
+        durable(directory/"closed.json", encode(pilot.seal_window()).encode())
+
+
+def _historical_audit(archive, directories, *, now):
+    with closing(sqlite3.connect(Path(archive).as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Historical archive integrity failure")
+        return audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
+
+
+def _historical_snapshot(directories):
+    """Read only the bounded, canonical records already admitted by audit."""
+    snapshots = []
+    total_bytes = 0
+    for directory in directories:
+        source = Path(directory)
+        raw = read_record(source/"run.json", 8192)
+        plan = json.loads(raw)
+        if plan != policy(plan["run"], plan["store"], plan["first"], plan["last"],
+                          plan["until"], plan["operator"], plan["source_ref"]):
+            raise ValueError("Invalid historical snapshot plan")
+        records = {"run.json": raw}
+        hashes, times = [], []
+        for page in range(plan["first"], plan["last"]+1):
+            path = source/f"page-{page:03d}.json"
+            marker = source/f"attempt-{page:03d}.json"
+            if not os.path.lexists(path):
+                if os.path.lexists(marker):
+                    raise ValueError("Uncertain historical reservation")
+                break
+            page_raw = read_record(path, MAX_BYTES)
+            attempt_raw = read_record(marker, 8192)
+            records[path.name] = page_raw
+            records[marker.name] = attempt_raw
+            hashes.append(hashlib.sha256(page_raw).hexdigest())
+            times.append(json.loads(attempt_raw)["at"])
+        close = source/"closed.json"
+        if os.path.lexists(close):
+            records[close.name] = read_record(close, 8192)
+        total_bytes += sum(len(value) for value in records.values())
+        if total_bytes > MAX_SEED_BYTES:
+            raise ValueError("Historical snapshot exceeds bounded adoption size")
+        snapshots.append((plan, records, hashes, times))
+    return snapshots
+
+
+def _verify_final_seed(pilot, snapshot, result, *, now):
+    plan, records, hashes, times = snapshot
+    state = pilot.status()
+    rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+    if (_plan_from_ledger(pilot) != plan or plan["store"] != "1"
+            or state["state"] not in ("pilot-limit", "terminal-page-observed")
+            or not rows or len(rows) != len(hashes)
+            or [row["page"] for row in rows] != list(range(plan["first"], state["next_page"]))
+            or (state["state"] == "pilot-limit" and state["next_page"] != plan["last"]+1)
+            or "closed.json" in records):
+        raise ValueError("Exact final closed seed ledger required")
+    for row, digest, reserved_at in zip(rows, hashes, times):
+        raw = records[f"page-{row['page']:03d}.json"]
+        at, page = decode(raw, datetime.fromtimestamp(now, timezone.utc))
+        if (row["state"] != "archived" or row["raw"] != raw
+                or row["sha"] != digest or row["reserved_at"] != reserved_at
+                or row["rows"] != len(page["rows"])
+                or row["captured_at"] != int(datetime.fromisoformat(at).timestamp())):
+            raise ValueError("Final seed ledger differs from audited evidence")
+    if (state["last_at"] != rows[-1]["captured_at"]
+            or (state["state"] == "terminal-page-observed") != (result["state"] == "terminal-page-observed")
+            or (result["next_page"] is not None and state["next_page"] != result["next_page"])):
+        raise ValueError("Final seed boundary mismatch")
+    # Empty terminal pages retain the preceding ID; compare the last nonempty
+    # row in the final window when present. Audit checks the global ordering.
+    for row in reversed(rows):
+        _, page = decode(row["raw"], datetime.fromtimestamp(now, timezone.utc))
+        if page["rows"]:
+            if state["last_id"] != page["rows"][-1]["external_id"]:
+                raise ValueError("Final seed ID mismatch")
+            break
+
+
+def adopt_windows(root, directories, pilot_path, *, now):
+    """Adopt an audited closed traversal; never replay or repair source evidence."""
+    root = private_root(root)
+    directories = tuple(Path(p) for p in directories)
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
+        state = r._read(KEY)
+        if (state is None or state["windows"] or state["active"] is not None
+                or not directories or state["requests_observed"] or state["requests_new"]
+                or state["budget_charged"]):
+            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
+        verified(root, r, state, now=now)  # revalidate the pinned archive inode
+        if any(os.path.lexists(root/f"window-{n:04d}") for n in range(1, len(directories)+1)):
+            raise ValueError("Existing seed destination; never overwrite evidence")
+        result = _historical_audit(state["archive"], directories, now=now)
+        snapshots = _historical_snapshot(directories)
+        _verify_final_seed(pilot, snapshots[-1], result, now=now)
+        if sum(len(s[2]) for s in snapshots) != result["pages_archived"]:
+            raise ValueError("Seed inventory differs from audit")
+        claim = dict(state, active={"kind": "historical-traversal"}, state="adopting")
+        r._txn(r._put(KEY, state, claim))
+        operations, times, copied = [], [], []
+        for n, (plan, records, hashes, attempts) in enumerate(snapshots, 1):
+            directory = root/f"window-{n:04d}"
+            directory.mkdir(mode=0o700)
+            for name, raw in records.items():
+                durable(directory/name, raw)
+            copied.append(directory)
+            times.extend(attempts)
+            receipt = {"state": "adopted", "kind": "historical-seed", "directory": directory.name,
+                       "run": plan["run"], "pages": len(hashes), "page_hashes": hashes,
+                       "pilot_ledger": str(pilot.path) if n == len(directories) else None}
+            operations.append(r._put(window_key(n), None, receipt))
+        # Re-audit the actual durable copies before advancing the checkpoint.
+        # On failure the active adoption claim persists for manual review.
+        if (_historical_snapshot(copied) != snapshots
+                or _historical_audit(state["archive"], copied, now=now) != result
+                or _historical_snapshot(directories) != snapshots):
+            raise ValueError("Historical source or durable copy changed")
+        updated = dict(state, windows=len(directories), active=None, state=result["state"],
+                       next_page=result["next_page"], pages_completed=result["pages_archived"],
+                       unique_products=result["unique_products_observed"], requests_observed=len(times),
+                       budget_charged=len(times), budget_days=_days(times))
+        r._txn(*operations, r._put(KEY, claim, updated))
+    return status(root, now=now)
+
+
+def _finalize(root, r, claim, *, adapter, read_only, now):
+    """Re-read the actual ledger/archive, never trust executor-reported counts."""
+    active = claim["active"]
+    directory = root/active["directory"]
+    plan = json.loads(read_record(directory/"run.json", 8192))
+    if plan != active["plan"]:
+        raise ValueError("Claimed authorization changed")
+    receipt = json.loads(read_record(directory/"runtime-receipt.json", 8192))
+    path = Path(receipt["pilot_ledger"])
+    if path.resolve() != path or root not in path.parents:
+        raise ValueError("Runtime ledger outside private coordinator root")
+    with closing(PilotLedger(path)) as pilot:
+        if (_plan_from_ledger(pilot) != plan or pilot.status()["state"] not in
+                ("pilot-limit", "terminal-page-observed") or receipt["reader_state"] != "reader-disabled-verified"
+                or receipt["egress_closed"] is not True):
+            raise ValueError("Runtime not independently closed/reconciled")
+        rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+        if (not rows or [row["page"] for row in rows] != list(range(plan["first"], pilot.status()["next_page"]))
+                or any(row["state"] != "archived" or
+                    read_record(directory/f"page-{row['page']:03d}.json", 262144) != row["raw"]
+                    or hashlib.sha256(row["raw"]).hexdigest() != row["sha"] for row in rows)):
+            raise ValueError("Uncertain page or changed runtime evidence")
+        attempts = [row["reserved_at"] for row in rows]
+        if any(not active["started_at"] <= at < plan["until"] for at in attempts):
+            raise ValueError("Request outside charged window")
+        hashes = [row["sha"] for row in rows]
+    windows = [root/r._read(window_key(n))["directory"] for n in range(1, claim["windows"]+1)]
+    with closing(sqlite3.connect(Path(claim["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Archive integrity failure")
+        result = audit(db, windows+[directory], now=datetime.fromtimestamp(now, timezone.utc))
+        current, previous = [], []
+        for row in rows:
+            at, page = decode(row["raw"], datetime.fromtimestamp(now, timezone.utc))
+            for product in page["rows"]:
+                current.append(product)
+                old = db.execute("SELECT payload FROM observations WHERE store=? AND id=? AND at<? ORDER BY at DESC LIMIT 1",
+                                 ("1", product["external_id"], at)).fetchone()
+                if old:
+                    previous.append(json.loads(old[0]))
+    history = compare_observations(previous, current)
+    if not read_only:
+        durable(directory/"publication-attempt.json", encode({"page_hashes": hashes}).encode())
+    publication = adapter.verify_publication(directory, hashes) if read_only else adapter.publish(directory, hashes)
+    if publication != {"state": "intelligence-verified", "page_hashes": hashes, "products": len(current)}:
+        raise ValueError("Exact Intelligence readback required before advancing checkpoint")
+    charges = dict(claim["budget_days"])
+    for day in active["charged_days"]:
+        charges[day] -= active["reserved"]
+    for day, count in _days(attempts).items():
+        charges[day] = charges.get(day, 0)+count
+    adopted = {"state": "adopted", "kind": "runtime", "directory": directory.name,
+               "run": plan["run"], "pages": len(rows), "page_hashes": hashes,
+               "products": len(current), "captured_at": at,
+               "reader_state": receipt["reader_state"],
+               "aws_services": ["sts", "rolesanywhere", "scheduler"],
+               "pilot_ledger": str(path), "publication": publication, "history": history}
+    target = active.get("goal_target")
+    reached = target is not None and result["unique_products_observed"] >= target
+    updated = dict(claim, active=None, state="goal-reached" if reached else result["state"],
+                   windows=claim["windows"]+1,
+                   goal_reached=reached,
+                   next_page=result["next_page"], pages_completed=result["pages_archived"],
+                   unique_products=result["unique_products_observed"],
+                   requests_observed=claim["requests_observed"]+len(rows),
+                   requests_new=claim["requests_new"]+len(rows),
+                   budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
+                   budget_days=charges,
+                   next_due=None if reached or result["next_page"] is None else now+active["interval_seconds"],
+                   last_history=history,
+                   history_new=claim.get("history_new", 0)+history["new"],
+                   history_updated=claim.get("history_updated", 0)+history["updated"],
+                   history_unchanged=claim.get("history_unchanged", 0)+history["unchanged"],
+                   duplicates=claim.get("duplicates", 0)+history["duplicates"],
+                   last_checkpoint_at=at)
+    r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
+
+
+def reconcile_active(root, *, adapter, now):
+    """Explicit read-only recovery. Never executes the runtime or replays persist."""
+    root = private_root(root)
+    with _lock(root), ledger(root) as r:
+        claim = r._read(KEY)
+        if claim["active"] is None or claim["active"].get("kind") != "runtime":
+            raise ValueError("No active runtime claim")
+        _finalize(root, r, claim, adapter=adapter, read_only=True, now=now)
+    return status(root, now=now)
+
+
+def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None,
+         control_check=None):
+    """One durable bounded tick; no implicit deployment/identity/transport."""
+    root = private_root(root)
+    clock = (lambda: now) if clock is None else clock
+    with _lock(root), ledger(root) as r:
+        result = status(root, now=now)
+        if result["active"] is not None:
+            return {**result, "tick_state": "blocked-active-claim", "next_update": None}
+        if not Path(policy_path).exists():
+            return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+        approved = read_policy(policy_path, now=now)
+        if approved is None:
+            return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+        control = control_check(now) if control_check is not None else "run"
+        if control not in ("run", "pause", "cancel"):
+            raise ValueError("Unexpected capture control")
+        if control != "run":
+            return {**result, "tick_state": "paused" if control == "pause" else "cancelled",
+                    "next_update": None, "reader_activated": False}
+        if adapter is None:
+            return {**result, "tick_state": "blocked-runtime-admission", "next_update": None,
+                    "recurrence_authorized": True, "reader_activated": False}
+        state = r._read(KEY)
+        digest = hashlib.sha256(encode(approved).encode()).hexdigest()
+        if state["policy_digest"] not in (None, digest):
+            raise ValueError("Policy changed; explicit reconciliation required, no budget reset")
+        goal = approved.get("goal_unique_products")
+        if state["goal_reached"] or (goal is not None and result["unique_products"] >= goal):
+            return {**result, "tick_state": "goal-reached", "next_update": None}
+        if state["next_page"] is None:
+            return {**result, "tick_state": "terminal-page-observed", "next_update": None}
+        if state["next_due"] is not None and now < state["next_due"]:
+            return {**result, "tick_state": "not-due", "next_update": state["next_due"]}
+        if request_check is not None and request_check(approved, now) is not True:
+            return {**result, "tick_state": "awaiting-admin-request", "next_update": None}
+        # Charge the entire possible window BEFORE activation/provisioning.
+        # At a UTC rollover charge both possible days conservatively; only a
+        # fully reconciled ledger may release proven unused reservations.
+        until = min(now+270, approved["valid_until"])
+        days = sorted({_day(now), _day(until-1)})
+        remaining = [approved["pages_per_window"],
+                     approved["max_catalog_page"]-state["next_page"]+1,
+                     approved["total_request_budget"]-state["budget_charged"]]
+        if goal is not None:
+            remaining.append((goal-result["unique_products"]+9)//10)
+        remaining.extend(approved["max_requests_per_day"]-state["budget_days"].get(day, 0) for day in days)
+        count = min(remaining)
+        if count <= 0 or until-now < 30:
+            return {**result, "tick_state": "authorization-budget-or-deadline-limit",
+                    "next_update": None}
+        if not state["windows"]:
+            raise ValueError("Adopt the verified predecessor before recurring continuation")
+        previous = r._read(window_key(state["windows"]))
+        if not previous.get("pilot_ledger"):
+            raise ValueError("Exact closed predecessor ledger required")
+        import uuid
+        prior_plan = json.loads(read_record(root/previous["directory"]/"run.json", 8192))
+        plan = policy("pilot-"+uuid.uuid4().hex[:16], "1", state["next_page"],
+                      state["next_page"]+count-1, until, approved["approval_ref"], prior_plan["source_ref"])
+        active = {"kind": "runtime", "plan": plan, "directory": f"window-{state['windows']+1:04d}",
+                  "reserved": count, "charged_days": days, "started_at": now,
+                  "interval_seconds": approved["interval_seconds"],
+                  "goal_target": goal, "policy_digest": digest,
+                  "predecessor_ledger": previous["pilot_ledger"]}
+        charges = dict(state["budget_days"])
+        for day in days:
+            charges[day] = charges.get(day, 0)+count
+        claim = dict(state, active=active, policy_digest=digest,
+                     budget_charged=state["budget_charged"]+count, budget_days=charges,
+                     recurrence_authorized=True,
+                     authorized_total=approved["total_request_budget"],
+                     authorized_max_page=approved["max_catalog_page"],
+                     authorized_goal=goal)
+        r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
+        try:
+            adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
+            _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))
+        except BaseException:
+            blocked = dict(claim, errors=claim["errors"]+1)
+            r._txn(r._put(KEY, claim, blocked))
+            raise
+    return {**status(root, now=int(clock())), "tick_state": "window-reconciled",
+            "next_update": status(root, now=int(clock()))["next_due"]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    sub = parser.add_subparsers(dest="action", required=True)
+    init = sub.add_parser("init")
+    init.add_argument("--name", required=True)
+    init.add_argument("--archive", required=True, type=Path)
+    seed = sub.add_parser("adopt-pilot")
+    seed.add_argument("--ledger", required=True, type=Path)
+    sub.add_parser("status")
+    sub.add_parser("tick")
+    a = parser.parse_args()
+    now = int(time.time())
+    if a.action == "init":
+        result = initialize(a.root, name=a.name, archive=a.archive, now=now)
+    elif a.action == "adopt-pilot":
+        result = adopt_pilot(a.root, a.ledger, now=now)
+    elif a.action == "tick":
+        result = tick(a.root, now=now)
+    else:
+        result = status(a.root, now=now)
+    print(encode(result))
+
+
+if __name__ == "__main__":
+    main()

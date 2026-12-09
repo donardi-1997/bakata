@@ -2,9 +2,9 @@
 # Only the disposable GitHub Actions runner, never the dev host.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || { echo 'Isolated hosted CI required'; exit 1; }
-[[ ( $# == 2 || $# == 3 ) && -f $1 && -f $2 ]] || { echo 'Pass validated Dropify ZIP and WooCommerce ZIP [normal-offset]'; exit 1; }
+[[ ( $# == 2 || $# == 3 ) && -f $1 && -f $2 ]] || { echo 'Pass validated Dropify ZIP and WooCommerce ZIP [normal-offset|commercial|commercial-draft]'; exit 1; }
 variant=${3:-catalog-only}
-[[ "$variant" == catalog-only || "$variant" == normal-offset ]] || exit 1
+[[ "$variant" == catalog-only || "$variant" == normal-offset || "$variant" == commercial || "$variant" == commercial-draft ]] || exit 1
 dropify=$(realpath "$1")
 woo=$(realpath "$2")
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,6 +33,7 @@ cp "$woo" "$temp/woocommerce.zip"
 cp "$repo/tools/dropify-quarantine/sandbox-fixture.php" "$temp/sandbox-fixture.php"
 cp "$repo/scripts/test-dropify-sandbox-http.php" "$temp/http.php"
 cp "$repo/scripts/dropify-capture-page.php" "$temp/capture-page.php"
+cp "$repo/scripts/test-dropify-commercial-draft-wordpress.php" "$temp/commercial-draft.php"
 chmod 644 "$temp/"*
 # Match the pinned runtime already used by compose.yaml. No mutable image tags.
 db_image='mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5'
@@ -82,12 +83,15 @@ cli plugin install /fixtures/dropify.zip || { echo 'Dropify package installation
 echo "Activate audited Dropify $variant package"
 cli plugin activate wc-dropi-integration || { echo 'Dropify activation failed' >&2; exit 1; }
 cli plugin is-active wc-dropi-integration || { echo 'Dropify inactive after activation' >&2; exit 1; }
-if [[ "$variant" == normal-offset ]]; then
+if [[ "$variant" == normal-offset || "$variant" == commercial || "$variant" == commercial-draft ]]; then
   test "$(cli plugin get wc-dropi-integration --field=version)" = 4.7.3
   # Fixture only: no real token, no provider call, no checkout or order.
   cli eval 'if (get_option("bk_fixture_http_calls",0) || get_option("bk_fixture_unexpected_provider")!==false || get_option("bk_fixture_bad_request")!==false) throw new RuntimeException("Unexpected outbound attempt during boot"); foreach(["wp_ajax_nopriv_import","wp_ajax_nopriv_get-woo-products","wp_ajax_nopriv_send_order_to_dropi"] as $hook) if(has_action($hook)) throw new RuntimeException("Anonymous commercial hook"); if(!class_exists("WooCommerce") || !class_exists("WC_Product_Simple")) throw new RuntimeException("WooCommerce runtime missing"); if(get_option("woocommerce_default_country")!=="CO" || get_option("woocommerce_currency")!=="COP") throw new RuntimeException("Fixture country/currency mismatch");'
   cli eval '$p=new WC_Product_Simple(); $p->set_name("Synthetic Dropify compatibility draft"); $p->set_status("draft"); $p->set_regular_price("10000"); $id=$p->save(); $r=wc_get_product($id); if(!$id||!$r||$r->get_status()!=="draft"||$r->get_regular_price()!=="10000") throw new RuntimeException("Draft CRUD failed"); $r->set_regular_price("11000"); $r->save(); if(wc_get_product($id)->get_regular_price()!=="11000") throw new RuntimeException("Draft update failed"); if(wp_count_posts("product")->publish||wc_orders_count("processing")) throw new RuntimeException("Unexpected commercial mutation"); $r->delete(true); if(wc_get_product($id)) throw new RuntimeException("Fixture delete failed"); if(get_option("bk_fixture_http_calls",0)||get_option("bk_fixture_unexpected_provider")!==false||get_option("bk_fixture_bad_request")!==false) throw new RuntimeException("Unexpected outbound attempt");'
-  echo 'Normal offset candidate: pinned WordPress/WooCommerce activation and synthetic draft CRUD PASS; provider requests zero.'
+  if [[ "$variant" == commercial-draft ]]; then
+    cli eval-file /fixtures/commercial-draft.php
+  fi
+  echo "$variant candidate: pinned WordPress/WooCommerce activation and synthetic draft CRUD PASS; provider requests zero."
   exit 0
 fi
 cli eval 'global $wpdb; $table=$wpdb->prefix."dropi_tokens"; if($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s",$wpdb->esc_like($table)))!==null) throw new RuntimeException("Activation migrated token table"); if($wpdb->query("CREATE TABLE `".$table."` (id int NOT NULL PRIMARY KEY, store tinytext NOT NULL, token varchar(1000) NOT NULL, create_prod_empr boolean, sync varchar(50))")===false) throw new RuntimeException("Fixture schema"); if($wpdb->insert($table,["id"=>7,"store"=>"Fixture store","token"=>"ci-only-token-canary","create_prod_empr"=>0,"sync"=>"MANUALMENTE"])!==1) throw new RuntimeException("Fixture token row");'

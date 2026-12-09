@@ -57,10 +57,12 @@ final class BakataLiveCatalogHttpGate
             || !current_user_can('manage_options')
             || !function_exists('bakata_catalog_batch_scope')
             || !function_exists('bakata_catalog_batch_approval')
-            || !defined('BAKATA_DROPIFY_BATCH_FIRST') || BAKATA_DROPIFY_BATCH_FIRST !== 1
+            || !defined('BAKATA_DROPIFY_BATCH_FIRST') || !is_int(BAKATA_DROPIFY_BATCH_FIRST)
+            || BAKATA_DROPIFY_BATCH_FIRST < 1
             || !defined('BAKATA_DROPIFY_BATCH_LAST')
             || !is_int(BAKATA_DROPIFY_BATCH_LAST)
-            || BAKATA_DROPIFY_BATCH_LAST < 1 || BAKATA_DROPIFY_BATCH_LAST > 3
+            || BAKATA_DROPIFY_BATCH_LAST < BAKATA_DROPIFY_BATCH_FIRST || BAKATA_DROPIFY_BATCH_LAST > 2000
+            || BAKATA_DROPIFY_BATCH_LAST - BAKATA_DROPIFY_BATCH_FIRST >= 10
             || !defined('BAKATA_DROPIFY_BATCH_UNTIL')
             || count($scope) !== 5
             || array_diff(array_keys($scope),['run','store','page','until','attempt'])
@@ -68,7 +70,7 @@ final class BakataLiveCatalogHttpGate
             || !preg_match('/\Apilot-[A-Za-z0-9_-]{1,58}\z/D',$scope['run'])
             || !is_string($scope['store']??null)
             || !preg_match('/\A[1-9][0-9]{0,9}\z/D',$scope['store'])
-            || !is_int($scope['page']??null) || $scope['page'] < 1
+            || !is_int($scope['page']??null) || $scope['page'] < BAKATA_DROPIFY_BATCH_FIRST
             || $scope['page'] > BAKATA_DROPIFY_BATCH_LAST
             || !is_int($scope['until']??null) || $scope['until'] !== BAKATA_DROPIFY_BATCH_UNTIL
             || $scope['until'] <= time() || $scope['until'] > time()+1800

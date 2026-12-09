@@ -2,15 +2,11 @@
 import json
 from pathlib import Path
 
-ACCOUNT = "765761474007"
-REGION = "us-east-1"
+from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS
 REPOSITORY = "donardi-1997/bakata"
 PREFIX = "repo:donardi-1997@306037785/bakata@1472601840:environment:"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
-TARGETS = {
-    "production": ("BakataReleaseProductionPreflight", "mi-03c850e1e5e8f0cc5"),
-    "qa": ("BakataReleaseQaPreflight", "mi-0a10430256ad6f22d"),
-}
+TARGETS = {target: (d.preflight_role, d.managed_instance) for target, d in DESTINATIONS.items()}
 PATH = "infra/iam/bakata-release-identity.proposed.json"
 PRODUCTION_APPROVAL = {
     "mode": "single-owner-explicit-dispatch",

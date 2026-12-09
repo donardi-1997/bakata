@@ -79,3 +79,38 @@ class CensusTests(unittest.TestCase):
         self.db.commit()
         with self.assertRaisesRegex(ValueError,"observations differ"):
             self.audit([first])
+
+    def sealed(self):
+        first=self.window(1,1)
+        plan=json.loads((first/"run.json").read_bytes())
+        plan["last"]=10
+        (first/"run.json").write_text(json.dumps(plan))
+        receipt={"schema":"bakata-live-window-close-v1","run":plan["run"],
+                 "first":1,"last":10,"next_page":2,
+                 "page_sha256":[hashlib.sha256((first/"page-001.json").read_bytes()).hexdigest()]}
+        (first/"closed.json").write_text(json.dumps(receipt))
+        return first
+
+    def test_sealed_handoff_reconciles_without_replaying_archived_page(self):
+        first=self.sealed()
+        second=self.window(2,10)
+        result=self.audit([first,second])
+        self.assertEqual((result["pages_archived"],result["unique_products_observed"],self.calls),(10,100,10))
+        self.assertEqual(result["next_page"],11)
+
+    def test_sealed_boundary_cannot_hide_uncertain_attempt(self):
+        first=self.sealed()
+        (first/"attempt-002.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError,"Attempt after sealed"):
+            self.audit([first])
+
+    def test_sealed_handoff_rejects_expanded_authorization_and_changed_hash(self):
+        first=self.sealed()
+        second=self.window(2,11)
+        with self.assertRaisesRegex(ValueError,"expand"):
+            self.audit([first,second])
+        receipt=json.loads((first/"closed.json").read_bytes())
+        receipt["page_sha256"]=["a"*64]
+        (first/"closed.json").write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError,"receipt"):
+            self.audit([first])

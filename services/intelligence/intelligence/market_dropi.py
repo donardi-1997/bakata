@@ -19,6 +19,7 @@ import sqlite3
 
 from .dropify_bridge import APP_ID, FIELDS, decimal, text
 from .dropify_catalog import MAX_ROWS
+from .references import ref
 
 MAX_AGE = timedelta(days=1)
 MAX_MARKET_CANDIDATES = 60
@@ -93,10 +94,10 @@ def catalog_candidates(path: Path, store: str, *, limit: int = 40, offset: int =
         if stock is not None and (payload["type"] != "simple" or type(stock) is not int
                                   or not 0 <= stock <= 1_000_000):
             raise ValueError("Invalid bridge candidate stock")
-        if (not isinstance(page_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", page_sha)
-                or not isinstance(approval_ref, str)
-                or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", approval_ref)):
+        if not isinstance(page_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", page_sha):
             raise ValueError("Missing bridge page provenance")
+        # Match the bridge writer's opaque reference contract; preserve exact bytes.
+        ref(approval_ref)
         # Fail closed on malformed or materially future timestamps.
         captured = datetime.fromisoformat(captured_at)
         if (captured.utcoffset() is None

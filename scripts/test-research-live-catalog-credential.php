@@ -21,4 +21,13 @@ bakata_live_credential_provision($db,'7',$token,2);ck($db->writes===1);
 blocked(fn()=>bakata_live_credential_provision($db,'7','other-token',3));
 blocked(fn()=>bakata_live_credential_provision($db,'8',$token,3));ck($db->writes===1);
 $db->prefix='commercial_';blocked(fn()=>bakata_live_credential_provision($db,'7',$token,1));
+$db=new TestDb();
+blocked(fn()=>bakata_live_credential_provision($db,'7',$token,5,4,13));
+ck($db->writes===0);
+bakata_live_credential_provision($db,'7',$token,4,4,13);
+bakata_live_credential_provision($db,'7',$token,13,4,13);
+ck($db->writes===1);
+foreach ([[3,4,13],[14,4,13],[4,4,14],[2001,1992,2001]] as [$page,$first,$last]) {
+    blocked(fn()=>bakata_live_credential_provision($db,'7',$token,$page,$first,$last));
+}
 echo "Private credential frame and isolated DB binding PASS (synthetic only).\n";

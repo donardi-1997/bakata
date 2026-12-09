@@ -36,6 +36,7 @@ def audit(db,windows,*,now):
         seen=set()
         pages=stock_positive=stock_zero=stock_unknown=0
         terminal=False
+        handoff_ceiling=None
         for directory in windows:
             directory=Path(directory)
             if directory.is_symlink() or not directory.is_dir() or terminal:
@@ -48,8 +49,27 @@ def audit(db,windows,*,now):
                 store,binding=p["store"],p["source_ref"]
             if p["store"]!=store or p["source_ref"]!=binding or p["first"]!=expected or p["run"] in seen_runs:
                 raise ValueError("Window scope or continuity mismatch")
+            if handoff_ceiling is not None and p["last"]>handoff_ceiling:
+                raise ValueError("Sealed window remainder cannot expand its authorization")
+            close_path=directory/"closed.json"
+            close=None
+            if close_path.exists() or close_path.is_symlink():
+                close=json.loads(read_record(close_path,8192),object_pairs_hook=unique)
+                if (not isinstance(close,dict) or set(close)!={"schema","run","first","last","next_page","page_sha256"}
+                        or close["schema"]!="bakata-live-window-close-v1"
+                        or (close["run"],close["first"],close["last"])!=(p["run"],p["first"],p["last"])
+                        or type(close["next_page"]) is not int
+                        or not p["first"]<close["next_page"]<=p["last"]
+                        or not isinstance(close["page_sha256"],list)):
+                    raise ValueError("Invalid explicit window closure")
+                if any((directory/f"page-{n:03d}.json").exists() or (directory/f"attempt-{n:03d}.json").exists()
+                       for n in range(close["next_page"],p["last"]+1)):
+                    raise ValueError("Attempt after sealed boundary; never skip uncertain calls")
+            window_hashes=[]
             seen_runs.add(p["run"])
             for page in range(p["first"],p["last"]+1):
+                if close is not None and page==close["next_page"]:
+                    break
                 path=directory/f"page-{page:03d}.json"
                 marker=directory/f"attempt-{page:03d}.json"
                 if not path.exists():
@@ -71,6 +91,7 @@ def audit(db,windows,*,now):
                 if (data["store_id"],data["page"],data["page_size"],data["approval_ref"],data["query_sha256"])!=(store,page,10,approval(p["run"],page),hashlib.sha256(b"").hexdigest()):
                     raise ValueError("Page scope mismatch")
                 sha=hashlib.sha256(raw).hexdigest()
+                window_hashes.append(sha)
                 archived=db.execute("SELECT store,at,page,size,operator,rows,approval_ref,query_sha256 FROM pages WHERE sha=?",(sha,)).fetchone()
                 if archived!=(store,at,page,10,p["operator"],len(data["rows"]),data["approval_ref"],data["query_sha256"]):
                     raise ValueError("Page not archived; recover capture first")
@@ -93,7 +114,13 @@ def audit(db,windows,*,now):
                 pages+=1
                 terminal=not data["possible_next"]
             # Incomplete window may resume, but cannot be bypassed with another authorization.
-            if not terminal and expected<=p["last"] and directory!=Path(windows[-1]):
+            if close is not None:
+                if terminal or expected!=close["next_page"] or window_hashes!=close["page_sha256"]:
+                    raise ValueError("Sealed receipt does not match archived boundary")
+                handoff_ceiling=p["last"]
+            elif expected>p["last"]:
+                handoff_ceiling=None
+            if not terminal and expected<=p["last"] and close is None and directory!=Path(windows[-1]):
                 raise ValueError("Incomplete non-final window")
         state="terminal-page-observed" if terminal else "page-ceiling-reached" if expected>MAX_CATALOG_PAGE else "incomplete"
         return {"schema":"bakata-dropify-census-v1","store_id":store,"state":state,

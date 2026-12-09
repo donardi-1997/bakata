@@ -10,7 +10,7 @@
     "production": {
       "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionPreflight",
       "environment": "production",
-      "managed_instance": "mi-03c850e1e5e8f0cc5",
+      "managed_instance": "mi-071156ed6317fad48",
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [

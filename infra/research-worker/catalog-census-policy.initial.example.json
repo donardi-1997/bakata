@@ -1,0 +1,14 @@
+{
+  "schema": "bakata-real-census-policy-v2",
+  "mode": "initial",
+  "approved": false,
+  "store": "1",
+  "interval_seconds": 300,
+  "pages_per_window": 10,
+  "max_requests_per_day": 100,
+  "total_request_budget": 100,
+  "max_catalog_page": 100,
+  "valid_until": null,
+  "approval_ref": null,
+  "goal_unique_products": 1000
+}

@@ -96,7 +96,10 @@ final class ObservedResearchAttempt
         } finally { $wpdb->suppress_errors($prior); }
     }
     public static function render(string $request): void {
-        $r=self::current($request);
+        self::renderResult(self::current($request));
+    }
+    /** Render the same read result used by the dossier summary. */
+    public static function renderResult(?array $r): void {
         if (!$r) { echo '<p><strong>Pendiente de búsqueda piloto · No enviada</strong></p>'; return; }
         $labels=['reserved'=>'Intento reservado · Resultado no confirmado','completed'=>'Búsqueda finalizada · Pendiente de revisión','uncertain'=>'Resultado incierto · Sin reintento automático'];
         if (!isset($labels[$r['state']])) throw new \RuntimeException('Unknown state');

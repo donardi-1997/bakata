@@ -52,8 +52,11 @@ catch (OutOfRangeException $e) {}
 $path=tempnam(sys_get_temp_dir(),'bif-test-');
 try {
     file_put_contents($path,$raw); chmod($path,0640); touch($path,$now);
-    check(View::read($path,$now)['status']==='fresh');
-    check(View::read($path,$now+901)['status']==='stale');
+    check(View::read($path,$now)===['status'=>'fresh','data'=>$d]);
+    check(View::read($path,$now+901)===['status'=>'stale','data'=>null]);
+    touch($path,$now+901);
+    check(View::read($path,$now+901)===['status'=>'stale','data'=>null]);
+    touch($path,$now);
     chmod($path,0666); check(View::read($path,$now)['status']==='invalid');
 } finally { unlink($path); }
 echo "BIF projection contract OK\n";

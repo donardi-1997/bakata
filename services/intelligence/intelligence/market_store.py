@@ -105,7 +105,70 @@ def record_match(db, run_id: int, candidate_id: str, source: str, external_id: s
                     json.dumps(list(decision.reasons))))
 
 
-def previous_observation(db, run_id: int, source: str, external_id: str):
-    return db.execute("""SELECT price_minor, available, observed_at FROM listings
-        WHERE source=? AND external_id=? AND run_id<? ORDER BY run_id DESC LIMIT 1""",
+def previous_listing(db, run_id: int, source: str, external_id: str):
+    """Latest earlier observation belonging to a completed run, never an unfinished run."""
+    return db.execute("""SELECT l.price_minor, l.available, l.observed_at, l.currency
+        FROM listings l JOIN runs r ON r.id=l.run_id AND r.status='completed'
+        WHERE l.source=? AND l.external_id=? AND l.run_id<? ORDER BY l.run_id DESC LIMIT 1""",
                       (source, external_id, run_id)).fetchone()
+
+
+def previous_observation(db, run_id: int, source: str, external_id: str):
+    previous = previous_listing(db, run_id, source, external_id)
+    return previous[:3] if previous is not None else None
+
+
+DELTA_FIELDS = ("title", "url", "brand", "gtin", "seller", "currency", "price_minor",
+                "list_price_minor", "available", "stock_reported")
+DELTA_COUNTERS = ("observed", "first_observed", "changed", "unchanged",
+                  "price_changed", "availability_changed", "stock_changed",
+                  "information_gained", "information_lost")
+
+
+def observation_delta(db, run_id: int) -> dict:
+    """Compare archived first observations against earlier completed runs, read-only.
+
+    Counts are per source identity, not candidate match. Absence is not deletion.
+    Unknown transitions are counted separately from known-to-known changes.
+    """
+    if db.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is None:
+        raise ValueError("Unknown market run")
+    columns = ", ".join(f"{alias}.{name}" for alias in ("c", "p") for name in DELTA_FIELDS)
+    rows = db.execute(f"""SELECT c.source, p.run_id, {columns}
+        FROM listings c LEFT JOIN listings p ON p.source=c.source
+          AND p.external_id=c.external_id AND p.run_id=(
+            SELECT MAX(h.run_id) FROM listings h JOIN runs r ON r.id=h.run_id
+            WHERE h.source=c.source AND h.external_id=c.external_id
+              AND h.run_id<c.run_id AND r.status='completed')
+        WHERE c.run_id=? ORDER BY c.source,c.external_id""", (run_id,))
+    total = dict.fromkeys(DELTA_COUNTERS, 0)
+    sources = {}
+    n = len(DELTA_FIELDS)
+    for source, baseline, *values in rows:
+        counts = sources.setdefault(source, dict.fromkeys(DELTA_COUNTERS, 0))
+        current = dict(zip(DELTA_FIELDS, values[:n]))
+        previous = dict(zip(DELTA_FIELDS, values[n:]))
+        flags = ["observed"]
+        if baseline is None:
+            flags.append("first_observed")
+        else:
+            fields = {k for k in DELTA_FIELDS if current[k] != previous[k]}
+            flags.append("changed" if fields else "unchanged")
+            if ("price_minor" in fields and current["currency"] is not None
+                    and current["currency"] == previous["currency"]
+                    and current["price_minor"] is not None and previous["price_minor"] is not None):
+                flags.append("price_changed")
+            for field, flag in (("available", "availability_changed"), ("stock_reported", "stock_changed")):
+                if field in fields and current[field] is not None and previous[field] is not None:
+                    flags.append(flag)
+            if any(previous[k] is None and current[k] is not None for k in fields):
+                flags.append("information_gained")
+            if any(previous[k] is not None and current[k] is None for k in fields):
+                flags.append("information_lost")
+        for flag in flags:
+            counts[flag] += 1
+            total[flag] += 1
+    return {"schema": "bakata-market-observation-delta-v1", "run_id": run_id,
+            "basis": "archived-first-observation-vs-earlier-completed-run",
+            "coverage_verified": False, "absence_evaluated": False,
+            "total": total, "by_source": sources}

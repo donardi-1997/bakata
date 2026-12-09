@@ -34,6 +34,25 @@ class JsonLdParser(HTMLParser):
             self.buffer = None
 
 
+def jsonld_nodes(body, *, max_html, max_nodes, errors):
+    """Shared bounded JSON-LD traversal; callers retain their own output contracts."""
+    if len(body) > max_html:
+        raise ValueError("HTML exceeds limit")
+    parser = JsonLdParser()
+    parser.feed(body.decode("utf-8-sig", errors=errors))
+    for document in parser.documents:
+        try:
+            data = json.loads(document, parse_float=Decimal)
+        except (ValueError, RecursionError):
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            nodes = [data] + data["@graph"][:max_nodes - 1]
+        for node in nodes[:max_nodes]:
+            if isinstance(node, dict):
+                yield node
+
+
 def price(offer):
     if not isinstance(offer, dict) or offer.get("@type") != "Offer":
         return None, None
@@ -55,35 +74,21 @@ def price(offer):
 
 
 def extract_products(body: bytes) -> tuple[ProductCandidate, ...]:
-    if len(body) > 524288:
-        raise ValueError("HTML exceeds limit")
-    parser = JsonLdParser()
-    parser.feed(body.decode("utf-8-sig", errors="strict"))
     result = []
-    for document in parser.documents:
-        try:
-            data = json.loads(document, parse_float=Decimal)
-        except (ValueError, RecursionError):
+    for node in jsonld_nodes(body, max_html=524288, max_nodes=100, errors="strict"):
+        kind = node.get("@type")
+        if kind != "Product" and not (isinstance(kind, list) and "Product" in kind):
             continue
-        nodes = data if isinstance(data, list) else [data]
-        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
-            nodes = [data] + data["@graph"]
-        for node in nodes[:100]:
-            if not isinstance(node, dict):
-                continue
-            kind = node.get("@type")
-            if kind != "Product" and not (isinstance(kind, list) and "Product" in kind):
-                continue
-            title = node.get("name")
-            if not isinstance(title, str) or not title.strip() or len(title) > 300 or any(ord(c) < 32 for c in title):
-                continue
-            sku = node.get("sku")
-            if not isinstance(sku, str) or not sku.strip() or len(sku) > 128 or any(ord(c) < 32 for c in sku):
-                sku = None
-            currency, minor = price(node.get("offers"))
-            candidate = ProductCandidate(title.strip(), sku, currency, minor)
-            if candidate not in result:
-                result.append(candidate)
-            if len(result) >= 100:
-                return tuple(result)
+        title = node.get("name")
+        if not isinstance(title, str) or not title.strip() or len(title) > 300 or any(ord(c) < 32 for c in title):
+            continue
+        sku = node.get("sku")
+        if not isinstance(sku, str) or not sku.strip() or len(sku) > 128 or any(ord(c) < 32 for c in sku):
+            sku = None
+        currency, minor = price(node.get("offers"))
+        candidate = ProductCandidate(title.strip(), sku, currency, minor)
+        if candidate not in result:
+            result.append(candidate)
+        if len(result) >= 100:
+            return tuple(result)
     return tuple(result)

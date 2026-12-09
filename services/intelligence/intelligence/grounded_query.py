@@ -95,6 +95,19 @@ def verify_plan(snapshot, plan, *, now):
     # Internal trusted planner output; not a signature or provenance attestation.
     return plan
 
+def choose_deterministic(snapshot, references, *, now, enabled=False):
+    """Use a validated reference only for the existing specific alias.
+
+    Other titles and ambiguous competing references retain the original.
+    No model dependency, external operation, or inferred commercial fact.
+    """
+    if enabled is not True:
+        raise ValueError("planner disabled")
+    options = options_for(snapshot, references, now=now)
+    selected = 1 if options[0] == "limpia vaso" and len(options) == 2 else 0
+    return verify_plan(snapshot, _make_plan(snapshot, options, selected), now=now)
+
+
 def choose(snapshot, references, *, now, converse, enabled=False):
     """At most one model call. No retries, tool calls or fabricated fallback."""
     if enabled is not True:

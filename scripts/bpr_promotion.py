@@ -388,6 +388,20 @@ def execute_transaction(
     gate = validate(manifest, now=now)
     if gate["decision"] != "eligible-for-human-release-decision":
         raise PromotionError("release-gates-blocked")
+    return _execute_validated_transaction(
+        manifest, packet_root, adapter, private_staging_root=private_staging_root,
+        lease_store=lease_store, run_ref=run_ref,
+    )
+
+
+def _execute_validated_transaction(
+    manifest, packet_root, adapter, *, private_staging_root, lease_store, run_ref
+):
+    """Internal transaction primitive, not an authorization or public entrypoint.
+
+    Callers must validate their specific contract before invoking this function.
+    Never accept an adapter or authority from a remote request.
+    """
     verify_packet_files(manifest, packet_root)
     target_ref = manifest["preflight"]["target_ref_sha256"]
     if getattr(adapter, "target_ref_sha256", None) != target_ref:
