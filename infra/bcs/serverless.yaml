@@ -1,0 +1,238 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Bakatá Customer Service async plane (optional). Every resource is gated by
+  Activation=true. With the default Activation=false CloudFormation creates
+  nothing. No secrets are stored in this template. Justified services only:
+  SQS (durable retries/DLQ), DynamoDB (idempotency), Lambda (bounded worker)
+  and CloudWatch (health alarm). API Gateway/EventBridge/Secrets Manager are
+  intentionally NOT included: WordPress already receives webhooks, schedules
+  work and stores configuration.
+
+Parameters:
+  Activation:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: 'Create the async plane resources. Keep false until the GO/NO-GO plan is approved.'
+  Environment:
+    Type: String
+    AllowedValues: [sandbox, qa]
+    Default: sandbox
+  LambdaCodeS3Bucket:
+    Type: String
+    Default: ''
+    Description: Approved artifact bucket (required only when Activation=true).
+  LambdaCodeS3Key:
+    Type: String
+    Default: ''
+    Description: Approved artifact key (required only when Activation=true).
+  LambdaCodeS3ObjectVersion:
+    Type: String
+    Default: ''
+    Description: Immutable artifact version (required only when Activation=true).
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    AllowedPattern: '^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,120}$'
+    Description: Exact approved model id. The IAM policy is scoped to this model ARN only.
+  AlertTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional existing SNS topic ARN for alarm actions. The stack does not create topics.
+
+Rules:
+  ActivationRequiresArtifact:
+    RuleCondition: !Equals [!Ref Activation, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref LambdaCodeS3Bucket, '']]
+        AssertDescription: LambdaCodeS3Bucket is required when Activation=true.
+      - Assert: !Not [!Equals [!Ref LambdaCodeS3Key, '']]
+        AssertDescription: LambdaCodeS3Key is required when Activation=true.
+      - Assert: !Not [!Equals [!Ref LambdaCodeS3ObjectVersion, '']]
+        AssertDescription: LambdaCodeS3ObjectVersion is required when Activation=true.
+
+Conditions:
+  IsActive: !Equals [!Ref Activation, 'true']
+  HasAlertTopic: !Not [!Equals [!Ref AlertTopicArn, '']]
+
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Condition: IsActive
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      QueueName: !Sub 'bakata-bcs-${Environment}-dead-letter'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  InboxQueue:
+    Type: AWS::SQS::Queue
+    Condition: IsActive
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      QueueName: !Sub 'bakata-bcs-${Environment}-inbox'
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 5
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: ManagedBy, Value: CloudFormation}
+
+  IdempotencyTable:
+    Type: AWS::DynamoDB::Table
+    Condition: IsActive
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TableName: !Sub 'bakata-bcs-${Environment}-idempotency'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+        - {Key: DataClass, Value: OperationalMetadata}
+
+  WorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IsActive
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/bakata-bcs-${Environment}-worker'
+      RetentionInDays: 30
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Condition: IsActive
+    Properties:
+      RoleName: !Sub 'bakata-bcs-${Environment}-worker'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BcsWorkerLeastPrivilege
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ConsumeOwnQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt InboxQueue.Arn
+              - Sid: PersistIdempotency
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+                Resource: !GetAtt IdempotencyTable.Arn
+              - Sid: InvokeApprovedModelOnly
+                Effect: Allow
+                Action: [bedrock:InvokeModel]
+                Resource: !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${WorkerLogGroup.Arn}:*'
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+
+  WorkerFunction:
+    Type: AWS::Lambda::Function
+    Condition: IsActive
+    DependsOn: WorkerLogGroup
+    Properties:
+      FunctionName: !Sub 'bakata-bcs-${Environment}-worker'
+      PackageType: Zip
+      Code:
+        S3Bucket: !Ref LambdaCodeS3Bucket
+        S3Key: !Ref LambdaCodeS3Key
+        S3ObjectVersion: !Ref LambdaCodeS3ObjectVersion
+      Handler: bootstrap
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      MemorySize: 512
+      Timeout: 30
+      ReservedConcurrentExecutions: 5
+      Role: !GetAtt WorkerRole.Arn
+      Environment:
+        Variables:
+          BCS_ENVIRONMENT: !Ref Environment
+          BCS_AI_ENABLED: 'false'
+          BCS_LIVE_SEND: 'false'
+          BCS_QUEUE_URL: !Ref InboxQueue
+          BCS_IDEMPOTENCY_TABLE: !Ref IdempotencyTable
+          BCS_BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BCS_LOG_LEVEL: info
+      Tags:
+        - {Key: Project, Value: BakataBCS}
+        - {Key: Environment, Value: !Ref Environment}
+
+  WorkerEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: IsActive
+    DependsOn: WorkerFunction
+    Properties:
+      EventSourceArn: !GetAtt InboxQueue.Arn
+      FunctionName: !GetAtt WorkerFunction.Arn
+      BatchSize: 10
+      MaximumBatchingWindowInSeconds: 5
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig:
+        MaximumConcurrency: 5
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IsActive
+    Properties:
+      AlarmName: !Sub 'bakata-bcs-${Environment}-dead-letter'
+      AlarmDescription: Messages exhausted retries and need operator review.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: !GetAtt DeadLetterQueue.QueueName}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], []]
+
+Outputs:
+  InboxQueueUrl:
+    Condition: IsActive
+    Value: !Ref InboxQueue
+  DeadLetterQueueUrl:
+    Condition: IsActive
+    Value: !Ref DeadLetterQueue
+  IdempotencyTableName:
+    Condition: IsActive
+    Value: !Ref IdempotencyTable
+  WorkerFunctionName:
+    Condition: IsActive
+    Value: !Ref WorkerFunction

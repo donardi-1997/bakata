@@ -30,7 +30,8 @@ check($live->liveSendAllowed() && $live->campaignsAllowed(),'live gates open onl
 check(!(new Config(['live_send'=>true,'phone_number_id'=>'123456789'],static fn()=>null))->liveSendAllowed(),'no token, no send');
 check(!(new Config(['live_send'=>true,'phone_number_id'=>'123456789','campaigns'=>true],$lookup,true))->campaignsAllowed(),'kill switch wins');
 check($live->secret('DB_PASSWORD')===null,'only whitelisted secrets');
-check($live->secretStatus()===['ACCESS_TOKEN'=>true,'APP_SECRET'=>true,'VERIFY_TOKEN'=>true,'AI_API_KEY'=>false,'HASH_KEY'=>true],'secret status is boolean only');
+check($live->secretStatus()===['ACCESS_TOKEN'=>true,'APP_SECRET'=>true,'VERIFY_TOKEN'=>true,'AI_API_KEY'=>false,'HASH_KEY'=>true,
+    'AWS_ACCESS_KEY_ID'=>false,'AWS_SECRET_ACCESS_KEY'=>false,'AWS_SESSION_TOKEN'=>false],'secret status is boolean only');
 check(!str_contains(json_encode($live->all()),'test-token'),'settings never contain secrets');
 check($live->phoneHash('573001112233')===hash_hmac('sha256','phone:573001112233','k') && strlen($live->phoneHash('1'))===64,'keyed phone hash');
 check(Phone::normalize('300 111 2233')==='573001112233' && Phone::normalize('+57 300-111-2233')==='573001112233'
