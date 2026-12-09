@@ -39,6 +39,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-04 | Clasificación de reclamaciones, escalamiento, FAQ configurable | `IntentEngine` determinista, `EscalationPolicy` con cola/prioridad y auditoría sin PII, `FaqResponder` sin invención |
 | BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
 | BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
+| BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
 
 ### P2
 
@@ -84,6 +85,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P1-01 IaC inactiva | Hecho | `infra/bcs/serverless.yaml`, `test_bcs_serverless_template.py` (11 pruebas) |
 | 2026-12-09 | BCS-P1-02/04 asistencia comercial | Hecho | `Assist.php` + `test-bcc-assist.php`: intenciones, reclamaciones, escalamiento, FAQ y recomendaciones fundamentadas |
 | 2026-12-09 | BCS-P1-05 borrador de respuesta | Hecho | `Inbound.php` + `test-bcc-autoreply.php`: borrador idempotente, `auto_reply=false` por defecto, sin respuesta a STOP ni en modo humano |
+| 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
