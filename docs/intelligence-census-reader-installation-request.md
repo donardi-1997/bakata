@@ -2,8 +2,14 @@
 
 Fecha: 2026-12-09. Estado: **SOLICITUD / NO EJECUTADA**. Este documento pide
 autorizaciones concretas; no crea identidades, no instala, no activa y no
-consulta a Dropi. Cuenta/región: `765761474007` / `us-east-1`. Host de PROD
-según el contrato existente: `ip-172-26-1-7`. TEST no se modifica.
+consulta a Dropi. Cuenta/región: `765761474007` / `us-east-1`.
+Instancia PROD vigente: `bakata-prod-2gb`, hostname `ip-172-26-0-229`,
+IP privada `172.26.0.229`, nodo SSM `mi-071156ed6317fad48`. TEST no se modifica.
+
+Las identidades históricas del host anterior (`mi-03c850e1e5e8f0cc5` /
+`ip-172-26-1-7`) se conservan únicamente como evidencia en documentos de
+captura y pruebas de binding retirado; no son destinos válidos y no se
+reescriben.
 
 ## 1. Independencia de Dropify comercial
 
@@ -150,6 +156,72 @@ Tras el piloto y con la misma política:
   operador.
 - Cierre: lector deshabilitado y verificado, egreso cerrado, schedules propios
   eliminados, recursos del piloto ausentes, comercio sano y sin reinicio.
+
+## 2.1 Preparación de A, B y C (instalación inactiva)
+
+Estado: código y contratos listos para revisión; **nada ejecutado**. Los
+instaladores y el preflight de arranque fijan el host vigente
+`ip-172-26-0-229`.
+
+### A. PKI del controlador
+
+- `scripts/research_catalog_controller_pki.py` exige raíz, host exacto,
+  política no aprobada, unidades ausentes, sin watchdogs, sin ventanas activas
+  y checkout bajo custodia.
+- Comando, solo con el recibo administrativo aprobado:
+  `python scripts/research_catalog_controller_pki.py --approval <recibo.json>`
+- Salida esperada: recibo de huellas y fechas; CA y cliente en 0700/0400; sin
+  claves en stdout, Git, S3 ni SSM.
+- Foundation checks ya ensaya el motor con claves sintéticas y cuatro
+  fronteras de interrupción.
+
+### B. Stack IAM del controlador
+
+- El stack debe nacer con perfil y anchor **deshabilitados**.
+- Comando de referencia (el PEM público de la CA se entrega por archivo local):
+  `aws cloudformation create-stack --region us-east-1 --stack-name bakata-intelligence-catalog-census-controller --template-body file://infra/research-worker/catalog-census-controller.template.json --parameters ParameterKey=ControllerCaCertificate,ParameterValue="$(cat <CA_PUBLIC_PEM>)" --capabilities CAPABILITY_NAMED_IAM`
+- Readback: tres outputs, `aws rolesanywhere get-profile` y
+  `get-trust-anchor` con `enabled=false`, y simulación de acceso permitido y
+  denegado contra los targets exactos. Crear no activa.
+
+### C. Runtime inmutable
+
+- Requisito: SHA definitivo y ejecución Full CI exitosa registrada.
+- `python scripts/research_census_release_package.py --commit <SHA> --output <ZIP>`
+- `sha256sum <ZIP>` y comparación con el manifiesto verificado contra Git.
+- Admisión `bakata-census-install-admission-v1` con
+  `state=INACTIVE_INSTALL_APPROVED`, `host=ip-172-26-0-229`, `commit`,
+  `package_sha256`, `full_ci` (ID de ejecución), `approval_ref` y
+  `valid_until` (máximo 24 h).
+- `python scripts/research_census_install_transaction.py install --package <ZIP> --commit <SHA> --sha256 <DIGEST> --admission <JSON>`
+- No hace `daemon-reload`, no habilita el timer y no reinicia Docker ni el
+  comercio. El rollback exige el mismo ZIP/SHA/admisión/diario y ausencia de
+  actividad o activación.
+
+## 2.2 Recuperación de checkpoints y reobservaciones
+
+Decisión de recuperación (bloque D):
+
+1. Buscar el ledger y archivo originales (BIF-01 y ventanas 4-13) con hashes
+   verificables. Si aparecen, adoptarlos en modo lectura con
+   `adopt-pilot`/`adopt-windows`; nunca reemitir una página consumida.
+2. Si no aparecen, **no** reconstruir checkpoint ni presupuesto desde
+   WordPress: iniciar una identidad de censo nueva desde página 1 con archivo
+   nuevo, conservando el catálogo observado como historial separado.
+3. Evidencia parcial o mezclada se bloquea para revisión. El PR #310 (abierto)
+   endurece la adopción histórica y debe integrarse o reconciliarse antes de
+   usarla.
+
+Reobservaciones históricas:
+
+- Clave de observación: `(tienda, ID, instante UTC)`. Un ID puede reaparecer en
+  otra ronda sin sobrescribir la observación anterior.
+- La vista más reciente deduplica identidades para el estado actual; el
+  historial conserva todas las observaciones.
+- Una reobservación suma a `repeated_observations`, no a `discovered`.
+  `new`/`updated`/`unchanged` se calculan por diferencia de campos.
+- La ausencia en una ventana parcial no prueba eliminación ni stock cero.
+- Los precios mostrados no son costos verificados.
 
 ## 3. Evidencia previa que ya existe
 

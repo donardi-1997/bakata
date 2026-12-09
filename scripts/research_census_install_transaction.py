@@ -24,7 +24,7 @@ from research_boot_release_package import MAX, SHA, syncdir
 from research_census_release_package import verify
 from research_census_install_rehearsal import _plan
 
-HOST = "ip-172-26-1-7"
+HOST = "ip-172-26-0-229"
 STATE = "var/lib/bakata-research/census-install-transaction"
 PRIVATE = ("var/lib/bakata-research/catalog-census",
            "var/lib/bakata-research/catalog-census-archive")

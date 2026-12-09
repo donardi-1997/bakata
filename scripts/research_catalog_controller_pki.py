@@ -22,7 +22,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from research_boot_release_package import syncdir
 from research_census_install_transaction import rename_new, trusted_dir, parents, read_exact
 
-HOST = "ip-172-26-1-7"
+HOST = "ip-172-26-0-229"
 CN = "bakata-intelligence-catalog-census-controller"
 CA_CN = CN + "-ca"
 BASE = Path("/etc/bakata/research")
