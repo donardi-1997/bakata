@@ -15,8 +15,10 @@ El PR #325 pertenece al agente de Intelligence; no se modificó.
   activos y Nginx activo; no verifica comercio, restauración ni estabilidad
   futura. No se enviaron órdenes a TEST.
 - El PR #327 (`b5fc0430f70fab51690b86e432d55b991515ad4c`) corrige
-  la espera de MariaDB y el lock de backup; su Full CI reportó seis lanes
-  y `checks` exitosos. Sigue abierto. El restore fallido del backup
+  la espera de MariaDB y el lock de backup; su Full CI
+  [48311627361](https://github.com/donardi-1997/bakata/actions/runs/48311627361)
+  aprobó seis lanes y `checks`. Integrado en `a453d9d`; no está desplegado.
+  El restore fallido del backup
   `backup-20261209T130701Z` no es evidencia de recuperación: no repetir
   hasta integrar el fix y coordinar una ventana con el operador.
 - El candidato comercial de #326 tiene validación de PR
@@ -42,8 +44,8 @@ Sus pruebas usan fixtures sintéticos y no llaman AWS, Docker ni WordPress.
 
 ## Pendientes coordinados
 
-1. Integrar #327 con Full CI del SHA exacto y coordinar con el operador el
-   restore local real y sus recibos sin concurrencia sobre PROD.
+1. Coordinar con el operador el despliegue revisado de #327 y el restore
+   local real y sus recibos sin concurrencia sobre PROD.
 2. Resolver el bloqueo de seguridad de la herramienta antes de probar
    identidad, IAM y S3. Revisar protección, condicionalidad, checksum,
    versiones, IAM temporal mínimo, y restore remoto aislado del backup real.
