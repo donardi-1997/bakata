@@ -104,3 +104,34 @@ El recibo de backup liga el release histórico montado, no el HEAD de main;
 el backup no incluye los bytes de los bind mounts externos como snapshot
 integral del host. No se transfirieron archivos ni modificó IAM, S3 o TEST.
 La prueba remota de identidad anteriormente bloqueada sigue sin reintento.
+
+## Restore local verificado — 2026-12-09
+
+Tras ventana exclusiva coordinada con ambos agentes, SSM
+`27cfc68d-7ddc-4457-8fad-e615ce05a2e4` Success/0 instaló una copia
+separada del drill revisado en `b5fc043`, SHA-256
+`e890bf8839325f3d45e0b465f0251ff17384a3264862405791399756e692a65b`,
+y lo ejecutó una vez sobre `backup-20261209T130701Z`. Con DB desechable
+sin red restauró 72 tablas y 10100 archivos; recibo 0600 SHA-256
+`bad793fcbed98cbee4a3455f20b84804b1a9b0d57c573089ae903fc2bdc1b836`.
+SSM independiente `30f1fe3c-8284-43cc-b1be-99bb1ac47605` Success/0
+confirmó limpieza, MariaDB activa lista, WP y DB activos, HTTPS inicio y
+login 200 y lock root 0600. No prueba S3 ni incluye binds externos.
+
+## Ensayo sintético de protocolo — no desplegable
+
+`scripts/candidate_remote_backup_fixture.py` modela solo en memoria un
+bucket ficticio: identidades de publicación/restore distintas, PUT
+condicional, SHA-256, AES256, recibo final y lectura por versiones fijadas.
+El verificador exige el hash y versión del recibo retenidos fuera del propio
+objeto. Sus pruebas incluyen permisos negativos, fallo incierto, duplicados,
+datos alterados y recibo ausente. El módulo rechaza cualquier transporte que
+no sea su emulador en memoria: **no es cliente S3 ni publicador productivo**,
+no asume identidades AWS y no restaura MariaDB. Su resultado afirma solamente
+que bytes sintéticos versionados coinciden, nunca restore remoto real.
+
+La ampliación IAM/S3 y la prueba real siguen bloqueadas hasta revisión y
+autorización explícita del operador y resolución del control de seguridad.
+Propuesta de recursos, claves, permisos temporales y rollback:
+[comentario de coordinación](https://github.com/donardi-1997/bakata/pull/327#issuecomment-7553225148).
+No modificar TEST ni reintentar o eludir el control bloqueante.
