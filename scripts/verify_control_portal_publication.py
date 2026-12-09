@@ -26,7 +26,7 @@ KEY = re.compile(r"releases/([a-f0-9]{40})/([a-f0-9]{64})/portal\.zip")
 SHA = re.compile(r"[a-f0-9]{40}")
 MAX_BYTES = 2 * 1024 * 1024
 REQUIRED = ("app.js", "bakata_ops_inventory.py", "index.html", "portal.py")
-OPTIONAL = ("release_center.py", "github_app.py")
+OPTIONAL = ("release_center.py", "github_app.py", "bci_topology.py")
 MEMBERS = REQUIRED + OPTIONAL
 # The Release Center section must exist in the served application.
 MARKERS = ("Versiones y commits de main", "release-environments")

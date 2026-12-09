@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 
 import github_app
@@ -504,7 +505,18 @@ def github_fetch(path, method="GET", body=None, authorization=None):
     import urllib.request
     if not isinstance(path, str) or not path or any(x in path for x in ("://", "..", "\n", "\r")):
         raise ValueError("invalid-github-path")
-    if not path.startswith(("commits?", "actions/", "deployments", "compare/", "app/installations/")):
+    if path.startswith("contents/"):
+        # Only the two CI source files, at a full immutable SHA. No generic
+        # file browser, caller-selected repository, anonymous fallback or write.
+        if not re.fullmatch(
+            r"contents/(?:\.github/workflows/ci\.yml|docs/ci/required-step-manifest\.json)\?ref=[0-9a-f]{40}", path
+        ):
+            raise ValueError("invalid-github-path")
+        if method != "GET" or body is not None:
+            raise ValueError("invalid-github-method")
+        if not isinstance(authorization, str) or not authorization:
+            raise ValueError("github-source-auth-required")
+    elif not path.startswith(("commits?", "actions/", "deployments", "compare/", "app/installations/")):
         raise ValueError("invalid-github-path")
     if method not in ("GET", "POST"):
         raise ValueError("invalid-github-method")
