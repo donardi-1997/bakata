@@ -20,9 +20,9 @@ class Destination:
 
 DESTINATIONS = MappingProxyType({
     "production": Destination(
-        "bakata-prod-2gb", "bakata-dev-2gb",
-        "arn:aws:lightsail:us-east-1:765761474007:Instance/07518253-92de-442a-9895-a00cc3522110",
-        "172.26.1.7", "mi-03c850e1e5e8f0cc5", "ip-172-26-1-7",
+        "bakata-prod-2gb", "bakata-prod-2gb",
+        "arn:aws:lightsail:us-east-1:765761474007:Instance/217479b8-64a9-4899-bc8e-15972f14a381",
+        "172.26.0.229", "mi-071156ed6317fad48", "ip-172-26-0-229",
         "BakataReleaseProductionPreflight", "not-configured"),
     "qa": Destination(
         "bakata-qa-2gb", "bakata-qa-2gb",

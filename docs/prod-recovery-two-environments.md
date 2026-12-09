@@ -1,0 +1,53 @@
+# Recuperación de Bakatá con dos entornos
+
+**Estado: NO-GO para comercio y despliegue automático.** La instancia
+original fue eliminada por el propietario; este procedimiento sustituye
+el plan anterior de corte y retorno a Dev. No hay sincronización en vivo
+posible con el host eliminado. No tocar TEST.
+
+| Entorno | Recurso físico | Nodo SSM | IP pública |
+|---|---|---|---|
+| PROD | bakata-prod-2gb | mi-071156ed6317fad48 | 98.86.5.107 |
+| TEST (QA) | bakata-qa-2gb | mi-0a10430256ad6f22d | 34.197.184.42 |
+
+AWS readback: asociación de IP histórica bakata-dev-ip a PROD verificada;
+el nombre de la IP se mantiene. DNS de bakata.store y www conservado.
+No hay autorización de ejecución implícita en el inventario. SSM antiguo
+puede mostrar estado transitorio; no usarlo como destino ni declarar que
+la instancia anterior sigue viva.
+
+## P0 de recuperación
+
+1. Registro BCO y propuesta de identidad actualizados; revisar Full CI,
+   reconciliar rutas privilegiadas y evitar cualquier uso del destino
+   eliminado. No reactivar el workflow legado.
+2. IP estática reasignada, validada por readback. Firewall solo SSH al
+   momento de la verificación. No equivale a publicación de la tienda.
+3. TLS: con IP histórica reasignada, HTTP-01 es una alternativa a DNS-01.
+   Comprobar DNS A/AAAA/CAA y el puerto 80, obtener certificado público
+   para bakata.store y www.bakata.store; no copiar claves del host antiguo.
+   El challenge debe exponer únicamente la ruta ACME, no WordPress.
+   Revisar renovación, vhost default-deny, redirección canónica y upstream
+   local estable. No habilitar tráfico de la tienda antes de los checks.
+4. WordPress/MariaDB: el ensayo aislado no constituye instalación
+   pública. Verificar consistencia, configuración y mounts exactos,
+   HTTPS/admin/medios y aislamiento de pagos, pedidos, Dropi, cron y
+   otros productores. Revisar pérdida potencial de cambios posteriores
+   a la fuente disponible antes de recibir nuevas escrituras.
+
+## Recuperación de datos
+
+Backup externo de origen del 2026-12-08 08:01 UTC y snapshot disponible
+bakata-prod-migration-20261208-baseline del 2026-12-08 21:32 UTC.
+El snapshot no prueba consistencia de aplicación; no asumir que contiene
+todas las escrituras. Conservar ambos. La restauración local verificada
+de PROD es una evidencia separada, no una sincronización final.
+El retorno por IP a Dev ya no es posible. Reversión mediante restauración
+aislada comprobada y reconciliación de datos; nunca sobrescribir a ciegas
+una base que recibió escrituras nuevas. Si es necesario reconstruir desde
+snapshot, hacerlo en un entorno temporal separado y con aprobación.
+
+Broker, Roles Anywhere, Intelligence, lector Dropi, backup remoto
+recurrente y automatizaciones no indispensables permanecen fuera del
+bloque P0 y deshabilitados donde corresponda. No recibir pagos, publicar
+productos ni enviar pedidos por el hecho de recuperar HTTPS.

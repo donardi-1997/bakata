@@ -1,5 +1,9 @@
 # Candidata de producción — procedimiento de corte (NO-GO)
 
+> Histórico, sustituido tras la eliminación de Dev. Véase
+> [recuperación con dos entornos](prod-recovery-two-environments.md).
+> No ejecutar los pasos de sincronización o retorno a la instancia eliminada.
+
 Esta guía **no es autorización para ejecutar el corte**. Destino previsto:
 `bakata-prod-2gb` (`mi-071156ed6317fad48`); la instancia original
 `bakata-dev-2gb` (`mi-03c850e1e5e8f0cc5`) sigue atendiendo producción.

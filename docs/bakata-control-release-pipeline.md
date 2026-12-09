@@ -273,3 +273,18 @@ aprobación autenticada. No se toca AWS ni se habilita ejecución directa.
 BCO-11b requiere preflight real read-only, adapter con identidad y paths
 fijos, backup de aplicación/datos verificable y pruebas runtime aisladas;
 se mantiene NO-GO hasta aprobación, autoridad efectiva y recuperación.
+
+## BCO-11c — recuperación con dos instancias (2026-12-08)
+
+El propietario eliminó la instancia física bakata-dev-2gb. Inventario AWS
+confirma únicamente bakata-prod-2gb y bakata-qa-2gb. La IP histórica
+98.86.5.107 se reasoció a producción (operaciones Lightsail
+8b060d97-3830-4ab8-af19-09701b22fbd1 y dbd4f0e2-5996-46ab-afcf-7e38793c9e4f,
+Succeeded; readback independiente). Puertos 80/443 cerrados; no prueba de
+servicio público. El registro BCO se actualiza a mi-071156ed6317fad48,
+ip-172-26-0-229 y ARN de instancia 217479b8-64a9-4899-bc8e-15972f14a381.
+El digest anterior no es reutilizable. La propuesta OIDC sigue sin
+aprovisionar, producción not-configured, QA paused, NO-GO para despliegue.
+El nombre de recurso de la IP bakata-dev-ip se conserva deliberadamente.
+No se revive el destino eliminado ni se reaprovecha el documento legado.
+El nuevo procedimiento se describe en docs/prod-recovery-two-environments.md.

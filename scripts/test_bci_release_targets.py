@@ -19,11 +19,11 @@ def inventory():
 
 
 class ReleaseTargetTests(unittest.TestCase):
-    def test_single_registry_preserves_legacy_digest_and_identity(self):
+    def test_single_registry_matches_replacement_identity(self):
         self.assertEqual(plan.TARGETS["production"],"bakata-prod-2gb")
-        self.assertEqual(plan.TARGET_BINDINGS["production"]["lightsail_name"],"bakata-dev-2gb")
+        self.assertEqual(plan.TARGET_BINDINGS["production"]["lightsail_name"],"bakata-prod-2gb")
         self.assertEqual(plan.TARGET_BINDINGS["qa"]["activation"],"paused")
-        for target,node in (("production","mi-03c850e1e5e8f0cc5"),("qa","mi-0a10430256ad6f22d")):
+        for target,node in (("production","mi-071156ed6317fad48"),("qa","mi-0a10430256ad6f22d")):
             self.assertEqual(direct.target_digest(target),direct.digest({
                 "account":"765761474007","region":"us-east-1",
                 "environment":target,"managed_instance":node}))
@@ -33,6 +33,19 @@ class ReleaseTargetTests(unittest.TestCase):
             self.assertFalse(r["host_identity_verified"])
             self.assertFalse(r["deployment_authorized"])
             self.assertFalse(r["execution_enabled"])
+
+    def test_retired_production_binding_cannot_be_reused(self):
+        old_node = "mi-03c850e1e5e8f0cc5"
+        old_digest = direct.digest({"account": targets.ACCOUNT, "region": targets.REGION,
+                                    "environment": "production", "managed_instance": old_node})
+        self.assertNotEqual(direct.target_digest("production"), old_digest)
+        obs = inventory()
+        obs["lightsail"][0].update(name="bakata-dev-2gb", privateIpAddress="172.26.1.7",
+                                    arn="arn:aws:lightsail:us-east-1:765761474007:Instance/07518253-92de-442a-9895-a00cc3522110")
+        obs["ssm"][0].update(InstanceId=old_node, IPAddress="172.26.1.7")
+        with self.assertRaises(ValueError):
+            targets.validate_inventory("production", **obs)
+        self.assertEqual(plan.TARGET_BINDINGS["production"]["activation"], "not-configured")
 
     def test_wrong_target_and_ambiguous_inventory(self):
         for target in ("dev","bakata-dev-2gb","bakata-prod-2gb",None,[]):
@@ -45,7 +58,7 @@ class ReleaseTargetTests(unittest.TestCase):
                 targets.validate_inventory("production",**obs)
 
     def test_inventory_drift_rejected(self):
-        for field,value in (("arn","wrong"),("name","bakata-prod-2gb"),("privateIpAddress","172.26.4.126"),
+        for field,value in (("arn","wrong"),("name","bakata-dev-2gb"),("privateIpAddress","172.26.4.126"),
                             ("state",{"name":"stopped"}),("location",{"regionName":"us-east-2"})):
             obs=inventory();obs["lightsail"][0][field]=value
             with self.assertRaises(ValueError):
