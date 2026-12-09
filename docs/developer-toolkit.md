@@ -250,15 +250,22 @@ python scripts\bci.py e2e run customer-service
 | `analytics` | sí | consentimiento y providers de analytics |
 | `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
 | `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
+| `recovery` | sí | migración HPOS, rollback a posts storage y restauración de base de datos |
 | `control-portal` | no | inventario read-only del portal Control con backend simulado |
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
+| `provider-failures` | no | mutaciones condicionales Dynamo contra Moto (fallos de proveedor) |
 
 Cada escenario limpia productos y términos sintéticos antes de correr, aprovisiona
 las fuentes locales del tema si faltan, adquiere un cupo de Dev Slot y escribe
 `result.json` + logs en `.sandbox/<entorno>/e2e/<run>/` (sandbox) o
 `qa/reports/dev-toolkit/e2e/` (offline). `--fresh` recrea únicamente el sandbox
 propio antes de provisionar.
+
+`recovery` alterna HPOS con `wp wc hpos enable/disable --with-sync`, muta una
+orden sintética y restaura un snapshot con `wp db export/import` dentro del
+sandbox desechable. `provider-failures` ejecuta pruebas Moto con el venv
+compartido: nunca usa credenciales AWS reales.
 
 Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 
@@ -267,10 +274,12 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `catalog` | 94.2 s (7/7 pasos) |
 | `commerce` | 145.2 s (10/10) |
 | `account` | 191.8 s (11/11) |
+| `recovery` | 86.0 s (1/1) |
 | `analytics` | 14.1 s (2/2) |
 | `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
 | `customer-service` | 0.2 s (1/1) |
+| `provider-failures` | 105.6 s (1/1) |
 
 ## Cachés centralizadas
 
