@@ -41,7 +41,7 @@ def toolkit(module, arguments):
 
 def fast():
     commands = [
-        [sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_bci_*.py"],
+        [sys.executable, "scripts/bci_local_tests.py", "--pattern", "test_bci_*.py", "--batch"],
         [sys.executable, "scripts/bci_dependencies.py"],
         [sys.executable, "scripts/bci_security.py"],
         [sys.executable, "scripts/bci_parallel.py", "--check"],
