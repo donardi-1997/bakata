@@ -143,7 +143,9 @@ futuros) y estados de Action Scheduler:
   buscaron secretos. Sin ellas no se puede validar aprobación, rechazo,
   webhook real, firma, idempotencia, reintentos ni conciliación de extremo a
   extremo. Los contratos offline (firma, inbox, worker, conciliador fijado)
-  sí pasan en Full CI.
+  sí pasan en Full CI. Readback PROD: los tres gateways de Mercado Pago están
+  apagados, sin `access_token` ni `public_key`, y
+  `WC()->payment_gateways()->get_available_payment_gateways()` devuelve `[]`.
 - Dependencia del operador: proveer credenciales sandbox por el canal de
   secretos aprobado y autorizar el egress restringido a los hosts de MP.
   Después: crear preferencia sandbox, pagar con tarjeta de prueba, verificar
@@ -196,10 +198,13 @@ abogado colombiano:
   `ee6bccce…-80a3c10a…`, sin `/srv/bakata/current`, sin
   `/usr/local/sbin/bakata-prod-release` y sin `/var/lib/bakata/production`.
   El binding de Control sigue `activation: blocked`.
-- Coordinación con el Agente 1: el contrato del ejecutor de release existe en
-  `scripts/bakata_prod_release_executor.py` y comparte lock/marcador con
-  backup; falta instalarlo y configurar identidad OIDC/Environment
-  `production`. No se creó otro sistema de releases ni se tocó su rama.
+- Hallazgo para el Agente 1: el ejecutor `scripts/bakata_prod_release_executor.py`
+  cambia `/srv/bakata/current`, pero los contenedores activos montan la release
+  por bind read-only desde `/srv/bakata/releases/…`; el puntero por sí solo no
+  rewira el runtime en ejecución. La integración debe acordar si el despliegue
+  recrea contenedores desde el puntero o usa otro mecanismo, con rollback
+  probado. Tampoco existe `/var/lib/bakata/production` para el marcador y el
+  journal. No se creó otro sistema de releases ni se tocó la rama de Control.
 - Candidato de código: `feat/commercial-activation-readiness` sobre
   `origin/main` `6dc3c6d`, con Full CI y PR propios; los artefactos comerciales
   existentes (#339/#344) ya están en main. La instalación de Dropify y el
@@ -220,7 +225,7 @@ abogado colombiano:
 | Cron | **NO-GO** | Cola vencida, mutantes sin clasificar | Ventana + runner único |
 | Adaptador de despliegue | **NO-GO** | Ejecutor/current/marcador ausentes | Agente 1/operador |
 | Legal/privacidad | **NO-GO** | Textos pendientes de aprobación | Propietario/abogado |
-| Productos reales | **NO-GO** | Catálogo real pendiente | Agente 2/operador |
+| Productos reales | **NO-GO** | PROD: 0 productos publicados visibles, 0 zonas de envío; catálogo real pendiente | Agente 2/operador |
 | Código/E2E/Full CI | **GO** | #339 y #344 en main; E2E aprobado | Mantener gates |
 
 La primera venta real solo puede autorizarse cuando pasen pago sandbox,
