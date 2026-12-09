@@ -81,6 +81,11 @@ el generador fija `create_system=3`. El candidato creado en Windows produjo el
 mismo SHA `789cb8aa…` probado en WSL. Los tres PHP del candidato pasaron lint.
 Artefacto conservado fuera de Git:
 `%TEMP%/opencode/mp-admin-outage-canonical.zip`; no se instaló.
+Fast tras sincronizar con main: `35 pass, 3 skip, 0 fail`. La fixture usa ahora
+prefijo de sandbox propio `bakata-sbx-<id>-prod`, conforme al toolkit actualizado;
+no detiene recursos de otros agentes. Su ejecución pesada es opt-in y debe
+tomar un cupo local del toolkit. Full CI no ejecuta automáticamente esta prueba
+con ZIPs locales: no confundir el gate general con su cobertura específica.
 
 ## Integración y GO/NO-GO
 

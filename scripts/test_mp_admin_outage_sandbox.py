@@ -39,7 +39,7 @@ class MercadoPagoOutageSandbox(WordPressDatabaseRehearsal):
         return json.loads(raw)
 
     def test_actual_boot_and_admin_under_provider_faults(self):
-        prefix = "bakata-a3-mp-outage-" + uuid.uuid4().hex[:12]
+        prefix = "bakata-sbx-" + uuid.uuid4().hex[:12] + "-prod"
         self.network, self.wp, self.db = prefix + "-net", prefix + "-wp", prefix + "-db"
         self.wp_volume = prefix + "-wp-data"
         self.password = uuid.uuid4().hex
