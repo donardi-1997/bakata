@@ -241,6 +241,8 @@ function renderReleaseCenter(panel,data){
   }
   if(actions.childElementCount)panel.append(actions);
   panel.append(element("p","Inventario de solo lectura con caché de diez minutos. El estado de CI no certifica el artefacto y ningún botón autoriza una instalación.","note"));
+  const auth={app:"GitHub: autenticación temporal de la App verificada.",public:"GitHub: acceso público sin credencial (solo lectura anónima).",failed:"GitHub: falló la autenticación de la App; no se muestran datos públicos como autenticados."}[gh.auth];
+  panel.append(element("p",auth||"GitHub: modo de acceso sin verificar.","note"));
 }
 // BCO-09a: observation only. Each environment is an independent destination.
 function renderReleases(data){

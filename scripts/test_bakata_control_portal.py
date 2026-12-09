@@ -673,8 +673,17 @@ class PortalTests(unittest.TestCase):
             statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={x for statement in statements for x in statement["Action"]}
             expected={"logs:CreateLogStream","logs:PutLogEvents"}
-            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject"}
+            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject","secretsmanager:GetSecretValue"}
             self.assertEqual(actions,expected)
+        statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+        secret=[s for s in statements if s.get("Action")==["secretsmanager:GetSecretValue"]]
+        self.assertEqual(secret,[{"Effect":"Allow","Action":["secretsmanager:GetSecretValue"],
+                                  "Resource":{"Ref":"GitHubAppSecretArn"}}])
+        variables=r["DataFunction"]["Properties"]["Environment"]["Variables"]
+        self.assertEqual(variables["GITHUB_APP_SECRET_ARN"],{"Ref":"GitHubAppSecretArn"})
+        self.assertEqual((variables["GITHUB_APP_ID"],variables["GITHUB_INSTALLATION_ID"]),("6122381","190603086"))
+        self.assertNotIn("GITHUB_TOKEN",variables)
+        self.assertNotIn("GITHUB_APP_SECRET_ARN",r["ShellFunction"]["Properties"]["Environment"]["Variables"])
         with tempfile.TemporaryDirectory() as tmp:
             a,b=Path(tmp)/"a.zip",Path(tmp)/"b.zip"
             self.assertEqual(build(a),build(b))

@@ -8,7 +8,8 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 FILES={"portal.py":"infra/ops-control/portal.py","index.html":"infra/ops-control/index.html",
        "app.js":"infra/ops-control/app.js","bakata_ops_inventory.py":"scripts/bakata_ops_inventory.py",
-       "release_center.py":"infra/ops-control/release_center.py"}
+       "release_center.py":"infra/ops-control/release_center.py",
+       "github_app.py":"infra/ops-control/github_app.py"}
 
 def build(output):
     with output.open("xb") as stream, zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED) as z:
