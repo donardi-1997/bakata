@@ -6,6 +6,7 @@ from unittest.mock import Mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "infra/ops-control"))
 import release_center as rc  # noqa: E402
+from test_bci_topology import EIGHT, V2, fixture_source
 
 SHA = "a" * 40
 OTHER = "b" * 40
@@ -33,6 +34,25 @@ def jobs(conclusions=None):
     return {"total_count": len(values),
             "jobs": [{"run_id": 1, "run_attempt": 1, "name": name, "status": "completed", "conclusion": value}
                      for name, value in values.items()]}
+
+
+def full_ci_api(rows, *, lanes=None, marker=None, source_ok=True, ancestor=True):
+    def fetch(endpoint):
+        if endpoint.startswith("actions/workflows/ci.yml/runs?"):
+            return {"workflow_runs": [ci_run()]}
+        if endpoint == f"compare/{SHA}...main":
+            return {"status": "ahead" if ancestor else "diverged",
+                    "merge_base_commit": {"sha": SHA if ancestor else OTHER}}
+        if endpoint.startswith("contents/"):
+            if not source_ok:
+                return {}
+            if lanes is None:
+                return fixture_source(endpoint, SHA)
+            return fixture_source(endpoint, SHA, lanes, marker)
+        if endpoint == "actions/runs/1/attempts/1/jobs?per_page=100":
+            return {"jobs": rows, "total_count": len(rows)}
+        raise AssertionError(endpoint)
+    return Mock(side_effect=fetch)
 
 
 class ReleaseCenterTests(unittest.TestCase):
@@ -69,9 +89,9 @@ class ReleaseCenterTests(unittest.TestCase):
             rc.ci_state(Mock(return_value={"workflow_runs": [dict(ci_run(), id="x")]}), SHA)
 
     def test_full_ci_requires_every_job(self):
-        github = Mock(side_effect=[{"workflow_runs": [ci_run()]}, jobs()])
+        github = full_ci_api(jobs()["jobs"])
         self.assertTrue(rc.full_ci(github, SHA)["verified"])
-        github = Mock(side_effect=[{"workflow_runs": [ci_run()]}, jobs({"checks": "failure"})])
+        github = full_ci_api(jobs({"checks": "failure"})["jobs"])
         result = rc.full_ci(github, SHA)
         self.assertFalse(result["verified"])
         self.assertEqual(result["state"], "incomplete")
@@ -92,10 +112,7 @@ class ReleaseCenterTests(unittest.TestCase):
 
     def test_full_ci_rejects_unknown_duplicate_and_incomplete_jobs(self):
         def verify(rows):
-            return rc.full_ci(Mock(side_effect=[
-                {"workflow_runs": [ci_run()]},
-                {"jobs": rows, "total_count": len(rows)},
-            ]), SHA)
+            return rc.full_ci(full_ci_api(rows), SHA)
         good = jobs()["jobs"]
         optional = {"run_id": 1, "run_attempt": 1, "name": "serial_store_runtime",
                     "status": "completed", "conclusion": "skipped"}
@@ -109,6 +126,28 @@ class ReleaseCenterTests(unittest.TestCase):
                 self.assertFalse(verify(good + [optional, dict(duplicate)])["verified"])
         self.assertFalse(verify([dict(good[0], status="in_progress")] + good[1:])["verified"])
         self.assertFalse(verify(good[1:])["verified"])
+
+    def test_full_ci_source_v2_requires_new_lanes(self):
+        base = jobs()["jobs"]
+        rows = base + [dict(base[0], name=name)
+                       for name in ("intelligence_runtime", "browser_product_account")]
+        github = full_ci_api(rows, lanes=EIGHT, marker=V2)
+        result = rc.full_ci(github, SHA)
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["ci_topology"], V2)
+        self.assertRegex(result["workflow_sha256"], r"^[0-9a-f]{64}$")
+        for missing in ("intelligence_runtime", "browser_product_account"):
+            bad = [j for j in rows if j["name"] != missing]
+            result = rc.full_ci(full_ci_api(bad, lanes=EIGHT, marker=V2), SHA)
+            self.assertFalse(result["verified"])
+            self.assertIn(missing, result["missing_jobs"])
+
+    def test_full_ci_blocks_missing_source_and_non_main_ancestry(self):
+        for options in ({"source_ok": False}, {"ancestor": False}):
+            github = full_ci_api(jobs()["jobs"], **options)
+            self.assertFalse(rc.full_ci(github, SHA)["verified"])
+            self.assertFalse(any("/attempts/" in call.args[0]
+                                 for call in github.call_args_list))
 
     def test_store_artifact_exact_sha_and_expiry(self):
         run = {"id": 7, "run_attempt": 2, "head_branch": "main",
