@@ -48,6 +48,7 @@ python scripts\bab.py wait --agent A2 --timeout 60
 python scripts\bab.py ack --agent A2 <message-id>
 python scripts\bab.py status --agent A1 --goal "..." --task "..." --blocker "..."
 python scripts\bab.py board
+python scripts\bab.py metrics --json
 python scripts\bab.py broadcast --from A1 --subject "..." --content "..."
 ```
 
@@ -87,6 +88,19 @@ verificarse de forma segura y acotada. Por eso **no se implementa un supervisor
 de reanudación**: hacerlo requeriría una interfaz oficial verificada, control
 explícito del operador y límites de concurrencia/costo. La diferencia queda
 documentada: un mensaje en el buzón no equivale a una sesión reanudada.
+
+## Observabilidad agregada (para Control)
+
+`bab metrics --json` devuelve solo agregados, sin asuntos, contenido ni PII:
+
+- mensajes totales y por tipo;
+- requests abiertos (sin `response` que los referencie), ACK sin respuesta y
+  número de respuestas;
+- blockers y handoffs;
+- por agente: unread, ACK registrados, blockers de estado, tarea y última actividad.
+
+Control puede consumirlo como un archivo local de solo lectura. Este repositorio
+no implementa el portal de Control.
 
 ## Reglas de seguridad y ciclo de dependencias
 

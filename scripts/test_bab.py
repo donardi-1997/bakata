@@ -270,6 +270,57 @@ class ConcurrencyTest(BusTestCase):
         self.assertEqual(len(notifications), 1)
 
 
+class MetricsTest(BusTestCase):
+    def test_b6_dependency_chain_resolves_without_a_human(self):
+        correlation = "b6-correlation"
+        requests = []
+        for agent in ("A1", "A2"):
+            message, _path = self.send(sender="A3", recipient=agent,
+                                       correlation_id=correlation, subject=f"B6 {agent}")
+            requests.append((agent, message))
+        initial = bab.metrics(self.root)
+        self.assertEqual(initial["dependencies"]["requests"], 2)
+        self.assertEqual(initial["dependencies"]["open"], 2)
+        for agent, request in requests:
+            bab.ack_message(self.root, agent, request["id"])
+            bab.send_message(
+                self.root, sender=agent, recipient="A3", message_type="response",
+                subject=f"B6 response {agent}", content="verified, activation=false",
+                references=[request["id"]], correlation_id=correlation,
+            )
+        final = bab.metrics(self.root)
+        self.assertEqual(final["dependencies"]["open"], 0)
+        self.assertEqual(final["dependencies"]["acked_unanswered"], 0)
+        self.assertEqual(final["dependencies"]["open_ids"], [])
+        by_type = final["messages"]["by_type"]
+        self.assertEqual((by_type["request"], by_type["response"], by_type["ack"]),
+                         (2, 2, 2))
+        self.assertEqual(final["messages"]["total"], 6)
+
+    def test_acked_but_unanswered_request_is_visible(self):
+        message, _path = self.send()
+        bab.ack_message(self.root, "A2", message["id"])
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["dependencies"]["open"], 1)
+        self.assertEqual(snapshot["dependencies"]["acked_unanswered"], 1)
+
+    def test_broadcast_is_counted_once_across_mailboxes(self):
+        self.send(sender="A3", recipient="*", message_type="broadcast")
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["messages"]["by_type"]["broadcast"], 1)
+        self.assertEqual(snapshot["messages"]["total"], 1)
+        self.assertEqual(snapshot["agents"][0]["unread"], 1)
+
+    def test_blockers_and_handoffs_are_aggregated(self):
+        bab.update_state(self.root, "A1", blockers=["waiting on CI"])
+        self.send(sender="A2", recipient="A3", message_type="blocker", subject="blocked")
+        self.send(sender="A2", recipient="A4", message_type="handoff", subject="take over")
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["blockers"], 1)
+        self.assertEqual(snapshot["handoffs"], 1)
+        self.assertEqual(snapshot["totals"]["blockers"], 1)
+
+
 class CliTest(BusTestCase):
     def cli(self, *args, timeout=60):
         return subprocess.run(
@@ -308,6 +359,10 @@ class CliTest(BusTestCase):
         rows = {row["agent"]: row for row in json.loads(board.stdout)["agents"]}
         self.assertEqual(rows["A2"]["unread"], 0)
         self.assertEqual(rows["A1"]["unread"], 1)  # ACK notification
+
+        metrics = self.cli("metrics", "--root", self.root, "--json")
+        self.assertEqual(metrics.returncode, 0, metrics.stderr)
+        self.assertEqual(json.loads(metrics.stdout)["schema"], "bakata-agent-bus-metrics-v1")
 
         broadcast = self.cli("broadcast", "--root", self.root, "--from", "A3",
                              "--subject", "all hands", "--content", "sync")
