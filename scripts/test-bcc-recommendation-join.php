@@ -4,7 +4,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Catalog.php';
-use Bakata\Core\WhatsApp\AuthorizedRecommendationJoin;
+use Bakata\Core\WhatsApp\{AuthorizedRecommendationJoin,IntelligenceCatalogSource};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC recommendation join: '.$label);}
 
@@ -84,6 +84,16 @@ if(is_file($readerFile)&&str_contains((string)file_get_contents($readerFile),'fu
     co(count($real->join([$row()],[$v2Fact],$policy,$now)['joined'])===1,'v2 fact with store id joins exactly');
     co($real->join([$row(['sku'=>'SKU-9'])],[$v2Fact],$policy,$now)['abstained'][0]['reason']==='sku-mismatch','real SKU mismatch');
     co($real->join([$row(['product_ref'=>'no-dropi'])],[$v2Fact],$policy,$now)['abstained'][0]['reason']==='invalid-product-ref','real invalid reference');
+
+    // Catalog schema v2 (A2 #510): supplier_store_id flows through Intelligence facts.
+    $v2Row=['sku'=>'SKU-1','title'=>'Camisa','display_price_minor'=>1000000,'stock_reported'=>2,
+        'external_id'=>'345','supplier_store_id'=>'12','commercial_authorized'=>false];
+    $mappedV2=IntelligenceCatalogSource::facts($v2Row);
+    co($mappedV2['supplier_store_id']==='12','v2 fact carries the supplier store id');
+    co(count($real->join([$row()],[$mappedV2],$policy,$now)['joined'])===1,'v2 fact joins exactly through the real contract');
+    co($real->join([$row(['sku'=>'SKU-9'])],[$mappedV2],$policy,$now)['abstained'][0]['reason']==='sku-mismatch','v2 SKU mismatch');
+    co(IntelligenceCatalogSource::facts(array_merge($v2Row,['supplier_store_id'=>'0']))===null,'invalid store id is dropped');
+    co(IntelligenceCatalogSource::facts(array_merge($v2Row,['supplier_store_id'=>'12x']))===null,'non-numeric store id is dropped');
     echo "BCC recommendation join: real joinFact exercised\n";
 } else {
     echo "BCC recommendation join: SKIP real joinFact (A2 PR #501 not in main)\n";
