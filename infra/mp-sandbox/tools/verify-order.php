@@ -107,6 +107,21 @@ function bakata_mp_sandbox_payment_failures(
     return array_values(array_unique($failures));
 }
 
+/** Only a successful canonical API response may establish payment evidence. */
+function bakata_mp_sandbox_canonical_body(int $httpStatus, string $body): ?array
+{
+    if ($httpStatus !== 200) {
+        return null;
+    }
+    $decoded = json_decode($body, true);
+    return is_array($decoded) && $decoded !== [] && !array_is_list($decoded) ? $decoded : null;
+}
+
+function bakata_mp_sandbox_sync_failures(bool $requested, string $result): array
+{
+    return $requested && $result !== 'ok' ? ['native-sync-failed'] : [];
+}
+
 function bakata_mp_sandbox_self_test(): int
 {
     $order = [
@@ -166,7 +181,19 @@ function bakata_mp_sandbox_self_test(): int
     foreach ($expectedMap as $status => $expected) {
         $check(bakata_mp_sandbox_expected_statuses($status) === $expected, 'status map ' . $status);
     }
-    echo wp_json_encode(['self_test' => 'ok', 'cases' => $cases]), PHP_EOL;
+    $body = '{"id":"111","status":"approved"}';
+    $check(bakata_mp_sandbox_canonical_body(200, $body) === ['id' => '111', 'status' => 'approved'], 'HTTP 200 object');
+    foreach ([201, 302, 401, 404, 429, 500] as $httpStatus) {
+        $check(bakata_mp_sandbox_canonical_body($httpStatus, $body) === null, 'reject HTTP ' . $httpStatus);
+    }
+    foreach (['not json', 'null', '[]', '{}', '[1,2]'] as $invalidBody) {
+        $check(bakata_mp_sandbox_canonical_body(200, $invalidBody) === null, 'reject invalid canonical body');
+    }
+    $check(bakata_mp_sandbox_sync_failures(false, 'not-requested') === [], 'no sync requested');
+    $check(bakata_mp_sandbox_sync_failures(true, 'ok') === [], 'sync succeeded');
+    $check(bakata_mp_sandbox_sync_failures(true, 'error:RuntimeException') === ['native-sync-failed'], 'requested sync failed');
+    $check(bakata_mp_sandbox_sync_failures(true, 'not-requested') === ['native-sync-failed'], 'requested sync missing');
+    echo json_encode(['self_test' => 'ok', 'cases' => $cases], JSON_THROW_ON_ERROR), PHP_EOL;
     return 0;
 }
 
@@ -180,11 +207,11 @@ foreach ($arguments as $argument) {
     }
 }
 
-require '/var/www/html/wp-load.php';
-
 if ($selfTest) {
     exit(bakata_mp_sandbox_self_test());
 }
+
+require '/var/www/html/wp-load.php';
 
 if ($orderId === 0) {
     fwrite(STDERR, "usage: verify-order.php <order_id> [--sync] | --self-test\n");
@@ -236,7 +263,7 @@ $request = static function (string $path) use ($token) {
 $sellerResponse = $request('/users/me');
 $seller = is_wp_error($sellerResponse)
     ? []
-    : json_decode((string) wp_remote_retrieve_body($sellerResponse), true);
+    : bakata_mp_sandbox_canonical_body((int) wp_remote_retrieve_response_code($sellerResponse), (string) wp_remote_retrieve_body($sellerResponse));
 $seller = is_array($seller) ? $seller : [];
 $sellerId = (string) ($seller['id'] ?? '');
 $sellerTags = is_array($seller['tags'] ?? null) ? $seller['tags'] : [];
@@ -283,8 +310,12 @@ $report = [
     ],
     'application_id' => $applicationId,
     'payments' => [],
-    'failures' => [],
+    'failures' => bakata_mp_sandbox_sync_failures($sync, $syncResult),
 ];
+
+if ($seller === []) {
+    $report['failures'][] = 'seller-read-failed';
+}
 
 if (!in_array('test_user', $sellerTags, true)) {
     $report['failures'][] = 'seller-not-test-user';
@@ -303,7 +334,7 @@ foreach ($paymentIds as $paymentId) {
     $response = $request('/v1/payments/' . $paymentId);
     $payment = is_wp_error($response)
         ? null
-        : json_decode((string) wp_remote_retrieve_body($response), true);
+        : bakata_mp_sandbox_canonical_body((int) wp_remote_retrieve_response_code($response), (string) wp_remote_retrieve_body($response));
     if (!is_array($payment)) {
         $report['failures'][] = 'payment-read-failed';
         continue;
