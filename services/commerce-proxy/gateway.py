@@ -106,13 +106,21 @@ def refresh():
         time.sleep(delay)
 
 
-def serve_dns():
+def bind_dns():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind(("127.0.0.1", 53))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def serve_dns(sock):
     import dns.message
     import dns.rcode
     import dns.rdatatype
     import dns.rrset
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", 53))
     while True:
         data, peer = sock.recvfrom(4096)
         try:
@@ -135,10 +143,25 @@ def serve_dns():
             continue
 
 
+def supervised_dns(sock):
+    try:
+        serve_dns(sock)
+    finally:
+        # A dead DNS listener must never leave a healthy-looking DNS worker.
+        # Empty the namespace permission before terminating; PID1 also cleans up.
+        try:
+            nft("flush set inet commerce provider\n")
+            health(False)
+        finally:
+            os._exit(1)
+
+
 def dns_worker():
     import faulthandler
     faulthandler.register(signal.SIGUSR1, all_threads=True)
-    threading.Thread(target=serve_dns, daemon=True).start()
+    # Bind synchronously before any refresh can publish a healthy snapshot.
+    sock = bind_dns()
+    threading.Thread(target=supervised_dns, args=(sock,), daemon=True).start()
     refresh()
 
 

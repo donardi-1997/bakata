@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 HERE = Path(__file__).resolve().parent
 PROJECT = "bakata-commerce-proxy"
@@ -32,6 +33,25 @@ def validate_wp(name):
         if not inspect("network", network)["Internal"]:
             raise ValueError("WordPress has a non-internal network: refuse installation")
     return wp
+
+
+def wait_gateway_ready(gateway, timeout=90):
+    """Require a running, healthy gateway with an installed guard before attachment."""
+    if not gateway:
+        raise RuntimeError("gateway container missing")
+    deadline = time.monotonic() + timeout
+    while True:
+        state = inspect("container", gateway)["State"]
+        if not state.get("Running") or state.get("Restarting"):
+            raise RuntimeError("gateway not running")
+        if state.get("Health", {}).get("Status") == "healthy":
+            docker("exec", gateway, "nft", "list", "table", "inet", "commerce")
+            # Docker health is periodic; check freshness again immediately.
+            docker("exec", gateway, "/usr/bin/python3", "/opt/commerce/gateway.py", "--health")
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("gateway readiness timeout; WordPress not attached")
+        time.sleep(1)
 
 
 def main():
@@ -96,8 +116,12 @@ def main():
     docker(*compose, "up", "-d", "--no-build", "--pull", "never")
     # Do not connect WordPress until the guarded gateway has been inspected.
     gateway = docker(*compose, "ps", "-q", "gateway").strip()
-    docker("exec", gateway, "nft", "list", "table", "inet", "commerce")
-    if "bakata-commerce-app" not in wp["NetworkSettings"]["Networks"]:
+    wait_gateway_ready(gateway)
+    # Re-read WP topology after waiting; don't attach a replaced/reconfigured client.
+    current = validate_wp(args.wordpress)
+    if current["Id"] != wp["Id"]:
+        raise RuntimeError("WordPress identity changed during gateway startup")
+    if "bakata-commerce-app" not in current["NetworkSettings"]["Networks"]:
         docker("network", "connect", "--ip", "172.30.246.3",
                "bakata-commerce-app", args.wordpress)
     print(json.dumps({"state": "installed_network_only", "gateway": gateway,
