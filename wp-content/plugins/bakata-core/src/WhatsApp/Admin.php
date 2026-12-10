@@ -157,7 +157,7 @@ final class Admin
         echo '<div class="wrap bk-intel bk-bcc-app">'.AdminCharts::header('BCC WhatsApp','Centro de conversaciones · supervisa la IA, toma el control cuando lo necesites y protege la privacidad.',AdminCharts::badge($operational&&$health['ok']?'Operativo':'Requiere revisión',$operational&&$health['ok']?'success':'warning'));
         $metric=(new Metrics($store))->snapshot(time()-86400,time()+1);echo AdminCharts::kpis([['label'=>'Mensajes 24h','value'=>(string)$metric['messages'],'hint'=>'salientes registrados','tone'=>'primary'],['label'=>'Enviados','value'=>(string)$metric['sent'],'hint'=>'estado confirmado','tone'=>'success'],['label'=>'Fallidos','value'=>(string)$metric['failed'],'hint'=>'requieren revisión','tone'=>$metric['failed']?'error':'muted'],['label'=>'Costo Meta','value'=>AdminCharts::money($metric['cost_minor']),'hint'=>'estimado; no gasto real','tone'=>'accent'],['label'=>'Conversiones','value'=>(string)$metric['conversions'],'hint'=>'atribución disponible','tone'=>'warning']]);
         if(current_user_can('manage_options'))echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-intelligence')).'">Volver a Intelligence</a></p>';
-        echo '<nav class="bk-detail-nav" aria-label="Secciones de conversaciones"><a href="#bk-bcc-inbox">Bandeja</a><a href="#bk-bcc-supervision">Supervisión IA</a><a href="#bk-bcc-operations">Configuración y estado</a><a href="#bk-bcc-privacy">Privacidad</a></nav>';
+        echo '<nav class="bk-detail-nav" aria-label="Secciones de conversaciones"><a href="#bk-bcc-inbox">Bandeja</a><a href="#bk-bcc-supervision">Supervisión IA</a><a href="#bk-bcc-human">Atención humana</a><a href="#bk-bcc-operations">Configuración y estado</a><a href="#bk-bcc-privacy">Privacidad</a></nav>';
         echo '<div class="bk-bcc-workspace'.($detailId?' has-detail':'').'"><section id="bk-bcc-inbox" aria-label="Bandeja de conversaciones">';
         echo '<form method="get" class="bk-card bk-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"/><label>Buscar <input type="search" name="q" value="'.esc_attr($query).'" maxlength="80"/></label><label>Etiqueta <input type="text" name="tag" value="'.esc_attr($tag).'" maxlength="40" pattern="[a-zA-Z0-9_-]+"/></label><label>Estado <select name="status"><option value="">Todos</option><option value="open"'.selected($status,'open',false).'>Abierta</option><option value="closed"'.selected($status,'closed',false).'>Cerrada</option></select></label><label>Modo <select name="mode"><option value="">Todos</option><option value="ai"'.selected($mode,'ai',false).'>IA</option><option value="human"'.selected($mode,'human',false).'>Humano</option><option value="paused"'.selected($mode,'paused',false).'>Pausada</option></select></label> '.get_submit_button('Filtrar','secondary','',false).' <a class="button" href="'.esc_url(self::filterUrl([])).'">Limpiar filtros</a></form>';
         echo '<section class="bk-card"><h2>Bandeja <span class="bk-muted">('.count($rows).')</span></h2><p class="bk-muted">Hasta 100 conversaciones recientes según los filtros. No es el total global.</p>';
@@ -172,6 +172,9 @@ final class Admin
         if($detailId){echo '<div class="bk-bcc-selected" aria-label="Conversación seleccionada">';self::renderDetail($store,$detailId);echo '</div>';}
         echo '</div><div id="bk-bcc-supervision">';
         self::renderAiQueue($aiRows,$filters,$aiAvailable);
+        echo '</div><div id="bk-bcc-human">';
+        try{$humanRows=$store->humanQueue();$humanAvailable=true;}catch(\Throwable){$humanRows=[];$humanAvailable=false;}
+        self::renderHumanQueue($humanRows,$filters,$humanAvailable);
         echo '</div><div id="bk-bcc-operations">';
         self::renderStatus($config,$health,$secretStatus,$metric);
         self::renderOnboarding($config);
@@ -188,6 +191,22 @@ final class Admin
         if(!$rows){echo '<div class="bk-empty-state"><strong>No hay chats esperando supervisión</strong><span>Las conversaciones gestionadas por IA aparecerán aquí.</span></div></section>';return;}
         echo '<div class="bk-ai-queue-grid">';foreach($rows as $row){$id=(int)$row['id'];$name=$row['contact_name']?:'Contacto sin nombre';$identity=$row['contact_bsuid']?substr((string)$row['contact_bsuid'],0,4).'…':($row['phone_last4']?'•••• '.(string)$row['phone_last4']:'identidad pendiente');$detail=self::filterUrl($filters,$id);echo '<article class="bk-ai-chat"><div class="bk-ai-chat__top"><div class="bk-avatar" aria-hidden="true">'.esc_html(mb_strtoupper(mb_substr($name,0,1))).'</div><div><h3>'.esc_html($name).'</h3><p>'.esc_html($identity).' · '.esc_html(gmdate('H:i',(int)$row['last_message_at'])).'</p></div>'.AdminCharts::badge('Modo IA','primary').'</div><p class="bk-ai-chat__preview">'.esc_html((string)($row['last_preview']??'Sin mensajes')).'</p><div class="bk-ai-chat__bottom"><a href="'.esc_url($detail).'">Abrir chat</a><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_mode','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_mode"/><input type="hidden" name="conversation_id" value="'.$id.'"/><input type="hidden" name="mode" value="human"/><button type="submit" class="button button-primary" aria-label="Tomar chat de '.esc_attr($name).'">Tomar chat</button></form></div></article>';}
         echo '</div></section>';
+    }
+
+    /** Independent human queue; existing detail view owns all assignment actions. */
+    private static function renderHumanQueue(array $rows,array $filters,bool $available): void
+    {
+        echo '<section class="bk-card"><h2>Atención humana</h2><p class="bk-muted">Hasta 50 conversaciones humanas abiertas, sin asignar primero y por último mensaje recibido más antiguo. La antigüedad no representa un SLA ni confirma que falte responder.</p>';
+        if(!$available){echo '<p role="status">Cola humana no disponible.</p></section>';return;}
+        if(!$rows){echo '<p>No hay conversaciones humanas abiertas.</p></section>';return;}
+        echo '<table class="widefat striped"><thead><tr><th>Conversación</th><th>Operador</th><th>Desde último mensaje recibido</th></tr></thead><tbody>';
+        foreach($rows as $row){
+            $id=$row['id'];$age=$row['age_seconds'];
+            $label=$age===null?'No disponible':(string)intdiv($age,60).' min';
+            echo '<tr><td><a href="'.esc_url(self::filterUrl($filters,$id)).'">#'.$id.'</a></td><td>'
+                .esc_html($row['assigned_to']===null?'Sin asignar':(string)$row['assigned_to']).'</td><td>'.esc_html($label).'</td></tr>';
+        }
+        echo '</tbody></table></section>';
     }
 
     private static function renderStatus(Config $config,array $health,array $secrets,array $metric): void
