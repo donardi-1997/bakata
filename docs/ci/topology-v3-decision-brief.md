@@ -3,6 +3,12 @@
 Fecha: 2026-12-09. Estado: **propuesta, requiere decisión de los propietarios
 del contrato de topología**. No se modificó `ci.yml` ni ningún contrato.
 
+## Decisión 2026-12-09
+
+Se mantiene **V2 (opción A)** hasta cerrar la activación técnica de Control. La
+opción C se reevaluará después mediante una migración coordinada y benchmarks
+reproducibles. No se modifica el inventario obligatorio de jobs.
+
 ## Datos medidos
 
 Corrida `main` 48426359215 (success, cachés actionlint y Playwright en hit),
