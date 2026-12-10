@@ -563,6 +563,64 @@ def board(root):
     return rows
 
 
+def metrics(root):
+    """Aggregate-only observability payload for Control; never message bodies."""
+    agents = []
+    messages = {}
+    invalid_total = 0
+    for agent in AGENTS:
+        state = read_state(root, agent)
+        ledger = read_acks(root, agent)["acks"]
+        unread, invalid = read_inbox(root, agent)
+        invalid_total += len(invalid)
+        agents.append({
+            "agent": agent,
+            "unread": len(unread),
+            "acked": len(ledger),
+            "blockers": len(state["blockers"]),
+            "task": state["task"],
+            "last_activity": state["last_activity"],
+        })
+        for path in message_paths(root, agent):
+            try:
+                message = load_message(path)
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            messages.setdefault(message["id"], message)
+    by_type = {message_type: 0 for message_type in TYPES}
+    for message in messages.values():
+        by_type[message["type"]] += 1
+    requests = [message for message in messages.values() if message["type"] == "request"]
+    responses = {reference for message in messages.values()
+                 if message["type"] == "response" for reference in message["references"]}
+    acks = {reference for message in messages.values()
+            if message["type"] == "ack" for reference in message["references"]}
+    open_requests = [message["id"] for message in requests if message["id"] not in responses]
+    acked_unanswered = [message["id"] for message in requests
+                        if message["id"] in acks and message["id"] not in responses]
+    return {
+        "schema": "bakata-agent-bus-metrics-v1",
+        "generated_at": utc_now(),
+        "root": str(root),
+        "agents": agents,
+        "messages": {"total": len(messages), "by_type": by_type, "invalid": invalid_total},
+        "dependencies": {
+            "requests": len(requests),
+            "open": len(open_requests),
+            "acked_unanswered": len(acked_unanswered),
+            "responses": by_type["response"],
+            "open_ids": sorted(open_requests)[:20],
+        },
+        "blockers": by_type["blocker"],
+        "handoffs": by_type["handoff"],
+        "totals": {
+            "unread": sum(row["unread"] for row in agents),
+            "acked": sum(row["acked"] for row in agents),
+            "blockers": sum(row["blockers"] for row in agents),
+        },
+    }
+
+
 def protocol_payload():
     return {
         "schema": PROTOCOL_SCHEMA,
@@ -593,6 +651,7 @@ def protocol_payload():
             "ack": "python scripts/bab.py ack --agent A2 <message-id>",
             "status": "python scripts/bab.py status --agent A1 --goal ... --task ...",
             "board": "python scripts/bab.py board",
+            "metrics": "python scripts/bab.py metrics --json",
             "broadcast": "python scripts/bab.py broadcast --from A1 --subject ... --content ...",
         },
     }
@@ -757,6 +816,10 @@ def main(argv=None):
                                         help="show every agent state and unread count")
     board_parser.add_argument("--json", action="store_true")
 
+    metrics_parser = subparsers.add_parser("metrics", parents=[root_parent],
+                                          help="aggregate observability metrics for Control")
+    metrics_parser.add_argument("--json", action="store_true")
+
     broadcast_parser = subparsers.add_parser("broadcast", parents=[root_parent],
                                             help="send one message to every agent")
     broadcast_parser.add_argument("--from", dest="sender", required=True, choices=AGENTS)
@@ -843,6 +906,21 @@ def main(argv=None):
                 for row in rows:
                     print(f"{row['agent']:<6} {row['unread']:>6} {len(row['blockers']):>8} "
                           f"{row['last_activity'] or '-':<21} {row['task'] or '-'}")
+            return 0
+        if args.command == "metrics":
+            payload = metrics(root)
+            if args.json:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                print(f"messages: {payload['messages']['total']} "
+                      f"({', '.join(f'{key}={value}' for key, value in payload['messages']['by_type'].items() if value)})")
+                print(f"dependencies: requests={payload['dependencies']['requests']} "
+                      f"open={payload['dependencies']['open']} "
+                      f"acked_unanswered={payload['dependencies']['acked_unanswered']}")
+                print(f"blockers={payload['blockers']} handoffs={payload['handoffs']}")
+                for row in payload["agents"]:
+                    print(f"  {row['agent']} unread={row['unread']} acked={row['acked']} "
+                          f"blockers={row['blockers']} last={row['last_activity'] or '-'}")
             return 0
     except TimeoutError as exc:
         print(f"BAB lock timeout: {exc}", file=sys.stderr)
