@@ -18,7 +18,8 @@ DIGEST = re.compile(r"[a-f0-9]{64}")
 TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,200}")
 FIELDS = frozenset({"schema", "generated_at", "source_digest", "agents", "counts"})
 AGENT_FIELDS = frozenset({"id", "registered", "active_session", "responsibility", "goal",
-                         "task", "blockers", "pending_messages", "checkpoint", "last_activity"})
+                         "task", "blockers", "pending_messages", "checkpoint", "session_id",
+                         "last_activity"})
 COUNT_FIELDS = frozenset({"registered", "active", "blockers", "pending_messages"})
 UNKNOWN = {"state": "unknown", "captured": None, "agents": None, "counts": None}
 
@@ -49,7 +50,7 @@ def _now(value):
 
 def agent(value):
     """One bounded agent row; an active session implies registration."""
-    if type(value) is not dict or set(value) != AGENT_FIELDS:
+    if type(value) is not dict or set(value) - AGENT_FIELDS or AGENT_FIELDS - {"session_id"} - set(value):
         return None
     if (not isinstance(value.get("id"), str) or not AGENT_ID.fullmatch(value["id"])
             or type(value.get("registered")) is not bool
@@ -60,7 +61,7 @@ def agent(value):
         return None
     if not (_count(value.get("blockers")) and _count(value.get("pending_messages"))):
         return None
-    for key in ("responsibility", "goal", "task", "checkpoint"):
+    for key in ("responsibility", "goal", "task", "checkpoint", "session_id"):
         if value.get(key) is not None and not _text(value.get(key)):
             return None
     last = value.get("last_activity")
@@ -74,8 +75,33 @@ def agent(value):
             "last_activity": last}
 
 
+def _from_bus(value):
+    """Map the real Agent Bus document onto the bounded evidence fields."""
+    meta = value.get("meta")
+    rows = value.get("agents")
+    if type(meta) is not dict or type(rows) is not list:
+        return None
+    stamp = _stamp(meta.get("generated_at"))
+    digest = meta.get("source_digest")
+    counts = meta.get("counts")
+    if stamp is None or not isinstance(digest, str) or type(counts) is not dict:
+        return None
+    if counts.get("agents") != len(rows):
+        return None
+    return {"schema": value.get("schema"), "generated_at": int(stamp.timestamp()),
+            "source_digest": digest.split(":", 1)[-1], "agents": rows,
+            "counts": {"registered": counts.get("registered"),
+                       "active": sum(1 for r in rows if type(r) is dict and r.get("active_session") is True),
+                       "blockers": counts.get("blockers"),
+                       "pending_messages": counts.get("pending_messages")}}
+
+
 def aggregate(value, now=None):
     """Validate, correlate and classify one sanitized aggregate."""
+    if type(value) is dict and set(value) == {"schema", "agents", "meta"}:
+        value = _from_bus(value)
+        if value is None:
+            return dict(UNKNOWN)
     if type(value) is not dict or set(value) != FIELDS or value.get("schema") != SCHEMA_ID:
         return dict(UNKNOWN)
     generated = value.get("generated_at")
@@ -109,7 +135,9 @@ def aggregate(value, now=None):
         return dict(UNKNOWN)
     state = "fresh" if age <= MAX_AGE_SECONDS else "stale"
     return {"state": state, "captured": generated, "agents": clean,
-            "counts": {key: counts[key] for key in sorted(COUNT_FIELDS)}}
+            "counts": {key: counts[key] for key in sorted(COUNT_FIELDS)},
+            "sessions": {"active": sum(1 for r in clean if r["active_session"] is True),
+                         "unknown": sum(1 for r in clean if r["active_session"] == "unknown")}}
 
 
 def indicators(view):
@@ -119,6 +147,7 @@ def indicators(view):
                 "blockers": "Sin verificar", "pending": "Sin verificar", "freshness": "No disponible"}
     counts = view["counts"]
     return {"registered": counts["registered"], "active": counts["active"],
+            "unknown": view["sessions"]["unknown"],
             "active_unknown": sum(1 for r in view["agents"] if r["active_session"] == "unknown"),
             "blockers": counts["blockers"], "pending": counts["pending_messages"],
             "freshness": "Reciente" if view["state"] == "fresh" else "Vencido"}
