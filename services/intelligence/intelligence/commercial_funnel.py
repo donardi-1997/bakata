@@ -86,6 +86,43 @@ def evaluate(path, store, *, now, inputs=None, limit=60, offset=0):
 
 
 SHORTLIST_SCHEMA = "bakata-commercial-shortlist-v1"
+QUEUE_SCHEMA = "bakata-commercial-evaluation-queue-v1"
+QUEUE_MAX = 30
+
+
+def evaluation_queue(path, store, *, now, inputs=None, limit=60, offset=0):
+    """Objective enrichment order; not a recommendation or profitability rank."""
+    if type(now) is not int or not 0 < now < 4102444800:
+        raise ValueError("Explicit UTC epoch required")
+    market = catalog_candidates(Path(path), store, limit=limit, offset=offset)
+    results = {result["product_ref"]: result for result in
+               from_bridge(path, store, now=now, inputs=inputs, limit=limit, offset=offset)}
+    items = []
+    for row in market:
+        fields = {"stock": row["supplier_stock_reported"] is not None,
+                  "category": row["category"] not in (None, ""),
+                  "base_price": row["supplier_base_price_reported"] is not None,
+                  "suggested_price": row["supplier_suggested_price_reported"] is not None,
+                  "sku": row["supplier_sku"] != "",
+                  "warehouse": row["supplier_warehouse"] != "",
+                  "simple_type": row["supplier_type"] == "simple"}
+        result = results.get(row["id"])
+        if result is None:
+            raise ValueError("Stage inventory mismatch")
+        items.append({"product_ref": row["id"], "title": row["name"],
+                      "category": row["category"],
+                      "completeness": sum(fields.values()),
+                      "missing_catalog_fields": sorted(name for name, ok in fields.items() if not ok),
+                      "policy_state": result["state"], "blockers": result["blockers"]})
+    items.sort(key=lambda item: (-item["completeness"], item["product_ref"]))
+    return {"schema": QUEUE_SCHEMA, "as_of": now, "store_id": store,
+            "evaluated": len(items), "returned": min(len(items), QUEUE_MAX),
+            "items": items[:QUEUE_MAX],
+            "with_sufficient_evidence": sum(1 for item in items
+                                           if item["policy_state"] == "ranked"),
+            "ordered_by": "catalog-completeness-then-reference",
+            "coverage_verified": False, "commercial_authorized": False,
+            "provider_queries": 0}
 
 
 def shortlist(path, store, *, now, inputs=None, limit=60, offset=0):

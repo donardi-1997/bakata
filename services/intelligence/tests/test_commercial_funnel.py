@@ -6,7 +6,8 @@ import sqlite3
 import tempfile
 import unittest
 
-from intelligence.commercial_funnel import NAME, evaluate, publish, shortlist
+from intelligence.commercial_funnel import (NAME, evaluate, evaluation_queue,
+                                            publish, shortlist)
 from intelligence.dropify_bridge import BridgeArchive
 import test_research_live_pilot as fixtures
 
@@ -75,6 +76,22 @@ class CommercialFunnelTests(unittest.TestCase):
         self.assertEqual((empty["ready_count"], empty["ready"]), (0, []))
         with self.assertRaises(ValueError):
             shortlist(self.path, "1", now=0, limit=10)
+
+    def test_evaluation_queue_orders_by_completeness_without_forcing_results(self):
+        view = evaluation_queue(self.path, "1", now=self.now, limit=10)
+        self.assertEqual(view["schema"], "bakata-commercial-evaluation-queue-v1")
+        self.assertEqual((view["evaluated"], view["returned"]), (3, 3))
+        self.assertEqual(view["with_sufficient_evidence"], 0)
+        self.assertEqual(view["ordered_by"], "catalog-completeness-then-reference")
+        self.assertEqual([item["product_ref"] for item in view["items"]],
+                         ["dropi-1-1", "dropi-1-2", "dropi-1-3"])
+        self.assertTrue(all(item["completeness"] == 5 for item in view["items"]))
+        self.assertTrue(all(item["missing_catalog_fields"] == ["category", "suggested_price"]
+                            for item in view["items"]))
+        enriched = evaluation_queue(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
+        self.assertEqual(enriched["with_sufficient_evidence"], 1)
+        with self.assertRaises(ValueError):
+            evaluation_queue(self.path, "1", now=0, limit=10)
 
     def test_publish_is_atomic_monotonic_and_private(self):
         view = evaluate(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
