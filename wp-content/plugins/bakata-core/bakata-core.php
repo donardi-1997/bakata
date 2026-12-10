@@ -128,6 +128,9 @@ require_once __DIR__ . '/src/Intelligence/AlertDashboardSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
+require_once __DIR__ . '/src/Suppliers/ProviderHttpAccess.php';
+
+Suppliers\ProviderHttpAccess::register();
 Intelligence\AdminPanel::register();
 Analytics\AdminPanel::register();
 Analytics\Runtime::register();
