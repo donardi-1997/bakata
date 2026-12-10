@@ -329,6 +329,8 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual((after["next_page"], after["unique_products"]),
                          (before["next_page"], before["unique_products"]))
         self.assertIsNotNone(after["retry_hold"])
+        self.assertTrue(result["evidence_directory"].startswith("abandoned-"))
+        self.assertFalse(result["evidence_directory"].startswith("window-"))
         receipt = json.loads((self.root/result["evidence_directory"]/"abandoned.json").read_text())
         self.assertFalse(receipt["receipt_fabricated"])
         self.assertEqual((receipt["budget_policy"], receipt["refunded_minor"]),
