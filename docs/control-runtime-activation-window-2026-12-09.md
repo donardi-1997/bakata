@@ -546,3 +546,34 @@ Responsabilidades: **A3** único ejecutor; **A1** mecanismo, Control y
 verificación de rollback; **A2** readmisión/identidad posterior. Control no se
 habilita por el marcador: requiere readback y cambio revisado posterior.
 `deploy_enabled=false`, `activation=false`, TEST intacto.
+
+## 12. Re-pin 2026-12-10 desde un SHA con Full CI exacto
+
+Motivo: el SHA fuente anterior `748594b…` tenía Foundation checks fallido. Se
+eligió `389985347c93658fc083a8c86bd67904b5294eac` (`main`) y se ejecutó Full CI
+exacto sobre `pin/source-exact-ci`: run `48445270342`, **success** para ese SHA.
+
+**Esta sección reemplaza todos los digests anteriores del documento.** Las
+cifras de secciones 10-11 quedan superseded; se conservan solo como historia.
+
+| Artefacto | Valor vigente |
+|---|---|
+| SHA fuente | `389985347c93658fc083a8c86bd67904b5294eac` |
+| Full CI exacto | `48445270342` success |
+| Manifiesto host | `e8c03312e5e9164f2920af7f9580d2b241a6dd2f547248a80e1591522e66240d` (13 archivos, 132175 bytes) |
+| BPR | `d2894c31cbeaedc3d3bf5ce32ca70ccc3cc6cbf99d358540719fe5126fac911e` (160 archivos; manifiesto BPR `89064864919c1d4399dbec92dd175ecd21b915fbc0ec0348d1fc8da8857c2d39`) |
+| Base sin MP | `3b6e667e321bb162e7f0bcb7487ee8b25c696b088ac766ed6b75bdfd0bfba6af` |
+| Release MP oficial | `3269b9f6c9f3a0961520aa26ad99a3525ec9caecb78778be6373c2179761a7de` |
+| Release MP candidata | `ba9677ab07fd6652a09de654c13170d0304db955e97c5d29145d46a6f0610c7d` |
+| Recibo de digests | `c0273b4169d5a06ac847809cc1e13eb51f8d6b8e3ce6e40a6eb6c8d98ae8e409` |
+
+Cada release compuesta tiene 934 archivos. La candidata autorizada para una
+futura transacción es `ba9677ab…`; la oficial `3269b9f6…` **no debe staged**
+bajo el mismo SHA o el ejecutor rechazará por selección ambigua. Reproducción:
+`python3 scripts/build_technical_window_release.py` con el BPR y pins
+registrados en el recibo; el manifiesto host es la única fuente del SHA.
+
+El re-pin **no** resuelve los demás NO-GO del preflight B: release aún no
+staged en PROD, custodia independiente de binds sin acreditar, compatibilidad
+de migraciones sin demostrar y fecha UTC sin indicar. No se ha escrito en
+PROD/TEST ni se ha activado Control.
