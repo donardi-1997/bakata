@@ -121,4 +121,37 @@ $ok=ControlProjection::cliPayload($p);
 // JSON does not preserve int vs float (5.0 becomes 5): compare values, not PHP types.
 co($ok['exit']===0&&json_decode((string)$ok['json'],true)==$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
 
+// Private atomic export for Control's read_export transport (no wp-cli).
+$tmp=sys_get_temp_dir().'/bcs-export-'.bin2hex(random_bytes(6));
+$cleanup=static function(string $dir):void{
+    if(!is_dir($dir)&&!is_link($dir))return;
+    if(is_link($dir)){@unlink($dir);return;}
+    foreach(scandir($dir)?:[] as $entry){
+        if($entry==='.'||$entry==='..')continue;
+        $path=$dir.'/'.$entry;
+        if(is_link($path)||is_file($path))@unlink($path);
+    }
+    @rmdir($dir);
+};
+mkdir($tmp,0700);
+$linkDir=$tmp.'-link';$targetDir=$tmp.'-target';
+try{
+    $export=$control->exportTo(0,$clock->now()+1,$tmp);
+    co($export['ok']===true&&$export['reason']==='exported'&&$export['bytes']>0,'atomic export succeeds');
+    $path=$tmp.'/control-projection.json';
+    co(is_file($path)&&!is_link($path),'export is a regular file');
+    $decoded=json_decode((string)file_get_contents($path),true);
+    co(is_array($decoded)&&ContractValidator::validate($decoded,$schema)===[]&&ContractValidator::piiFindings($decoded)===[],'exported document validates and has no PII');
+    co(($decoded['schema']??'')==='bakata-bcs-control-v1','exported schema');
+    $missing=$control->exportTo(0,$clock->now()+1,$tmp.'-missing');
+    co($missing['ok']===false&&$missing['reason']==='export_dir_unavailable','missing directory fails closed');
+    symlink($tmp,$linkDir);
+    co($control->exportTo(0,$clock->now()+1,$linkDir)['reason']==='export_dir_unavailable','symlink directory rejected');
+    mkdir($targetDir,0700);
+    symlink($targetDir.'/elsewhere.json',$targetDir.'/control-projection.json');
+    co($control->exportTo(0,$clock->now()+1,$targetDir)['reason']==='target_is_symlink','symlink target rejected');
+} finally {
+    $cleanup($targetDir);$cleanup($linkDir);$cleanup($tmp);
+}
+
 echo "BCC control contract: OK\n";

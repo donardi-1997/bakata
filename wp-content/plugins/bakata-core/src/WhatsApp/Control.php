@@ -176,8 +176,8 @@ final class ControlProjection
         ];
     }
 
-    /** Validate against the versioned schema when available, then persist. */
-    public function publish(int $since,int $until): array
+    /** Validate against the versioned schema when available. */
+    private function validated(int $since,int $until): array
     {
         $projection=$this->build($since,$until);
         $schema=$this->schema();
@@ -186,8 +186,46 @@ final class ControlProjection
             $findings=ContractValidator::piiFindings($projection);
             if($errors!==[]||$findings!==[])throw new \DomainException('Control projection violates its contract: '.implode('; ',array_merge($errors,$findings)));
         }
+        return $projection;
+    }
+
+    public function publish(int $since,int $until): array
+    {
+        $projection=$this->validated($since,$until);
         if(function_exists('update_option'))update_option(self::OPTION,$projection,false);
         return $projection;
+    }
+
+    /**
+     * Atomic private export for Control's read_export transport: no wp-cli,
+     * no public endpoint, no database access by the consumer.
+     * @return array{ok:bool,reason:string,bytes:int,path:string}
+     */
+    public function exportTo(int $since,int $until,string $directory): array
+    {
+        $directory=rtrim($directory,'/\\');
+        if($directory===''||!is_dir($directory)||is_link($directory))
+            return ['ok'=>false,'reason'=>'export_dir_unavailable','bytes'=>0,'path'=>''];
+        $projection=$this->validated($since,$until);
+        $json=json_encode($projection,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+        if(strlen($json)>self::MAX_TRANSPORT_BYTES)
+            return ['ok'=>false,'reason'=>'too_large','bytes'=>strlen($json),'path'=>''];
+        $path=$directory.DIRECTORY_SEPARATOR.'control-projection.json';
+        if(is_link($path))return ['ok'=>false,'reason'=>'target_is_symlink','bytes'=>0,'path'=>$path];
+        $temp=tempnam($directory,'.bcs-');
+        if($temp===false||dirname($temp)!==realpath($directory)){
+            if(is_string($temp))@unlink($temp);
+            return ['ok'=>false,'reason'=>'export_write_failed','bytes'=>0,'path'=>$path];
+        }
+        try{
+            if(file_put_contents($temp,$json,LOCK_EX)!==strlen($json))throw new \RuntimeException('write');
+            @chmod($temp,0640);
+            if(!rename($temp,$path))throw new \RuntimeException('rename');
+        }catch(\Throwable){
+            @unlink($temp);
+            return ['ok'=>false,'reason'=>'export_write_failed','bytes'=>0,'path'=>$path];
+        }
+        return ['ok'=>true,'reason'=>'exported','bytes'=>strlen($json),'path'=>$path];
     }
 
     public function export(int $since,int $until): string
