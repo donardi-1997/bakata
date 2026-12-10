@@ -38,8 +38,15 @@ final class CatalogProxy
         if (!is_string($host) || strtolower($host) !== 'api.dropi.co') {
             return $preempt;
         }
-        // Do not let another preempted provider response bypass this policy.
+        // Preserve denials from earlier guards; never replace them with live I/O.
+        if ($preempt instanceof \WP_Error) {
+            return $preempt;
+        }
+        // A preempted success must not bypass this adapter's policy either.
         $denied = static fn () => new \WP_Error('commerce_proxy_denied', 'Commercial request denied.');
+        if ($preempt !== false) {
+            return $denied();
+        }
         $method = strtoupper((string) ($args['method'] ?? 'GET'));
         if (!self::allowed($url, $method) || !current_user_can('manage_woocommerce')
             || !function_exists('curl_init') || !defined('CURLPROXY_HTTPS')) {
@@ -81,7 +88,7 @@ final class CatalogProxy
             return $denied();
         }
         try {
-            curl_setopt_array($handle, [
+            if (!curl_setopt_array($handle, [
                 CURLOPT_PROXY => $config['proxy'],
                 CURLOPT_PROXYTYPE => CURLPROXY_HTTPS,
                 CURLOPT_PROXYAUTH => CURLAUTH_BASIC,
@@ -120,9 +127,11 @@ final class CatalogProxy
                     }
                     return strlen($line);
                 },
-            ]);
-            if ($method === 'POST') {
-                curl_setopt($handle, CURLOPT_POSTFIELDS, $body);
+            ])) {
+                return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport configuration failed.');
+            }
+            if ($method === 'POST' && !curl_setopt($handle, CURLOPT_POSTFIELDS, $body)) {
+                return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport configuration failed.');
             }
             if (curl_exec($handle) === false) {
                 return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
@@ -135,6 +144,9 @@ final class CatalogProxy
                 'cookies' => [],
                 'filename' => null,
             ];
+        } catch (\Throwable $error) {
+            // Never expose credentials or raw transport errors in WordPress.
+            return new \WP_Error('commerce_proxy_transport', 'Commercial TLS transport failed.');
         } finally {
             curl_close($handle);
         }
