@@ -23,9 +23,9 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 27 tests on Windows and WSL |
 | Agent registration visibility | done | `board` reports `registered: X/5` from worktree/responsibility; shared README documents adoption for A1-A5 |
 | Five-agent registration | done | Board observed **5/5**: A1 gentle-river, A2 crisp-cactus, A3 commercial-preflight-readback, A4 jolly-moon, A5 Bakata-WA |
-| OpenCode session supervisor | in-progress | `dev_supervisor.py` dry-run: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, budget, concurrency and STOP; official session/active/prompt API. No real reactivation executed (cost/authorization) |
-| Supervisor dependency demonstration | done | Isolated fake session resolves a real BAB A3→A1 dependency (`open=0`); the second cycle is deduplicated |
-| Agent observability metrics | done | `bab metrics --json`: aggregate message types, open/acked-unanswered dependencies, cycles, stale states, blockers, handoffs and per-agent activity; no Control portal implementation |
+| OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, budget, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
+| Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |
+| Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
 
 ## P1 — CI/CD
 
@@ -87,9 +87,10 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
 | Local E2E `scheduler` | 26.6 s (pass) |
 | Adoption audit (3 filtered worktrees) | 12.7 s |
-| BAB test suite | 23 tests OK on Windows and WSL |
-| Supervisor tests | 19 tests OK |
-| Supervisor dry-run | A4 session verified, busy detected, **0 prompts injected** |
+| BAB test suite | 33 tests OK on Windows and WSL |
+| BAB collector tests | 8 tests OK |
+| Supervisor tests | 21 tests OK |
+| Supervisor live test | 1 reactivation (max 3), SubQ Free test session, 115 s, `open` 1→0, no productive session touched |
 
 ## Conventions
 

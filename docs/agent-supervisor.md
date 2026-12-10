@@ -73,18 +73,30 @@ El supervisor detectó que la sesión está ocupada y **no** inyectó nada.
 
 ## Demostración de dependencia resuelta
 
-La suite aislada (`test_dev_supervisor`) simula una sesión A1 con un runner
-falso: A3 deja una solicitud en el bus, el ciclo `--apply` envía únicamente la
-instrucción fija con un `prompt_id` determinista, el runner simulado ACKea y
-responde, y `bab metrics` queda con `open=0`. Un segundo ciclo no vuelve a
-reactivar por deduplicación/cooldown. No se usó un modelo real ni se generó
-gasto.
+Prueba real autorizada (2026-12-10), con una sesión temporal de prueba
+`ses_da048eedcffeaiDEM4m8WGeaPK` (modelo SubQ Free) registrada con consentimiento
+en una raíz de supervisor aislada:
+
+- A3 dejó una solicitud en un bus temporal; el supervisor la detectó como
+  pendiente y la sesión como inactiva.
+- `run --apply` envió **una** instrucción fija (`prompt_id
+  msg_abf4567ff8735ad39fc094de3320689e`); presupuesto 3→2, concurrencia 1.
+- La sesión consultó el buzón, respondió a A3 y ACKeó la solicitud:
+  `requests=1, responses=1, open=0, acked_unanswered=0`.
+- Un segundo `plan` no fue elegible: `no pending messages`, `session is running`
+  y cooldown activo. La parada global `STOP` también fue verificada.
+- La sesión de prueba se eliminó y la evidencia quedó en
+  `.cache/bakata/supervisor-live-evidence-20261210T063559/`
+  (`supervisor.jsonl`, estado, registro, métricas del bus y export de la sesión).
+
+La suite aislada (`test_dev_supervisor`) cubre además el mismo flujo con un
+runner falso, deduplicación, backoff, locks y presupuesto.
 
 ## Limitaciones
 
-- No se ejecutó una reactivación real: consume tokens/cuota y requiere
-  autorización del operador. El código está listo y probado con un runner
-  inyectado; `--apply` es la única vía que llama a la API real.
+- La reactivación real se ejecutó únicamente sobre la sesión de prueba, con
+  SubQ Free y autorización explícita. `--apply` sobre sesiones productivas sigue
+  requiriendo autorización del operador y no se ejecutó.
 - La API no informa si una sesión fue detenida por el operador, cuota o falta de
   autorización. El supervisor no lo adivina: exige consentimiento registrado,
   `enabled`, `STOP` global y presupuesto; ante la duda, no actúa.

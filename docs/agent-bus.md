@@ -50,6 +50,7 @@ python scripts\bab.py ack --agent A2 <message-id>
 python scripts\bab.py status --agent A1 --goal "..." --task "..." --blocker "..."
 python scripts\bab.py board
 python scripts\bab.py metrics --json
+python scripts\bab.py aggregate --output control-bab.json
 python scripts\bab.py broadcast --from A1 --subject "..." --content "..."
 ```
 
@@ -107,6 +108,39 @@ documentada: un mensaje en el buzón no equivale a una sesión reanudada.
 
 Control puede consumirlo como un archivo local de solo lectura. Este repositorio
 no implementa el portal de Control.
+
+## Agregado saneado para Control (`bakata-bab-aggregate-v1`)
+
+`bab aggregate` produce el contrato acordado con A1 para el módulo Agents:
+
+```json
+{
+  "schema": "bakata-bab-aggregate-v1",
+  "meta": {"generated_at": "...Z", "protocol_version": 1,
+           "source_digest": "sha256:...",
+           "counts": {"agents": 5, "registered": 5, "pending_messages": 0,
+                      "blockers": 0, "open_dependencies": 0, "cycles": 0,
+                      "stale": 0, "invalid_messages": 0},
+           "errors": []},
+  "agents": [{"id": "A1", "registered": true, "session_id": null,
+              "active_session": "unknown", "responsibility": "...",
+              "goal": "...", "task": "...", "blockers": 0,
+              "pending_messages": 0, "checkpoint": "...", "last_activity": "..."}]
+}
+```
+
+Reglas del contrato:
+
+- `active_session` es `true`/`false` solo con un mapeo de sesión verificado;
+  si no se conoce, vale `"unknown"` (nunca se presenta como inactiva).
+- No incluye asuntos, cuerpos, secretos, PII, rutas sensibles ni comandos.
+- `source_digest` detecta cambios sin exponer contenido.
+- `meta.errors` es explícito para mensajes inválidos o entradas de sesión
+  malformadas.
+
+Collector local (`bab_collector.py`) escribe el agregado y, con `--s3-uri`,
+solo imprime el comando `aws s3 cp` salvo `--apply`. No se publicó en AWS ni se
+amplió IAM.
 
 ## Reglas de seguridad y ciclo de dependencias
 
