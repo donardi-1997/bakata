@@ -483,3 +483,66 @@ coinciden con `acaeb67e…`/`45c1a068…`; el operador fija fecha y hora UTC. No
 presume ninguna respuesta: los comentarios de coordinación no son aprobación.
 Mantener `deploy_enabled=false` e Intelligence `activation=false`, TEST
 intacto.
+
+## 11. Fase A completada y solicitud definitiva de autorización B
+
+Autorización A=SÍ del operador. No se instaló Control, no se creó `current`, no
+se reiniciaron servicios y no se creó el marcador. `main` verificado en esta
+ronda: `719d4a2` (#457). #453 se integró en `58ef243` y #457 en `719d4a2`,
+ambos tras Full CI del SHA exacto.
+
+### 11.1 Punto fresco, restauración y custodia
+
+- Backup local nuevo: `backup-20261210T003122Z`; recibo SHA-256
+  `3cba5fbdd300f53b7d96e6263ed8f2e6e3ea74c63d16a204f8358e8c14d44c78`.
+  Creado bajo el lock compartido con las herramientas ya instaladas
+  (backup y drill coinciden con `main`); WordPress se reinició automáticamente.
+- Restore aislado local: recibo `9f6abb8dfb0c17f9e693149ef4220bebdf5f4f046fbeafc933401019aee53f22`;
+  72 tablas, 10100 archivos, red `none`, sin activar producción.
+- Publicación corregida: prefijo
+  `rehearsals/backup-20261210T003122Z/attempt-02/`. Pin definitivo
+  **`21325b15f785c75a186a25ba8548a43c5a5aa90e22514885cddd194f6b5b1d95`**,
+  custodiado en este registro versionado y en la conversación del operador,
+  fuera del host y de S3.
+- Versiones S3 exactas:
+
+| Objeto | VersionId | SHA-256 | Bytes |
+|---|---|---|---|
+| `database.sql.gz` | `KjcZCPRrNkgBgzYuPWlFDtZHXP2NUO5L` | `3116b97c2a57821f674669c32fb2bd415fe7ff6cc4ee6e60a4713da17259f811` | 162020 |
+| `wordpress.tar.gz` | `CvSAbYdY4Qj7SxZBShwcU0Fj6Rk8B6JO` | `82dc20ee4595785496600493d0f2d2eb7f2bbdf275b6ec681a0c7280fe9f96fc` | 52151570 |
+| `receipt.json` | `LTsux52Ul0K9p4tkwQP5kmQUJh0exgZj` | `3cba5fbdd300f53b7d96e6263ed8f2e6e3ea74c63d16a204f8358e8c14d44c78` | 455 |
+| `restore-drill-receipt.json` | `IYNxqhY963qTW7d0gK21yXLWRmPFV3hp` | `9f6abb8dfb0c17f9e693149ef4220bebdf5f4f046fbeafc933401019aee53f22` | 355 |
+| `remote-receipt.json` | `7bqjMfBMJZHZWZ_tNIcTiz_YpSIR8PPZ` | `3e7f038750f4e164e7ca973d44c2f3d9d85f9e0eaa7b349042160a05e7200ab9` | 911 |
+
+- Restore **desde S3** en clon aislado: SSM `94dd9eed-dd3e-46ad-b7b3-9f44c95f652a`,
+  Success/0: `isolated-database-and-files-restored`, 72 tablas, 10100 archivos,
+  `network=none`, `deployment_authorized=false`.
+- Identidad de recibo comprobada: `backup=backup-20261210T003122Z`. El primer
+  intento (`attempt-01`, pin interino `47e112a5…`) se conserva como evidencia
+  **superseded**, no como autoridad.
+- Permisos temporales de publicación/lectura aplicados por clave literal y
+  VersionId, con vencimiento, y **retirados**; readback IAM volvió al baseline
+  sintético. No se borraron objetos publicados ni evidencia local.
+- Los binds externos siguen sin estar incluidos en el backup.
+
+### 11.2 Decisión solicitada: B
+
+**Autorización B=SÍ/NO para la intervención productiva** descrita en 10.5b B1-B6,
+con el paquete host `acaeb67e…` (13 archivos, SHA de fuente `748594b…`;
+`719d4a2` no cambió ninguno de esos 13 archivos, solo herramientas de
+publicación y pruebas) y la release compuesta objetivo
+`78d9de7eba52a3dda2457f8a039f9e9702bcf69030bd1bedbc19469a656e2560`
+(MP candidato; la oficial es `a12bc2f7…`).
+
+GO de B solo si el operador confirma: paquete/digests vigentes, backup del
+runtime exacto aún recuperable, A1 acepta el mecanismo (aceptación escrita
+existente, PASS 97.844 s), y fija fecha UTC. A2 no es precondición: verifica
+readmisión después. NO-GO si hay lock ocupado, marcador/journal incierto,
+identidad o mounts distintos, migración desconocida, smoke fallido o rollback
+no verificado. B no autoriza Mercado Pago, Dropi, WhatsApp, Customer Service,
+Action Scheduler ni la primera venta.
+
+Responsabilidades: **A3** único ejecutor; **A1** mecanismo, Control y
+verificación de rollback; **A2** readmisión/identidad posterior. Control no se
+habilita por el marcador: requiere readback y cambio revisado posterior.
+`deploy_enabled=false`, `activation=false`, TEST intacto.
