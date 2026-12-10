@@ -32,6 +32,8 @@ co($p['privacy']===['aggregate_only'=>true,'contains_pii'=>false],'privacy invar
 foreach(['live_send','campaigns','order_writes','ai_external','kill_switch'] as $flag)co($p['activation'][$flag]===false,'activation false: '.$flag);
 co($p['activation']['ai_provider']==='rules'&&$p['health']['ok']===true,'safe defaults and healthy empty state');
 co($p['messages']['recorded']===0&&$p['conversations']['total']===0,'zeroed counters');
+foreach(['resolution_rate','first_response_seconds','csat_average','cost_per_resolution_minor','messages_per_conversation'] as $key)
+    co($p['metrics'][$key]===null,'empty metric is unknown: '.$key);
 
 // Populate operational data through the public store API only.
 $contact=$store->contact('CO.control','573001112233','Ana');
@@ -59,6 +61,19 @@ $csat->request(1);$csat->record(1,'5');
 $p=$control->build(0,$clock->now()+1);
 co(($p['quality']['satisfaction']['responses']??0)===1&&($p['quality']['satisfaction']['average']??null)===5.0,'satisfaction aggregate published to Control');
 co(ContractValidator::validate($p,$schema)===[],'projection with satisfaction validates');
+
+// Consolidated resolution and latency metrics are derived, never invented.
+$second=$store->contact('CO.second','573002223333','Luis');
+$secondConversation=$store->conversation((int)$second['id']);
+$store->closeConversation((int)$secondConversation['id'],'test');
+$p=$control->build(0,$clock->now()+1);
+co(($p['metrics']['resolution_rate']??null)===0.5,'resolution rate is closed over total');
+co(($p['metrics']['first_response_seconds']??null)===0,'first response latency');
+co(($p['metrics']['csat_average']??null)===5.0,'CSAT average metric');
+co(($p['metrics']['cost_per_resolution_minor']??null)===0,'cost per resolution');
+co(($p['metrics']['messages_per_conversation']??null)===1.0,'messages per conversation');
+co(ContractValidator::validate($p,$schema)===[],'projection with metrics validates');
+co(ContractValidator::piiFindings($p)===[],'metrics contain no PII');
 
 // The projection never contains the seeded identity or message body.
 $json=json_encode($p,JSON_UNESCAPED_UNICODE);

@@ -117,6 +117,9 @@ final class ControlProjection
         if($responses>0)$responseSeconds=(int)round($seconds/$responses);
         $messages=$this->messageCounts($since,$until);
         $conversations=$this->conversationCounts($since,$until);
+        $satisfaction=(new Satisfaction($this->store))->aggregate($since,$until);
+        $total=$conversations['total'];
+        $closed=$conversations['closed'];
         return [
             'schema'=>self::SCHEMA,
             'generated_at'=>$now,
@@ -145,7 +148,7 @@ final class ControlProjection
                     .' WHERE direction=? AND type=? AND created_at>=? AND created_at<?',['in','unsupported',$since,$until]),
                 'injection_blocked'=>$this->auditCount('ai.injection_blocked',$since,$until),
                 'ai_fallbacks'=>$this->auditCount('ai.fallback',$since,$until),
-                'satisfaction'=>(new Satisfaction($this->store))->aggregate($since,$until),
+                'satisfaction'=>$satisfaction,
             ],
             'commerce'=>[
                 'conversions'=>(int)($metrics['conversions']??0),
@@ -154,6 +157,13 @@ final class ControlProjection
                 'cost_minor'=>(int)($metrics['cost_minor']??0),
                 'contribution_minor'=>(int)($metrics['contribution_minor']??0),
                 'profitability_minor'=>null,
+            ],
+            'metrics'=>[
+                'resolution_rate'=>$total>0?round($closed/$total,4):null,
+                'first_response_seconds'=>$responseSeconds,
+                'csat_average'=>$satisfaction['average'],
+                'cost_per_resolution_minor'=>$closed>0?(int)round(((int)($metrics['cost_minor']??0))/$closed):null,
+                'messages_per_conversation'=>$total>0?round(((int)($messages['recorded']??0))/$total,2):null,
             ],
             'ai'=>[
                 'provider'=>(string)$this->config->get('ai_provider'),

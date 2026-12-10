@@ -124,6 +124,19 @@
         "profitability_minor": { "type": ["integer", "null"] }
       }
     },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resolution_rate", "first_response_seconds", "csat_average", "cost_per_resolution_minor", "messages_per_conversation"],
+      "description": "Optional period aggregates derived from the sections above; null means unknown, never zero.",
+      "properties": {
+        "resolution_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "first_response_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "csat_average": { "type": ["number", "null"], "minimum": 0, "maximum": 5 },
+        "cost_per_resolution_minor": { "type": ["integer", "null"], "minimum": 0 },
+        "messages_per_conversation": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
     "ai": {
       "type": "object",
       "additionalProperties": false,

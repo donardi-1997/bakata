@@ -64,6 +64,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-08 | Sin bucle de aprendizaje anonimizado | `LearningLoop`: propuestas agregadas (FAQ, reclamos, CSAT, handoffs, fallback IA) con `auto_applied=false`; nunca cambia políticas |
 | BCS-P2-09 | Bandeja sin etiquetas ni búsqueda avanzada | `Tags` normalizadas y acotadas, filtro por etiqueta, búsqueda por etiqueta/últimos 4/id exacta y gestión con nonce/capability |
 | BCS-P2-10 | Plantillas solo en tabla, sin inventario ni restricción de uso | Inventario de solo lectura en la bandeja + `TemplateAllowlist` opcional aplicada a logística y campañas (vacía = sin restricción) |
+| BCS-P2-11 | Métricas de resolución y latencia no consolidadas en Control | `metrics` opcional: `resolution_rate`, `first_response_seconds`, `csat_average`, `cost_per_resolution_minor`, `messages_per_conversation`; `null` si no hay datos |
 
 ## Decisiones arquitectónicas
 

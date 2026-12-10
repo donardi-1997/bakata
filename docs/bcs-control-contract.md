@@ -87,6 +87,7 @@ opción no cambió tras las lecturas. Pruebas offline:
 | `messages` | Registrados, entrada/salida y estados de entrega |
 | `quality` | Latencia media de respuesta, tipos no soportados, inyecciones bloqueadas, fallbacks de IA |
 | `commerce` | Conversiones, ingresos, recuperación, costo, contribución y rentabilidad explícitamente desconocida |
+| `metrics` (opcional) | Agregados del periodo: tasa de resolución, latencia de primera respuesta, CSAT promedio, costo por resolución y mensajes por conversación; `null` cuando no hay datos, nunca cero ficticio |
 | `ai` | Proveedor, presupuesto y gasto en micro-USD |
 | `unknown_inputs` | Entradas económicas faltantes |
 | `privacy` | Constantes de minimización |
