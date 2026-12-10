@@ -374,10 +374,14 @@ def main():
     bab_parser = subparsers.add_parser(
         "bab", help="Bakatá Agent Bus: mailboxes, state, ACK and broadcasts")
     bab_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    supervisor_parser = subparsers.add_parser(
+        "supervisor", help="dry-run-first OpenCode session supervisor for BAB")
+    supervisor_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args, extras = parser.parse_known_args()
     if extras:
         if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit",
-                            "ci-status", "topology-project", "e2e", "adoption", "bab"}:
+                            "ci-status", "topology-project", "e2e", "adoption", "bab",
+                            "supervisor"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -445,6 +449,8 @@ def main():
             return toolkit("dev_topology_projection", args.arguments)
         elif args.command == "bab":
             return toolkit("bab", args.arguments)
+        elif args.command == "supervisor":
+            return toolkit("dev_supervisor", args.arguments)
         elif args.command == "e2e":
             return toolkit("dev_e2e", args.arguments)
         elif args.command == "adoption":
