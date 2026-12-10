@@ -42,11 +42,14 @@ def from_bus(bab="scripts/bab.py", timeout=30):
 
 
 def render(document, now=None):
-    """Validated, canonical, bounded evidence body."""
-    view = bab_aggregate.aggregate(document, now)
-    if view["state"] == "unknown":
+    """Validated, canonical, bounded evidence body.
+
+    The canonical bus document is stored, not a derived view, so the portal
+    revalidates exactly what the collector saw.
+    """
+    if bab_aggregate.aggregate(document, now)["state"] == "unknown":
         raise ValueError("aggregate-not-valid")
-    raw = json.dumps(view, sort_keys=True, separators=(",", ":")).encode()
+    raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
     if not 0 < len(raw) <= MAX_BYTES:
         raise ValueError("aggregate-too-large")
     return raw

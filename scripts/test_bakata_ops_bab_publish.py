@@ -25,7 +25,7 @@ def aggregate():
 class PublishTests(unittest.TestCase):
     def test_render_is_validated_and_bounded(self):
         view = json.loads(pub.render(aggregate(), NOW))
-        self.assertEqual(view["counts"]["active"], 1)
+        self.assertEqual(view["schema"], "bakata-bab-aggregate-v1")
         for broken in ({}, dict(aggregate(), schema="other"),
                        dict(aggregate(), agents=[{"id": "A9"}])):
             with self.assertRaises(ValueError):
@@ -85,3 +85,22 @@ class BusCommandTests(unittest.TestCase):
             with mock.patch.object(pub.subprocess, "run", return_value=completed):
                 with self.assertRaises(ValueError):
                     pub.from_bus()
+
+class RealBusIntegrationTests(unittest.TestCase):
+    def test_publish_then_validate_readback(self):
+        import datetime as dt
+        import bab_aggregate
+        document = {"schema": "bakata-bab-aggregate-v1",
+                    "agents": [{"id": "A1", "registered": True, "active_session": "unknown",
+                                "responsibility": "Control", "goal": "g", "task": None, "blockers": 0,
+                                "pending_messages": 1, "checkpoint": None, "session_id": None,
+                                "last_activity": "2026-12-10T14:40:44Z"}],
+                    "meta": {"counts": {"agents": 1, "blockers": 0, "cycles": 0, "invalid_messages": 0,
+                                        "open_dependencies": 0, "pending_messages": 1, "registered": 1, "stale": 0},
+                             "errors": [], "generated_at": "2026-12-10T16:54:22Z",
+                             "protocol_version": 1, "source_digest": "sha256:" + "b" * 64}}
+        raw = pub.render(document)
+        now = dt.datetime.fromisoformat("2026-12-10T17:00:00+00:00")
+        readback = bab_aggregate.aggregate(json.loads(raw), now)
+        self.assertEqual(readback["state"], "fresh")
+        self.assertEqual(readback["sessions"], {"active": 0, "unknown": 1})

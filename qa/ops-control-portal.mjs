@@ -39,7 +39,9 @@ try{
 data.action_scheduler={state:"fresh",pending:3,past_due:1,failed:0,runner:"disabled",policy_hold:0,last_execution:null,alerts:[]};
 data.agents={state:"fresh",captured:1765000000,counts:{active:2,blockers:1,pending:5,registered:4},agents:[
   {id:"A1",registered:true,active_session:true,task:"control",blockers:0,pending_messages:2},
-  {id:"A2",registered:true,active_session:false,task:"intelligence",blockers:1,pending_messages:3}]};
+  {id:"A2",registered:true,active_session:false,task:"intelligence",blockers:1,pending_messages:3},
+  {id:"A6",registered:true,active_session:"unknown",task:"payments",blockers:0,pending_messages:0},
+  {id:"A12",registered:true,active_session:false,task:"future agent",blockers:0,pending_messages:0}]};
 const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
   // A synthetic document performs navigation, so each subsequent request
@@ -152,6 +154,8 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await agents.innerText(),/Agents \(BAB\)/);
   assert.match(await agents.innerText(),/Sesión activa/);
   assert.match(await agents.innerText(),/Solo registrado/);
+  assert.match(await agents.innerText(),/A6/);
+  assert.match(await agents.innerText(),/A12/);
   assert.match(await agents.innerText(),/no implica una sesión activa/);
   data.bcs=null;
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
