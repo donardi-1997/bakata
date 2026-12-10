@@ -262,7 +262,7 @@ python scripts\bci.py e2e run customer-service
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
 | `provider-failures` | no | mutaciones condicionales Dynamo contra Moto (fallos de proveedor) |
-| `commercial-contracts` | no | matriz PHP fijada en Docker: inventario, webhooks, pagos/preview, pedidos, logística, posventa y privacidad |
+| `commercial-contracts` | no | matriz PHP fijada en Docker: inventario, webhooks, pagos/preview, pedidos, logística, posventa y journey de Customer Service |
 
 Cada escenario limpia productos y términos sintéticos antes de correr, aprovisiona
 las fuentes locales del tema si faltan, adquiere un cupo de Dev Slot y escribe
@@ -323,7 +323,7 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
 | `customer-service` | 0.2 s (1/1) |
-| `commercial-contracts` | 9.8 s (11/11) |
+| `commercial-contracts` | 9.0 s (12/12) |
 | `provider-failures` | 105.6 s (1/1) |
 
 ## Cachés centralizadas

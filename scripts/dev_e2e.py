@@ -44,6 +44,7 @@ COMMERCIAL_PHP_TESTS = (
     "scripts/test-analytics-commerce-privacy.php",
     "scripts/test-bcc-logistics-marketing-metrics.php",
     "scripts/test-bcc-order-lookup.php",
+    "scripts/test-bcc-journey.php",
 )
 
 
