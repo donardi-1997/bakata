@@ -10,8 +10,11 @@ import base64
 import hashlib
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra/ops-control"))
 
 import bab_aggregate
 
@@ -25,7 +28,7 @@ def from_bus(bab="scripts/bab.py", timeout=30):
     """Run the reviewed aggregate command; no caller input reaches it."""
     if not isinstance(bab, str) or Path(bab).is_absolute():
         raise ValueError("invalid-bab-path")
-    result = subprocess.run(["python", bab, "aggregate", "--json"],
+    result = subprocess.run(["python", bab, "aggregate"],
                             capture_output=True, timeout=timeout)
     if result.returncode:
         raise ValueError("bus-aggregate-unavailable")
