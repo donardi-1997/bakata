@@ -1,11 +1,38 @@
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 
 import research_boot_release_package as package
 from research_boot_install_transaction import (ADMISSION_SCHEMA, APPROVED, LINKS,
-    PASS, Transaction, admission)
+    PASS, Transaction, admission, execute, plan)
+
+
+class FakePreflight:
+    def __init__(self, post=None):
+        self.post = post or {}
+
+    def inspect_production(self):
+        return {"mode": "first-install",
+                "docker": {"MainPID": "1", "InvocationID": "a"*32},
+                "commerce": {"mode": "composite"}}
+
+    def boot_units(self):
+        return {name: {"load": "not-found", "active": "inactive"} for name in package.NAMES}
+
+    def unit_states(self):
+        return {name: self.post.get(name, {"load": "loaded", "active": "inactive"})
+                for name in package.NAMES}
+
+    def daemon(self):
+        return {"MainPID": "1", "InvocationID": "a"*32}
+
+    def commerce(self):
+        return {"mode": "composite"}
 
 
 class BootInstallTests(unittest.TestCase):
@@ -118,6 +145,67 @@ class BootInstallTests(unittest.TestCase):
         self.assertNotIn("bakata-live-pilot-recovery.service", package.NAMES)
         self.assertFalse(any("bakata-live-pilot-recovery.service" in str(path)
                              for path in LINKS))
+
+
+class BootInstallEntrypointTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.commit = subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                             text=True).strip()
+        cls.raw = package.pack(cls.commit)
+        cls.digest = package.sha(cls.raw)
+
+    def setUp(self):
+        self.input = tempfile.TemporaryDirectory()
+        self.addCleanup(self.input.cleanup)
+        base = Path(self.input.name)
+        self.root = base/"root"
+        self.root.mkdir(mode=0o700)
+        self.package_path = base/"boot.zip"
+        self.package_path.write_bytes(self.raw)
+        self.package_path.chmod(0o600)
+        self.admission_path = base/"admission.json"
+        self.admission_data = {
+            "schema": ADMISSION_SCHEMA, "state": APPROVED, "host": "test-host",
+            "commit": self.commit, "package_sha256": self.digest, "full_ci": 1,
+            "approval_ref": "ci-boot-install", "valid_until": int(time.time())+3600}
+        self.admission_path.write_bytes(json.dumps(self.admission_data).encode())
+        self.admission_path.chmod(0o600)
+        self.calls = []
+
+    def command(self, args, **kwargs):
+        self.calls.append(list(args))
+        return SimpleNamespace(returncode=0)
+
+    def execute(self, action, preflight=None):
+        return execute(action, self.package_path, self.commit, self.digest,
+                       self.admission_path, root=self.root, hostname="test-host",
+                       preflight=preflight or FakePreflight(), command=self.command)
+
+    def transaction(self):
+        return Transaction(self.root, plan(self.raw, self.commit, self.digest),
+            admission(self.admission_data, now=int(time.time()), hostname="test-host"),
+            docker=FakePreflight().daemon(), commerce=FakePreflight().commerce())
+
+    def test_real_entrypoint_install_then_rollback(self):
+        self.assertEqual(self.execute("install")["state"], PASS)
+        transaction = self.transaction()
+        self.assertTrue(transaction.receipt.is_file())
+        for name in package.NAMES:
+            self.assertTrue((transaction.units/name).is_file())
+        self.assertFalse(any("pilot-recovery" in str(path) for path in transaction._links()))
+        self.calls.clear()
+        self.assertEqual(self.execute("rollback")["state"], "ROLLED_BACK")
+        self.assertEqual(self.calls[-1], ["/usr/bin/systemctl", "daemon-reload"])
+        for name in package.NAMES:
+            self.assertFalse((transaction.units/name).exists())
+
+    def test_entrypoint_post_install_rejects_active_unit(self):
+        active = FakePreflight(post={package.NAMES[0]: {"load": "loaded", "active": "active"}})
+        with self.assertRaisesRegex(ValueError, "not inactive"):
+            self.execute("install", preflight=active)
+        self.assertFalse(self.transaction().receipt.exists())
+        self.assertEqual(self.execute("rollback")["state"], "ROLLED_BACK")
 
 
 if __name__ == "__main__":

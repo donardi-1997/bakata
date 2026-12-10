@@ -296,55 +296,70 @@ class Transaction:
             return {"state": "ROLLED_BACK", "commit": data["admission"]["commit"]}
 
 
-def main():
+def post_install_validate(preflight, before, *, names=package.NAMES):
+    """Raw unit observation; never the migration policy that requires absence."""
+    states = preflight.unit_states()
+    for name in names:
+        state = states.get(name) or {}
+        require(state.get("load") == "loaded", "Boot unit not loaded: " + name)
+        require(state.get("active") == "inactive", "Boot unit not inactive: " + name)
+    require(preflight.daemon() == before["docker"]
+            and preflight.commerce() == before["commerce"],
+            "Commercial runtime changed during install")
+
+
+def execute(action, package_path, commit, digest, admission_path, *, root, hostname,
+            preflight, command=subprocess.run):
+    """Real installation sequence; only host commands are injectable for tests."""
+    now = int(time.time())
+    admission_value = admission(json.loads(read_exact(admission_path, 0o600)),
+                                now=now, hostname=hostname)
+    require(admission_value["commit"] == commit
+            and admission_value["package_sha256"] == digest,
+            "Admission does not bind this package")
+    raw = read_exact(package_path, 0o600)
+    plan_value = plan(raw, commit, digest)
+    if action == "install":
+        before = preflight.inspect_production()
+        require(before["mode"] == "first-install", "Clean host required for a new boot release")
+        for name, state in preflight.boot_units().items():
+            if name in package.NAMES:
+                require(state.get("active") != "active", "Boot unit already active: " + name)
+        docker, commerce = before["docker"], before["commerce"]
+    else:
+        # Recovery must not re-apply the migration policy that requires the
+        # units to be absent; the journal is the authority.
+        docker, commerce = preflight.daemon(), preflight.commerce()
+    transaction = Transaction(root, plan_value, admission_value,
+                              docker=docker, commerce=commerce)
+
+    def validate():
+        command(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60)
+        command(["/usr/bin/systemd-analyze", "verify", "--man=no", "--generators=no",
+                 *("/etc/systemd/system/"+name for name in package.NAMES)],
+                check=True, timeout=90)
+        post_install_validate(preflight, before)
+
+    if action == "install":
+        return transaction.install(validate=validate)
+    return transaction.rollback(finalize=lambda: command(
+        ["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60))
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "rollback"))
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--admission", required=True, type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     require(os.geteuid() == os.getegid() == 0, "Exact root production host required")
     from intelligence import production_host
-    host = production_host.verify()["hostname"]
-    now = int(time.time())
-    admission_value = admission(json.loads(read_exact(args.admission, 0o600)),
-                                now=now, hostname=host)
-    require(admission_value["commit"] == args.commit
-            and admission_value["package_sha256"] == args.sha256,
-            "Admission does not bind this package")
-    raw = read_exact(args.package, 0o600)
-    plan_value = plan(raw, args.commit, args.sha256)
     import research_boot_production_preflight as preflight
-    before = preflight.inspect_production()
-    require(before["mode"] == "first-install", "Clean host required for a new boot release")
-    for name, state in preflight.boot_units().items():
-        if name in package.NAMES:
-            require(state["ActiveState"] != "active", "Boot unit already active: " + name)
-    transaction = Transaction("/", plan_value, admission_value,
-                              docker=before["docker"], commerce=before["commerce"])
-
-    def validate():
-        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60)
-        states = {name: preflight.boot_units()[name] for name in package.NAMES}
-        for name, state in states.items():
-            require(state["LoadState"] == "loaded" and state["ActiveState"] == "inactive",
-                    "Boot unit not inactive: " + name)
-        subprocess.run(["/usr/bin/systemd-analyze", "verify", "--man=no", "--generators=no",
-                        *("/etc/systemd/system/"+name for name in package.NAMES)],
-                       check=True, timeout=90)
-        # The migration preflight requires the boot units to be absent, so it
-        # cannot be repeated after installation. Compare the live identities
-        # directly with the snapshot taken before any write.
-        require(preflight.daemon() == before["docker"]
-                and preflight.commerce() == before["commerce"],
-                "Commercial runtime changed during install")
-
-    if args.action == "install":
-        result = transaction.install(validate=validate)
-    else:
-        result = transaction.rollback(finalize=lambda: subprocess.run(
-            ["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60))
+    result = execute(args.action, args.package, args.commit, args.sha256, args.admission,
+                     root=Path("/"), hostname=production_host.verify()["hostname"],
+                     preflight=preflight)
     print(json.dumps(result, sort_keys=True))
 
 

@@ -1,3 +1,4 @@
+import datetime as dt
 import hashlib
 import importlib.util
 import json
@@ -14,6 +15,12 @@ from test_bakata_prod_release_executor import backup_fixture, release_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = ROOT / "infra/ops-control/release_executor.py"
+
+
+def fresh_backup(root):
+    """The entrypoint uses the real clock: a fixed stamp expires after 24 h."""
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return backup_fixture(root, stamp)
 
 
 def load_entrypoint():
@@ -84,7 +91,7 @@ class EntrypointTests(unittest.TestCase):
 
     def test_real_entrypoint_executor_success(self):
         target = release_fixture(self.root / "releases", "a" * 40 + "-digest")
-        backup_fixture(self.root / "backups")
+        fresh_backup(self.root / "backups")
         executor._point(self.root / "current", target)
         calls = []
         code = self.entrypoint.entrypoint(
@@ -99,7 +106,7 @@ class EntrypointTests(unittest.TestCase):
         releases = self.root / "releases"
         previous = release_fixture(releases, "b" * 40 + "-digest")
         target = release_fixture(releases, "a" * 40 + "-digest")
-        backup_fixture(self.root / "backups")
+        fresh_backup(self.root / "backups")
         executor._point(self.root / "current", previous)
         calls = []
         def runtime(value):
