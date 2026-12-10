@@ -38,8 +38,9 @@ class ProductListPatchTest(unittest.TestCase):
 class ProductsModelPatchTest(unittest.TestCase):
     def test_exposes_the_request_payload_filter(self):
         patched = patch_category_filter("clasess/models/ProductsModel.php", MODEL_SOURCE)
+        self.assertIn("if (function_exists('apply_filters'))", patched)
         self.assertIn("apply_filters('wc_dropi_products_request_data', $data", patched)
-        self.assertIn("'category' => $category_filter", patched)
+        self.assertIn("$data['category'] = array((string) $category_filter);", patched)
         self.assertIn("'have_description' => $filter_have_description", patched)
 
     def test_second_application_is_idempotent(self):
@@ -52,6 +53,15 @@ class ProductsModelPatchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected source"):
             patch_category_filter("clasess/models/ProductsModel.php",
                                   MODEL_SOURCE.replace("$data['category']", "$data['cat']"))
+
+
+class BuilderWiringTest(unittest.TestCase):
+    def test_harden_dropify_applies_the_category_patch(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "scripts" / "harden-dropify.py").read_text(
+            encoding="utf-8")
+        self.assertIn("from dropify_category_filter_patch import patch_category_filter", source)
+        self.assertIn("patch_category_filter(name, patch_hpos(", source)
 
 
 if __name__ == "__main__":
