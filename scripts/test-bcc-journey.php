@@ -82,7 +82,8 @@ deliver($inbound,$store,'msg:2','wamid.2','pedido 9');
 co(str_contains((string)lastOut($store)['body'],'correo usado en la compra')&&!str_contains((string)lastOut($store)['body'],'TRK-9'),'order data withheld without identity');
 deliver($inbound,$store,'msg:3','wamid.3','pedido 9 correo cliente@example.com');
 $orderDraft=(string)lastOut($store)['body'];
-co(str_contains($orderDraft,'processing')&&str_contains($orderDraft,'TRK-9')&&str_contains($orderDraft,'$45.900'),'verified order facts');
+co(str_contains($orderDraft,'en procesamiento')&&str_contains($orderDraft,'TRK-9')&&str_contains($orderDraft,'$45.900'),'verified order facts');
+co(str_contains($orderDraft,'no confirma despacho ni entrega')&&str_contains($orderDraft,'no confirma que el dinero haya sido recibido'),'order status and guide never prove payment or delivery');
 co(!str_contains($orderDraft,'cliente@example.com')&&!str_contains($orderDraft,'Calle 1'),'no private identity fields');
 
 // 4. A complaint escalates to human attention and stops AI drafts.
