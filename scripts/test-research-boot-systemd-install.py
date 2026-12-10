@@ -30,6 +30,10 @@ def cmd(*args):
 
 
 def ctl(*args):return cmd("/usr/bin/systemctl",*args)
+def state(*args):
+    p=subprocess.run(("/usr/bin/systemctl",*args),stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT,timeout=40)
+    return p.stdout.decode().strip()
 
 
 def require(ok,message):
@@ -132,7 +136,7 @@ def transaction(files,commit,journal,identity,fail_after=None):
     # Recovery can be restarted and stopped safely; the stop units cannot,
     # because docker.service Requires them and stopping them stops Docker.
     ctl("restart",NAMES[2])
-    require(ctl("is-active",NAMES[2])!="activating","Recovery unit did not settle")
+    require(state("is-active",NAMES[2])!="activating","Recovery unit did not settle")
     ctl("stop",NAMES[2])
     require(docker_identity()==identity,"Docker restarted during recovery lifecycle")
     for name in NAMES[:2]:
