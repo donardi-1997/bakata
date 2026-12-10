@@ -75,6 +75,26 @@ El comando consulta `/users/me` con el token de prueba y muestra solo `id`,
 `BAKATA_MP_EXPECTED_SELLER_ID`. Si el vendedor no tiene la etiqueta `test_user`,
 el checkout queda deshabilitado. No imprime tokens.
 
+## Verificación de un pago sandbox
+
+La URL de retorno **no** es prueba de pago. Tras completar un checkout, comparar
+el pago canónico de Mercado Pago contra el pedido WooCommerce/HPOS:
+
+```powershell
+python scripts/mp_sandbox.py verify-order <order_id> --sync
+```
+
+`--sync` invoca primero el método nativo `syncOrderStatus()` del plugin. El
+verificador exige vendedor `test_user`, sitio `MCO`, app vinculada, un único
+payment ID, `live_mode=false`, referencia `WCQA-{order_id}`, preferencia, COP,
+importe, total reembolsado, estado Woo permitido, `date_paid` y stock reducido.
+Imprime solo IDs, importes, estados y códigos de fallo; nunca token, datos del
+comprador ni payload completo. La lógica de comparación se prueba sin red con:
+
+```powershell
+python scripts/mp_sandbox.py verify-order --self-test
+```
+
 ## Crear la aplicación en Mercado Pago
 
 La vinculación nativa crea la integración de WooCommerce en la cuenta del

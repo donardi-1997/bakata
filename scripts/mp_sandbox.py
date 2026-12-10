@@ -216,6 +216,22 @@ def cmd_verify_seller(args: argparse.Namespace) -> int:
     ).returncode
 
 
+def cmd_verify_order(args: argparse.Namespace) -> int:
+    if args.self_test:
+        command = ["--self-test"]
+    elif args.order_id:
+        command = [str(args.order_id)]
+        if args.sync:
+            command.append("--sync")
+    else:
+        print("error: pass an order id or --self-test", file=sys.stderr)
+        return 2
+    return compose(
+        "exec", "-T", "wordpress", "php", "/tools/verify-order.php", *command,
+        check=False,
+    ).returncode
+
+
 def cmd_logs(args: argparse.Namespace) -> int:
     return compose("logs", "--tail", str(args.tail), "wordpress", check=False).returncode
 
@@ -252,6 +268,13 @@ def main(argv: list[str] | None = None) -> int:
 
     verify = sub.add_parser("verify-seller", help="verify the linked seller is a test user")
     verify.set_defaults(func=cmd_verify_seller)
+
+    verify_order = sub.add_parser(
+        "verify-order", help="compare a sandbox order with the canonical Mercado Pago payment")
+    verify_order.add_argument("order_id", nargs="?", type=int)
+    verify_order.add_argument("--sync", action="store_true", help="run the plugin's native order sync first")
+    verify_order.add_argument("--self-test", action="store_true", help="run the offline comparison fixtures")
+    verify_order.set_defaults(func=cmd_verify_order)
 
     logs = sub.add_parser("logs", help="show WordPress logs")
     logs.add_argument("--tail", type=int, default=200)
