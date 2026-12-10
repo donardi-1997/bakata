@@ -30,6 +30,7 @@ Solo lectura: no activa, ejecuta, cancela ni modifica Action Scheduler.
   "failed": 1,
   "runner": "active",
   "policy_hold": 0,
+  "policy_hold_exact": true,
   "last_execution": 1699995600,
   "captured": 1700000000
 }
@@ -45,6 +46,7 @@ Solo lectura: no activa, ejecuta, cancela ni modifica Action Scheduler.
 | `failed` | int \| null | Acciones `status=failed`; nunca mayor que `total` |
 | `runner` | enum | `active`, `disabled`, `unknown` |
 | `policy_hold` | int \| null | Hooks retenidos por política en un estado fresco del runner (desconocidos + en revisión); cota inferior documentada, nunca mayor que `total` |
+| `policy_hold_exact` | bool | `false` si `policy_hold` es cota inferior (siempre que se derive de hooks); `true` solo para el cero exacto de una decisión fresca sin hold (#493) |
 | `last_execution` | int \| null | Epoch UTC de `MAX(last_attempt_gmt)`; `null` si no hay intento |
 | `captured` | int | Igual a `generated_at` |
 
@@ -72,8 +74,9 @@ Reglas:
 - Evidencia con más de 15 minutos, futura más de 5 minutos, esquema o decisión
   desconocidos → `runner=unknown`, `policy_hold=null`.
 - `policy-hold` fresco → `runner=active` y `policy_hold = unknown_hooks + review_required_hooks`
-  (si es 0, `null`: no se inventa un hold).
-- `maintenance`, `maintenance-ran`, `skipped-lock-busy` → `runner=active`, `policy_hold=0`.
+  (si es 0, `null`: no se inventa un hold), con `policy_hold_exact=false`.
+- `maintenance`, `maintenance-ran`, `skipped-lock-busy` → `runner=active`, `policy_hold=0`,
+  `policy_hold_exact=true` (cero exacto).
 - `error` → `runner=active`, `policy_hold=null` (no se afirma hold).
 - `disabled` **nunca** se emite: no hay evidencia de systemd desde el contenedor.
 - Un hold **no es éxito comercial**: es contención deliberada.

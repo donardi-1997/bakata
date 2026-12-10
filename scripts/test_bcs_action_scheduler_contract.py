@@ -26,6 +26,7 @@ GOLDEN = {
     "failed": 1,
     "runner": "active",
     "policy_hold": 0,
+    "policy_hold_exact": True,
     "last_execution": 1699995600,
     "captured": 1700000000,
 }
@@ -47,9 +48,12 @@ class ProducerConsumerContractTest(unittest.TestCase):
         self.assertTrue({"action-scheduler-past-due", "action-scheduler-failed", "action-scheduler-runner-active"} <= codes)
 
     def test_policy_hold_is_a_bounded_count(self):
-        document = dict(GOLDEN, policy_hold=3)
+        document = dict(GOLDEN, policy_hold=3, policy_hold_exact=False)
         view = action_scheduler.aggregate(document, now=GOLDEN["generated_at"])
         self.assertEqual(view["policy_hold"], 3)
+        self.assertFalse(view["policy_hold_exact"])
+        self.assertEqual(action_scheduler.indicators(view)["policy_hold"], "≥3")
+        self.assertEqual(action_scheduler.indicators(action_scheduler.aggregate(GOLDEN, now=GOLDEN["generated_at"]))["policy_hold"], "0")
         self.assertIn("action-scheduler-policy-hold", {alert["code"] for alert in view["alerts"]})
         over = action_scheduler.aggregate(dict(GOLDEN, policy_hold=7), now=GOLDEN["generated_at"])
         self.assertEqual(over["state"], "unknown")

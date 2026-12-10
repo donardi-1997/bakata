@@ -29,27 +29,31 @@ final class ActionSchedulerSnapshot
     public const MAX_AGE=900;
 
     /**
+     * policy_hold is a LOWER BOUND of held actions: the runner status exposes
+     * held hooks, not action rows. policy_hold_exact is therefore false except
+     * for a fresh non-hold decision, where zero is exact.
      * @param array<string,mixed>|null $input bare status document or {status,observed_at}
-     * @return array{runner:string,policy_hold:?int}
+     * @return array{runner:string,policy_hold:?int,policy_hold_exact:bool}
      */
     public static function runner(?array $input,int $captured,int $maxAge=self::MAX_AGE): array
     {
-        if($input===null)return ['runner'=>'unknown','policy_hold'=>null];
+        $unknown=['runner'=>'unknown','policy_hold'=>null,'policy_hold_exact'=>false];
+        if($input===null)return $unknown;
         $document=$input['status']??$input;
         $observed=$input['observed_at']??null;
-        if(!is_array($document)||($document['schema']??null)!==self::STATUS_SCHEMA)return ['runner'=>'unknown','policy_hold'=>null];
+        if(!is_array($document)||($document['schema']??null)!==self::STATUS_SCHEMA)return $unknown;
         $decision=$document['decision']??null;
         $known=['maintenance','maintenance-ran','policy-hold','skipped-lock-busy','error'];
-        if(!is_string($decision)||!in_array($decision,$known,true))return ['runner'=>'unknown','policy_hold'=>null];
+        if(!is_string($decision)||!in_array($decision,$known,true))return $unknown;
         $generated=$document['generated_at']??$observed;
-        if(!is_int($generated)||$generated<=0)return ['runner'=>'unknown','policy_hold'=>null];
-        if($generated>$captured+300||$captured-$generated>max(60,$maxAge))return ['runner'=>'unknown','policy_hold'=>null];
-        if($decision==='error')return ['runner'=>'active','policy_hold'=>null];
+        if(!is_int($generated)||$generated<=0)return $unknown;
+        if($generated>$captured+300||$captured-$generated>max(60,$maxAge))return $unknown;
+        if($decision==='error')return ['runner'=>'active','policy_hold'=>null,'policy_hold_exact'=>false];
         if($decision==='policy-hold'){
             $held=max(0,(int)($document['unknown_hooks']??0))+max(0,(int)($document['review_required_hooks']??0));
-            return ['runner'=>'active','policy_hold'=>$held>0?$held:null];
+            return ['runner'=>'active','policy_hold'=>$held>0?$held:null,'policy_hold_exact'=>false];
         }
-        return ['runner'=>'active','policy_hold'=>0];
+        return ['runner'=>'active','policy_hold'=>0,'policy_hold_exact'=>true];
     }
 
     /**
@@ -70,6 +74,7 @@ final class ActionSchedulerSnapshot
             'failed'=>self::count($counts['failed']??null),
             'runner'=>$state['runner'],
             'policy_hold'=>$state['policy_hold'],
+            'policy_hold_exact'=>$state['policy_hold_exact'],
             'last_execution'=>is_int($last)&&$last>0?$last:null,
             'captured'=>$captured,
         ];

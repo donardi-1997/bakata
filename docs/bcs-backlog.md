@@ -32,6 +32,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-07 | Sin recorrido E2E único de extremo a extremo | `test-bcc-journey.php`: FAQ → borrador → outbox → envío simulado → recibo → identidad/pedido → reclamo/humano → pausa/reanudación → duplicado → borrado |
 | BCS-P0-08 | Configurar WhatsApp desde Bakatá no tenía flujo guiado | `MetaOnboarding`: 8 pasos con estado automático (credenciales, IDs, HTTPS) y manuales explícitos, sin valores secretos |
 | BCS-P0-09 | Sin observabilidad agregada de Action Scheduler | `bakata-action-scheduler-v1`: helper PHP fijo de solo lectura, desconocido≠cero, sin hooks/args/PII; coordinación A1 #474 y A3 #475 |
+| BCS-P0-10 | `policy_hold` podía mostrarse como exacto siendo cota inferior | `policy_hold_exact=false` para cotas de hooks, `true` solo en cero exacto; alineado con #493 y #474 |
 
 ### P1
 
@@ -105,6 +106,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
 | 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
+| 2026-12-10 | BCS-P0-10 exactitud de `policy_hold` | Hecho | `test-bcc-action-scheduler.php` + `test_bcs_action_scheduler_contract/transport.py`: cota marcada, indicador ≥N, cero exacto |
+| 2026-12-10 | Delta de release y onboarding | Hecho | `docs/bcs-prod-release-delta-2026-12-10.md`: `ba9677ab` = digest de runtime, release git `3899853`, delta por grupo y sin migraciones |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 | 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
 | 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |
