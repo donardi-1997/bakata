@@ -401,6 +401,25 @@ def activation_state(path=ACTIVATION):
     return "active" if path.is_file() and not path.is_symlink() else "pending"
 
 
+def _create_activation(path=ACTIVATION):
+    """Record verified consumption only after a successful runtime transaction."""
+    path = Path(path)
+    parent = path.parent
+    if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+        raise ValueError("unsafe-activation-directory")
+    parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def default_smoke(url="http://127.0.0.1:8080/"):
     import urllib.request
     with urllib.request.urlopen(url, timeout=5) as response:
@@ -442,12 +461,31 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
     if blocked:
         return dict(receipt, state="blocked", reason=blocked)
     if activation_state(activation) != "active":
-        return dict(receipt, state="blocked", reason="runtime-activation-pending")
+        if runtime_apply is None:
+            return dict(receipt, state="blocked", reason="runtime-activation-pending")
+        # A runtime callback verifies the actual consumers. It may start from a
+        # verified current pointer, and the marker is written only on success.
+        pointer = Path(current)
+        if not pointer.is_symlink():
+            return dict(receipt, state="blocked", reason="runtime-current-unverified")
+        target = Path(os.readlink(pointer))
+        try:
+            if not target.is_absolute():
+                raise ValueError("runtime-current-unverified")
+            verify_release(target)
+        except (OSError, ValueError):
+            return dict(receipt, state="blocked", reason="runtime-current-unverified")
     if root is None and runtime_apply is None:
         return dict(receipt, state="blocked", reason="runtime-adapter-required")
     matches = sorted(p for p in releases.glob(sha + "-*") if p.is_dir() and not p.is_symlink())
     if len(matches) != 1:
         return dict(receipt, state="blocked", reason="release-selection-ambiguous")
+    try:
+        policy = migration_policy(matches[0]) if callable(migration_policy) else migration_policy
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(receipt, state="blocked", reason="migration-policy-unverified")
+    if runtime_apply is not None and policy not in ("no-data-change", "backward-compatible"):
+        return dict(receipt, state="blocked", reason="migration-policy-unverified")
     candidates = sorted((p for p in backups.glob("backup-*") if p.is_dir() and not p.is_symlink()),
                         reverse=True)
     if not candidates:
@@ -456,19 +494,29 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
         result = install(release=matches[0], backup=candidates[0], current=current,
                          journal=journal, marker=marker, smoke=smoke or default_smoke, now=now,
                          lock_factory=(lambda: operations_lock(root / "ops.lock")) if root else operations_lock,
-                         migration_policy=migration_policy,
+                         migration_policy=policy,
                          runtime_apply=runtime_apply)
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise
+    marker_created = False
+    if activation_state(activation) != "active":
+        try:
+            _create_activation(activation)
+        except OSError:
+            _append_ledger(ledger, dict(receipt, state="failed",
+                                       reason="activation-record-failed"))
+            raise
+        marker_created = True
     row = dict(receipt, state=result["state"], verified=result["verified"],
                release=str(matches[0]), commercial_recovery_verified=False,
+               marker_created=marker_created,
                verification_scope=result["verification_scope"])
     _append_ledger(ledger, row)
     return row
 
 
-def main(argv=None):
+def main(argv=None, *, runtime_apply=None, migration_policy="unknown"):
     import argparse
     parser = argparse.ArgumentParser(description="Fixed production release executor; no arbitrary commands.")
     parser.add_argument("--sha", required=True)
@@ -476,7 +524,8 @@ def main(argv=None):
     parser.add_argument("--base")
     args = parser.parse_args(argv)
     try:
-        row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base)
+        row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base,
+                          runtime_apply=runtime_apply, migration_policy=migration_policy)
     except (ValueError, OSError) as exc:
         reason = str(exc)[:60] if isinstance(exc, ValueError) else "io-error"
         print(json.dumps({"schema": CLI_SCHEMA, "state": "blocked", "reason": reason}, sort_keys=True))

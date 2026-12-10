@@ -1,0 +1,74 @@
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+ENTRYPOINT = ROOT / "infra/ops-control/release_executor.py"
+
+
+def load_entrypoint():
+    # The deployed layout has release_executor.py at the package root; in the
+    # repository it lives under infra/ops-control, so supply the real scripts path.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("control_release_entrypoint", ENTRYPOINT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class EntrypointTests(unittest.TestCase):
+    def setUp(self):
+        self.entrypoint = load_entrypoint()
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.release = self.root / ("a" * 40 + "-" + "b" * 64)
+        self.release.mkdir()
+        self.manifest = self.release / "runtime-manifest.json"
+        self.manifest.write_bytes(b'{"schema":"bakata-composite-runtime-v1"}')
+        self.digest = hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def policy(self, data):
+        path = self.root / "policy.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return patch.object(self.entrypoint, "POLICY", path)
+
+    def test_policy_is_bound_to_exact_release_digest(self):
+        valid = {"schema": "bakata-migration-policy-v1", "release_digest": self.digest,
+                 "policy": "backward-compatible", "evidence": "reviewed additive DDL"}
+        with self.policy(valid):
+            self.assertEqual(self.entrypoint.release_policy(self.release), "backward-compatible")
+        for change in ({"release_digest": "0" * 64}, {"policy": "unknown"},
+                       {"schema": "other"}, {"evidence": ""}):
+            with self.subTest(change=change):
+                with self.policy({**valid, **change}):
+                    with self.assertRaises(ValueError):
+                        self.entrypoint.release_policy(self.release)
+
+    def test_entrypoint_wires_adapter_and_has_no_runpy_bypass(self):
+        source = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn("RuntimeAdapter().apply", source)
+        self.assertIn("migration_policy=release_policy", source)
+        self.assertNotIn("runpy", source)
+
+    def test_real_entrypoint_fails_closed_without_current(self):
+        process = subprocess.run(
+            [sys.executable, str(ENTRYPOINT), "--sha", "a" * 40,
+             "--correlation-id", "c" * 64, "--base", str(self.root)],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "scripts")})
+        self.assertEqual(process.returncode, 2, process.stderr)
+        self.assertEqual(json.loads(process.stdout)["reason"], "runtime-current-unverified")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
