@@ -40,7 +40,26 @@ class EntrypointTests(unittest.TestCase):
     def policy(self, data):
         path = self.root / "policy.json"
         path.write_text(json.dumps(data), encoding="utf-8")
+        if os.name == "posix":
+            path.chmod(0o600)
         return patch.object(self.entrypoint, "POLICY", path)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX custody")
+    def test_policy_custody_rejects_symlink_and_writable_mode(self):
+        valid = {"schema": "bakata-migration-policy-v1", "release_digest": self.digest,
+                 "policy": "backward-compatible", "evidence": "reviewed"}
+        with self.policy(valid):
+            self.entrypoint.release_policy(self.release)
+            path = self.root / "policy.json"
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.entrypoint.release_policy(self.release)
+            path.chmod(0o600)
+            link = self.root / "link.json"
+            link.symlink_to(path)
+            with patch.object(self.entrypoint, "POLICY", link):
+                with self.assertRaises(ValueError):
+                    self.entrypoint.release_policy(self.release)
 
     def test_policy_is_bound_to_exact_release_digest(self):
         valid = {"schema": "bakata-migration-policy-v1", "release_digest": self.digest,
