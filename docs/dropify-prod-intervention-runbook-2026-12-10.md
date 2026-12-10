@@ -1,0 +1,179 @@
+# Dropify PROD HTTP recovery — runbook de intervención mínima
+
+Fecha: 2026-12-10. Estado: **preparado, sin ejecutar**. No se ha modificado PROD,
+TEST, IAM, firewall, egress ni configuración productiva.
+
+## Objetivo y criterio de éxito
+
+Que el operador vea en
+`https://bakata.store/wp-admin/admin.php?page=dropi-products`:
+
+- categorías reales cargadas;
+- tabla de productos poblada;
+- imágenes, precios, stock y filtros funcionales;
+- ausencia del bloqueo HTTP original.
+
+No se cierra la incidencia por CI verde ni por desaparición del aviso: se exige
+la verificación visual en Chrome y que el funcionamiento no dependa de una
+apertura de red accidental.
+
+## Evidencia read-only recogida
+
+| Comprobación | Resultado |
+|---|---|
+| `wp-config.php` | `define('WP_ACCESSIBLE_HOSTS', 'api.mercadopago.com');` (solo MP) |
+| `WP_HTTP_BLOCK_EXTERNAL` | activo en el runtime (auditorías previas; bloqueo confirmado por el error) |
+| `ProviderHttpAccess.php` desplegado | **ausente** en `bakata-core` 0.8.0 |
+| mu-plugins | solo `bakata-mvp-admin-guard.php`; sin constantes HTTP |
+| Contenedor WP | `bakata-recovery-wp-v3-20261208` (WordPress 7.1.5, Dropify 4.7.3) |
+| Red del contenedor | `bakata-recovery-internal-v3-20261208`, `Internal=true`, bridge, IP 172.20.0.3, sin gateway |
+| Red bridge del host | 172.17.0.0/16, gateway 172.17.0.1 |
+| DNS | contenedor → 127.0.0.11 → host 127.0.0.53 |
+| Firewall | `DOCKER-USER` ya contiene reglas de un piloto de egress previo |
+
+Conclusión: hay **dos causas independientes**. (1) `WP_ACCESSIBLE_HOSTS` está
+definido sin `api.dropi.co`, y una constante ya definida no se puede ampliar
+desde el plugin. (2) El contenedor está en una red interna sin salida, incluso
+si la constante se corrigiera.
+
+## Alcance
+
+Permitido en la ventana autorizada:
+
+- editar una línea de `wp-config.php` (allowlist), con respaldo y rollback;
+- conectar temporalmente el contenedor WP a la red bridge y aplicar reglas
+  iptables acotadas a su IP de bridge, o un proxy con allowlist;
+- recargar Apache y verificar la página;
+- deshacer todo al final de la ventana.
+
+Prohibido: importar productos, crear pedidos, habilitar F/G, modificar TEST,
+tocar Coming soon, alterar `window-0004`, ampliar IAM o abrir el firewall a
+internet general.
+
+## Autorizaciones específicas requeridas
+
+1. A3/operador: ventana productiva y ejecución de cambios de red/iptables.
+2. A3/operador: edición de `wp-config.php` en el volumen de PROD.
+3. A1: procedimiento de verificación y comunicación de release.
+4. A4: verificación visual en Chrome (pestaña propia `Bakata-A4`).
+
+Sin las cuatro, este runbook no se ejecuta.
+
+## Preflight (solo lectura)
+
+```bash
+WP=bakata-recovery-wp-v3-20261208
+docker inspect $WP --format '{{.State.Health.Status}} {{.State.Running}}'
+docker exec $WP grep -n "WP_ACCESSIBLE_HOSTS\|WP_HTTP_BLOCK_EXTERNAL" /var/www/html/wp-config.php
+docker network inspect bakata-recovery-internal-v3-20261208 --format '{{.Internal}}'
+iptables -S DOCKER-USER
+```
+
+## Ventana: respaldo
+
+```bash
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+WP=bakata-recovery-wp-v3-20261208
+mkdir -p /var/backups/bakata/dropify-window-$STAMP
+docker cp $WP:/var/www/html/wp-config.php /var/backups/bakata/dropify-window-$STAMP/wp-config.php
+sha256sum /var/backups/bakata/dropify-window-$STAMP/wp-config.php
+iptables -S DOCKER-USER > /var/backups/bakata/dropify-window-$STAMP/docker-user.rules
+docker inspect $WP > /var/backups/bakata/dropify-window-$STAMP/wp-container.json
+```
+
+## Cambio 1 — centralizar la allowlist
+
+```bash
+docker exec $WP cp -a /var/www/html/wp-config.php /var/www/html/wp-config.php.bak-$STAMP
+docker exec $WP sed -i "s|define('WP_ACCESSIBLE_HOSTS', 'api.mercadopago.com');|define('WP_ACCESSIBLE_HOSTS', 'api.dropi.co,api.mercadopago.com');|" /var/www/html/wp-config.php
+docker exec $WP grep -n "WP_ACCESSIBLE_HOSTS" /var/www/html/wp-config.php
+docker exec $WP php -l /var/www/html/wp-config.php
+docker exec $WP apache2ctl graceful
+```
+
+Rollback:
+
+```bash
+docker exec $WP cp -a /var/www/html/wp-config.php.bak-$STAMP /var/www/html/wp-config.php
+docker exec $WP apache2ctl graceful
+```
+
+## Cambio 2 — egress comercial restringido
+
+### Opción A (mínima, sin contenedor nuevo)
+
+```bash
+WP=bakata-recovery-wp-v3-20261208
+TAG=bakata-dropify-window-$STAMP
+docker network connect bridge $WP
+WP_IP=$(docker inspect $WP --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}')
+PID=$(docker inspect -f '{{.State.Pid}}' $WP)
+nsenter -t $PID -n ip route add default via 172.17.0.1
+
+# Resolver IPs al inicio de la ventana (no se guardan como permanentes)
+DROPIFY_IPS=$(getent ahostsv4 api.dropi.co | awk '{print $1}' | sort -u)
+MP_IPS=$(getent ahostsv4 api.mercadopago.com | awk '{print $1}' | sort -u)
+
+iptables -I DOCKER-USER 1 -s $WP_IP -m comment --comment $TAG -p udp --dport 53 -j ACCEPT
+iptables -I DOCKER-USER 1 -s $WP_IP -m comment --comment $TAG -p tcp --dport 53 -j ACCEPT
+for ip in $DROPIFY_IPS $MP_IPS; do
+  iptables -I DOCKER-USER 1 -s $WP_IP -d $ip -m comment --comment $TAG -p tcp --dport 443 -j ACCEPT
+done
+iptables -A DOCKER-USER -s $WP_IP -m comment --comment $TAG -j DROP
+```
+
+Comprobación de DNS (sin consultar la API):
+
+```bash
+docker exec $WP php -r 'var_dump(gethostbyname("api.dropi.co"));'
+```
+
+Rollback:
+
+```bash
+iptables -S DOCKER-USER | grep -- "$TAG" | sed 's/^-A /-D /' | while read -r rule; do iptables $rule; done
+nsenter -t $PID -n ip route del default via 172.17.0.1 || true
+docker network disconnect bridge $WP
+```
+
+### Opción B (proxy allowlist)
+
+Contenedor proxy dual-homed (red interna + bridge) que solo permita
+`CONNECT api.dropi.co:443` y `CONNECT api.mercadopago.com:443`, con
+`WP_PROXY_HOST`/`WP_PROXY_PORT` en `wp-config.php`. Evita fijar IPs y mantiene
+WP en la red interna, a costa de un contenedor y configuración adicionales.
+
+Recomendación: A para una ventana corta y verificable; B si se repetirá.
+
+## Verificación funcional
+
+1. Recargar en Chrome la pestaña propia `Bakata-A4`:
+   `https://bakata.store/wp-admin/admin.php?page=dropi-products`.
+2. Confirmar categorías, tabla de productos, imágenes, precio, stock y filtros.
+3. Confirmar que no aparece `User has blocked requests through HTTP`.
+4. Revisar que el contenedor no tenga salida a otros hosts (contadores iptables).
+
+## Rollback completo
+
+En orden inverso: reglas iptables y ruta bridge → `docker network disconnect`
+→ restaurar `wp-config.php` → `apache2ctl graceful` → comprobar que la página
+sigue respondiendo y que Coming soon permanece.
+
+## Responsables
+
+| Tarea | Responsable |
+|---|---|
+| Ventana, cambios de host/red/iptables, wp-config, rollback | A3/operador |
+| Procedimiento de release y verificación | A1 |
+| Verificación visual en Chrome y regresión del plugin | A4 |
+| Evidencia y cierre | A4 con ACK de A3/A1 |
+
+## Riesgos residuales
+
+- Las IPs de los proveedores pueden cambiar durante la ventana.
+- El build desplegado no incluye `ProviderHttpAccess`; durante la ventana no
+  habrá guard de origen (solo el bloqueo global y la allowlist de dos hosts).
+  Desplegar #545 después añade el guard.
+- Apache/OPcache puede requerir `graceful` para tomar el cambio.
+- Si el plugin consulta endpoints fuera de categorías/productos, se observará en
+  la verificación y se decidirá si se amplía la allowlist de forma justificada.
