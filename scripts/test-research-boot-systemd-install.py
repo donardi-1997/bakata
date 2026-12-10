@@ -129,17 +129,18 @@ def transaction(files,commit,journal,identity,fail_after=None):
     ctl("start",*NAMES[:2])
     require(docker_identity()==identity,"Docker restarted during install")
     require(ctl("is-active",LEGACY)=="active","Prior active service lost")
-    # Restart, recovery and revocation of the installed guards, still with no
-    # research state: no supplier traffic and no Docker restart.
-    ctl("restart",*NAMES[:2])
-    require(docker_identity()==identity,"Docker restarted during guard restart")
-    ctl("start",NAMES[2])
+    # Recovery can be restarted and stopped safely; the stop units cannot,
+    # because docker.service Requires them and stopping them stops Docker.
+    ctl("restart",NAMES[2])
     require(ctl("is-active",NAMES[2])!="activating","Recovery unit did not settle")
-    ctl("stop",*NAMES[:2])
-    require(all(ctl("is-active",name)!="active" for name in NAMES[:2]),"Guards not revoked")
-    ctl("start",*NAMES[:2])
-    require(docker_identity()==identity,"Docker restarted during revocation")
-    print("REAL_SYSTEMD_GUARD_RESTART_RECOVERY_REVOCATION_PASS",flush=True)
+    ctl("stop",NAMES[2])
+    require(docker_identity()==identity,"Docker restarted during recovery lifecycle")
+    for name in NAMES[:2]:
+        require(name in ctl("show","docker.service","-p","Requires","--value").split(),
+                "Docker does not require the boot stop")
+        require(name in ctl("show","docker.service","-p","After","--value").split(),
+                "Boot stop is not ordered before Docker")
+    print("REAL_SYSTEMD_GUARD_RECOVERY_TOPOLOGY_PASS",flush=True)
     print("REAL_SYSTEMD_INSTALL_PASS",flush=True)
 
 
