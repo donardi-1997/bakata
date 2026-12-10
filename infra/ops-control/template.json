@@ -496,6 +496,21 @@
                       }
                     }
                   }
+                },
+                {
+                  "Sid": "BabAggregateReadOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/bab/current.json",
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      }
+                    }
+                  }
                 }
               ]
             }
