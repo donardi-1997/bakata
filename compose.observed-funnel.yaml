@@ -5,6 +5,7 @@ services:
     environment:
       BAKATA_OBSERVED_FUNNEL_AUTO: "1"
       BAKATA_RECOMMENDATION_VIEW_AUTO: "1"
+      BAKATA_COMMERCIAL_FUNNEL_AUTO: "1"
     volumes:
       - type: bind
         source: /var/lib/bakata-observed-funnel-view
@@ -15,6 +16,12 @@ services:
       - type: bind
         source: /var/lib/bakata-recommendation-view
         target: /run/bakata-recommendation-view
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/bakata-commercial-funnel-view
+        target: /run/bakata-commercial-funnel-view
         read_only: true
         bind:
           create_host_path: false

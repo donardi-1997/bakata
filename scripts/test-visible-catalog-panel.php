@@ -172,3 +172,31 @@ foreach ([['commercial_authorized',true],['band','priority-candidate'],['dimensi
 $bad=$report;$bad['counts']['states']['blocked']=2;
 try {$reportDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
 echo "Recommendation policy report validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialFunnelPublishedView.php';
+$funnelCandidate=['product_ref'=>'dropi-1-96','title'=>'Producto','category'=>'Hogar',
+ 'stock_reported'=>null,'base_price_reported'=>'6500.00','screening_state'=>'review',
+ 'screening_reasons'=>['category-missing'],'policy_state'=>'blocked','policy_band'=>null,
+ 'policy_total'=>null,'margin_bps'=>null,'max_cpa_minor'=>null,'break_even_price_minor'=>null,
+ 'blockers'=>['stock-unknown'],'missing'=>['demand']];
+$funnel=['schema'=>'bakata-commercial-funnel-v1','as_of'=>$now,'store_id'=>'1',
+ 'quality'=>['identities'=>1,'stock'=>['known'=>0,'unknown'=>1,'zero'=>0,'positive'=>0],
+   'missing'=>['title'=>0,'sku'=>0,'base_price'=>0,'suggested_price'=>0,'category'=>0,'warehouse'=>0],
+   'unresolved_type'=>0,'distinct_categories'=>0,'stale'=>0,'future'=>0,'source_digest'=>str_repeat('a',64)],
+ 'screening'=>[],
+ 'policy'=>['version'=>'rec-policy-2026-12-09-v1','sha256'=>str_repeat('a',64),
+   'counts'=>['states'=>['ranked'=>0,'uncertain'=>0,'blocked'=>1],
+              'bands'=>['priority-candidate'=>0,'validation-candidate'=>0,'further-research'=>0,'low-priority'=>0,'discard'=>0,'unclassified'=>1]]],
+ 'candidates'=>[$funnelCandidate],'selection_ready'=>0,
+ 'coverage_verified'=>false,'commercial_authorized'=>false,'provider_queries'=>0];
+$funnelDecode=static fn($d)=>\Bakata\Core\Intelligence\CommercialFunnelPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($funnelDecode($funnel)===$funnel);
+foreach ([['commercial_authorized',true],['coverage_verified',true],['selection_ready',-1],['as_of',$now+301],['extra',1]] as [$k,$value]) {
+ $bad=$funnel;$bad[$k]=$value;
+ try {$funnelDecode($bad);throw new RuntimeException('accepted invalid funnel');} catch(InvalidArgumentException) {}
+}
+$bad=$funnel;$bad['candidates'][0]['policy_state']='ranked';
+try {$funnelDecode($bad);throw new RuntimeException('accepted invalid candidate');} catch(InvalidArgumentException) {}
+$bad=$funnel;$bad['policy']['counts']['states']['blocked']=-1;
+try {$funnelDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
+echo "Commercial funnel view validation PASS\n";

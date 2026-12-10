@@ -1,11 +1,12 @@
 from contextlib import closing
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
-from intelligence.commercial_funnel import evaluate
+from intelligence.commercial_funnel import NAME, evaluate, publish
 from intelligence.dropify_bridge import BridgeArchive
 import test_research_live_pilot as fixtures
 
@@ -54,6 +55,23 @@ class CommercialFunnelTests(unittest.TestCase):
         self.assertEqual(view["selection_ready"], 0)
         self.assertEqual(view["policy"]["counts"]["states"]["blocked"], 3)
         self.assertTrue(all(item["policy_band"] is None for item in view["candidates"]))
+
+    def test_publish_is_atomic_monotonic_and_private(self):
+        view = evaluate(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
+        directory = Path(self.temp.name)/"view"
+        directory.mkdir(mode=0o700)
+        self.assertEqual(publish(view, directory, now=self.now)["status"], "published")
+        target = directory/NAME
+        self.assertEqual(json.loads(target.read_bytes()), view)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        publish(view, directory, now=self.now)
+        with self.assertRaisesRegex(ValueError, "roll back"):
+            publish(dict(view, as_of=self.now-1), directory, now=self.now-1)
+        with self.assertRaisesRegex(ValueError, "roll back"):
+            publish(dict(view, quality=dict(view["quality"], source_digest="f"*64)),
+                    directory, now=self.now)
+        with self.assertRaises(ValueError):
+            publish(dict(view, commercial_authorized=True), directory, now=self.now)
 
     def test_empty_page_and_unknown_inputs(self):
         empty = evaluate(self.path, "1", now=self.now, limit=10, offset=100)

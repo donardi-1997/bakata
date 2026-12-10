@@ -5,9 +5,11 @@ the versioned recommendation policy and an explainable merged ranking. It
 never authorizes a sale, publishes a product or contacts the provider.
 """
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import time
 
 from . import catalog_quality
@@ -17,8 +19,13 @@ from .recommendation_policy import (DEFAULT_POLICY, digest, from_bridge,
                                     policy as check_policy)
 
 SCHEMA = "bakata-commercial-funnel-v1"
+NAME = "commercial-funnel.json"
+MAX_BYTES = 256*1024
 MAX_CANDIDATES = 20
 STATE_ORDER = {"ranked": 0, "uncertain": 1, "blocked": 2}
+VIEW_FIELDS = ("schema", "as_of", "store_id", "quality", "screening", "policy",
+               "candidates", "selection_ready", "coverage_verified",
+               "commercial_authorized", "provider_queries")
 
 
 def evaluate(path, store, *, now, inputs=None, limit=60, offset=0):
@@ -76,6 +83,81 @@ def evaluate(path, store, *, now, inputs=None, limit=60, offset=0):
         "coverage_verified": False, "commercial_authorized": False,
         "provider_queries": 0,
     }
+
+
+def snapshot(view, *, now):
+    """Revalidate the bounded published shape without recomputing stages."""
+    if (not isinstance(view, dict) or set(view) != set(VIEW_FIELDS)
+            or view.get("schema") != SCHEMA or view.get("as_of") != now
+            or type(view.get("as_of")) is not int
+            or not isinstance(view.get("store_id"), str)
+            or not isinstance(view.get("quality"), dict)
+            or not isinstance(view.get("quality", {}).get("source_digest"), str)
+            or not isinstance(view.get("screening"), dict)
+            or not isinstance(view.get("policy"), dict)
+            or not isinstance(view.get("candidates"), list)
+            or len(view["candidates"]) > MAX_CANDIDATES
+            or type(view.get("selection_ready")) is not int or view["selection_ready"] < 0
+            or view.get("coverage_verified") is not False
+            or view.get("commercial_authorized") is not False
+            or view.get("provider_queries") != 0):
+        raise ValueError("Invalid commercial funnel view")
+    return view
+
+
+def publish(view, directory, *, now):
+    """Atomic private publication; never rolls back or swaps catalog scope."""
+    view = snapshot(view, now=now)
+    raw = json.dumps(view, sort_keys=True, separators=(",", ":")).encode()
+    if not 0 < len(raw) <= MAX_BYTES:
+        raise ValueError("Funnel view size exceeded")
+    directory = Path(directory)
+    if not directory.is_absolute():
+        raise ValueError("Absolute private view directory required")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    lock = tmp = None
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o027:
+            raise ValueError("Unsafe funnel view directory")
+        lock = os.open(".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       0o600, dir_fd=fd)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            prior = os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            prior = None
+        if prior is not None:
+            with os.fdopen(prior, "rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                if not 0 < size <= MAX_BYTES:
+                    raise ValueError("Invalid previous funnel view")
+                old = json.loads(stream.read(MAX_BYTES+1))
+            if (old.get("schema") != SCHEMA or old["as_of"] > now
+                    or (old["as_of"] == now
+                        and old["quality"]["source_digest"] != view["quality"]["source_digest"])):
+                raise ValueError("Funnel view would roll back or change scope")
+        tmp = ".funnel-" + secrets.token_hex(16)
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(out, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o640)
+            os.fsync(stream.fileno())
+        os.replace(tmp, NAME, src_dir_fd=fd, dst_dir_fd=fd)
+        tmp = None
+        os.fsync(fd)
+        return {"status": "published", "as_of": now,
+                "source_digest": view["quality"]["source_digest"]}
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+        if lock is not None:
+            os.close(lock)
+        os.close(fd)
 
 
 def main():
