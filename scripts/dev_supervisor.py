@@ -46,6 +46,8 @@ DEFAULT_CONFIG = {
     "budget_window_seconds": 3600,
     "max_concurrency": 1,
     "resume_timeout_seconds": 120,
+    "allowed_models": [],
+    "max_reactivations_per_agent": 2,
 }
 
 
@@ -93,6 +95,9 @@ def load_config(root):
     for key in DEFAULT_CONFIG:
         if isinstance(stored.get(key), (int, float)) and not isinstance(stored.get(key), bool):
             config[key] = stored[key]
+    models = stored.get("allowed_models")
+    if isinstance(models, list) and all(isinstance(item, str) and item for item in models):
+        config["allowed_models"] = models
     return config
 
 
@@ -128,8 +133,8 @@ def save_state(root, state):
     _write_json(Path(root) / "state.json", state)
 
 
-def register(root, agent, session_id, worktree, consent=False, title=""):
-    bab.validate_agent(agent)
+def register(root, agent, session_id, worktree, consent=False, title="", bus_root=None):
+    bab.validate_agent(agent, bus_root)
     if not SESSION_ID.fullmatch(session_id or ""):
         raise ValueError("session id must match ses_[A-Za-z0-9]+")
     worktree = Path(worktree)
@@ -227,20 +232,43 @@ def discover_sessions(cli, runner=None):
     return sessions
 
 
-def api_call(cli, method, path, data=None, runner=None):
+def api_call(cli, method, path, data=None, runner=None, timeout=90):
     runner = _runner(runner)
     if not cli:
         raise RuntimeError("OpenCode CLI not found; set OPENCODE_CLI")
     command = [cli, "api", method, path]
     if data is not None:
         command += ["--data", json.dumps(data, ensure_ascii=False)]
-    payload = _run_json(command, runner)
+    payload = _run_json(command, runner, timeout=timeout)
     return payload.get("data", payload) if isinstance(payload, dict) else payload
 
 
 def active_sessions(cli, runner=None):
     payload = api_call(cli, "get", "/api/session/active", runner=runner)
     return payload if isinstance(payload, dict) else {}
+
+
+def session_info(cli, session_id, runner=None):
+    """Read-only session details: exact model and last outcome."""
+    payload = api_call(cli, "get", f"/api/session/{session_id}", runner=runner)
+    if not isinstance(payload, dict):
+        return {}
+    model = payload.get("model") if isinstance(payload.get("model"), dict) else {}
+    provider, identifier = model.get("providerID"), model.get("id")
+    location = payload.get("location") if isinstance(payload.get("location"), dict) else {}
+    return {
+        "model": f"{provider}/{identifier}" if provider and identifier else None,
+        "outcome": payload.get("outcome"),
+        "directory": location.get("directory"),
+    }
+
+
+def agent_reactivations(state, agent):
+    return sum(
+        int(item.get("reactivations") or 0)
+        for item in state.get("sessions", {}).values()
+        if item.get("agent") == agent
+    )
 
 
 def budget_remaining(state, config, now):
@@ -286,6 +314,13 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
         busy = (active.get(session_id) or {}).get("type") == "running"
         cooldown_until = float(session_state.get("next_allowed_at") or 0)
         duplicate = bool(pending_ids) and pending_ids == session_state.get("last_pending_ids")
+        info = {}
+        if not reasons:
+            try:
+                info = session_info(cli, session_id, runner)
+            except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+                reasons.append("session info unavailable: " + str(exc)[:120])
+        model = info.get("model")
         if stopped:
             reasons.append("global STOP is set")
         if not pending_ids:
@@ -296,6 +331,10 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
             reasons.append(f"cooldown until {int(cooldown_until)}")
         if remaining <= 0:
             reasons.append("reactivation budget exhausted")
+        if config["allowed_models"] and model not in config["allowed_models"]:
+            reasons.append(f"model not authorized: {model or 'unknown'}")
+        if agent_reactivations(state, entry["agent"]) >= config["max_reactivations_per_agent"]:
+            reasons.append("per-agent reactivation limit reached")
         if duplicate:
             reasons.append("same pending set was already reactivated")
         rows.append({
@@ -303,6 +342,7 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
             "session_id": session_id,
             "worktree": entry["worktree"],
             "title": entry.get("title", ""),
+            "model": model,
             "pending": len(pending),
             "pending_ids": pending_ids,
             "busy": busy,
@@ -346,12 +386,15 @@ def reactivate(root, bus_root, cli, row, runner=None, now=None):
                 return {"session_id": row["session_id"], "status": "cooldown"}
             if budget_remaining(state, config, now) <= 0:
                 return {"session_id": row["session_id"], "status": "budget-exhausted"}
+            if agent_reactivations(state, row["agent"]) >= config["max_reactivations_per_agent"]:
+                return {"session_id": row["session_id"], "status": "agent-budget-exhausted"}
             instruction = FIXED_INSTRUCTION.format(agent=row["agent"], bus_root=bus_root)
             identifier = prompt_id(row["session_id"], row["pending_ids"])
             try:
                 response = api_call(
                     cli, "post", f"/api/session/{row['session_id']}/prompt",
                     {"id": identifier, "text": instruction}, runner,
+                    timeout=config["resume_timeout_seconds"],
                 )
             except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
                 failures = int(session_state.get("failures") or 0) + 1
@@ -369,6 +412,7 @@ def reactivate(root, bus_root, cli, row, runner=None, now=None):
                 return {"session_id": row["session_id"], "status": "failed",
                         "backoff_seconds": backoff, "error": str(exc)[:300]}
             session_state.update({
+                "agent": row["agent"],
                 "last_pending_ids": row["pending_ids"],
                 "last_reactivation_at": utc_now(),
                 "next_allowed_at": now + config["cooldown_seconds"],
@@ -455,7 +499,7 @@ def main(argv=None):
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     register_parser = subparsers.add_parser("register", help="record agent->session->worktree consent")
-    register_parser.add_argument("--agent", required=True, choices=bab.AGENTS)
+    register_parser.add_argument("--agent", required=True)
     register_parser.add_argument("--session-id", required=True)
     register_parser.add_argument("--worktree", type=Path, required=True)
     register_parser.add_argument("--title", default="")
@@ -481,7 +525,7 @@ def main(argv=None):
     try:
         if args.command == "register":
             entry = register(root, args.agent, args.session_id, args.worktree,
-                             consent=args.consent, title=args.title)
+                             consent=args.consent, title=args.title, bus_root=bus_root)
             print(json.dumps(entry, indent=2, sort_keys=True))
             return 0
         cli = find_cli()

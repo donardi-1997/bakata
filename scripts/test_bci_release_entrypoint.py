@@ -1,7 +1,7 @@
+import datetime as dt
 import hashlib
 import importlib.util
 import json
-import datetime as dt
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +18,7 @@ ENTRYPOINT = ROOT / "infra/ops-control/release_executor.py"
 
 
 def fresh_backup(root):
-    """The entrypoint uses real UTC time; a fixed stamp expires after 24h."""
+    """The entrypoint uses the real clock: a fixed stamp expires after 24 h."""
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return backup_fixture(root, stamp)
 

@@ -5,7 +5,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Bedrock.php';
-use Bakata\Core\WhatsApp\{Agent,AiBudget,AiCircuitBreaker,AwsSigV4,BedrockConverseProvider,BedrockException,Config,FakeTransport,FixedClock,HttpResponse,Migrator,PdoDb,RuleBasedAgent,Store,TransportException};
+use Bakata\Core\WhatsApp\{Agent,AiBudget,AiCache,AiCircuitBreaker,AwsSigV4,BedrockConverseProvider,BedrockException,Config,FakeTransport,FixedClock,HttpResponse,Migrator,PdoDb,RuleBasedAgent,Store,TransportException};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC bedrock: '.$label);}
 function cfg(array $settings,array $secrets=[]):Config
@@ -126,5 +126,59 @@ $breakerClock->advance((int)$breakerCfg->get('breaker_cooldown')+1);
 $breakerHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'recuperado']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
 co($breakerProvider->answer([],'hola',[])['text']==='recuperado','breaker cooldown expires');
 co(!(new AiCircuitBreaker($breakerStore,$breakerCfg))->open(),'success closes the breaker');
+
+// Response cache: off by default, reused only for identical, PII-free requests.
+$cacheDb=PdoDb::memory();$cacheClock=new FixedClock(1700000000);(new Migrator($cacheDb))->migrate();
+$cacheCfg=cfg(['ai_external'=>true,'ai_provider'=>'bedrock','ai_budget_micros_usd'=>1000000,
+    'ai_daily_call_cap'=>100,'ai_cache_ttl'=>300],$creds);
+$cacheStore=new Store($cacheDb,$cacheClock,$cacheCfg);
+$cacheHttp=new FakeTransport();
+$reply=['output'=>['message'=>['content'=>[['text'=>'El precio vigente es el del catálogo.']]]],'usage'=>['inputTokens'=>1000,'outputTokens'=>100]];
+$cacheHttp->push(new HttpResponse(200,json_encode($reply)));
+$cacheProvider=new BedrockConverseProvider($cacheCfg,$cacheHttp,$cacheStore);
+$first=$cacheProvider->answer([],'¿precio?',['price'=>'100']);
+$second=$cacheProvider->answer([],'¿precio?',['price'=>'100']);
+co(($first['cached']??true)===false&&($second['cached']??false)===true,'second identical call is cached');
+co(count($cacheHttp->requests)===1,'cache avoids the network');
+co($second['text']===$first['text'],'cached text is identical');
+co((new AiBudget($cacheStore,$cacheCfg))->spent()===84,'a cache hit does not spend the budget again');
+$cacheHttp->push(new HttpResponse(200,json_encode($reply)));
+$cacheProvider->answer([],'otra pregunta',['price'=>'100']);
+co(count($cacheHttp->requests)===2,'a different prompt misses');
+$cacheHttp->push(new HttpResponse(200,json_encode($reply)));
+$cacheProvider->answer([],'¿precio?',['price'=>'200']);
+co(count($cacheHttp->requests)===3,'different facts miss');
+$cacheClock->advance(301);
+$cacheHttp->push(new HttpResponse(200,json_encode($reply)));
+$cacheProvider->answer([],'¿precio?',['price'=>'100']);
+co(count($cacheHttp->requests)===4,'an expired entry misses');
+
+$cacheHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'Escribe a ana@example.com']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
+$piiProvider=new BedrockConverseProvider($cacheCfg,$cacheHttp,$cacheStore);
+$piiProvider->answer([],'correo',[]);
+$cacheHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'otra']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
+$again=$piiProvider->answer([],'correo',[]);
+co(($again['cached']??false)===false,'a PII-bearing answer is not cached');
+co(count($cacheHttp->requests)===6,'the uncached answer calls the provider again');
+
+$rows=array_values(array_filter($cacheDb->all('SELECT k,v FROM '.$cacheDb->table('meta')),
+    static fn(array $row):bool=>str_starts_with((string)$row['k'],'ai:cache:')));
+co(count($rows)>=1,'cache entries persisted');
+foreach($rows as $row){
+    co(str_starts_with((string)$row['k'],'ai:cache:'),'cache key prefix');
+    co(!str_contains((string)$row['k'],'precio'),'the key is a hash');
+}
+$stored=json_encode($rows);
+foreach(['ana@example.com','¿precio?'] as $sensitive)co(!str_contains((string)$stored,$sensitive),'cache stores no prompt or PII: '.$sensitive);
+co(!AiCache::safe('mi correo es a@b.co')&&AiCache::safe('Hola, ¿en qué ayudo?'),'PII detection');
+
+$offDb=PdoDb::memory();(new Migrator($offDb))->migrate();
+$offStore=new Store($offDb,$cacheClock,$open);
+$offHttp=new FakeTransport();
+$offHttp->push(new HttpResponse(200,json_encode($reply)))->push(new HttpResponse(200,json_encode($reply)));
+$offProvider=new BedrockConverseProvider($open,$offHttp,$offStore);
+$offProvider->answer([],'¿precio?',[]);
+$offProvider->answer([],'¿precio?',[]);
+co(count($offHttp->requests)===2,'cache disabled by default');
 
 echo "BCC bedrock: OK\n";

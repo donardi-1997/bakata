@@ -22,8 +22,9 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Bakatá Agent Bus (BAB) | in-progress | `scripts/bab.py`, `docs/agent-bus.md`, OpenCode skill; mailboxes A1-A5, immutable JSON, ACK/dedup, state/board, bounded wait |
 | Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 27 tests on Windows and WSL |
 | Agent registration visibility | done | `board` reports `registered: X/5` from worktree/responsibility; shared README documents adoption for A1-A5 |
+| A6 Payments & Checkout support | done | Configurable `agents.json` registry; `bab agents add A6 --name "Payments & Checkout"` left A1-A5 state hashes and mailbox counts unchanged |
 | Five-agent registration | done | Board observed **5/5**: A1 gentle-river, A2 crisp-cactus, A3 commercial-preflight-readback, A4 jolly-moon, A5 Bakata-WA |
-| OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, budget, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
+| OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, global + per-agent budget (max 2), model allowlist, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
 | Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |
 | Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
 
@@ -57,6 +58,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Action Scheduler E2E | done | `e2e run scheduler`: action queued, callback executed (`result=ran`), queue empty afterwards |
+| Commercial contracts E2E | done | `e2e run commercial-contracts`: 12/12 PHP checks (inventory, webhooks, payments, orders, logistics, post-sale, privacy, BCC journey) in the pinned PHP image, 9.0 s. Synthetic fixtures, not production evidence |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 

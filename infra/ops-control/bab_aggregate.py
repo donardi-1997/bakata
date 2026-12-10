@@ -9,8 +9,8 @@ import datetime as dt
 import re
 
 SCHEMA_ID = "bakata-bab-aggregate-v1"
-AGENTS = ("A1", "A2", "A3", "A4", "A5")
-MAX_AGENTS = 5
+AGENT_ID = re.compile(r"A[1-9][0-9]?")
+MAX_AGENTS = 20
 MAX_COUNT = 10 ** 6
 MAX_AGE_SECONDS = 900
 FUTURE_TOLERANCE_SECONDS = 300
@@ -51,10 +51,12 @@ def agent(value):
     """One bounded agent row; an active session implies registration."""
     if type(value) is not dict or set(value) != AGENT_FIELDS:
         return None
-    if value.get("id") not in AGENTS or type(value.get("registered")) is not bool \
-            or type(value.get("active_session")) is not bool:
+    if (not isinstance(value.get("id"), str) or not AGENT_ID.fullmatch(value["id"])
+            or type(value.get("registered")) is not bool
+            or not (value.get("active_session") is True or value.get("active_session") is False
+                    or value.get("active_session") == "unknown")):
         return None
-    if value["active_session"] and not value["registered"]:
+    if value["active_session"] is True and not value["registered"]:
         return None
     if not (_count(value.get("blockers")) and _count(value.get("pending_messages"))):
         return None
@@ -95,7 +97,7 @@ def aggregate(value, now=None):
     if type(counts) is not dict or set(counts) != COUNT_FIELDS:
         return dict(UNKNOWN)
     if (counts.get("registered") != sum(1 for r in clean if r["registered"])
-            or counts.get("active") != sum(1 for r in clean if r["active_session"])
+            or counts.get("active") != sum(1 for r in clean if r["active_session"] is True)
             or counts.get("blockers") != sum(r["blockers"] for r in clean)
             or counts.get("pending_messages") != sum(r["pending_messages"] for r in clean)):
         return dict(UNKNOWN)
@@ -113,9 +115,10 @@ def aggregate(value, now=None):
 def indicators(view):
     """Registered is not active: a row alone never proves a live session."""
     if type(view) is not dict or view.get("state") == "unknown" or view.get("agents") is None:
-        return {"registered": "Sin verificar", "active": "Sin verificar",
+        return {"registered": "Sin verificar", "active": "Sin verificar", "active_unknown": "Sin verificar",
                 "blockers": "Sin verificar", "pending": "Sin verificar", "freshness": "No disponible"}
     counts = view["counts"]
     return {"registered": counts["registered"], "active": counts["active"],
+            "active_unknown": sum(1 for r in view["agents"] if r["active_session"] == "unknown"),
             "blockers": counts["blockers"], "pending": counts["pending_messages"],
             "freshness": "Reciente" if view["state"] == "fresh" else "Vencido"}

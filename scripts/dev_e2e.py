@@ -25,11 +25,27 @@ import dev_slot
 
 SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "scheduler",
              "release-recovery", "runtime-rehearsal", "control-portal", "intelligence",
-             "customer-service", "provider-failures")
+             "customer-service", "provider-failures", "commercial-contracts")
 SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery",
                                "scheduler"})
 OFFLINE_SCENARIOS = frozenset({"release-recovery", "runtime-rehearsal", "control-portal",
-                              "intelligence", "customer-service", "provider-failures"})
+                              "intelligence", "customer-service", "provider-failures",
+                              "commercial-contracts"})
+PHP_IMAGE = "php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a"
+COMMERCIAL_PHP_TESTS = (
+    "scripts/test-inventory-import-offline.php",
+    "scripts/test-inventory-preview.php",
+    "scripts/test-webhook-receipts.php",
+    "scripts/test-mp-webhook-runtime.php",
+    "scripts/test-mp-preference-recovery.php",
+    "scripts/test-payment-preview.php",
+    "scripts/test-order-preview.php",
+    "scripts/test-bakata-mp-admin-guard.php",
+    "scripts/test-analytics-commerce-privacy.php",
+    "scripts/test-bcc-logistics-marketing-metrics.php",
+    "scripts/test-bcc-order-lookup.php",
+    "scripts/test-bcc-journey.php",
+)
 
 
 @dataclass
@@ -77,6 +93,11 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("Dynamo conditional-write failure mutations", "tool-python",
                  ["scripts/test-research-pair-dynamo-mutations.py"]),
+        ]
+    if name == "commercial-contracts":
+        return [
+            Step(Path(script).stem, "php-docker", [script])
+            for script in COMMERCIAL_PHP_TESTS
         ]
     if name == "release-recovery":
         return [
@@ -300,6 +321,11 @@ def step_command(step, sandbox, values, context, root=None):
             **step.env,
         }
         return [executable] + list(step.args), environment, common.ROOT
+    if step.kind == "php-docker":
+        script = step.args[0]
+        command = ["docker", "run", "--rm", "-v", f"{common.ROOT}:/src:ro",
+                   PHP_IMAGE, "php", f"/src/{script}"]
+        return command, {}, common.ROOT
     raise ValueError("unknown step kind: " + step.kind)
 
 
