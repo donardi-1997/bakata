@@ -61,6 +61,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | CPU/Docker disk optimization | in-progress | Inventory reports shared reclaimable space; guarded per-project cleanup (`--docker-apply`, dry-run default) delivered; pruning shared images/build cache still needs operator authorization |
 | Tool evaluation | done | Composer, WP-CLI, Mailpit, Moto, DuckDB, Playwright, Trivy, zizmor, actionlint |
 | Reduce manual diagnosis | done | `dev_doctor` 3.4 s, `preflight` 3.7 s |
+| Reduce repeated CI queries | done | `ci-status` caches `gh run list` for 60 s: 1.46 s fresh -> 0.32 s cached (-78 %) |
 | Operational documentation | in-progress | `docs/developer-toolkit.md` kept with measurements |
 
 ## Current measurements (2026-12-09)
