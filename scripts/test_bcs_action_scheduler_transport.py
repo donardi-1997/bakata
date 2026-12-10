@@ -21,6 +21,7 @@ GOLDEN = {
     "failed": 1,
     "runner": "active",
     "policy_hold": 0,
+    "policy_hold_exact": True,
     "last_execution": 1699995600,
     "captured": 1700000000,
 }
