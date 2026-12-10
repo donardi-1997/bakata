@@ -76,12 +76,17 @@ final class InboundProcessor
             if($body==='')return;
             // Synthetic receipt: reprocessing the same inbound event cannot duplicate the draft.
             $receipt=hash('sha256','reply:'.(string)($event['wamid']??$job['event_key']));
-            $this->store->addMessage($conversation,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
-            if($this->config->get('auto_reply')===true){
-                $this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
-                    ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
-                        'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
-            }
+            $this->store->db->transaction(function()use($conversation,$contact,$body,$receipt):void{
+                $current=$this->store->lockConversation((int)$conversation['id']);
+                if($current===null||$current['status']!=='open'||$current['mode']!=='ai')return;
+                $messageId=$this->store->addMessage($current,'out','text',$body,'agent','suggested.'.$receipt,null,null,'suggested');
+                if($messageId>0&&$this->config->get('auto_reply')===true){
+                    $row=$this->store->enqueue('reply:'.$receipt,(int)$contact['id'],'service','text',
+                        ['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text',
+                            'text'=>['preview_url'=>false,'body'=>$body]],'agent',null,(int)$conversation['id']);
+                    $this->store->db->update('messages',['outbox_id'=>(int)$row['id'],'status'=>(string)$row['status']],['id'=>$messageId]);
+                }
+            });
         }catch(\Throwable $e){
             $this->store->audit('system','agent.error','conversation',(string)$conversation['id'],
                 ['reason'=>$e instanceof \LogicException?'provider_disabled_or_unconfigured':'provider_error']);
