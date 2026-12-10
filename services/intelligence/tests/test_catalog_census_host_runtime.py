@@ -255,7 +255,9 @@ class HostRuntimeTests(unittest.TestCase):
             if path != adapter.publisher:
                 return info
             return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
-        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=invoke):
+        with patch.object(Path, "lstat", metadata), \
+             patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime.subprocess, "run", side_effect=invoke):
             self.assertEqual(adapter.publish(directory, [digest])["products"], 10)
             self.assertEqual(adapter.verify_publication(directory, [digest])["state"], "intelligence-verified")
         self.assertEqual([a[0][-1] for a in answers], ["publish", "verify"])
@@ -279,14 +281,18 @@ class HostRuntimeTests(unittest.TestCase):
             if path != adapter.publisher:
                 return info
             return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
-        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=invoke):
+        with patch.object(Path, "lstat", metadata), \
+             patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime.subprocess, "run", side_effect=invoke):
             self.assertEqual(adapter.publish_status(status)["state"], "status-recorded")
         self.assertEqual(answers[0][0][-1], "status")
         self.assertEqual(json.loads(answers[0][1]["input"]), status)
         def stale(command, **kwargs):
             return SimpleNamespace(returncode=0,
                 stdout=json.dumps({"state":"status-recorded","published_at":1}).encode())
-        with patch.object(Path, "lstat", metadata), patch.object(runtime.subprocess, "run", side_effect=stale):
+        with patch.object(Path, "lstat", metadata), \
+             patch.object(runtime, "wordpress_container", return_value="c"*64), \
+             patch.object(runtime.subprocess, "run", side_effect=stale):
             with self.assertRaisesRegex(ValueError, "readback"):
                 adapter.publish_status(status)
 
