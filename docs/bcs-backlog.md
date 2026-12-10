@@ -51,7 +51,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-10 | Bedrock tenía presupuesto y timeout, pero no cuota diaria ni circuit breaker | `AiQuota` (`ai_daily_call_cap`) y `AiCircuitBreaker` antes de cualquier llamada; fallback determinista |
 | BCS-P1-11 | El agente no distinguía etapa de compra, presupuesto ni objeciones | `SalesContext` determinista: etapa, presupuesto explícito filtrado en recomendaciones y objeciones respondidas solo con hechos publicados |
 | BCS-P1-12 | Sin flujo de garantías/devoluciones/retracto | `AfterSales`: clasificación con hechos autorizados, evidencia exigida, ventana conservadora y handoff humano; nunca promete monto, reemplazo ni plazo |
-| BCS-P1-13 | Join `product_ref` no implementado | `AuthorizedRecommendationJoin`: unión por `external_id` (nunca título), SKU cuando existe, política revalidada y abstención ante evidencia ausente/vencida/ambigua |
+| BCS-P1-13 | Join `product_ref` no implementado | `AuthorizedRecommendationJoin` delega la identidad en `CustomerServiceCatalogReader::joinFact` (A2, fuente única): sin `supplier_store_id` se abstiene con `supplier-store-unbound`; nunca declara coincidencia exacta por external_id/SKU; política revalidada por fila |
 
 ### P2
 
