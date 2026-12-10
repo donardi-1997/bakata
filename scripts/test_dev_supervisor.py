@@ -28,6 +28,12 @@ class FakeCli:
             return response(self.sessions)
         if "session/active" in joined:
             return response({"data": self.active})
+        if "api get /api/session/" in joined:
+            return response({"data": {
+                "model": {"providerID": "opencode", "id": "subq-savant-1.4-free"},
+                "outcome": "succeeded",
+                "location": {"directory": "C:/wt"},
+            }})
         if "/prompt" in joined:
             if isinstance(self.prompt, Exception):
                 raise self.prompt
@@ -192,6 +198,34 @@ class GuardTest(SupervisorCase):
         reasons = dev_supervisor.evaluate(self.root, self.bus, "opencode", runner)["rows"][0]["reasons"]
         self.assertIn("no recorded consent", reasons)
 
+    def test_model_guard_blocks_unlisted_models(self):
+        self.register()
+        self.write_config(allowed_models=["other/model"])
+        bab.send_message(self.bus, "A3", "A1", "request", "dependency", "check")
+        row = dev_supervisor.evaluate(
+            self.root, self.bus, "opencode", FakeCli(self.sessions, active={}))["rows"][0]
+        self.assertFalse(row["eligible"])
+        self.assertTrue(any(reason.startswith("model not authorized") for reason in row["reasons"]))
+
+    def test_model_guard_allows_the_authorized_free_model(self):
+        self.register()
+        self.write_config(allowed_models=["opencode/subq-savant-1.4-free"])
+        bab.send_message(self.bus, "A3", "A1", "request", "dependency", "check")
+        row = dev_supervisor.evaluate(
+            self.root, self.bus, "opencode", FakeCli(self.sessions, active={}))["rows"][0]
+        self.assertTrue(row["eligible"], row["reasons"])
+        self.assertEqual(row["model"], "opencode/subq-savant-1.4-free")
+
+    def test_per_agent_reactivation_limit_blocks(self):
+        self.register()
+        bab.send_message(self.bus, "A3", "A1", "request", "dependency", "check")
+        state = dev_supervisor.load_state(self.root)
+        state["sessions"][self.session_id] = {"agent": "A1", "reactivations": 2}
+        dev_supervisor.save_state(self.root, state)
+        row = dev_supervisor.evaluate(
+            self.root, self.bus, "opencode", FakeCli(self.sessions, active={}))["rows"][0]
+        self.assertIn("per-agent reactivation limit reached", row["reasons"])
+
     def test_no_pending_messages_blocks_reactivation(self):
         self.register()
         runner = FakeCli(self.sessions, active={})
@@ -274,6 +308,14 @@ class ReactivationTest(SupervisorCase):
         dev_supervisor.stop(self.root)
         result = dev_supervisor.reactivate(self.root, self.bus, "opencode", row, FakeCli(self.sessions))
         self.assertEqual(result["status"], "stopped")
+
+    def test_reactivate_refuses_when_the_agent_budget_is_exhausted(self):
+        row = self.row()
+        state = dev_supervisor.load_state(self.root)
+        state["sessions"][self.session_id] = {"agent": "A1", "reactivations": 2}
+        dev_supervisor.save_state(self.root, state)
+        result = dev_supervisor.reactivate(self.root, self.bus, "opencode", row, FakeCli(self.sessions))
+        self.assertEqual(result["status"], "agent-budget-exhausted")
 
 
 class CycleTest(SupervisorCase):

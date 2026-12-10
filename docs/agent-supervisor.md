@@ -35,7 +35,9 @@ límites rígidos de cinco agentes.
 - Deduplicación: `prompt_id` UUIDv5 determinista por sesión + conjunto de
   mensajes pendientes; se guarda `last_pending_ids`.
 - Cooldown (300 s) y backoff exponencial (60 s → 3600 s) tras fallos.
-- Presupuesto de reactivaciones (3 por ventana de 1 h).
+- Presupuesto de reactivaciones (3 por ventana de 1 h) y **máximo 2 por agente**.
+- Modelo permitido: `allowed_models` configurable (vacío = sin restricción). Para
+  la prueba autorizada se usa solo `opencode/subq-savant-1.4-free`.
 - Límite de concurrencia (1 por ciclo).
 - Parada manual global con `STOP`.
 - Timeout y recuperación: locks del SO liberados al morir el proceso; logs JSONL.
@@ -62,6 +64,13 @@ También `python scripts\bci.py supervisor <comando>`.
 Raíz por defecto: `%LOCALAPPDATA%\Bakata\supervisor` en Windows
 (`BAKATA_SUPERVISOR_DIR` para cambiarla). `OPENCODE_CLI` permite fijar el
 ejecutable; en WSL debe apuntar a un CLI que alcance el servicio del host.
+
+Configuración opcional en `config.json`:
+
+```json
+{"allowed_models": ["opencode/subq-savant-1.4-free"],
+ "max_reactivations_per_agent": 2}
+```
 
 ## Evidencia dry-run real (2026-12-10)
 
