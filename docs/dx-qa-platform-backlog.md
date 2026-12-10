@@ -28,6 +28,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |
 | Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
 | Central coordination workspace | done | `bab workspace`: agents/sessions/worktrees, tasks with dependencies and cycle rejection, cooperative claims with TTL, checkpoints, sandboxes/ports, reactivation candidates and Control counts; 17 tests |
+| Message triage and accumulation control | done | `inbox --triage` (action/resolved/informational, priority order), `ack --informational`, `wait --actionable`, workspace `pending_triage`; an ACK never resolves a request |
 
 ## P1 — CI/CD
 
