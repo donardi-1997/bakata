@@ -129,32 +129,35 @@ no implementa el portal de Control.
 
 ## Agregado saneado para Control (`bakata-bab-aggregate-v1`)
 
-`bab aggregate` produce el contrato acordado con A1 para el módulo Agents:
+Productor: `bab aggregate`. Consumidor y publicador: A1
+(`infra/ops-control/bab_aggregate.py`, `scripts/publish_bab_aggregate.py`).
+El documento base cumple el contrato estricto de A1:
 
 ```json
 {
   "schema": "bakata-bab-aggregate-v1",
-  "meta": {"generated_at": "...Z", "protocol_version": 1,
-           "source_digest": "sha256:...",
-           "counts": {"agents": 5, "registered": 5, "pending_messages": 0,
-                      "blockers": 0, "open_dependencies": 0, "cycles": 0,
-                      "stale": 0, "invalid_messages": 0},
-           "errors": []},
-  "agents": [{"id": "A1", "registered": true, "session_id": null,
-              "active_session": "unknown", "responsibility": "...",
-              "goal": "...", "task": "...", "blockers": 0,
-              "pending_messages": 0, "checkpoint": "...", "last_activity": "..."}]
+  "generated_at": 1796910000,
+  "source_digest": "<64 hex>",
+  "agents": [{"id": "A1", "registered": true, "active_session": "unknown",
+              "responsibility": "...", "goal": "...", "task": "...",
+              "blockers": 0, "pending_messages": 0, "checkpoint": "...",
+              "last_activity": "2026-12-10T10:00:00Z"}],
+  "counts": {"registered": 5, "active": 0, "blockers": 0, "pending_messages": 0}
 }
 ```
 
-Reglas del contrato:
+- `generated_at` es epoch UTC en segundos (frescura; el consumidor rechaza >15 min).
+- `source_digest` es SHA-256 hex sin prefijo.
+- `active_session`: `true`/`false` solo con un mapeo verificado; `"unknown"` si no
+  se conoce (nunca se presenta como inactiva).
+- `counts` debe cuadrar exactamente con las filas.
+- Texto saneado: una línea, máximo 200 caracteres, rutas absolutas como `<path>`.
+- No incluye asuntos, cuerpos, secretos, PII ni comandos.
 
-- `active_session` es `true`/`false` solo con un mapeo de sesión verificado;
-  si no se conoce, vale `"unknown"` (nunca se presenta como inactiva).
-- No incluye asuntos, cuerpos, secretos, PII, rutas sensibles ni comandos.
-- `source_digest` detecta cambios sin exponer contenido.
-- `meta.errors` es explícito para mensajes inválidos o entradas de sesión
-  malformadas.
+`--extended` (propuesto v1.1, pendiente de aceptación de A1) añade
+`pending_triage` por agente y `pending_action/pending_resolved/pending_informational`
+en `counts`. La fixture real, el manifiesto y la validación están en
+`C:\Users\25fel\Documents\Bakata-Agent-Bus\fixtures\`.
 
 Collector local (`bab_collector.py`) escribe el agregado y, con `--s3-uri`,
 solo imprime el comando `aws s3 cp` salvo `--apply`. No se publicó en AWS ni se

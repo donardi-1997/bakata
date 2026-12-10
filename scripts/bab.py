@@ -835,60 +835,66 @@ def source_digest(root):
     return "sha256:" + digest.hexdigest()
 
 
-def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now=None):
-    """Sanitized Control aggregate: no bodies, secrets, paths or commands."""
-    snapshot = metrics(root, stale_seconds=stale_seconds, now=now)
+def sanitize_text(value, limit=200):
+    """Single-line, bounded, path-redacted text for the Control contract."""
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    text = "".join(character for character in text
+                   if ord(character) >= 32 and ord(character) != 127)
+    text = re.sub(r"(?i)(?:[A-Z]:[\\/]|/mnt/|/home/|/srv/|/var/|/tmp/)[^\s;,'\"]+",
+                  "<path>", text)
+    return text[:limit] or None
+
+
+def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now=None,
+              extended=False):
+    """Control contract matching A1's strict consumer: flat fields, no bodies or paths."""
+    now = time.time() if now is None else now
     sessions = active_sessions if isinstance(active_sessions, dict) else {}
-    errors = []
+    resolved = response_references(root)
     agents = []
     for agent in load_agents(root):
         state = read_state(root, agent)
-        unread, invalid = read_inbox(root, agent)
-        if invalid:
-            errors.append(f"{agent}: {len(invalid)} invalid message(s)")
+        unread, _invalid = read_inbox(root, agent)
         session = sessions.get(agent)
-        session_id = None
         active = "unknown"
-        if isinstance(session, dict):
-            session_id = session.get("session_id")
-            if isinstance(session.get("active"), bool):
-                active = session["active"]
-            else:
-                errors.append(f"{agent}: active session value is not a boolean")
-        elif session is not None:
-            errors.append(f"{agent}: active session entry is not an object")
-        agents.append({
+        if isinstance(session, dict) and isinstance(session.get("active"), bool):
+            active = session["active"]
+        row = {
             "id": agent,
             "registered": bool(state["worktree"] or state["responsibility"]),
-            "session_id": session_id,
             "active_session": active,
-            "responsibility": state["responsibility"] or None,
-            "goal": state["goal"] or None,
-            "task": state["task"] or None,
+            "responsibility": sanitize_text(state["responsibility"]),
+            "goal": sanitize_text(state["goal"]),
+            "task": sanitize_text(state["task"]),
             "blockers": len(state["blockers"]),
             "pending_messages": len(unread),
-            "checkpoint": state["checkpoint"] or None,
+            "checkpoint": sanitize_text(state["checkpoint"]),
             "last_activity": state["last_activity"],
+        }
+        if extended:
+            row["pending_triage"] = triage_summary(triage(unread, resolved))
+        agents.append(row)
+    counts = {
+        "registered": sum(1 for row in agents if row["registered"]),
+        "active": sum(1 for row in agents if row["active_session"] is True),
+        "blockers": sum(row["blockers"] for row in agents),
+        "pending_messages": sum(row["pending_messages"] for row in agents),
+    }
+    if extended:
+        counts.update({
+            "pending_action": sum(row["pending_triage"]["action"] for row in agents),
+            "pending_resolved": sum(row["pending_triage"]["resolved"] for row in agents),
+            "pending_informational": sum(
+                row["pending_triage"]["informational"] for row in agents),
         })
     return {
         "schema": "bakata-bab-aggregate-v1",
-        "meta": {
-            "generated_at": utc_now(),
-            "protocol_version": 1,
-            "source_digest": source_digest(root),
-            "counts": {
-                "agents": len(agents),
-                "registered": sum(1 for row in agents if row["registered"]),
-                "pending_messages": sum(row["pending_messages"] for row in agents),
-                "blockers": sum(row["blockers"] for row in agents),
-                "open_dependencies": snapshot["dependencies"]["open"],
-                "cycles": len(snapshot["dependencies"]["cycles"]),
-                "stale": len(snapshot["stale"]["agents"]),
-                "invalid_messages": snapshot["messages"]["invalid"],
-            },
-            "errors": errors,
-        },
+        "generated_at": int(now),
+        "source_digest": source_digest(root).split(":", 1)[1],
         "agents": agents,
+        "counts": counts,
     }
 
 
@@ -1179,6 +1185,8 @@ def main(argv=None):
     aggregate_parser.add_argument("--output", type=Path)
     aggregate_parser.add_argument("--active-sessions", type=Path,
                                   help="JSON map agent -> {session_id, active}")
+    aggregate_parser.add_argument("--extended", action="store_true",
+                                  help="add pending triage indicators (proposed v1.1)")
 
     agents_parser = subparsers.add_parser("agents", parents=[root_parent],
                                          help="manage authorized agent identities")
@@ -1346,9 +1354,9 @@ def main(argv=None):
                     active = json.loads(args.active_sessions.read_text(encoding="utf-8"))
                 except (OSError, ValueError) as exc:
                     load_error = str(exc)
-            payload = aggregate(root, active_sessions=active)
             if load_error:
-                payload["meta"]["errors"].append("active-sessions: " + load_error)
+                print("active-sessions: " + load_error, file=sys.stderr)
+            payload = aggregate(root, active_sessions=active, extended=args.extended)
             if args.output:
                 write_json_atomic(args.output, payload)
             print(json.dumps(payload, indent=2, sort_keys=True))

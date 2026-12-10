@@ -31,6 +31,8 @@ def main(argv=None):
     parser.add_argument("--active-sessions", type=Path,
                         help="optional JSON map agent -> {session_id, active}")
     parser.add_argument("--s3-uri", help="destination like s3://bucket/key (dry-run)")
+    parser.add_argument("--extended", action="store_true",
+                        help="include pending triage indicators (proposed v1.1)")
     parser.add_argument("--apply", action="store_true", help="actually run the aws upload")
     args = parser.parse_args(argv)
 
@@ -42,15 +44,15 @@ def main(argv=None):
             active = json.loads(args.active_sessions.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             errors.append("active-sessions: " + str(exc))
-    payload = bab.aggregate(root, active_sessions=active)
-    payload["meta"]["errors"].extend(errors)
+    payload = bab.aggregate(root, active_sessions=active, extended=args.extended)
     common.write_json(args.output, payload)
     report = {
         "schema": payload["schema"],
         "output": str(args.output),
-        "source_digest": payload["meta"]["source_digest"],
-        "counts": payload["meta"]["counts"],
-        "errors": payload["meta"]["errors"],
+        "generated_at": payload["generated_at"],
+        "source_digest": payload["source_digest"],
+        "counts": payload["counts"],
+        "errors": errors,
     }
     if args.s3_uri:
         try:

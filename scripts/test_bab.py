@@ -441,21 +441,29 @@ class MetricsTest(BusTestCase):
 
 class AggregateTest(BusTestCase):
     AGENT_KEYS = {
-        "id", "registered", "session_id", "active_session", "responsibility",
-        "goal", "task", "blockers", "pending_messages", "checkpoint", "last_activity",
+        "id", "registered", "active_session", "responsibility", "goal", "task",
+        "blockers", "pending_messages", "checkpoint", "last_activity",
     }
+    FIELDS = {"schema", "generated_at", "source_digest", "agents", "counts"}
+    COUNT_KEYS = {"registered", "active", "blockers", "pending_messages"}
 
-    def test_contract_is_sanitized(self):
+    def control_consumer(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infra/ops-control"))
+        import bab_aggregate
+        return bab_aggregate
+
+    def test_contract_matches_the_strict_control_consumer(self):
         bab.update_state(self.root, "A1", goal="goal", task="task", blockers=["b"],
                          worktree="C:/wt", responsibility="role")
         self.send(sender="A3", recipient="A2", subject="CANARY-SUBJECT",
                   content="CANARY-CONTENT")
         payload = bab.aggregate(self.root)
-        self.assertEqual(payload["schema"], "bakata-bab-aggregate-v1")
-        self.assertEqual(payload["meta"]["protocol_version"], 1)
-        self.assertTrue(payload["meta"]["source_digest"].startswith("sha256:"))
-        self.assertEqual(payload["meta"]["counts"]["agents"], 5)
-        self.assertEqual(len(payload["agents"]), 5)
+        self.assertEqual(set(payload), self.FIELDS)
+        self.assertIs(type(payload["generated_at"]), int)
+        self.assertRegex(payload["source_digest"], r"^[a-f0-9]{64}$")
+        self.assertEqual(set(payload["counts"]), self.COUNT_KEYS)
+        self.assertEqual(len(payload["agents"]), len(bab.load_agents(self.root)))
         for row in payload["agents"]:
             self.assertEqual(set(row), self.AGENT_KEYS)
         serialized = json.dumps(payload)
@@ -464,32 +472,51 @@ class AggregateTest(BusTestCase):
         first = next(row for row in payload["agents"] if row["id"] == "A1")
         self.assertTrue(first["registered"])
         self.assertEqual(first["active_session"], "unknown")
+        view = self.control_consumer().aggregate(payload)
+        self.assertEqual(view["state"], "fresh")
+        self.assertEqual(view["counts"]["registered"],
+                         sum(1 for row in payload["agents"] if row["registered"]))
 
     def test_active_session_is_unknown_not_inactive(self):
         payload = bab.aggregate(
             self.root, active_sessions={"A1": {"session_id": "ses_x", "active": True}})
         rows = {row["id"]: row for row in payload["agents"]}
         self.assertTrue(rows["A1"]["active_session"])
-        self.assertEqual(rows["A1"]["session_id"], "ses_x")
         self.assertEqual(rows["A2"]["active_session"], "unknown")
-        self.assertIsNone(rows["A2"]["session_id"])
+        self.assertEqual(payload["counts"]["active"], 1)
         invalid = bab.aggregate(self.root, active_sessions={"A1": "bad"})
-        self.assertTrue(any("A1" in error for error in invalid["meta"]["errors"]))
         self.assertEqual(next(row for row in invalid["agents"]
                               if row["id"] == "A1")["active_session"], "unknown")
+        self.assertEqual(invalid["counts"]["active"], 0)
 
     def test_digest_is_stable_and_changes_with_bus_state(self):
-        first = bab.aggregate(self.root)["meta"]["source_digest"]
-        self.assertEqual(first, bab.aggregate(self.root)["meta"]["source_digest"])
+        first = bab.aggregate(self.root)["source_digest"]
+        self.assertEqual(first, bab.aggregate(self.root)["source_digest"])
         self.send()
-        self.assertNotEqual(first, bab.aggregate(self.root)["meta"]["source_digest"])
+        self.assertNotEqual(first, bab.aggregate(self.root)["source_digest"])
 
-    def test_invalid_messages_are_counted_and_reported(self):
+    def test_invalid_messages_stay_visible_in_metrics(self):
         (self.root / "agents" / "A1" / "inbox" / "broken.json").write_text(
             "{not-json", encoding="utf-8")
-        payload = bab.aggregate(self.root)
-        self.assertGreaterEqual(payload["meta"]["counts"]["invalid_messages"], 1)
-        self.assertTrue(any("A1" in error for error in payload["meta"]["errors"]))
+        self.assertGreaterEqual(bab.metrics(self.root)["messages"]["invalid"], 1)
+        view = self.control_consumer().aggregate(bab.aggregate(self.root))
+        self.assertEqual(view["state"], "fresh")
+
+    def test_extended_adds_triage_indicators(self):
+        bab.send_message(self.root, "A2", "A1", "ack", "info", "x")
+        payload = bab.aggregate(self.root, extended=True)
+        row = next(item for item in payload["agents"] if item["id"] == "A1")
+        self.assertEqual(row["pending_triage"],
+                         {"action": 0, "resolved": 0, "informational": 1})
+        self.assertIn("pending_action", payload["counts"])
+        self.assertEqual(payload["counts"]["pending_informational"], 1)
+
+    def test_text_is_single_line_bounded_and_path_redacted(self):
+        self.assertEqual(bab.sanitize_text("a\nb  c"), "a b c")
+        self.assertEqual(bab.sanitize_text("see C:\\Users\\x\\secret and /mnt/c/y"),
+                         "see <path> and <path>")
+        self.assertIsNone(bab.sanitize_text(""))
+        self.assertEqual(len(bab.sanitize_text("x" * 500)), 200)
 
 
 class CliTest(BusTestCase):
