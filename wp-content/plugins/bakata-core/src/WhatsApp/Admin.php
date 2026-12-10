@@ -7,13 +7,23 @@ final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     public static function register(): void
-    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag','templates'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
+    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag','templates','manual_reply'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
     public static function menu(): void { add_submenu_page('bakata-intelligence','BCC WhatsApp','BCC WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
     private static function guard(): void { if(!current_user_can(self::CAP))wp_die('Acceso no autorizado.','',['response'=>403]); }
     private static function store(): Store { $db=new WpdbDb($GLOBALS['wpdb']);$cfg=Config::fromWordPress();(new Migrator($db))->migrate();return new Store($db,new SystemClock(),$cfg); }
     private static function redirect(int $conversationId=0): never { $url=admin_url('admin.php?page='.self::SLUG.($conversationId?'&conversation_id='.$conversationId:''));wp_safe_redirect($url);exit; }
     public static function mode(): void { self::guard();check_admin_referer('bcc_mode');$id=absint($_POST['conversation_id']??0);$mode=sanitize_key($_POST['mode']??'');if($id&&in_array($mode,['ai','human','paused'],true))self::store()->setMode($id,$mode,get_current_user_id(),'wp:'.get_current_user_id());self::redirect($id); }
     public static function assign(): void { self::guard();check_admin_referer('bcc_assign');$id=absint($_POST['conversation_id']??0);$assignee=absint($_POST['assigned_to']??0);$valid=$assignee===0||(($operator=get_user_by('id',$assignee)) instanceof \WP_User&&user_can($operator,self::CAP));if($id&&$valid)self::store()->setMode($id,'human',$assignee?:null,'wp:'.get_current_user_id());self::redirect($id); }
+    public static function manual_reply(): void
+    {
+        self::guard();check_admin_referer('bcc_manual_reply');
+        $id=absint($_POST['conversation_id']??0);
+        $request=is_string($_POST['request_id']??null)?sanitize_text_field(wp_unslash($_POST['request_id'])):'';
+        $body=is_string($_POST['body']??null)?sanitize_textarea_field(wp_unslash($_POST['body'])):'';
+        $store=self::store();$config=Config::fromWordPress();
+        $result=(new ManualReply($store,new Policy($store,$config,$store->clock),$config))->enqueue($id,get_current_user_id(),$request,$body);
+        wp_safe_redirect(add_query_arg(['page'=>self::SLUG,'conversation_id'=>$id,'manual_result'=>$result['reason']],admin_url('admin.php')));exit;
+    }
     public static function erase(): void { self::guard();check_admin_referer('bcc_erase');$id=absint($_POST['contact_id']??0);if($id)(new Privacy(self::store(),Config::fromWordPress()))->eraseContact($id,'wp:'.get_current_user_id());self::redirect(); }
     public static function settings(): void
     {
@@ -209,7 +219,7 @@ final class Admin
     {
         $conversation=$store->conversationById($id);if(!$conversation){echo '<div class="notice notice-error"><p>Conversación no encontrada.</p></div>';return;}$messages=$store->history($id,100);$operators=get_users(['role__in'=>['administrator','shop_manager'],'fields'=>['ID','display_name']]);
         $state=self::modePresentation((string)$conversation['mode']);
-        echo '<section class="bk-card bk-bcc-detail"><div class="bk-section-heading"><div><p class="bk-eyebrow-dark">CONVERSACIÓN #'.(int)$id.'</p><h2>Historial y control</h2><p class="bk-muted">'.esc_html($state['description']).' · asignado: '.esc_html($conversation['assigned_to']?(string)$conversation['assigned_to']:'sin asignar').'</p></div>'.AdminCharts::badge($state['label'],$state['tone']).'</div><p class="bk-muted">Últimos '.count($messages).' mensajes (máximo 100). El historial no habilita envío manual.</p><div class="bk-bcc-history" role="region" aria-label="Historial de mensajes" tabindex="0">';
+        echo '<section class="bk-card bk-bcc-detail"><div class="bk-section-heading"><div><p class="bk-eyebrow-dark">CONVERSACIÓN #'.(int)$id.'</p><h2>Historial y control</h2><p class="bk-muted">'.esc_html($state['description']).' · asignado: '.esc_html($conversation['assigned_to']?(string)$conversation['assigned_to']:'sin asignar').'</p></div>'.AdminCharts::badge($state['label'],$state['tone']).'</div><p class="bk-muted">Últimos '.count($messages).' mensajes (máximo 100). Las respuestas manuales se encolan; no son confirmaciones de entrega.</p><div class="bk-bcc-history" role="region" aria-label="Historial de mensajes" tabindex="0">';
         if(!$messages)echo '<p class="bk-muted">Todavía no hay mensajes registrados.</p>';
         foreach($messages as $message)echo '<article class="bk-bcc-message bk-bcc-message--'.esc_attr((string)$message['direction']).'"><strong>'.esc_html($message['direction']==='in'?'Cliente':'Bakatá').'</strong><p>'.esc_html((string)($message['body']??'['.$message['type'].']')).'</p><small>'.esc_html(gmdate('Y-m-d H:i',(int)$message['created_at'])).' UTC · '.esc_html((string)$message['status']).'</small></article>';
         echo '</div><div class="bk-control-bar"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_mode','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_mode"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Modo de atención <select name="mode">';
@@ -217,6 +227,19 @@ final class Admin
         echo '</select></label> <button type="submit" class="button button-primary">Guardar modo</button></form><form class="bk-assignee-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_assign','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_assign"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Asignar a <select name="assigned_to"><option value="0"'.selected((int)$conversation['assigned_to'],0,false).'>Sin asignar</option>';
         foreach($operators as $operator)echo '<option value="'.(int)$operator->ID.'"'.selected((int)$conversation['assigned_to'],(int)$operator->ID,false).'>'.esc_html($operator->display_name).'</option>';
         echo '</select></label> <button type="submit" class="button">Guardar operador</button><p class="description">Asignar cambia el modo a humano.</p></form>';
+        $config=Config::fromWordPress();
+        $manual=new ManualReply($store,new Policy($store,$config,$store->clock),$config);
+        $reason=$manual->eligibility($id,get_current_user_id());
+        $notice=is_string($_GET['manual_result']??null)?sanitize_key($_GET['manual_result']):'';
+        if(in_array($notice,['queued','duplicate'],true))echo '<p role="status">Solicitud registrada; consulta el estado del outbox antes de reenviar.</p>';
+        elseif($notice!=='')echo '<p role="status">No se pudo encolar la respuesta manual.</p>';
+        if($reason==='allowed'){
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_manual_reply','_wpnonce',true,false)
+                .'<input type="hidden" name="action" value="bakata_bcc_manual_reply"/><input type="hidden" name="conversation_id" value="'.$id.'"/>'
+                .'<input type="hidden" name="request_id" value="'.esc_attr(wp_generate_uuid4()).'"/>'
+                .'<label>Respuesta manual <textarea name="body" maxlength="2000" required rows="3" class="large-text"></textarea></label>'
+                .'<button type="submit" class="button button-primary">Encolar respuesta</button></form>';
+        }else echo '<p>Respuesta manual no disponible: '.esc_html($reason).'</p>';
         $contact=$store->contactById((int)$conversation['contact_id']);
         $tags=$contact!==null?Tags::normalize((string)($contact['tags']??'')):[];
         echo '<div class="bk-assignee-form"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_tag','_wpnonce',true,false)
