@@ -312,6 +312,47 @@ class CliTests(unittest.TestCase):
                                now=NOW)
             self.assertFalse((root / "runtime-consumes-current").exists())
 
+    def test_interruption_after_runtime_before_marker_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            calls = []
+            def runtime(value):
+                calls.append(value)
+            def smoke():
+                raise KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root, smoke=smoke,
+                               runtime_apply=runtime, migration_policy="backward-compatible",
+                               now=NOW)
+            marker = root / "runtime-consumes-current"
+            self.assertFalse(marker.exists())
+            result = ex.recover(current=root / "current", journal=root / "journal.json",
+                                marker=root / "installation-in-progress",
+                                lock_factory=lambda: ex.operations_lock(root / "ops.lock"),
+                                runtime_apply=runtime, smoke=lambda: None)
+            self.assertEqual(result["state"], "rolled-back")
+            self.assertFalse(marker.exists())
+            self.assertFalse((root / "installation-in-progress").exists())
+            self.assertEqual(len(calls), 2)
+
+    def test_marker_failure_latches_after_runtime_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            with patch.object(ex, "_create_activation", side_effect=OSError("injected")):
+                with self.assertRaisesRegex(ValueError, "activation-record-failed"):
+                    ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                   smoke=lambda: None, runtime_apply=lambda value: None,
+                                   migration_policy="backward-compatible", now=NOW)
+            self.assertFalse((root / "runtime-consumes-current").exists())
+            self.assertEqual(ex.read_journal(root / "journal.json")["state"],
+                             "reconciliation-required")
+
     def test_unverified_current_blocks_before_switch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
