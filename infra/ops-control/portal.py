@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 
+import bab_aggregate
 import github_app
 import release_center
 from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
@@ -442,6 +443,7 @@ def read_p1(client,bucket,now):
 
 
 P2_KEY="observability/p2/current.json"
+BAB_KEY="observability/bab/current.json"
 P2_ALARMS=("blocked-agents","runtime-errors","dropped-invocations","schedule-target-errors")
 P2_EXECUTIONS=("RUNNING","SUCCEEDED","FAILED","TIMED_OUT","ABORTED","PENDING_REDRIVE")
 
@@ -644,6 +646,26 @@ def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
     return overview
 
 
+def read_agents(client,bucket,now):
+    unknown=bab_aggregate.aggregate(None)
+    if not bucket:
+        return unknown
+    try:
+        obj=client.get_object(Bucket=bucket,Key=BAB_KEY,ExpectedBucketOwner=os.environ["AWS_ACCOUNT_ID"])
+        stream=obj["Body"]
+        try:
+            if not 0 < obj.get("ContentLength",0) <= P0_MAX_BYTES:
+                return unknown
+            raw=stream.read(P0_MAX_BYTES+1)
+        finally:
+            stream.close()
+        if len(raw)>P0_MAX_BYTES:
+            return unknown
+        return bab_aggregate.aggregate(json.loads(raw),now)
+    except Exception:
+        return unknown
+
+
 def failure_reason(exc):
     """Fixed, non-secret classification of a backend failure."""
     import re
@@ -686,6 +708,10 @@ def overview(event, context):
         except Exception as exc:
             # Never leak exception text, tokens or raw responses.
             data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}
+        try:
+            data["agents"]=read_agents(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+        except Exception:
+            data["agents"]=bab_aggregate.aggregate(None)
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.
