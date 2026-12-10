@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from research_boot_readmission_preflight import (database_container, evaluate,
+from intelligence.boot_preflight import (database_container, evaluate,
     SCHEMA, STOPS, UNITS)
 
 RELEASE = Path(tempfile.gettempdir())/"releases"/"3899853-ba9677ab"
