@@ -35,6 +35,8 @@ La comparación siguiente es `git diff 3899853..main` limitada a rutas BCS.
 |---|---|
 | Observabilidad Action Scheduler | `src/Observability/ActionScheduler.php`, `bin/action-scheduler-observability.php`, `infra/ops-control/action_scheduler.py`, `services/contracts/action-scheduler/control-aggregate-v1.schema.json` |
 | Transporte Control | `infra/ops-control/collect_bcs.py` (descubrimiento `bakata.release`, `read_export`, `read_scheduler`) |
+| Export privado de la proyección | `ControlProjection::exportTo` (atómico 0640, sin symlinks) + hook horario opt-in `BAKATA_BCS_EXPORT_DIR` en `Runtime` |
+| Consumo de recomendaciones | `AuthorizedRecommendationJoin` delega en `CustomerServiceCatalogReader::joinFact`; hechos v1 sin `supplier_store_id` se abstienen (`supplier-store-unbound`) |
 | Proyección Control | `src/WhatsApp/Control.php` (satisfacción + métricas), `services/contracts/bcs/control-projection-v1.schema.json` |
 | Administración | `src/WhatsApp/Admin.php` (onboarding, FAQ, etiquetas, plantillas, horarios/tono) |
 | Asistencia y posventa | `src/WhatsApp/Assist.php` (contexto de venta, objeciones, garantías/devoluciones, aprendizaje, análisis, etiquetas) |
