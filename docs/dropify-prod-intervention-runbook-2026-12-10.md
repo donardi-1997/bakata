@@ -168,6 +168,39 @@ sigue respondiendo y que Coming soon permanece.
 | Verificación visual en Chrome y regresión del plugin | A4 |
 | Evidencia y cierre | A4 con ACK de A3/A1 |
 
+## Resultado de la ventana (2026-12-10)
+
+Validación independiente A4 en Chrome (grupo `Bakata-A4`); evidencia saneada en
+`.cache/bakata/dropify-window-20261210T170211/`:
+
+| Punto | Resultado |
+|---|---|
+| Carga del admin Dropify | PASS (200) |
+| Aviso de bloqueo HTTP | PASS (ausente en la ventana; baseline previo lo mostraba) |
+| Categorías | PASS (15 opciones reales) |
+| Productos reales | PASS (10 filas con SKU/nombre) |
+| Imágenes | PASS 10/10 |
+| Precio y precio sugerido | PASS |
+| Stock | PASS |
+| Búsqueda | PASS ("Licuadora" → 10) |
+| Filtro de stock | PASS |
+| **Filtro de categoría** | **FAIL**: `category_filter=1247` y `1248` devuelven los mismos 10 SKUs; solo cambia la URL |
+| Filtro de descripción | GAP: no probado |
+| Paginación | PASS (página 2 con SKUs distintos) |
+| Acción por producto | Presente ("Importar"); **no ejecutada** por política |
+| Persistencia tras recargar | PASS |
+| Regresión Woo/MP | PASS (Orders, Products y MP settings sin fatal) |
+
+El código del plugin confirma que el filtro se envía en el POST JSON como
+`category=<id>` (`ProductsModel.php:124`) y que esas clases no usan caché. Que
+la API devuelva el mismo conjunto sugiere que el proveedor ignora el campo o
+espera otro nombre/tipo: requiere contrato del proveedor o soporte del vendor,
+no un parche a ciegas.
+
+Hallazgo residual de seguridad: `ProductsModel.php` usa `sslverify => false`
+en la llamada al proveedor. Debe revisarse con A2/A5, sin cambiar el plugin de
+terceros en esta incidencia.
+
 ## Riesgos residuales
 
 - Las IPs de los proveedores pueden cambiar durante la ventana.
