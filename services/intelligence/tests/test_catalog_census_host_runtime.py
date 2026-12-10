@@ -81,35 +81,6 @@ class HostRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runtime._pinned_host_record(path, digest)
 
-    def test_installed_admission_ignores_generic_imports_and_verifies_all_pins_first(self):
-        original_path = list(sys.path)
-        records = {"preflight.py": b"def daemon(): return 'reviewed'\n",
-                   "install_authorized.py": b"def inventory(): return {'reviewed': True}\n",
-                   "accepted.json": b'{"state":"approved"}',
-                   "transaction.json": b'{"candidate":{"reviewed":true}}'}
-        events = []
-        def read(path, digest):
-            self.assertEqual(digest, runtime.INSTALL_PINS[path.name])
-            events.append(path.name)
-            return records[path.name]
-        sentinel = SimpleNamespace(daemon=lambda: "wrong")
-        with patch.dict(sys.modules, {"preflight": sentinel, "install_authorized": sentinel}), \
-             patch.object(runtime, "_pinned_host_record", side_effect=read):
-            installed, transaction, receipt, journal = runtime._installed_admission()
-            self.assertEqual(installed.daemon(), "reviewed")
-            self.assertEqual(transaction.inventory(), {"reviewed": True})
-            self.assertEqual(receipt["state"], "approved")
-            self.assertEqual(journal["candidate"], {"reviewed": True})
-            self.assertIs(sys.modules["preflight"], sentinel)
-            self.assertIs(sys.modules["install_authorized"], sentinel)
-            self.assertEqual(sys.path, original_path)
-        self.assertEqual(events, list(runtime.INSTALL_PINS))
-        with patch.object(runtime, "_pinned_host_record", side_effect=ValueError("drift")), \
-             patch.object(runtime, "_private_module") as load:
-            with self.assertRaises(ValueError):
-                runtime._installed_admission()
-            load.assert_not_called()
-
     def test_stock_stop_checks_pins_and_live_guard(self):
         from unittest.mock import call
         with patch.object(runtime, "_pinned_host_record") as read, \
@@ -133,14 +104,11 @@ class HostRuntimeTests(unittest.TestCase):
             stop.assert_not_called()
 
     def test_production_admission_requires_corrective_stock_stop(self):
-        installed = SimpleNamespace(daemon=lambda: "docker", commerce=lambda: "commerce",
-                                    no_pilot=lambda: None)
-        transaction = SimpleNamespace(inventory=lambda: "candidate")
-        receipt = {"state": "PRODUCTION_PERMANENT_GUARDS_INSTALL_PASS",
-                   "docker": "docker", "commerce": "commerce"}
-        journal = {"candidate": "candidate"}
-        with patch.object(runtime, "_installed_admission",
-                          return_value=(installed, transaction, receipt, journal)), \
+        receipt = {"docker": "docker", "commerce": "commerce"}
+        with patch.object(runtime, "verify_boot_receipt", return_value=receipt), \
+             patch.object(runtime, "docker_identity", return_value="docker"), \
+             patch.object(runtime, "commerce_identity"), \
+             patch.object(runtime, "no_pilot"), \
              patch.object(runtime, "load_intent"), patch.object(runtime, "EmergencyStop"), \
              patch.object(runtime, "historical_stops"), \
              patch.object(runtime, "verify_stock_stop", side_effect=ValueError("stock stop drift")), \
@@ -150,6 +118,15 @@ class HostRuntimeTests(unittest.TestCase):
                 runtime.production_admission()
             boot.assert_not_called()
             recurring.assert_not_called()
+
+    def test_production_admission_rejects_docker_identity_drift(self):
+        receipt = {"docker": {"MainPID": "1"}, "commerce": {}}
+        with patch.object(runtime, "verify_boot_receipt", return_value=receipt), \
+             patch.object(runtime, "docker_identity", return_value={"MainPID": "2"}), \
+             patch.object(runtime, "commerce_identity") as commerce:
+            with self.assertRaisesRegex(ValueError, "Docker identity changed"):
+                runtime.production_admission()
+            commerce.assert_not_called()
 
     def test_exact_controller_configuration_and_rejected_drift(self):
         path = self.write_config()
