@@ -79,5 +79,25 @@ frescura de backup/pin y autorización aplicable al nuevo digest.
 No confundir los tests del entrypoint con callbacks con una prueba E2E instalada.
 No reinstalar B1/B2 ni repetir B3 a ciegas.
 
+## Paquete propuesto para nueva aprobación
+
+El wrapper shell fijo antes externo se incluye ahora como archivo fuente
+verificable (no se modifica su contrato de dos argumentos). Son **14 archivos,
+149440 bytes**; Python y dependencias 0644, wrapper 0755, todos root-owned al
+instalar. El instalador debe aplicar los modos declarados, no asumir 0644 para
+el ejecutable shell.
+
+```text
+source_commit = 5cd02995282bd1dc3cb18222a74bff502fbdb2cf
+control-runtime-package-v1.json SHA256 =
+f9a389ebce37c7e6dcd5853aabb4957fa3ee52504de4a05bcc3948ca242ba315
+technical-window-release-digests-v1.json SHA256 =
+414519ee5986cc055284d49b5b444e80ec1f08e31749cb5d9a18a845a230086d
+```
+
+Regeneración host-only: `python scripts/refresh_control_runtime_manifest.py`.
+Rechaza fuentes sin commit; no reconstruye ni retransmite la release comercial.
+Estos hashes **no constituyen autorización** ni acreditan los gates pendientes.
+
 TEST intacto; `deploy_enabled=false`, Intelligence `activation=false`.
 No activar proveedores ni Action Scheduler. Nunca restaurar automáticamente DB.
