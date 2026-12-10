@@ -118,7 +118,8 @@ def link_snapshot(path):
     return os.readlink(path)
 
 
-def admission(data, *, now, hostname):
+def admission(data, *, now, hostname, require_current=True):
+    """Validate the admission; recovery may proceed after it expires."""
     require(isinstance(data, dict) and set(data) == ADMISSION_FIELDS, "Unexpected admission")
     require(data["schema"] == ADMISSION_SCHEMA and data["state"] == APPROVED,
             "Boot installation admission required")
@@ -128,7 +129,8 @@ def admission(data, *, now, hostname):
             and isinstance(data["approval_ref"], str) and REF.fullmatch(data["approval_ref"])
             and type(data["full_ci"]) is int and data["full_ci"] > 0
             and type(data["valid_until"]) is int
-            and now < data["valid_until"] <= now+86400,
+            and (data["valid_until"] <= now+86400 if require_current else data["valid_until"] > 0)
+            and (now < data["valid_until"] if require_current else True),
             "Invalid boot installation admission")
     return data
 
@@ -287,12 +289,14 @@ class Transaction:
                                data["previous"]["dropin"]["mode"])
             if self.units.is_dir():
                 package.syncdir(self.units)
+            # The receipt is written only after a successful daemon-reload:
+            # a failed reload leaves the journal for an idempotent retry.
+            finalize()
             if not os.path.lexists(self.rolled_back):
                 package.atomic(self.rolled_back, json.dumps(
                     {"schema": "bakata-boot-install-rollback-v1",
                      "commit": data["admission"]["commit"], "state": "ROLLED_BACK"},
                     sort_keys=True).encode(), 0o600)
-            finalize()
             return {"state": "ROLLED_BACK", "commit": data["admission"]["commit"]}
 
 
@@ -313,7 +317,8 @@ def execute(action, package_path, commit, digest, admission_path, *, root, hostn
     """Real installation sequence; only host commands are injectable for tests."""
     now = int(time.time())
     admission_value = admission(json.loads(read_exact(admission_path, 0o600)),
-                                now=now, hostname=hostname)
+                                now=now, hostname=hostname,
+                                require_current=action == "install")
     require(admission_value["commit"] == commit
             and admission_value["package_sha256"] == digest,
             "Admission does not bind this package")

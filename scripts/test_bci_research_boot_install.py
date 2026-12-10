@@ -6,7 +6,9 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+import research_boot_install_transaction as boot_install
 import research_boot_release_package as package
 from research_boot_install_transaction import (ADMISSION_SCHEMA, APPROVED, LINKS,
     PASS, Transaction, admission, execute, plan)
@@ -106,6 +108,19 @@ class BootInstallTests(unittest.TestCase):
         transaction.rollback(finalize=lambda: calls.append("finalize"))
         self.assertEqual(calls, ["finalize"])
 
+    def test_rollback_receipt_requires_successful_finalize(self):
+        transaction = self.transaction()
+        transaction.install()
+        def failed():
+            raise RuntimeError("reload failed")
+        with self.assertRaisesRegex(RuntimeError, "reload failed"):
+            transaction.rollback(finalize=failed)
+        self.assertFalse(transaction.rolled_back.exists())
+        calls = []
+        transaction.rollback(finalize=lambda: calls.append("reload"))
+        self.assertEqual(calls, ["reload"])
+        self.assertTrue(transaction.rolled_back.exists())
+
     def test_faults_require_explicit_rollback(self):
         for phase in ("journal", "release", "unit", "links"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
@@ -199,6 +214,19 @@ class BootInstallEntrypointTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], ["/usr/bin/systemctl", "daemon-reload"])
         for name in package.NAMES:
             self.assertFalse((transaction.units/name).exists())
+
+    def test_rollback_recovers_after_admission_expiry(self):
+        self.assertEqual(self.execute("install")["state"], PASS)
+        future = self.admission_data["valid_until"]+10
+        with patch.object(boot_install.time, "time", return_value=future):
+            self.assertEqual(self.execute("rollback")["state"], "ROLLED_BACK")
+        self.assertTrue(self.transaction().rolled_back.exists())
+
+    def test_expired_admission_cannot_install(self):
+        future = self.admission_data["valid_until"]+10
+        with patch.object(boot_install.time, "time", return_value=future):
+            with self.assertRaisesRegex(ValueError, "Invalid boot installation admission"):
+                self.execute("install")
 
     def test_entrypoint_post_install_rejects_active_unit(self):
         active = FakePreflight(post={package.NAMES[0]: {"load": "loaded", "active": "active"}})
