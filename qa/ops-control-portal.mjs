@@ -36,6 +36,7 @@ try{
   data.bcs={state:"fresh",generated_at:1765000000,document:{schema:"bakata-bcs-control-v1",generated_at:1765000000,health:{ok:true},
   conversations:{total:5,open:2,human:1,handoffs:1},messages:{recorded:40,failed:1,ambiguous:0},
   quality:{ai_fallbacks:2},commerce:{cost_minor:150,profitability_minor:null},activation:{whatsapp_send:false,campaigns:false}}};
+data.action_scheduler={state:"fresh",pending:3,past_due:1,failed:0,runner:"disabled",policy_hold:0,last_execution:null,alerts:[]};
 const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
   // A synthetic document performs navigation, so each subsequent request
@@ -119,7 +120,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),10);
+  assert.equal(await nav.getByRole("link").count(),11);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
@@ -139,6 +140,11 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await bcs.innerText(),/Atención humana/i);
   assert.match(await bcs.innerText(),/Beneficio: sin COGS/i);
   assert.match(await bcs.innerText(),/ninguna bandera activa/i);
+  const scheduler=page.locator("#action-scheduler");
+  assert.match(await scheduler.innerText(),/Action Scheduler/);
+  assert.match(await scheduler.innerText(),/Pendientes/);
+  assert.match(await scheduler.innerText(),/Deshabilitado/);
+  assert.match(await scheduler.innerText(),/Solo lectura/);
   data.bcs=null;
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await bcs.innerText(),/Proyección no disponible/);
