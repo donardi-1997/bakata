@@ -45,9 +45,10 @@ table inet commerce {{
 set provider {{ type ipv4_addr; flags timeout; }}
 chain output {{ type filter hook output priority -150; policy drop;
 oifname "lo" accept
-ct state established,related accept
+ip daddr 172.30.246.0/28 ct state established,related accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} udp dport 53 accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} tcp dport 53 accept
+# Provider traffic is re-authorized per packet: element expiry cuts live tunnels.
 meta skuid {squid_uid} ip daddr @provider tcp dport 443 accept
 counter drop
 }}
@@ -90,7 +91,7 @@ def refresh():
             health(True, ttl)
             print(json.dumps({"event": "dns_updated", "count": len(addresses), "ttl": ttl}), flush=True)
             delay = max(.5, ttl / 2)
-        except Exception:
+        except Exception as exc:
             with LOCK:
                 SNAPSHOT = ((), 0.0)
             try:
@@ -99,7 +100,9 @@ def refresh():
                 # Cannot prove kernel policy: terminate PID1 and namespace.
                 os._exit(1)
             health(False)
-            print('{"event":"dns_unavailable","egress":"denied"}', flush=True)
+            # Class only: never log DNS answers, upstreams or exception text.
+            print(json.dumps({"event": "dns_unavailable", "egress": "denied",
+                              "reason": type(exc).__name__}), flush=True)
         time.sleep(delay)
 
 
@@ -132,7 +135,19 @@ def serve_dns():
             continue
 
 
+def dns_worker():
+    import faulthandler
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    threading.Thread(target=serve_dns, daemon=True).start()
+    refresh()
+
+
 def main():
+    import faulthandler
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    if "--dns-worker" in sys.argv:
+        dns_worker()
+        return 0
     if "--health" in sys.argv:
         try:
             state = json.loads(STATE.read_text())
@@ -143,16 +158,27 @@ def main():
     health(False)
     children = []
     def stop(*_, exit_code=0):
-        health(False)
-        nft("flush set inet commerce provider\n")
-        for child in children:
-            child.terminate()
-        raise SystemExit(exit_code)
+        try:
+            health(False)
+        finally:
+            try:
+                nft("flush set inet commerce provider\n")
+            except Exception:
+                pass
+            for child in children:
+                child.terminate()
+            for child in children:
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+            raise SystemExit(exit_code)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     children.append(subprocess.Popen(["unbound", "-d", "-c", "/etc/commerce/unbound.conf"]))
-    threading.Thread(target=serve_dns, daemon=True).start()
-    threading.Thread(target=refresh, daemon=True).start()
+    # Resolver/DNS policy runs in its own supervised process, not PID1.
+    children.append(subprocess.Popen([sys.executable, __file__, "--dns-worker"]))
     children.append(subprocess.Popen(["squid", "-N", "-f", "/etc/commerce/squid.conf"]))
     while all(child.poll() is None for child in children):
         time.sleep(1)

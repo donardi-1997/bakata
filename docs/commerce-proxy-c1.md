@@ -65,3 +65,24 @@ vendor's HTTP arguments.
 * Provider CA lifecycle and review of explicit upstream resolver IPs.
 * Independent A1 review; Full CI of exact commit. No merge/activation implied.
 * AS18 cause/effects remain unproven. No containment installed by this change.
+
+## Follow-up evidence and limits
+
+Full gateway topology (`topology-sandbox-result.json`, image
+`sha256:` + last recorded ID, all networks internal, synthetic provider):
+authenticated CONNECT 200; wrong identity and **no credential** both 407;
+WordPress-side client only on the internal app network; container restart
+recovered; 8 MiB control stream complete; with the resolver stopped, the
+kernel set emptied, the active stream was cut (timeout, kernel drop counter
+increased) and service recovered after the resolver resumed; killing the
+Squid daemon made PID1 exit nonzero so systemd can restart it.
+Raw evidence: `2026-12-10/permanent-egress/topology-sandbox-result.json`.
+
+Known gaps before production: the topology test is **intermittently** failing
+at readiness with a controller-side DNS `LifetimeTimeout` even though exec
+queries to the same Unbound answer. Root cause is not established. Every
+observed failure was fail-closed (no egress), and the latest complete run
+passed, but restart persistence is not yet stable enough to claim. Docker
+daemon/host cold boot, real secret issuance, complete install/uninstall
+receipt and A4 integration remain unproven. Operator authorized PROD, but
+the repository rule requires exact-SHA Full CI and these gates first.

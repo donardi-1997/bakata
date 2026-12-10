@@ -6,7 +6,8 @@ services:
     # No automatic Docker start before guards. systemd owns lifecycle.
     restart: "no"
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, NET_BIND_SERVICE, SETUID, SETGID, CHOWN, DAC_OVERRIDE]
+    # KILL: stop own privilege-dropped children. Nothing here grants host access.
+    cap_add: [NET_ADMIN, NET_BIND_SERVICE, SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
     security_opt: [no-new-privileges:true]
     read_only: true
     pids_limit: 80
