@@ -310,6 +310,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Installed runtime wrapper — native isolated transaction and rollback
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 scripts/test_runtime_installed_github.py
       - name: Prepare isolated store configuration
         run: cp .env.example .env
       - name: Prepare ephemeral snapshot lock
@@ -1249,6 +1257,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Installed runtime wrapper — native isolated transaction and rollback
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 scripts/test_runtime_installed_github.py
       - name: Prepare isolated store configuration
         run: cp .env.example .env
       - name: Prepare ephemeral snapshot lock

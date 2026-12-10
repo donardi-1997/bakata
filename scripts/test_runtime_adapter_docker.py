@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 import unittest
 import uuid
@@ -16,6 +18,7 @@ from bakata_prod_release_executor import _point
 from bakata_prod_runtime_adapter import RuntimeAdapter
 from test_bci_runtime_manifest import build_release, unseal
 from test_runtime_wp_db_rehearsal import WordPressDatabaseRehearsal, WP, DB
+from dev_slot import SlotManager
 
 # Same digest as compose.yaml's CLI service; no locally derived tag.
 CLI = "wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
@@ -26,6 +29,21 @@ add_filter('pre_wp_mail', function () { return true; }, PHP_INT_MAX);
 add_filter('pre_http_request', function () {
  return new WP_Error('fixture_egress_denied', 'No external HTTP in adapter proof');
 }, PHP_INT_MAX);
+"""
+
+HTTP_IDENTITY = b"""<?php
+/* Plugin Name: Bakat\xc3\xa1 isolated adapter identity */
+add_action('rest_api_init', function () {
+ register_rest_route('bakata-proof/v1', '/identity', [
+  'methods' => 'GET', 'permission_callback' => '__return_true',
+  'callback' => function () { return [
+   'seller_sha256' => hash_file('sha256',
+    WP_PLUGIN_DIR . '/woocommerce-mercadopago/src/Configs/Seller.php'),
+   'marker' => get_option('bakata_adapter_marker'),
+   'woocommerce_active' => class_exists('WooCommerce')
+  ]; }
+ ]);
+});
 """
 
 
@@ -52,7 +70,40 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
     def seller_hash(self):
         return self.docker("exec", self.wp, "php", "-r",
                            'echo hash_file("sha256","/var/www/html/wp-content/plugins/'
-                           'woocommerce-mercadopago/src/Configs/Seller.php");').decode()
+                            'woocommerce-mercadopago/src/Configs/Seller.php");').decode()
+
+    def assert_live_identity(self, release, expected_id):
+        info = json.loads(self.docker("inspect", self.wp))[0]
+        self.assertEqual(info["Id"], expected_id)
+        self.assertEqual(info["HostConfig"]["PortBindings"], {})
+        self.assertEqual(info["HostConfig"]["NetworkMode"], self.network)
+        self.assertEqual(info["Config"]["Labels"]["bakata.release"], release.name)
+        for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core",
+                         "wp-content/plugins/woocommerce-mercadopago"):
+            mount = next(m for m in info["Mounts"]
+                         if m["Destination"] == "/var/www/html/" + relative)
+            self.assertEqual(mount["Type"], "bind")
+            self.assertFalse(mount["RW"])
+        self.assertEqual(self.seller_hash(), hashlib.sha256(
+            (release / "wp-content/plugins/woocommerce-mercadopago/src/Configs/Seller.php")
+            .read_bytes()).hexdigest())
+        # Real HTTP response through Apache; no published port or provider.
+        response = self.docker("exec", self.wp, "php", "-r",
+                              '$s=@fsockopen("127.0.0.1",80); if(!$s)exit(1);'
+                              'fwrite($s,"GET / HTTP/1.0\\r\\nHost: proof.invalid\\r\\n\\r\\n");'
+                              'echo fgets($s); fclose($s);').decode().strip()
+        self.assertRegex(response, r"^HTTP/1\.[01] (200|301|302) ")
+        identity = json.loads(self.docker(
+            "exec", self.wp, "php", "-r",
+            'echo file_get_contents("http://127.0.0.1/?rest_route=/bakata-proof/v1/identity");'))
+        self.assertEqual(identity, {"seller_sha256": self.seller_hash(),
+                                    "marker": "preserved", "woocommerce_active": True})
+        self.assertEqual(self.cli(
+            "eval", 'echo hash_file("sha256", WP_PLUGIN_DIR . '
+            '"/woocommerce-mercadopago/src/Configs/Seller.php");').decode().strip(),
+                         identity["seller_sha256"])
+        self.assertEqual(self.cli("option", "get", "bakata_adapter_marker").decode().strip(),
+                         "preserved")
 
     def test_adapter_real_swap_interruption_and_exact_recovery(self):
         prefix = "bakata-sbx-" + uuid.uuid4().hex[:12] + "-prod"
@@ -72,7 +123,7 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
         try:
             base = build_release(root, {
                 "wp-content/themes/bakata/style.css": b"/* adapter theme */",
-                "wp-content/plugins/bakata-core/bakata-core.php": b"<?php // adapter core",
+                "wp-content/plugins/bakata-core/bakata-core.php": HTTP_IDENTITY,
                 "wp-content/mu-plugins/guard.php": GUARD,
             })
             pin = verify_runtime_release(base)["manifest_sha256"]
@@ -139,6 +190,7 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             self.assertEqual(self.cli("plugin", "get", "woocommerce", "--field=version")
                              .decode().strip(), "11.3.1")
             self.cli("option", "update", "bakata_adapter_marker", "preserved")
+            self.cli("plugin", "activate", "bakata-core")
             state = root / "adapter-state"
             state.mkdir(mode=0o700)
             adapter = RuntimeAdapter(container=self.wp, volume=self.wp_volume,
@@ -146,11 +198,15 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                                      current=self.current, state=state,
                                      desktop_bind_translation=True)
             initial = adapter.apply(first)
+            self.assert_live_identity(first, initial)
+            self.assertEqual(adapter.apply(first), initial)
             self.assertEqual(self.docker("inspect", self.wp, "--format", "{{.Id}}").decode().strip(),
                              initial)
             official_hash = self.seller_hash()
             _point(self.current, second)
             candidate_id = adapter.apply(second)
+            self.assert_live_identity(second, candidate_id)
+            self.assertEqual(adapter.apply(second), candidate_id)
             self.assertNotEqual(candidate_id, initial)
             candidate_hash = hashlib.sha256(
                 (second / "wp-content/plugins/woocommerce-mercadopago/src/Configs/Seller.php")
@@ -158,16 +214,42 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
             self.assertEqual(self.seller_hash(), candidate_hash)
             _point(self.current, first)
             rollback_id = adapter.apply(first)
+            self.assert_live_identity(first, rollback_id)
             self.assertNotEqual(rollback_id, candidate_id)
             self.assertEqual(self.seller_hash(), official_hash)
-            # Simulated process death after stopping the old container.
+            # Kill a separate real adapter process with a durable swap journal.
+            # No injected fault/runtime/smoke callbacks are used.
             _point(self.current, second)
-            adapter.fault = lambda point: (_ for _ in ()).throw(KeyboardInterrupt())
-            with self.assertRaises(KeyboardInterrupt):
-                adapter.apply(second)
-            adapter.fault = None
+            parameters = dict(container=self.wp, volume=self.wp_volume, network=self.network,
+                              image=WP, releases=str(root), current=str(self.current),
+                              state=str(state), desktop_bind_translation=True)
+            child = subprocess.Popen(
+                [sys.executable, "-c",
+                 "import json,sys; from bakata_prod_runtime_adapter import RuntimeAdapter;"
+                 "RuntimeAdapter(**json.loads(sys.argv[1])).apply(sys.argv[2])",
+                 json.dumps(parameters), str(second)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent)})
+            try:
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline and child.poll() is None:
+                    if (state / "swap.json").exists():
+                        # The journal precedes stopping/replacing the consumer.
+                        child.kill()
+                        break
+                    time.sleep(0.005)
+                child.communicate(timeout=15)
+                self.assertLess(child.returncode, 0, "adapter exited before interruption")
+                self.assertTrue((state / "swap.json").is_file())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=15)
             _point(self.current, first)
             recovered_id = adapter.apply(first)
+            self.assert_live_identity(first, recovered_id)
+            self.assertEqual(adapter.apply(first), recovered_id)
+            self.assertFalse((state / "swap.json").exists())
             self.assertTrue(recovered_id)
             self.assertEqual(self.seller_hash(), official_hash)
             self.assertEqual(self.cli("option", "get", "bakata_adapter_marker").decode().strip(),
@@ -185,7 +267,11 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
                               "distinct": len({initial, candidate_id, rollback_id, recovered_id}),
                               "official_seller_sha256": official_hash,
                               "commercial_data_marker": "preserved",
-                              "database_container_replaced": False,
+                               "database_container_replaced": False,
+                               "idempotent_apply": True,
+                               "http_cli_database_identity": True,
+                               "interruption": "real-subprocess-killed-after-durable-journal",
+                               "installed_entrypoint_tested": False,
                               "production_activation": False}))
         finally:
             if self.wp_created:
@@ -197,4 +283,13 @@ class AdapterDockerProof(WordPressDatabaseRehearsal):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    manager = SlotManager(owner="runtime-adapter-docker-proof")
+    held = False
+    try:
+        if os.name == "posix" and os.getenv("BAKATA_ADAPTER_DOCKER_TEST") == "1":
+            manager.acquire(timeout=120, command="test_runtime_adapter_docker.py")
+            held = True
+        unittest.main(verbosity=2)
+    finally:
+        if held:
+            print(json.dumps({"heavy_slot_released": manager.release()}))

@@ -435,9 +435,24 @@ def _create_activation(path=ACTIVATION):
 
 
 def default_smoke(url="http://127.0.0.1:8080/"):
+    import urllib.error
     import urllib.request
-    with urllib.request.urlopen(url, timeout=5) as response:
-        if response.status not in (200, 301, 302):
+    class EndpointOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    # Probe the pinned proxy, not a different server reached via WordPress's
+    # canonical redirect. Application/inventory/DB checks belong to the adapter.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), EndpointOnly())
+    try:
+        response = opener.open(urllib.request.Request(url, headers={"Host": "localhost"}), timeout=5)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        exc.close()
+        raise ValueError("smoke-redirect" if 300 <= status < 400 else "smoke-http") from None
+    with response:
+        # A self-redirect is not evidence of a usable application either.
+        if response.code != 200:
             raise ValueError("smoke-http")
 
 
