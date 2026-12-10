@@ -16,7 +16,8 @@ from test_bci_runtime_manifest import build_release, unseal
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_FILES = (
-    "scripts/bakata_prod_release_executor.py", "scripts/bakata_candidate_runtime_layer.py",
+    "scripts/bakata_prod_release_executor.py", "scripts/bakata_prod_runtime_adapter.py",
+    "scripts/bakata_prod_upstream.py", "scripts/bakata_candidate_runtime_layer.py",
     "scripts/bakata_release_mounts.py", "scripts/bpr_qa_artifact.py",
     "scripts/bpr_qa_rehearsal.py",
     "services/intelligence/intelligence/composite_runtime.py",
@@ -118,7 +119,7 @@ class CompositeVendorTests(unittest.TestCase):
             "--sha", "a" * 40, "--correlation-id", "c" * 64, "--base", str(self.root / "empty-base"),
         ], cwd=package_root, capture_output=True, text=True, timeout=30)
         self.assertEqual(cli.returncode, 2, cli.stderr)
-        self.assertEqual(json.loads(cli.stdout)["reason"], "runtime-activation-pending")
+        self.assertEqual(json.loads(cli.stdout)["reason"], "runtime-current-unverified")
         (package_root / "services/intelligence/intelligence/composite_runtime.py").unlink()
         incomplete = subprocess.run([sys.executable, "-I", "-c", code,
                                      str(package_root / "scripts"), result["release_dir"]],
