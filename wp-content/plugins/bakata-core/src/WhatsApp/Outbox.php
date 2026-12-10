@@ -52,6 +52,59 @@ final class BudgetGuard
     public function reserve(int $minor): int { return $this->store->bump('budget:month',31*86400,$minor); }
 }
 
+/** Operator text replies use the existing outbox and never call Meta directly. */
+final class ManualReply
+{
+    public function __construct(private Store $store,private Policy $policy,private Config $config) {}
+
+    /** Recheck ownership, activation and the original provider timestamp, not ingestion time. */
+    public function eligibility(int $conversationId,int $operatorId): string
+    {
+        if(!$this->config->liveSendAllowed())return 'live_send_disabled';
+        $conversation=$this->store->conversationById($conversationId);
+        if($operatorId<=0||$conversation===null||$conversation['status']!=='open'||$conversation['mode']!=='human'
+            ||(int)$conversation['assigned_to']!==$operatorId)return 'operator_not_assigned';
+        $contact=$this->store->contactById((int)$conversation['contact_id']);
+        if($contact===null||(($contact['bsuid']??null)===null&&$this->store->phoneOf($contact)===null))return 'contact_unavailable';
+        [$allowed,$reason]=$this->policy->canSend($contact,'service',false);
+        if(!$allowed)return $reason;
+        $db=$this->store->db;
+        $message=$db->one('SELECT wamid FROM '.$db->table('messages').' WHERE conversation_id=? AND direction=? ORDER BY id DESC LIMIT 1',[$conversationId,'in']);
+        $wamid=$message['wamid']??null;
+        if(!is_string($wamid)||$wamid==='')return 'service_window_unknown';
+        $receipt=$db->one('SELECT payload FROM '.$db->table('inbox').' WHERE event_key=? AND kind=? AND status=?',[mb_substr('msg:'.$wamid,0,191),'message','done']);
+        $event=Store::decode($receipt['payload']??null);
+        $at=$event['timestamp']??null;$now=$this->store->clock->now();
+        if(($event['wamid']??null)!==$wamid||($event['phone_number_id']??null)!==$this->config->get('phone_number_id')
+            ||!is_int($at)||$at<=0||$at>$now)return 'service_window_unknown';
+        if($now-$at>=86400)return 'service_window_expired';
+        if(!(new BudgetGuard($this->store,$this->config))->allowed('service',(int)$this->config->get('price_service_minor')))return 'budget';
+        return 'allowed';
+    }
+
+    public function enqueue(int $conversationId,int $operatorId,string $requestId,string $body): array
+    {
+        $body=trim(strip_tags($body));
+        if($body===''||mb_strlen($body)>2000||preg_match('/\A[a-f0-9-]{36}\z/D',$requestId)!==1)return ['ok'=>false,'reason'=>'invalid_message'];
+        $reason=$this->eligibility($conversationId,$operatorId);
+        if($reason!=='allowed')return ['ok'=>false,'reason'=>$reason];
+        $conversation=$this->store->conversationById($conversationId);
+        if($conversation===null)return ['ok'=>false,'reason'=>'operator_not_assigned'];
+        $key='manual:'.hash('sha256',$conversationId.':'.$operatorId.':'.$requestId);
+        $payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'text','text'=>['preview_url'=>false,'body'=>$body]];
+        return $this->store->db->transaction(function()use($conversation,$conversationId,$operatorId,$key,$payload,$body):array{
+            $reason=$this->eligibility($conversationId,$operatorId);
+            if($reason!=='allowed')return ['ok'=>false,'reason'=>$reason];
+            $row=$this->store->enqueue($key,(int)$conversation['contact_id'],'service','text',$payload,'manual:'.$operatorId,null,$conversationId);
+            if($row['created']){
+                $this->store->addMessage($conversation,'out','text',$body,'wp:'.$operatorId,null,null,(int)$row['id'],'queued');
+                $this->store->audit('wp:'.$operatorId,'manual.reply.queued','conversation',(string)$conversationId);
+            }
+            return ['ok'=>true,'reason'=>$row['created']?'queued':'duplicate'];
+        });
+    }
+}
+
 /** Bounded outbox worker. Timeouts remain ambiguous; only definite failures are retried. */
 final class Dispatcher
 {
@@ -63,6 +116,14 @@ final class Dispatcher
         foreach($this->store->claim('outbox',$limit) as $job) {
             $contact=$this->store->contactById((int)$job['contact_id']);
             if($contact===null) { $this->store->settle($job,['status'=>'blocked','error'=>'contact_not_found']); $result['blocked']++; continue; }
+            if(str_starts_with((string)$job['source'],'manual:')){
+                $operator=(int)substr((string)$job['source'],7);
+                $reason=(new ManualReply($this->store,$this->policy,$this->config))->eligibility((int)$job['conversation_id'],$operator);
+                if($reason!=='allowed'){
+                    $this->store->settle($job,['status'=>'blocked','error'=>$reason]);
+                    $result['blocked']++;continue;
+                }
+            }
             $payload=Store::decode($job['payload']); $contact['phone']=$this->store->phoneOf($contact);
             [$allowed,$reason]=$this->policy->canSend($contact,(string)$job['purpose'],false);
             if(!$allowed) { $this->store->settle($job,['status'=>'blocked','error'=>$reason]); $result['blocked']++; continue; }
