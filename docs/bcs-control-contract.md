@@ -50,6 +50,13 @@ php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
 - **Estados del colector:** `host-read-failed`, `host-output-invalid`,
   `projection-invalid`, `projection-size`, `projection-encoding`. Control
   muestra "no disponible", nunca ceros ficticios.
+- **Escritor del export privado:** `ControlProjection::exportTo()` valida el
+  documento, escribe atómicamente `control-projection.json` (temporal + rename,
+  modo 0640) en un directorio existente que no sea symlink y se niega si el
+  destino es symlink. `Runtime` agenda el hook horario solo cuando
+  `BAKATA_BCS_EXPORT_DIR` está definido; sin esa variable no hace nada.
+- **Lector del export:** `collect_bcs.read_export` exige archivo regular (no
+  symlink), owner 33/0, modo 640/600 y tamaño máximo 65.536 bytes.
 
 Evidencia en sandbox aislado (instancia `9d72cd`, WordPress + WooCommerce +
 Bakatá Core reales): opción válida → salida 0 y roundtrip de 1.041 bytes;
