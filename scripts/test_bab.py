@@ -145,8 +145,12 @@ class InitTest(BusTestCase):
         original = protocol.read_bytes()
         protocol.write_bytes(original + b"\n")
         custom = protocol.read_bytes()
+        readme = self.root / "README.md"
+        self.assertTrue(readme.is_file())
+        readme.write_text("custom readme\n", encoding="utf-8")
         result = bab.init_bus(self.root)
         self.assertEqual(protocol.read_bytes(), custom)
+        self.assertEqual(readme.read_text(encoding="utf-8"), "custom readme\n")
         self.assertEqual(result["created"], [])
 
     def test_stale_temp_files_are_repaired(self):
@@ -228,6 +232,8 @@ class StateBoardTest(BusTestCase):
         rows = {row["agent"]: row for row in bab.board(self.root)}
         self.assertEqual(rows["A1"]["unread"], 1)
         self.assertEqual(rows["A1"]["worktree"], "C:/repo/agent1")
+        self.assertTrue(rows["A1"]["claimed"])
+        self.assertFalse(rows["A2"]["claimed"])
         cleared = bab.update_state(self.root, "A1", clear_blockers=True)
         self.assertEqual(cleared["blockers"], [])
 

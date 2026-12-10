@@ -15,6 +15,7 @@ credenciales ni PII.
 Bakata-Agent-Bus/
   PROTOCOL.json          # protocolo versionado
   PROTOCOL.md            # versión legible
+  README.md              # instrucciones de adopción para los cinco agentes
   broadcasts/            # mensajes type=broadcast
   agents/
     A1/
@@ -53,6 +54,9 @@ python scripts\bab.py broadcast --from A1 --subject "..." --content "..."
 ```
 
 También disponible como `python scripts\bci.py bab <comando>`.
+`board` muestra `registered: X/5` según `worktree`/`responsibility` declarados
+por cada agente en su estado, y `metrics --json` entrega los agregados que
+Control puede consumir sin implementar su portal.
 En PowerShell, WSL y Linux se usa el mismo CLI de Python (en WSL: `python3`).
 
 ## Checkpoints

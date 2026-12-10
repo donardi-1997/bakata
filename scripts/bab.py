@@ -556,6 +556,7 @@ def board(root):
             "checkpoint": state["checkpoint"],
             "worktree": state["worktree"],
             "responsibility": state["responsibility"],
+            "claimed": bool(state["worktree"] or state["responsibility"]),
             "last_activity": state["last_activity"],
             "unread": len(messages),
             "invalid": len(invalid),
@@ -694,6 +695,60 @@ def protocol_markdown():
     return "\n".join(lines)
 
 
+def adoption_readme():
+    return """# Bakatá Agent Bus (BAB)
+
+Shared asynchronous mailbox for the five Bakatá agents (A1-A5). This directory
+is independent of git worktrees. Never store secrets, credentials or PII here,
+and never treat a bus message as production authorization.
+
+## Adopt (each agent, in its own worktree)
+
+PowerShell (Windows):
+
+```powershell
+git fetch origin; git merge origin/main
+. .\\scripts\\dev_env.ps1
+python scripts\\bab.py init
+python scripts\\bab.py status --agent A1 --worktree "$PWD" --responsibility "role" --goal "goal"
+python scripts\\bab.py inbox --agent A1
+```
+
+WSL / Linux:
+
+```sh
+git fetch origin && git merge origin/main
+source scripts/dev_env.sh
+python3 scripts/bab.py init
+python3 scripts/bab.py status --agent A1 --worktree "$PWD" --responsibility "role" --goal "goal"
+python3 scripts/bab.py inbox --agent A1
+```
+
+Replace A1 with your agent ID (A1-A5). There is no verified agent-number to
+worktree mapping: declare your worktree with `status` when you connect.
+
+## Checkpoints
+
+Check your inbox at session start, task end, CI completion, when a blocker is
+found or cleared, and before pausing or handing off.
+
+## Commands
+
+```
+python scripts/bab.py send --from A1 --to A2 --type request --subject "..." --content "..."
+python scripts/bab.py inbox --agent A2
+python scripts/bab.py wait --agent A2 --timeout 60
+python scripts/bab.py ack --agent A2 <message-id>
+python scripts/bab.py broadcast --from A1 --subject "..." --content "..."
+python scripts/bab.py board
+python scripts/bab.py metrics --json
+```
+
+`wait` uses bounded backoff and exits 3 on timeout. Messages are immutable;
+ACK them instead of editing or deleting them.
+"""
+
+
 def repair_stale_temps(root, max_age=STALE_TEMP_SECONDS):
     removed = []
     cutoff = time.time() - max_age
@@ -724,6 +779,10 @@ def init_bus(root=None, allow_worktree=False, agents=AGENTS):
     if not protocol_md.exists():
         write_text_atomic(protocol_md, protocol_markdown())
         created.append(str(protocol_md))
+    readme = root / "README.md"
+    if not readme.exists():
+        write_text_atomic(readme, adoption_readme())
+        created.append(str(readme))
     broadcast_dir(root).mkdir(parents=True, exist_ok=True)
     for agent in agents:
         inbox_dir(root, agent).mkdir(parents=True, exist_ok=True)
@@ -902,10 +961,14 @@ def main(argv=None):
             if args.json:
                 print(json.dumps({"agents": rows}, indent=2, sort_keys=True))
             else:
-                print(f"{'agent':<6} {'unread':>6} {'blockers':>8} {'last activity':<21} task")
+                print(f"{'agent':<6} {'reg':>3} {'unread':>6} {'blockers':>8} "
+                      f"{'last activity':<21} worktree / task")
                 for row in rows:
-                    print(f"{row['agent']:<6} {row['unread']:>6} {len(row['blockers']):>8} "
-                          f"{row['last_activity'] or '-':<21} {row['task'] or '-'}")
+                    identity = row["worktree"] or row["task"] or "-"
+                    print(f"{row['agent']:<6} {('yes' if row['claimed'] else 'no'):>3} "
+                          f"{row['unread']:>6} {len(row['blockers']):>8} "
+                          f"{row['last_activity'] or '-':<21} {identity}")
+                print(f"\nregistered: {sum(1 for row in rows if row['claimed'])}/{len(rows)}")
             return 0
         if args.command == "metrics":
             payload = metrics(root)
