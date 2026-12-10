@@ -671,7 +671,7 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
         record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
                   "run": plan["run"], "pages": 0, "page_hashes": [],
                   "abandoned_at": now, "reason": "aborted-before-provider"}
-        preserved = directory.with_name(f"{directory.name}-abandoned-{now}")
+        preserved = root/f"abandoned-{number:04d}-{now}"
         if os.path.lexists(preserved):
             raise ValueError("Abandoned evidence path exists")
         os.rename(directory, preserved)
@@ -765,7 +765,7 @@ def repair_abandoned_window(root, *, number, now, approval_ref):
                 raise ValueError("Existing repair evidence differs")
         else:
             durable(evidence_path, encode(evidence).encode())
-        preserved = directory.with_name(f"{directory.name}-abandoned-{now}")
+        preserved = root/f"abandoned-{number:04d}-{now}"
         if os.path.lexists(preserved):
             raise ValueError("Abandoned evidence path exists")
         os.rename(directory, preserved)
