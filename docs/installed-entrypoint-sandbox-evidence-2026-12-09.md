@@ -18,6 +18,11 @@ Cobertura implementada: policy inválida no muta runtime; smoke 500 produce
 rollback real sin marcador; promoción correcta crea marcador; repetición
 conserva ID; regreso a la release anterior conserva DB. Cada estado compara
 mounts, hashes, HTTP, CLI y marcador DB. No acredita migraciones comerciales.
+El proxy fixture conserva la IP inicial durante toda la transacción, igual que
+el proxy productivo. Cada identidad rechaza una IP diferente antes de comprobar
+HTTP/CLI; no se vuelve a resolver el endpoint tras cada recreación. Los nombres
+de contenedor se reclaman para cleanup antes de `docker run`, cubriendo fallo
+de arranque después de creación.
 
 ## Resultado y límite de aceptación
 

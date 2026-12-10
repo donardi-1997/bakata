@@ -148,8 +148,8 @@ class InstalledRuntimeProof(AdapterDockerProof):
                             self.send_response(500)
                             self.end_headers()
                             return
-                        info = json.loads(proof.docker("inspect", upstream.WP))[0]
-                        ip = info["NetworkSettings"]["Networks"][upstream.NETWORK]["IPAddress"]
+                        ip = proof.proxy_address
+                        require(ip is not None, "proxy-endpoint-not-initialized")
                         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
                         request = urllib.request.Request("http://" + ip + self.path,
                                                          headers={"Host": "localhost"})
@@ -164,6 +164,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                 def log_message(self, *args):
                     pass
             self.fail_candidate = False
+            self.proxy_address = None
             server = ThreadingHTTPServer(("127.0.0.1", 8080), Proxy)
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -200,26 +201,28 @@ class InstalledRuntimeProof(AdapterDockerProof):
             for volume in (self.wp_volume, db_volume):
                 self.docker("volume", "create", volume)
                 owned.append(("volume", volume))
+            owned.append(("container", self.db))
             self.docker("run", "-d", "--pull=never", "--name", self.db,
                         "--network", self.network,
                         "--mount", f"type=volume,source={db_volume},target=/var/lib/mysql",
                         "-e", "MARIADB_DATABASE=proof", "-e", "MARIADB_USER=proof",
                         "-e", "MARIADB_PASSWORD=" + self.password,
                         "-e", "MARIADB_ROOT_PASSWORD=" + self.password, upstream.DB_IMAGE)
-            owned.append(("container", self.db))
             self.wait_for(lambda: self.docker("exec", self.db, "healthcheck.sh",
                                               "--connect", "--innodb_initialized"))
             mounts = ["--mount", f"type=volume,source={self.wp_volume},target=/var/www/html"]
             for relative in upstream.CODE_MOUNTS:
                 mounts += ["--mount", f"type=bind,source={first / relative},"
                            f"target=/var/www/html/{relative},readonly"]
+            owned.append(("container", self.wp))
             self.docker("run", "-d", "--pull=never", "--name", self.wp,
                         "--network", self.network, "--label", "bakata.purpose=" + upstream.PURPOSE,
                         "--restart", "no", *mounts,
                         "-e", "WORDPRESS_DB_HOST=" + self.db, "-e", "WORDPRESS_DB_NAME=proof",
                         "-e", "WORDPRESS_DB_USER=proof", "-e",
                         "WORDPRESS_DB_PASSWORD=" + self.password, upstream.WP_IMAGE)
-            owned.append(("container", self.wp))
+            self.proxy_address = json.loads(self.docker("inspect", self.wp))[0][
+                "NetworkSettings"]["Networks"][self.network]["IPAddress"]
             self.wait_for(lambda: self.docker(
                 "exec", self.wp, "php", "-r", 'if(!@fsockopen("127.0.0.1",80))exit(1);'))
             # Guard installed in the private WP data volume before core/Woo setup.
@@ -271,7 +274,8 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "installed_files": installed, "callbacks_injected": False,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
-                              "rollback_on_real_proxy_500": True, "idempotent": True,
+                               "rollback_on_real_proxy_500": True, "idempotent": True,
+                               "fixed_proxy_address": self.proxy_address,
                               "activation_only_after_success": True,
                               "interruption": "separate-real-adapter-subprocess-proof",
                               "production_access": False}, sort_keys=True))
@@ -291,7 +295,9 @@ class InstalledRuntimeProof(AdapterDockerProof):
                             errors.append(name)
             for kind, name in reversed(owned):
                 try:
-                    self.docker("rm", "-f", name) if kind == "container" else self.docker(kind, "rm", name)
+                    if kind != "container" or subprocess.run(
+                            ["docker", "inspect", name], capture_output=True).returncode == 0:
+                        self.docker("rm", "-f", name) if kind == "container" else self.docker(kind, "rm", name)
                 except Exception:
                     errors.append(name)
             if filesystem_owned:
@@ -354,6 +360,8 @@ class InstalledRuntimeProof(AdapterDockerProof):
         info = json.loads(self.docker("inspect", self.wp))[0]
         require(info["Config"]["Image"] == upstream.WP_IMAGE
                 and not info["HostConfig"]["PortBindings"], "wrong-runtime-profile")
+        require(info["NetworkSettings"]["Networks"][self.network]["IPAddress"]
+                == self.proxy_address, "runtime-lost-fixed-proxy-address")
         for relative in upstream.CODE_MOUNTS:
             mount = next(row for row in info["Mounts"]
                          if row["Destination"] == "/var/www/html/" + relative)
