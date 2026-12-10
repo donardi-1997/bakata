@@ -63,6 +63,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bpr-zip", type=Path, required=True)
     parser.add_argument("--bpr-sha", required=True)
+    parser.add_argument("--source-commit", required=True,
+                        help="BPR source commit; independent from host package provenance")
     parser.add_argument("--fonts-dir", type=Path, required=True)
     parser.add_argument("--mp-official", type=Path, required=True)
     parser.add_argument("--mp-candidate", type=Path, required=True)
@@ -74,9 +76,9 @@ def main():
     package = Path(__file__).resolve().parents[1] / "infra/ops-control/control-runtime-package-v1.json"
     package_raw = package.read_bytes()
     package_data = json.loads(package_raw)
-    source = package_data.get("source_commit")
+    source = args.source_commit
     if not isinstance(source, str) or len(source) != 40 or any(c not in "0123456789abcdef" for c in source):
-        raise SystemExit("invalid package source commit")
+        raise SystemExit("invalid release source commit")
 
     stage = args.stage_root
     info = stage.lstat()

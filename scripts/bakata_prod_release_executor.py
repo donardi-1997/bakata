@@ -524,7 +524,7 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
     return row
 
 
-def main(argv=None, *, runtime_apply=None, migration_policy="unknown"):
+def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=None):
     import argparse
     parser = argparse.ArgumentParser(description="Fixed production release executor; no arbitrary commands.")
     parser.add_argument("--sha", required=True)
@@ -533,7 +533,8 @@ def main(argv=None, *, runtime_apply=None, migration_policy="unknown"):
     args = parser.parse_args(argv)
     try:
         row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base,
-                          runtime_apply=runtime_apply, migration_policy=migration_policy)
+                          runtime_apply=runtime_apply, migration_policy=migration_policy,
+                          smoke=smoke)
     except (ValueError, OSError) as exc:
         reason = str(exc)[:60] if isinstance(exc, ValueError) else "io-error"
         print(json.dumps({"schema": CLI_SCHEMA, "state": "blocked", "reason": reason}, sort_keys=True))
