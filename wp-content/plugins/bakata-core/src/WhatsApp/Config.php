@@ -71,6 +71,12 @@ final class Config
         'checkout_base_url' => '',
         'catalog_base_url' => '',
         'faq_auto_handoff_after' => 3,
+        'tone' => 'neutral',
+        'attention_window' => 'colombia',
+        'attention_start' => '07:00',
+        'attention_end' => '19:00',
+        'attention_saturday_start' => '08:00',
+        'attention_saturday_end' => '15:00',
         'policy_shipping' => '',
         'policy_returns' => '',
         'policy_payment' => 'Pago contra entrega en efectivo al recibir el pedido.',
@@ -165,7 +171,43 @@ final class Config
         $out['breaker_threshold'] = max(1, min(100, (int) $out['breaker_threshold']));
         $out['breaker_cooldown'] = max(60, min(86400, (int) $out['breaker_cooldown']));
         $out['faq_auto_handoff_after'] = max(1, min(10, (int) $out['faq_auto_handoff_after']));
+        if (!in_array($out['tone'], ['neutral', 'friendly', 'formal'], true)) {
+            $out['tone'] = 'neutral';
+        }
+        if (!in_array($out['attention_window'], ['colombia', 'always'], true)) {
+            $out['attention_window'] = 'colombia';
+        }
+        foreach (['attention_start', 'attention_end', 'attention_saturday_start', 'attention_saturday_end'] as $key) {
+            $value = trim((string) $out[$key]);
+            $out[$key] = preg_match('/\A(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\z/', $value) === 1
+                ? substr($value, 0, 5) : self::DEFAULTS[$key];
+        }
+        if (self::minutes($out['attention_start']) >= self::minutes($out['attention_end'])) {
+            $out['attention_start'] = self::DEFAULTS['attention_start'];
+            $out['attention_end'] = self::DEFAULTS['attention_end'];
+        }
+        if (self::minutes($out['attention_saturday_start']) >= self::minutes($out['attention_saturday_end'])) {
+            $out['attention_saturday_start'] = self::DEFAULTS['attention_saturday_start'];
+            $out['attention_saturday_end'] = self::DEFAULTS['attention_saturday_end'];
+        }
         return $out;
+    }
+
+    /** Minutes since midnight for a validated HH:MM value. */
+    public static function minutes(string $hm): int
+    {
+        [$hours, $minutes] = array_map('intval', explode(':', $hm));
+        return $hours * 60 + $minutes;
+    }
+
+    /** Instruction appended to optional AI prompts; it never weakens grounding. */
+    public function toneInstruction(): string
+    {
+        return match ($this->settings['tone']) {
+            'friendly' => 'Usa un tono cercano y amable, sin exageraciones ni emojis excesivos.',
+            'formal' => 'Usa un tono formal y preciso, sin coloquialismos.',
+            default => 'Usa un tono neutral, claro y breve.',
+        };
     }
 
     public function get(string $key): mixed

@@ -225,6 +225,15 @@ class BridgeProducerTests(unittest.TestCase):
         self.assertTrue(all("profitability-inputs-missing" in result["blockers"]
                             for result in blocked))
 
+    def test_inputs_template_names_page_without_inventing_values(self):
+        template = rp.inputs_template(self.path, "1", now=self.now, limit=10)
+        self.assertEqual(template["schema"], rp.INPUTS_SCHEMA)
+        self.assertEqual([item["product_ref"] for item in template["products"]],
+                         ["dropi-1-1", "dropi-1-2", "dropi-1-3"])
+        self.assertTrue(all(set(item) == {"product_ref"} for item in template["products"]))
+        results = rp.from_bridge(self.path, "1", now=self.now, inputs=template, limit=10)
+        self.assertTrue(all(result["state"] == "blocked" for result in results))
+
     def test_inputs_are_exact_and_bounded_to_the_page(self):
         for bad in ({"schema": "other", "products": []},
                     {"schema": rp.INPUTS_SCHEMA, "products": [{"product_ref": "dropi-1-999"}]},

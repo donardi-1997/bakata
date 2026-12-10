@@ -237,6 +237,43 @@ final class MetaSandboxReadiness
     }
 }
 
+/**
+ * Ordered operator checklist for connecting WhatsApp from Bakatá. It exposes
+ * names, counts, URLs and booleans only, never secret values.
+ */
+final class MetaOnboarding
+{
+    public function __construct(private Config $config,private string $webhookUrl='') {}
+
+    /** @return array{steps:list<array{id:string,title:string,done:bool,manual:bool,detail:string}>,completed:int,total:int} */
+    public function report(): array
+    {
+        $readiness=(new MetaSandboxReadiness($this->config,$this->webhookUrl))->report();
+        $configured=0;
+        foreach(MetaSandboxReadiness::REQUIRED_SECRETS as $name)if($readiness['items']['secret:'.$name]??false)$configured++;
+        $https=preg_match('#\Ahttps://[^\s/]+#',trim($this->webhookUrl))===1;
+        $steps=[
+            ['id'=>'app','title'=>'Crear la app de WhatsApp en Meta','done'=>false,'manual'=>true,
+                'detail'=>'developers.facebook.com → app tipo Business → producto WhatsApp.'],
+            ['id'=>'credentials','title'=>'Guardar token, app secret y verify token','done'=>$configured===count(MetaSandboxReadiness::REQUIRED_SECRETS),'manual'=>false,
+                'detail'=>$configured.' de '.count(MetaSandboxReadiness::REQUIRED_SECRETS).' secretos configurados; los valores nunca se muestran.'],
+            ['id'=>'phone_number_id','title'=>'Registrar Phone number ID','done'=>$readiness['items']['setting:phone_number_id']??false,'manual'=>false,
+                'detail'=>'Se guarda en Configuración segura (solo dígitos).'],
+            ['id'=>'waba_id','title'=>'Registrar WABA ID','done'=>$readiness['items']['setting:waba_id']??false,'manual'=>false,
+                'detail'=>'Se guarda en Configuración segura (solo dígitos).'],
+            ['id'=>'webhook_url','title'=>'Publicar el webhook en HTTPS','done'=>$https,'manual'=>false,
+                'detail'=>$this->webhookUrl!==''?$this->webhookUrl:'Configura el dominio público'],
+            ['id'=>'webhook_subscription','title'=>'Suscribir el campo messages en Meta','done'=>false,'manual'=>true,
+                'detail'=>'Meta App → WhatsApp → Configuration → Webhook → Verify and save → campo messages.'],
+            ['id'=>'test_number','title'=>'Probar con el número de prueba','done'=>false,'manual'=>true,
+                'detail'=>'Un mensaje entrante debe crear conversación y borrador, sin respuesta automática.'],
+            ['id'=>'authorization','title'=>'Obtener autorización de activación','done'=>false,'manual'=>true,
+                'detail'=>'Envío real, campañas y escrituras permanecen apagados hasta autorización explícita.'],
+        ];
+        return ['steps'=>$steps,'completed'=>count(array_filter($steps,static fn(array $step):bool=>$step['done'])),'total'=>count($steps)];
+    }
+}
+
 /** Builds Cloud API message payloads; recipients are a phone number (`to`) or a BSUID (`recipient`). */
 final class MessageBuilder
 {

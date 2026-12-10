@@ -5,18 +5,23 @@ namespace Bakata\Core\Intelligence;
 /**
  * Explicit, operator-approved policy for customer-facing recommendations.
  *
- * This is the mechanism, not the criterion: the default policy is
- * unapproved, so nothing is authorized until the owner records an exact
- * policy with its approval reference and validity.
+ * The criterion is versioned: only published, commercially authorized products
+ * with verified price, stock and availability, plus current profitability and
+ * logistics evidence, can be recommended. Insufficient data means abstention.
+ * The default policy is unapproved.
  */
 final class RecommendationAuthorization
 {
     public const OPTION='bakata_recommendation_policy_v1';
-    public const SCHEMA='bakata-recommendation-policy-v1';
+    public const SCHEMA='bakata-recommendation-policy-v2';
+    public const CRITERION_VERSION='customer-recommendation-criterion-v1';
     public const MAX_AGE=7*86400;
-    private const FIELDS=['schema','approved','approval_ref','valid_until','allowed_actions',
-        'min_margin_bps','allowed_risk_flags','max_age_seconds'];
-    private const ROW_FIELDS=['product_ref','action','margin_bps','risk_flags','as_of','evidence_refs'];
+    public const ROW_FIELDS=['product_ref','action','margin_bps','risk_flags','as_of',
+        'evidence_as_of','published','commercially_authorized','price_verified',
+        'stock_verified','availability_verified','profitability_evidence_ref',
+        'logistics_evidence_ref','evidence_refs'];
+    private const FIELDS=['schema','criterion_version','approved','approval_ref','valid_until',
+        'allowed_actions','min_margin_bps','allowed_risk_flags','max_age_seconds'];
 
     private static function ref(mixed $value): bool
     {
@@ -35,8 +40,11 @@ final class RecommendationAuthorization
     /** Strict policy shape; returns the decoded array or throws. */
     public static function valid(mixed $data): array
     {
-        if (!is_array($data) || count($data)!==count(self::FIELDS) || array_diff(self::FIELDS,array_keys($data))!==[]
-            || $data['schema']!==self::SCHEMA || !is_bool($data['approved']))
+        if (!is_array($data) || count($data)!==count(self::FIELDS)
+            || array_diff(self::FIELDS,array_keys($data))!==[]
+            || $data['schema']!==self::SCHEMA
+            || $data['criterion_version']!==self::CRITERION_VERSION
+            || !is_bool($data['approved']))
             throw new \InvalidArgumentException('Policy');
         if ($data['approved']===false) {
             if ($data['approval_ref']!==null || $data['valid_until']!==null || $data['allowed_actions']!==[]
@@ -75,7 +83,7 @@ final class RecommendationAuthorization
         }
     }
 
-    /** Explainable decision for one recommendation row. */
+    /** Explainable decision for one customer-facing recommendation. */
     public static function evaluate(mixed $recommendation,?array $policy,int $now): array
     {
         if ($now<1 || $now>=4102444800) throw new \InvalidArgumentException('Time');
@@ -83,7 +91,8 @@ final class RecommendationAuthorization
         if ($policy===null) {
             $reasons[]='policy-missing';
         } else {
-            try { $policy=self::valid($policy); } catch (\Throwable) { $reasons[]='policy-invalid'; $policy=null; }
+            try { $policy=self::valid($policy); }
+            catch (\Throwable) { $reasons[]='policy-invalid'; $policy=null; }
             if ($policy!==null) {
                 if ($policy['approved']!==true) $reasons[]='policy-unapproved';
                 elseif ($now>=$policy['valid_until']) $reasons[]='policy-expired';
@@ -95,15 +104,37 @@ final class RecommendationAuthorization
             || !self::ref($row['product_ref']) || !is_string($row['action'])
             || !isset(CommercialCenterSnapshot::ACTIONS[$row['action']])
             || !is_int($row['margin_bps']) || $row['margin_bps']<0 || $row['margin_bps']>10000
-            || !self::refs($row['risk_flags'],32) || !is_int($row['as_of']) || $row['as_of']<1
-            || !self::refs($row['evidence_refs'],32,false)) {
+            || !self::refs($row['risk_flags'],32)
+            || !is_int($row['as_of']) || $row['as_of']<1
+            || !is_int($row['evidence_as_of']) || $row['evidence_as_of']<1
+            || !self::ref($row['profitability_evidence_ref'])
+            || !self::ref($row['logistics_evidence_ref'])
+            || !self::refs($row['evidence_refs'],32,false)
+            || !is_bool($row['published']) || !is_bool($row['commercially_authorized'])
+            || !is_bool($row['price_verified']) || !is_bool($row['stock_verified'])
+            || !is_bool($row['availability_verified'])) {
             $reasons[]='recommendation-invalid';
-        } elseif ($policy!==null && $policy['approved']===true && $now<$policy['valid_until']) {
-            if (!in_array($row['action'],$policy['allowed_actions'],true)) $reasons[]='action-not-allowed';
-            if ($row['margin_bps']<$policy['min_margin_bps']) $reasons[]='margin-below-policy';
-            if (array_diff($row['risk_flags'],$policy['allowed_risk_flags'])!==[]) $reasons[]='risk-flag-not-allowed';
-            if ($now-$row['as_of']>$policy['max_age_seconds']) $reasons[]='recommendation-stale';
-            if ($row['as_of']>$now) $reasons[]='recommendation-future';
+        } else {
+            foreach (['published'=>'not-published',
+                      'commercially_authorized'=>'not-commercially-authorized',
+                      'price_verified'=>'price-unverified',
+                      'stock_verified'=>'stock-unverified',
+                      'availability_verified'=>'availability-unverified'] as $field=>$reason)
+                if ($row[$field]!==true) $reasons[]=$reason;
+            if ($row['evidence_as_of']>$now) $reasons[]='evidence-future';
+            if ($policy!==null && $policy['approved']===true && $now<$policy['valid_until']) {
+                if ($now-$row['evidence_as_of']>$policy['max_age_seconds'])
+                    $reasons[]='evidence-stale';
+                if (!in_array($row['action'],$policy['allowed_actions'],true))
+                    $reasons[]='action-not-allowed';
+                if ($row['margin_bps']<$policy['min_margin_bps'])
+                    $reasons[]='margin-below-policy';
+                if (array_diff($row['risk_flags'],$policy['allowed_risk_flags'])!==[])
+                    $reasons[]='risk-flag-not-allowed';
+                if ($now-$row['as_of']>$policy['max_age_seconds'])
+                    $reasons[]='recommendation-stale';
+                if ($row['as_of']>$now) $reasons[]='recommendation-future';
+            }
         }
         return ['authorized'=>$reasons===[],'reasons'=>$reasons];
     }

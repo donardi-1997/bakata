@@ -30,6 +30,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
 | BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
 | BCS-P0-07 | Sin recorrido E2E único de extremo a extremo | `test-bcc-journey.php`: FAQ → borrador → outbox → envío simulado → recibo → identidad/pedido → reclamo/humano → pausa/reanudación → duplicado → borrado |
+| BCS-P0-08 | Configurar WhatsApp desde Bakatá no tenía flujo guiado | `MetaOnboarding`: 8 pasos con estado automático (credenciales, IDs, HTTPS) y manuales explícitos, sin valores secretos |
+| BCS-P0-09 | Sin observabilidad agregada de Action Scheduler | `bakata-action-scheduler-v1`: helper PHP fijo de solo lectura, desconocido≠cero, sin hooks/args/PII; coordinación A1 #474 y A3 #475 |
 
 ### P1
 
@@ -45,6 +47,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-08 | No se consumían hechos ni autorizaciones de Intelligence | `IntelligenceCatalogSource` mapea hechos observados etiquetados y solo expone el estado de autorización; `CompositeCatalogGateway` prefiere WooCommerce |
 | BCS-P1-09 | Sin diagnóstico de credenciales ni runbook de sandbox Meta | `MetaSandboxReadiness` (solo nombres/booleanos), estado en bandeja y `docs/bcs-meta-sandbox.md` con secretos, webhook, plantillas y activación gradual |
 | BCS-P1-10 | Bedrock tenía presupuesto y timeout, pero no cuota diaria ni circuit breaker | `AiQuota` (`ai_daily_call_cap`) y `AiCircuitBreaker` antes de cualquier llamada; fallback determinista |
+| BCS-P1-11 | El agente no distinguía etapa de compra, presupuesto ni objeciones | `SalesContext` determinista: etapa, presupuesto explícito filtrado en recomendaciones y objeciones respondidas solo con hechos publicados |
+| BCS-P1-12 | Sin flujo de garantías/devoluciones/retracto | `AfterSales`: clasificación con hechos autorizados, evidencia exigida, ventana conservadora y handoff humano; nunca promete monto, reemplazo ni plazo |
 
 ### P2
 
@@ -56,6 +60,9 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
 | BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
 | BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
+| BCS-P2-07 | Tono, horarios y escalamiento no eran configurables | Tono validado (prompt de IA), ventana de atención configurable con valores Colombia por defecto y `faq_auto_handoff_after` editable en la bandeja |
+| BCS-P2-08 | Sin bucle de aprendizaje anonimizado | `LearningLoop`: propuestas agregadas (FAQ, reclamos, CSAT, handoffs, fallback IA) con `auto_applied=false`; nunca cambia políticas |
+| BCS-P2-09 | Bandeja sin etiquetas ni búsqueda avanzada | `Tags` normalizadas y acotadas, filtro por etiqueta, búsqueda por etiqueta/últimos 4/id exacta y gestión con nonce/capability |
 
 ## Decisiones arquitectónicas
 
