@@ -54,5 +54,14 @@ class ProductsModelPatchTest(unittest.TestCase):
                                   MODEL_SOURCE.replace("$data['category']", "$data['cat']"))
 
 
+class BuilderWiringTest(unittest.TestCase):
+    def test_harden_dropify_applies_the_category_patch(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "scripts" / "harden-dropify.py").read_text(
+            encoding="utf-8")
+        self.assertIn("from dropify_category_filter_patch import patch_category_filter", source)
+        self.assertIn("patch_category_filter(name, patch_hpos(", source)
+
+
 if __name__ == "__main__":
     unittest.main()
