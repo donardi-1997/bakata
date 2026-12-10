@@ -27,10 +27,15 @@ final class CustomerServiceCatalogReader
     {
         self::time($now);
         $candidate=FunnelPanel::observedCandidate($row,$now);
+        $payload=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
+        $supplierStore=$payload['supplier_store_id']??null;
+        if ($supplierStore!==null && preg_match('/\A[1-9][0-9]{0,9}\z/D',$supplierStore)!==1)
+            throw new \InvalidArgumentException('Supplier store');
         return [
             'schema'=>self::FACT_SCHEMA,
             'identity'=>$candidate['identity'],
             'external_id'=>$candidate['external_id'],
+            'supplier_store_id'=>$supplierStore,
             'sku'=>$candidate['sku'],
             'title'=>$candidate['title'],
             'category'=>$candidate['category'],

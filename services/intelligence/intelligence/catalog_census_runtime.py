@@ -364,9 +364,10 @@ class LiveCensusRuntime:
                 rows.append({"external_id":row["external_id"], "sku":row["sku"], "title":row["title"],
                     "display_price":amount(row["base_price"]), "suggested_price":amount(row["suggested_price"]),
                     "display_stock":"" if row["simple_stock"] is None else str(row["simple_stock"]),
-                    "category":", ".join(row["categories"]), "warehouse":row["warehouse"], "store":"bakata.store"})
+                    "category":", ".join(row["categories"]), "warehouse":row["warehouse"],
+                    "store":"bakata.store", "supplier_store_id":page["store_id"]})
             if rows:
-                result.append({"schema":"bakata-dropify-visible-v1", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
+                result.append({"schema":"bakata-dropify-visible-v2", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
         return result
 
     def _publisher_source(self):
