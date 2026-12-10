@@ -444,6 +444,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
         result = clear_retry_hold(self.root, now=1795748600,
                                   approval_ref="owner-go-2026-12-10")
         self.assertEqual(result["state"], "RETRY_HOLD_CLEARED")
+        self.assertTrue((self.root/"retry-hold-cleared-1795748600.json").is_file())
         after = status(self.root, now=1795748600)
         self.assertIsNone(after["retry_hold"])
         self.assertEqual((after["budget_charged"], after["next_page"], after["unique_products"]),

@@ -720,7 +720,7 @@ def clear_retry_hold(root, *, now, approval_ref):
                                   "pages_completed": state["pages_completed"],
                                   "unique_products": state["unique_products"]},
                    "budget_charged": state["budget_charged"]}
-        path = root/"retry-hold-cleared.json"
+        path = root/f"retry-hold-cleared-{now}.json"
         if os.path.lexists(path):
             raise ValueError("Retry hold already cleared")
         durable(path, encode(receipt).encode())
