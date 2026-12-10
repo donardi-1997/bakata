@@ -1,4 +1,7 @@
 import os
+import json
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -107,6 +110,14 @@ class MpSandboxTest(unittest.TestCase):
             self.assertIn(required, verifier)
         for forbidden in ("var_dump(", "print_r(", "echo $token", "error_log("):
             self.assertNotIn(forbidden, verifier)
+
+    @unittest.skipUnless(shutil.which("php"), "PHP CLI not installed")
+    def test_order_verifier_executes_offline_without_wordpress(self):
+        result = subprocess.run(
+            ["php", str(SANDBOX / "tools" / "verify-order.php"), "--self-test"],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertEqual(json.loads(result.stdout), {"self_test": "ok", "cases": 39})
 
     def test_sandbox_env_is_gitignored(self):
         ignore = (SANDBOX / ".gitignore").read_text(encoding="utf-8").splitlines()
