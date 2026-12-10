@@ -27,8 +27,8 @@ STATES = ("requested", "blocked", "queued", "running", "verifying", "succeeded",
 
 # Fixed adapter inventory. None means the reviewed route does not exist yet.
 ADAPTERS = {
-    "production": {"workflow": "ops-deploy.yml", "document": None,
-                   "activation": "not-configured", "reason": "host-adapter-not-provisioned"},
+    "production": {"workflow": "ops-deploy.yml", "document": "Bakata-Prod-Deploy",
+                   "activation": "blocked", "reason": "operator-approval-required"},
     "qa": {"workflow": "qa-deploy.yml", "document": "BQI-QA-Deploy",
            "activation": "paused", "reason": "qa-paused-until-owner-alignment"},
 }

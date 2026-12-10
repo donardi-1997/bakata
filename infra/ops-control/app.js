@@ -210,7 +210,7 @@ function renderReleaseCenter(panel,data){
   for(const id of ["production","qa"]){
     const target=targets[id]||{}, row=deployed[id]||{};
     const card=element("article",null,"card");card.dataset.releaseTarget=id;
-    const activation={active:"activa",paused:"pausada","not-configured":"no configurada"}[target.activation]||"sin verificar";
+    const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[target.activation]||"sin verificar";
     card.append(element("h3",id==="production"?"Producción (PROD)":"Pruebas (TEST)"),
       element("p","Activación: "+activation+(target.workflow?" · workflow "+target.workflow:" · sin workflow de despliegue"),"note"));
     const dl=element("dl");
@@ -659,7 +659,7 @@ function renderConfig(data){
   if(gh?.state==="available"&&gh.targets){
     for(const id of ["production","qa"]){
       const t=gh.targets[id]||{};
-      const activation={active:"activa",paused:"pausada","not-configured":"no configurada"}[t.activation]||"sin verificar";
+      const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[t.activation]||"sin verificar";
       targets.append(element("dt",t.label||id),element("dd","Activación: "+activation+(t.workflow?" · "+t.workflow:" · sin workflow")));
     }
     targets.append(element("dt","Autenticación GitHub"),element("dd",{app:"App (token temporal)",public:"Público (sin credencial)",failed:"Fallo de autenticación"}[gh.auth]||"Sin verificar"));
