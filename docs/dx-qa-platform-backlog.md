@@ -28,6 +28,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Foundation checks optimization | done | actionlint binary cache: `offline_contracts` 69 s -> 59 s (-10 s) |
 | Full CI optimization | done | Playwright shell cache: browser setup 48 s -> 34 s (-29 %); critical-path headroom is now ~20 s |
 | Topology V3 decision | done (deferred) | 2026-12-09 decision: keep V2 (A) until Control activation; re-evaluate C with a coordinated migration and benchmarks |
+| V3 option C reproducible evaluation | done | `topology-project` harness from ci-audit: A 168 s, B 148 s (−20), C 141 s (−27); C costs +174 s of runner time |
 | Dropify catalog validation | deferred | Audited: critical path is real install/activate coverage; pre-baking or sharing the store would reduce what is validated |
 | Playwright runtime reuse | done | Shell-only CI cache: restore 14.5 s -> 8.0 s (-45 %), browser setup 48 s -> 34 s (-29 %) |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |

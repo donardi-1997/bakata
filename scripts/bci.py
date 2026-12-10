@@ -365,10 +365,13 @@ def main():
     adoption_parser = subparsers.add_parser(
         "adoption", help="read-only Developer Toolkit adoption audit across worktrees")
     adoption_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    topology_parser = subparsers.add_parser(
+        "topology-project", help="project V3 topology options from measured ci-audit data")
+    topology_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args, extras = parser.parse_known_args()
     if extras:
         if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit",
-                            "e2e", "adoption"}:
+                            "topology-project", "e2e", "adoption"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -430,6 +433,8 @@ def main():
             return toolkit("dev_inventory", args.arguments)
         elif args.command == "ci-audit":
             return toolkit("dev_ci_audit", args.arguments)
+        elif args.command == "topology-project":
+            return toolkit("dev_topology_projection", args.arguments)
         elif args.command == "e2e":
             return toolkit("dev_e2e", args.arguments)
         elif args.command == "adoption":
