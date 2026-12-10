@@ -264,7 +264,11 @@ class HostRuntimeTests(unittest.TestCase):
         payload = json.loads(answers[1][1]["input"])
         self.assertEqual(payload["pageHashes"], [digest])
         self.assertEqual(len(payload["pages"]), 1)
+        self.assertEqual(payload["pages"][0]["schema"], "bakata-dropify-visible-v2")
         self.assertTrue(all(row["store"] == "bakata.store" for row in payload["pages"][0]["rows"]))
+        # The supplier store id comes from the archived bridge page, never a default.
+        self.assertTrue(all(row["supplier_store_id"] == "1"
+                            for row in payload["pages"][0]["rows"]))
 
     def test_status_publication_requires_exact_readback(self):
         adapter = runtime.LiveCensusRuntime(publisher=self.root/"publisher.php")
