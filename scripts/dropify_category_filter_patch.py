@@ -29,7 +29,7 @@ def patch_category_filter(name, source):
             $data['category'] = $category_filter;
         }""",
             """        if ($category_filter != null) {
-            $data['category'] = $category_filter;
+            $data['category'] = array((string) $category_filter);
         }
         $data = apply_filters('wc_dropi_products_request_data', $data, array(
             'category' => $category_filter,

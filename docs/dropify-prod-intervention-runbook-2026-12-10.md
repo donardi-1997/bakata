@@ -231,6 +231,24 @@ Corrección mínima y compatible con actualizaciones preparada en
 El filtro de descripción envía `notNulldescription=true` cuando se selecciona;
 falta validarlo en una nueva ventana con Chrome.
 
+## Contrato oficial de Dropi (2026-12-10)
+
+Especificación OpenAPI 3.1 pública, auto-indexada desde el PDF oficial
+"Integrations: Core Dropi":
+`https://api.swaggerhub.com/apis/sayseller/dropi-integrations-api/1.0.0`.
+
+`ProductsListRequest` define:
+
+- `category`: **array de strings** con IDs de categoría. "Si no se desea filtrar,
+  no debe enviarse el parámetro; enviarlo vacío implica una respuesta nula."
+- `no_count`: debe enviarse `true` para evitar el conteo y mejorar el tiempo.
+- No existe `notNulldescription` ni ningún filtro de descripción en el contrato.
+
+El plugin enviaba `category = <string>`, por eso la API no aplicaba el filtro.
+La corrección versionada ahora envía `array((string) $category_filter)`. El
+filtro de descripción de la interfaz no tiene soporte documentado en la API: se
+clasifica como limitación del vendor y no se puede acreditar como funcional.
+
 ## Riesgos residuales
 
 - Las IPs de los proveedores pueden cambiar durante la ventana.

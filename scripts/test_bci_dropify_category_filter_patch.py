@@ -39,7 +39,7 @@ class ProductsModelPatchTest(unittest.TestCase):
     def test_exposes_the_request_payload_filter(self):
         patched = patch_category_filter("clasess/models/ProductsModel.php", MODEL_SOURCE)
         self.assertIn("apply_filters('wc_dropi_products_request_data', $data", patched)
-        self.assertIn("'category' => $category_filter", patched)
+        self.assertIn("$data['category'] = array((string) $category_filter);", patched)
         self.assertIn("'have_description' => $filter_have_description", patched)
 
     def test_second_application_is_idempotent(self):
