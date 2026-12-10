@@ -61,7 +61,7 @@ class ValidateMessageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bab.validate_message(valid_message(recipient="A1"))
         with self.assertRaises(ValueError):
-            bab.validate_message(valid_message(recipient="A9"))
+            bab.validate_message(valid_message(recipient="X9"))
 
     def test_timestamp_priority_and_bounds(self):
         with self.assertRaises(ValueError):
@@ -217,6 +217,59 @@ class SendInboxAckTest(BusTestCase):
         message, path = self.send()
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), message)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600 if os.name != "nt" else path.stat().st_mode & 0o777)
+
+
+class AgentRegistryTest(BusTestCase):
+    def test_defaults_and_extension_preserve_existing_state(self):
+        self.assertEqual(bab.load_agents(self.root), bab.DEFAULT_AGENTS)
+        a1_state = (self.root / "agents" / "A1" / "state.json").read_bytes()
+        result = bab.add_agent(self.root, "A6", "Payments & Checkout")
+        self.assertTrue(result["added"])
+        self.assertIn("A6", bab.load_agents(self.root))
+        self.assertTrue((self.root / "agents" / "A6" / "inbox").is_dir())
+        self.assertTrue((self.root / "agents" / "A6" / "state.json").is_file())
+        self.assertEqual((self.root / "agents" / "A1" / "state.json").read_bytes(), a1_state)
+        self.assertEqual(bab.agent_names(self.root)["A6"], "Payments & Checkout")
+        self.assertFalse(bab.add_agent(self.root, "A6")["added"])
+
+    def test_board_metrics_and_aggregate_include_a6(self):
+        bab.add_agent(self.root, "A6", "Payments & Checkout")
+        message, _path = bab.send_message(self.root, "A6", "A1", "request", "checkout", "check")
+        self.assertEqual([row["agent"] for row in bab.board(self.root)][-1], "A6")
+        self.assertEqual(bab.metrics(self.root)["messages"]["total"], 1)
+        aggregate = bab.aggregate(self.root)
+        self.assertEqual(len(aggregate["agents"]), 6)
+        self.assertIn("A6", [row["id"] for row in aggregate["agents"]])
+        self.assertEqual(bab.read_inbox(self.root, "A1")[0][0]["id"], message["id"])
+
+    def test_remove_requires_an_empty_history(self):
+        bab.add_agent(self.root, "A6")
+        bab.remove_agent(self.root, "A6")
+        self.assertNotIn("A6", bab.load_agents(self.root))
+        bab.add_agent(self.root, "A6")
+        bab.send_message(self.root, "A1", "A6", "request", "hi", "there")
+        with self.assertRaisesRegex(ValueError, "history"):
+            bab.remove_agent(self.root, "A6")
+
+    def test_legacy_bus_without_registry_keeps_five(self):
+        (self.root / "agents.json").unlink()
+        self.assertEqual(bab.load_agents(self.root), bab.DEFAULT_AGENTS)
+        self.assertEqual([row["agent"] for row in bab.board(self.root)],
+                         list(bab.DEFAULT_AGENTS))
+
+    def test_invalid_registries_are_rejected(self):
+        path = self.root / "agents.json"
+        too_many = [f"A{index}" for index in range(1, 34)]
+        for payload in (
+            {"schema": bab.AGENTS_SCHEMA, "agents": []},
+            {"schema": bab.AGENTS_SCHEMA, "agents": ["A1", "A1"]},
+            {"schema": bab.AGENTS_SCHEMA, "agents": ["bad"]},
+            {"schema": "wrong", "agents": ["A1"]},
+            {"schema": bab.AGENTS_SCHEMA, "agents": too_many},
+        ):
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.subTest(payload), self.assertRaises(ValueError):
+                bab.load_agents(self.root)
 
 
 class StateBoardTest(BusTestCase):
@@ -460,6 +513,20 @@ class CliTest(BusTestCase):
                                        "--json").stdout)
             self.assertTrue([item for item in inbox["messages"]
                              if item["type"] == "broadcast"])
+
+    def test_cli_rejects_an_unauthorized_agent(self):
+        result = self.cli("send", "--root", self.root, "--from", "A1", "--to", "A9",
+                          "--subject", "x", "--content", "y")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not in the authorized registry", result.stderr)
+
+    def test_cli_agents_add_and_list(self):
+        added = self.cli("agents", "--root", self.root, "add", "A6",
+                         "--name", "Payments & Checkout")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        listed = json.loads(self.cli("agents", "--root", self.root, "list").stdout)
+        self.assertIn("A6", listed["agents"])
+        self.assertEqual(listed["names"]["A6"], "Payments & Checkout")
 
     def test_wait_times_out_with_exit_code_three(self):
         with tempfile.TemporaryDirectory() as temporary:

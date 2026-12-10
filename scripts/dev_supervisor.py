@@ -128,8 +128,8 @@ def save_state(root, state):
     _write_json(Path(root) / "state.json", state)
 
 
-def register(root, agent, session_id, worktree, consent=False, title=""):
-    bab.validate_agent(agent)
+def register(root, agent, session_id, worktree, consent=False, title="", bus_root=None):
+    bab.validate_agent(agent, bus_root)
     if not SESSION_ID.fullmatch(session_id or ""):
         raise ValueError("session id must match ses_[A-Za-z0-9]+")
     worktree = Path(worktree)
@@ -456,7 +456,7 @@ def main(argv=None):
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     register_parser = subparsers.add_parser("register", help="record agent->session->worktree consent")
-    register_parser.add_argument("--agent", required=True, choices=bab.AGENTS)
+    register_parser.add_argument("--agent", required=True)
     register_parser.add_argument("--session-id", required=True)
     register_parser.add_argument("--worktree", type=Path, required=True)
     register_parser.add_argument("--title", default="")
@@ -482,7 +482,7 @@ def main(argv=None):
     try:
         if args.command == "register":
             entry = register(root, args.agent, args.session_id, args.worktree,
-                             consent=args.consent, title=args.title)
+                             consent=args.consent, title=args.title, bus_root=bus_root)
             print(json.dumps(entry, indent=2, sort_keys=True))
             return 0
         cli = find_cli()
