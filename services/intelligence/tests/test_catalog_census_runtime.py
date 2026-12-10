@@ -98,6 +98,13 @@ class FailingRuntime(OfflineRuntime):
         raise RuntimeError("controller identity unavailable")
 
 
+class PreDirectoryRuntime(OfflineRuntime):
+    """Fails before creating the window directory, as an early admission does."""
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        raise RuntimeError("controller identity unavailable")
+
+
 class RuntimeIntegrationTests(unittest.TestCase):
     def setUp(self):
         import tempfile
@@ -347,6 +354,29 @@ class RuntimeIntegrationTests(unittest.TestCase):
             record = r._read(window_key(2))
         self.assertEqual((record["state"], record["run"], record["pages"]),
                          ("abandoned", claim["active"]["plan"]["run"], 0))
+
+    def test_abandon_without_window_directory(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = PreDirectoryRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertFalse((self.root/claim["active"]["directory"]).exists())
+        result = abandon_active(self.root, now=1795748600,
+                                stop_verifier=lambda directory: True)
+        self.assertIsNone(result["evidence_directory"])
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["active"])
+        self.assertEqual(after["budget_charged"], claim["budget_charged"])
+        self.assertEqual((after["next_page"], after["unique_products"]),
+                         (claim["next_page"], claim["unique_products"]))
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=successor.now,
+            adapter=successor, clock=lambda: successor.now)["tick_state"], "window-reconciled")
 
     def test_abandoned_window_allows_next_reservation(self):
         from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold

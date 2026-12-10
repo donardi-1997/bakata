@@ -625,11 +625,16 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
         if active is None or active.get("kind") != "runtime":
             raise ValueError("No active runtime claim")
         directory = root/active["directory"]
-        if os.path.lexists(directory/"runtime-receipt.json"):
-            raise ValueError("Runtime receipt exists; reconcile instead")
-        if os.path.lexists(directory/"abandoned.json"):
-            raise ValueError("Claim already abandoned")
-        plan = json.loads(read_record(directory/"run.json", 8192))
+        number = state["windows"]+1
+        materialized = os.path.lexists(directory)
+        if materialized:
+            if os.path.lexists(directory/"runtime-receipt.json"):
+                raise ValueError("Runtime receipt exists; reconcile instead")
+            if os.path.lexists(directory/"abandoned.json"):
+                raise ValueError("Claim already abandoned")
+            plan = json.loads(read_record(directory/"run.json", 8192))
+        else:
+            plan = active["plan"]
         if plan != active["plan"]:
             raise ValueError("Claimed authorization changed")
         archive = Path(state["archive"])
@@ -638,18 +643,19 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
                 or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
                 or (info.st_dev, info.st_ino) != (state["archive_device"], state["archive_inode"])):
             raise ValueError("Archive identity changed")
-        ledgers = list(directory.rglob("ledger.sqlite"))
-        if len(ledgers) != 1:
-            raise ValueError("Single pilot ledger required")
-        with closing(PilotLedger(ledgers[0])) as pilot:
-            pilot_state = pilot.status()
-            pages = pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
-        if (pages != 0 or pilot_state["state"] != "ready"
-                or pilot_state["next_page"] != plan["first"]):
-            raise ValueError("Pilot advanced; never abandon captured evidence")
+        if materialized:
+            ledgers = list(directory.rglob("ledger.sqlite"))
+            if len(ledgers) != 1:
+                raise ValueError("Single pilot ledger required")
+            with closing(PilotLedger(ledgers[0])) as pilot:
+                pilot_state = pilot.status()
+                pages = pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+            if (pages != 0 or pilot_state["state"] != "ready"
+                    or pilot_state["next_page"] != plan["first"]):
+                raise ValueError("Pilot advanced; never abandon captured evidence")
         if state["budget_charged"] < active["reserved"]:
             raise ValueError("Reservation was not charged")
-        if stop_verifier(directory) is not True:
+        if materialized and stop_verifier(directory) is not True:
             raise ValueError("Retained stop not verified")
         receipt = {"schema": "bakata-census-claim-abort-v1",
                    "state": "aborted-before-provider", "run": plan["run"],
@@ -664,28 +670,31 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
                    "preconditions": {"no_runtime_receipt": True, "no_pages": True,
                                      "archive_identity_verified": True,
                                      "reservation_charged": True,
-                                     "retained_stop_verified": True},
+                                     "retained_stop_verified": materialized,
+                                     "window_directory_absent": not materialized},
                    "provider_calls": 0, "receipt_fabricated": False, "aborted_at": now}
-        durable(directory/"abandoned.json", encode(receipt).encode())
-        number = state["windows"]+1
+        preserved = None
+        if materialized:
+            durable(directory/"abandoned.json", encode(receipt).encode())
+            preserved = root/f"abandoned-{number:04d}-{now}"
+            if os.path.lexists(preserved):
+                raise ValueError("Abandoned evidence path exists")
+            os.rename(directory, preserved)
         record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
                   "run": plan["run"], "pages": 0, "page_hashes": [],
                   "abandoned_at": now, "reason": "aborted-before-provider"}
-        preserved = root/f"abandoned-{number:04d}-{now}"
-        if os.path.lexists(preserved):
-            raise ValueError("Abandoned evidence path exists")
-        os.rename(directory, preserved)
         updated = dict(state, active=None,
                        retry_hold={"reason": "aborted-before-provider", "at": now})
         try:
             r._txn(r._put(window_key(number), active, record), r._put(KEY, state, updated))
         except BaseException:
-            os.rename(preserved, directory)
+            if preserved is not None:
+                os.rename(preserved, directory)
             raise
     return {"state": "ABANDONED_BEFORE_PROVIDER", "run": plan["run"],
             "budget_charged": receipt["budget_charged_after"],
             "checkpoint": receipt["checkpoint"], "retry_hold": True,
-            "evidence_directory": preserved.name}
+            "evidence_directory": preserved.name if preserved is not None else None}
 
 
 def clear_retry_hold(root, *, now, approval_ref):
