@@ -14,6 +14,19 @@ import bcs_projection
 NODE = "mi-071156ed6317fad48"
 REGION = "us-east-1"
 MAX_OUTPUT = 65536
+# Private persistent storage outside the WordPress document root; written by BCS.
+EXPORT_PATH = "/var/lib/bakata-bcs/control-projection.json"
+EXPORT_COMMAND = r'''set -eu
+file=/var/lib/bakata-bcs/control-projection.json
+test -f "$file"
+test ! -L "$file"
+owner=$(stat -c %u "$file")
+test "$owner" = 33 -o "$owner" = 0
+mode=$(stat -c %a "$file")
+test "$mode" = 640 -o "$mode" = 600
+test "$(stat -c %s "$file")" -le 65536
+exec head -c 65537 "$file"
+'''
 HOST_COMMAND = r'''set -eu
 wp=
 for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
@@ -82,3 +95,18 @@ def ssm_invocation(profile, node=NODE, region=REGION):
         raise ValueError("invocation-timeout")
 
     return invoke
+
+def read_export(invocation, schema, node=NODE, now=None):
+    """Read the BCS atomic export from private storage outside the web root."""
+    _node(node)
+    if not callable(invocation):
+        raise ValueError("invalid-transport")
+    status, stdout, code = invocation(node, EXPORT_COMMAND, 60)
+    if status != "Success" or code != 0:
+        raise ValueError("host-read-failed")
+    if not isinstance(stdout, str) or not 0 < len(stdout.encode("utf-8")) <= MAX_OUTPUT:
+        raise ValueError("host-output-invalid")
+    result = bcs_projection.projection(stdout, schema, now=now)
+    result["transport"] = {"document": "AWS-RunShellScript", "node": node, "read_only": True,
+                           "source": "private-file-export", "path": EXPORT_PATH}
+    return result
