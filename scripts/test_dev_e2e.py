@@ -17,6 +17,16 @@ class PlanTest(unittest.TestCase):
         control = dev_e2e.plan_scenario("control-portal")
         self.assertEqual(control[0].args, ["qa/ops-control-portal.mjs"])
 
+    def test_commercial_contracts_plan_covers_the_php_matrix(self):
+        steps = dev_e2e.plan_scenario("commercial-contracts")
+        scripts = [step.args[0] for step in steps]
+        self.assertTrue(all(step.kind == "php-docker" for step in steps))
+        for expected in ("scripts/test-webhook-receipts.php",
+                         "scripts/test-inventory-preview.php",
+                         "scripts/test-bcc-logistics-marketing-metrics.php",
+                         "scripts/test-bcc-order-lookup.php"):
+            self.assertIn(expected, scripts)
+
     def test_sandbox_scenarios_require_a_sandbox(self):
         for name in ("catalog", "analytics", "commerce", "account"):
             with self.subTest(name), self.assertRaises(ValueError):
@@ -162,6 +172,15 @@ class StepCommandTest(unittest.TestCase):
             self.assertEqual(command[command.index("--project-name") + 1],
                              values["COMPOSE_PROJECT_NAME"])
             self.assertEqual(command[-5:], ["cli", "wp", "option", "get", "siteurl"])
+
+    def test_php_docker_is_pinned_and_read_only(self):
+        step = dev_e2e.Step("php", "php-docker", ["scripts/test-order-preview.php"])
+        command, environment, _cwd = dev_e2e.step_command(step, None, {}, {"run_id": "r"})
+        self.assertEqual(command[:5], ["docker", "run", "--rm", "-v",
+                                       f"{dev_e2e.common.ROOT}:/src:ro"])
+        self.assertIn(dev_e2e.PHP_IMAGE, command)
+        self.assertEqual(command[-2:], ["php", "/src/scripts/test-order-preview.php"])
+        self.assertEqual(environment, {})
 
     def test_unknown_step_kind_is_rejected(self):
         with self.assertRaises(ValueError):

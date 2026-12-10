@@ -227,14 +227,14 @@ def discover_sessions(cli, runner=None):
     return sessions
 
 
-def api_call(cli, method, path, data=None, runner=None):
+def api_call(cli, method, path, data=None, runner=None, timeout=90):
     runner = _runner(runner)
     if not cli:
         raise RuntimeError("OpenCode CLI not found; set OPENCODE_CLI")
     command = [cli, "api", method, path]
     if data is not None:
         command += ["--data", json.dumps(data, ensure_ascii=False)]
-    payload = _run_json(command, runner)
+    payload = _run_json(command, runner, timeout=timeout)
     return payload.get("data", payload) if isinstance(payload, dict) else payload
 
 
@@ -352,6 +352,7 @@ def reactivate(root, bus_root, cli, row, runner=None, now=None):
                 response = api_call(
                     cli, "post", f"/api/session/{row['session_id']}/prompt",
                     {"id": identifier, "text": instruction}, runner,
+                    timeout=config["resume_timeout_seconds"],
                 )
             except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
                 failures = int(session_state.get("failures") or 0) + 1
