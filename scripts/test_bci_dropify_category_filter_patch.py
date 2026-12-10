@@ -38,6 +38,7 @@ class ProductListPatchTest(unittest.TestCase):
 class ProductsModelPatchTest(unittest.TestCase):
     def test_exposes_the_request_payload_filter(self):
         patched = patch_category_filter("clasess/models/ProductsModel.php", MODEL_SOURCE)
+        self.assertIn("if (function_exists('apply_filters'))", patched)
         self.assertIn("apply_filters('wc_dropi_products_request_data', $data", patched)
         self.assertIn("$data['category'] = array((string) $category_filter);", patched)
         self.assertIn("'have_description' => $filter_have_description", patched)
