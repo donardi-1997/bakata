@@ -9,7 +9,7 @@ import mp_sandbox
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = ROOT / "sandbox" / "mp-checkout-pro"
+SANDBOX = ROOT / "infra" / "mp-sandbox"
 
 
 class MpSandboxTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class MpSandboxTest(unittest.TestCase):
         second = mp_sandbox.generated_env(port=18092)
         self.assertEqual(first["WP_URL"], "http://localhost:18091")
         self.assertEqual(second["WP_URL"], "http://localhost:18092")
-        self.assertEqual(first["MP_SANDBOX_PORT"], "18091")
+        self.assertEqual(first["MP_WP_PORT"], "18091")
         for key in ("WP_ADMIN_PASSWORD", "DB_PASSWORD", "DB_ROOT_PASSWORD"):
             self.assertGreaterEqual(len(first[key]), 24)
             self.assertNotEqual(first[key], second[key])
@@ -57,7 +57,7 @@ class MpSandboxTest(unittest.TestCase):
             self.assertNotEqual(service.get("network_mode"), "host", name)
             self.assertNotEqual(service.get("pid"), "host", name)
         self.assertEqual(list(services["wordpress"]["ports"]),
-                         ["127.0.0.1:${MP_SANDBOX_PORT:-8091}:80"])
+                         ["127.0.0.1:${MP_WP_PORT:-8091}:80"])
         for name in ("db", "cli"):
             self.assertFalse(services[name].get("ports"), name)
         self.assertTrue(document["networks"]["mp_private"]["internal"])
@@ -84,7 +84,7 @@ class MpSandboxTest(unittest.TestCase):
             self.assertNotIn(forbidden, guard)
 
     def test_setup_installs_the_pinned_official_plugin_without_tokens(self):
-        setup = (SANDBOX / "setup" / "setup.sh").read_text(encoding="utf-8")
+        setup = (SANDBOX / "bootstrap.sh").read_text(encoding="utf-8")
         self.assertIn("woocommerce-mercadopago", setup)
         self.assertIn('= "8.11.0"', setup)
         self.assertIn('= "11.3.1"', setup)

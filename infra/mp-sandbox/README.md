@@ -1,97 +1,136 @@
-# Mercado Pago Checkout Pro sandbox (isolated)
+# Mercado Pago Checkout Pro sandbox (local)
 
-Entorno Docker **aislado y desechable** para vincular una cuenta de vendedor de
-prueba y validar Checkout Pro con el plugin oficial de WooCommerce. Escucha solo
-en loopback (`127.0.0.1`), no toca PROD/TEST y no ejecuta cobros reales.
+Entorno Docker aislado para vincular una cuenta **sandbox** de Mercado Pago con
+el plugin oficial de WooCommerce y validar Checkout Pro en `localhost`. No es
+QA, TEST ni PROD y no se despliega en ningún host.
 
-## Seguridad (leer antes)
+## Handoff
 
-- Usa **solo cuentas de prueba** de Mercado Pago (vendedor y comprador). Nunca
-  credenciales de producción.
-- Los secretos viven en `infra/mp-sandbox/.env` (ignorado por Git) o en la base
-  de datos desechable del sandbox. **Nunca** los pegues en chat, GitHub, BAB,
-  issues, capturas ni commits.
-- El plugin oficial obtiene y guarda sus credenciales mediante su flujo nativo
-  de vinculación (OAuth). No copies tokens a mano.
-- Si sospechas filtración: revoca la aplicación de prueba en Mercado Pago,
-  destruye el sandbox y rota los valores.
+Continúa el borrador de A5 `handoff/a6-mp-sandbox-draft` (commit `d2e7131`,
+`infra/mp-sandbox/`), preservado en el historial de esta rama. A6 lo endureció:
+verificación SHA-256 de los ZIP oficiales, guard de egress/correo/modo prueba,
+productos sintéticos, HPOS verificado, orquestador reproducible y contratos
+automatizados. El borrador original no se había ejecutado; este sandbox sí.
 
-## 1. Preparar `.env`
+## Requisitos
 
-```powershell
-cd infra/mp-sandbox
-Copy-Item .env.example .env
-# Genera cada valor y edítalos SOLO en .env:
-python -c "import secrets;print(secrets.token_urlsafe(24))"
-```
+- Docker Desktop en Linux containers.
+- ZIP oficial de WooCommerce `11.3.1` y del plugin
+  `woocommerce-mercadopago` `8.11.0`. El script verifica estos SHA-256:
+  - MP: `07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989`
+  - Woo: `1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09`
 
-`WP_URL` debe ser loopback (`http://127.0.0.1:<puerto>`); el bootstrap rechaza
-cualquier dominio real.
+## Arranque
 
-## 2. Levantar WordPress + WooCommerce + plugin oficial MP
+Desde la raíz del worktree:
 
 ```powershell
-docker compose up -d db wordpress
-docker compose run --rm --entrypoint sh cli /bootstrap.sh
+python scripts/mp_sandbox.py up `
+  --mp-zip C:\ruta\mercadopago-woocommerce-8.11.0.zip `
+  --woo-zip C:\ruta\woocommerce.11.3.1.zip
 ```
 
-Instala WordPress, WooCommerce `11.3.1`, `woocommerce-mercadopago` `8.11.0`,
-moneda COP, país CO y HPOS. No imprime contraseñas. Tarda unos minutos la
-primera vez.
+El comando genera `infra/mp-sandbox/.env` (ignorado por Git, modo 0600),
+copia los ZIP verificados a `fixtures/` (ignorado), levanta MariaDB + WordPress y
+aprovisiona WP 7.1.5, WooCommerce 11.3.1, Mercado Pago 8.11.0 oficial y HPOS.
 
-## 3. Vincular el vendedor de prueba desde el navegador
+## URLs
 
-1. Abre `http://127.0.0.1:18082/wp-admin` e inicia sesión con el usuario de
-   `.env`.
-2. **WooCommerce → Ajustes → Pagos → Mercado Pago → Conectar/Configurar**.
-3. Inicia sesión en la ventana de Mercado Pago con la cuenta **vendedora de
-   prueba** (sandbox Colombia) y aprueba la vinculación.
-4. Verifica que el panel indique modo de prueba/sandbox y que las credenciales
-   de producción estén ausentes. No las copies a ningún otro sitio.
+| Destino | URL |
+|---|---|
+| Tienda | `http://localhost:8091/` |
+| Catálogo | `http://localhost:8091/shop/` |
+| Admin | `http://localhost:8091/wp-admin/` |
+| Ajustes Mercado Pago | `http://localhost:8091/wp-admin/admin.php?page=mercadopago-settings` |
+| Checkout Blocks | `http://localhost:8091/checkout/` |
+| Checkout clásico | `http://localhost:8091/checkout-clasico/` |
 
-Comprador de prueba: créalo en el panel de desarrolladores de Mercado Pago y
-usa su correo en un navegador incógnito durante el checkout.
+Usuario admin: el valor `WP_ADMIN_USER` de `.env` (por defecto `bakata_mp`).
+La contraseña está en `WP_ADMIN_PASSWORD` dentro de
+`infra/mp-sandbox/.env`; no se imprime en consola ni se envía por BAB.
 
-## 4. Matriz de validación Checkout Pro
+## Vinculación nativa (la hace el operador)
 
-| Escenario | Cómo | Evidencia esperada (sanitizada) |
-|---|---|---|
-| Aprobado | Tarjeta de prueba aprobada del sandbox | Preferencia creada, redirección, pago `approved`, pedido Woo `processing`, stock descontado una vez |
-| Rechazado | Tarjeta de prueba rechazada | Pago `rejected`, pedido no pagado, mensaje sin culpar al cliente |
-| Pendiente | Medio con pago pendiente | Pago `pending/in_process`, pedido `on-hold`, sin mensaje de “pagado” |
-| Cancelación | Cancelar en la pasarela | Pedido no paido/cancelado; no marcar como pagado |
-| Reembolso | Reembolsar en el panel MP sandbox | Pedido `refunded` solo tras el estado real; sin prometer plazo/monto |
-| Webhook duplicado | Reenviar la misma notificación | Una sola transición; sin doble nota ni doble stock |
-| Fuera de orden | Enviar evento viejo después del nuevo | El estado no retrocede |
-| Firma inválida | Notificación alterada | Rechazo 403; no cambia el pedido |
-| Conciliación | Comparar pago MP vs pedido Woo | Estado y total consistentes o diferencia reportada |
+Usa el mecanismo nativo del plugin; no se pegan Access Token ni Public Key.
 
-La **URL de retorno no es prueba de pago**: el estado se confirma por webhook y
-por el pedido WooCommerce/HPOS, nunca por la pantalla de retorno.
-
-Evidencias: capturas con datos sensibles enmascarados, IDs de pedido sintéticos
-y salidas de estado. No incluyas tokens, correos reales ni datos de tarjeta.
-
-## 5. Consultar estados y conciliación
+1. Abrir `http://localhost:8091/wp-admin/` e iniciar sesión con el usuario local.
+2. Ir a **WooCommerce → Mercado Pago**.
+3. En la tarjeta de vinculación, elegir **Colombia** y pulsar
+   **Vincular mi cuenta** (el botón `mp-integration-auth-login`).
+4. En la pestaña de Mercado Pago, iniciar sesión con la cuenta **vendedor de
+   prueba** (el operador la teclea; el agente nunca la recibe).
+5. Autorizar la integración. Mercado Pago redirige al callback local
+   `?wc-api=WC_WooMercadoPago_Integration_Webhook&integration_id=...`; el plugin
+   intercambia el `integration_id` por credenciales de producción y prueba.
+6. Volver a los ajustes. El sandbox fuerza **modo prueba**; aun así comprobar que
+   la pantalla muestra la cuenta vinculada y el modo Test.
+7. Verificar la identidad efectiva del vendedor:
 
 ```powershell
-docker compose run --rm --entrypoint sh cli -c 'wp wc order list --user=1 --fields=id,status,total --format=table'
-docker compose logs --tail=100 wordpress
+python scripts/mp_sandbox.py verify-seller
 ```
 
-No ejecutes la cola de Action Scheduler ni cobros reales.
+El comando consulta `/users/me` con el token de prueba y muestra solo `id`,
+`site_id`, `tags`, `test_user` y si coincide con
+`BAKATA_MP_EXPECTED_SELLER_ID`. Si el vendedor no tiene la etiqueta `test_user`,
+el checkout queda deshabilitado. No imprime tokens.
 
-## 6. Cierre y revocación
+## Crear la aplicación en Mercado Pago
+
+La vinculación nativa crea la integración de WooCommerce en la cuenta del
+vendedor. No hace falta crear una aplicación a mano ni copiar credenciales. Si
+el panel de Mercado Pago pide elegir un país, usar Colombia (`MCO`). Para
+webhooks reales hace falta una URL pública HTTPS; `localhost` no es alcanzable
+desde Mercado Pago, así que en este sandbox la entrega real de webhooks queda
+fuera de alcance y se valida con contratos firmados offline.
+
+## HTTPS / callback
+
+- El callback nativo es `WC()->api_request_url('WC_WooMercadoPago_Integration_Webhook')`,
+  que en este sandbox es HTTP sobre `localhost`. Si Mercado Pago rechaza ese
+  callback (por exigir HTTPS o un host público), la pantalla vuelve con
+  `onboarding_error=true`.
+- Opción A, si exige HTTPS pero acepta localhost: servir el sandbox con TLS
+  local. Requiere un certificado de confianza local y no se implementa sin
+  aprobación.
+- Opción B, si exige URL pública: un túnel HTTPS temporal **solo con
+  autorización explícita del operador**. No se contrata ni se expone nada por
+  defecto.
+- Opción C, alternativa no preferida: cargar credenciales de prueba manualmente
+  en la pantalla avanzada del plugin desde el gestor de custodia del operador.
+  `mp-sandbox-intake.py` de A3 puede validar la custodia local sin imprimir
+  valores, pero este sandbox no las solicita ni las lee.
+
+## Controles de seguridad del sandbox
+
+- WordPress publica solo en `127.0.0.1`; MariaDB no publica puertos y vive en
+  una red interna. El único servicio con salida es WordPress.
+- `WP_HTTP_BLOCK_EXTERNAL=true` con `WP_ACCESSIBLE_HOSTS=api.mercadopago.com`.
+- MU-plugin `mp-sandbox-guard.php`: solo permite el host exacto de la API, HTTPS,
+  TLS verificado, sin redirects y métodos/rutas acotados; bloquea correo; fuerza
+  modo prueba y debug apagado; solo habilita Checkout Pro si el vendedor es
+  `test_user`, el token de prueba existe y no es idéntico al de producción.
+- Solo SKUs `QA-SYN-001..003`, cantidades 1–3, COP y total ≤ 300.000.
+- Reembolsos por API deshabilitados por defecto (`BAKATA_MP_SANDBOX_REFUNDS=0`).
+- Ningún gateway distinto de Checkout Pro está activo y no se envían correos.
+
+## Operación
 
 ```powershell
-docker compose down -v
+python scripts/mp_sandbox.py status
+python scripts/mp_sandbox.py logs --tail 200
+python scripts/mp_sandbox.py down            # conserva volúmenes
+python scripts/mp_sandbox.py down --volumes  # destruye datos locales
 ```
 
-Después revoca la aplicación de prueba en el panel de Mercado Pago. El sandbox
-se destruye por completo (volúmenes incluidos).
+Al terminar, revocar la integración sandbox desde el panel de Mercado Pago si el
+operador ya no la necesita, y destruir los volúmenes locales. Las credenciales
+obtenidas por la vinculación quedan en la base local del sandbox, nunca en Git,
+BAB, logs o conversaciones.
 
-## Limitaciones
+## Límites
 
-- Sandbox simulado por Mercado Pago; no demuestra dinero real, red de producción ni permisos AWS.
-- La aceptación del módulo y el candidato comercial corresponden a A3.
-- A6 no puede registrarse en BAB (solo A1-A5); la coordinación va por el issue #516 y A3/A4.
+Un `200` de retorno del navegador **no** prueba un pago. La evidencia de pago es
+la lectura canónica de Mercado Pago (payment, estado, importe, moneda,
+referencia, vendedor) contrastada con el pedido WooCommerce por CRUD/HPOS
+(estado, `date_paid`, payment ID, reembolsos, `_order_stock_reduced`, stock).

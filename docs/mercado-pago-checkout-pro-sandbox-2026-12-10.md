@@ -7,11 +7,11 @@ observado y lo que sigue bloqueado.
 
 ## Entorno Docker aislado entregado
 
-- Archivo: `sandbox/mp-checkout-pro/compose.yaml` (proyecto propio
+- Archivo: `infra/mp-sandbox/compose.yaml` (proyecto propio
   `bakata-mp-sandbox`, volúmenes y red propios).
 - URL local exacta: **`http://localhost:8091`** (solo `127.0.0.1`).
 - Admin: `http://localhost:8091/wp-admin/` con usuario `bakata_mp`. La
-  contraseña está en `sandbox/mp-checkout-pro/.env`, ignorado por Git; no se
+  contraseña está en `infra/mp-sandbox/.env`, ignorado por Git; no se
   imprime ni se comparte.
 - Servicios: WordPress `wordpress@sha256:5514072…` (puerto local), MariaDB
   `mariadb@sha256:3142de5…` en red interna sin puertos, y WP-CLI efímero para
@@ -39,7 +39,7 @@ La vinculación la realiza el operador en su navegador desde
 botón nativo **Vincular mi cuenta**. El plugin crea la integración y obtiene las
 credenciales; **no se solicitan Access Token ni Public Key manuales**.
 
-Pasos exactos: ver `sandbox/mp-checkout-pro/README.md`. Al volver del panel de
+Pasos exactos: ver `infra/mp-sandbox/README.md`. Al volver del panel de
 Mercado Pago, verificar la identidad efectiva con:
 
 ```powershell
@@ -106,8 +106,10 @@ sandbox con el plugin activo. No se declara ejecutada aquí.
   `mp-sandbox-intake.py` se revisó: valida custodia local de un archivo de
   credenciales sin imprimir valores; no se usa porque la vinculación nativa es
   la vía primaria.
-- **A5 / issue #516**: se comparte el contrato de estados y claves de
-  idempotencia; CS solo lee, nunca escribe pedidos ni pagos.
+- **A5**: se recibió su handoff `handoff/a6-mp-sandbox-draft` (`d2e7131`,
+  `infra/mp-sandbox/`) y se preservó en el historial de esta rama; A6 lo
+  endureció y ejecutó. Para el issue #516 se comparte el contrato de estados y
+  claves de idempotencia; CS solo lee, nunca escribe pedidos ni pagos.
 - **A4 / PR #519**: BAB configurable con A6 sigue abierto; no se envían
   mensajes A6 por el bus hasta su integración. #516 se coordina por GitHub.
 

@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = ROOT / "sandbox" / "mp-checkout-pro"
+SANDBOX = ROOT / "infra" / "mp-sandbox"
 ENV_PATH = SANDBOX / ".env"
 FIXTURES = SANDBOX / "fixtures"
 COMPOSE = SANDBOX / "compose.yaml"
@@ -29,7 +29,7 @@ PINNED = {
     "woocommerce": "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09",
 }
 DEFAULTS = {
-    "MP_SANDBOX_PORT": "8091",
+    "MP_WP_PORT": "8091",
     "WP_TITLE": "Bakata MP sandbox",
     "WP_ADMIN_USER": "bakata_mp",
     "WP_ADMIN_EMAIL": "mp-sandbox@example.test",
@@ -92,7 +92,7 @@ def generated_env(port: int | None = None) -> dict[str, str]:
     port = port or free_port()
     values = dict(DEFAULTS)
     values.update({
-        "MP_SANDBOX_PORT": str(port),
+        "MP_WP_PORT": str(port),
         "WP_URL": f"http://localhost:{port}",
         "WP_ADMIN_PASSWORD": secrets.token_urlsafe(24),
         "DB_PASSWORD": secrets.token_urlsafe(24),
@@ -120,7 +120,7 @@ def write_env(values: dict[str, str], path: Path = ENV_PATH) -> Path:
 def ensure_env(force: bool = False) -> tuple[dict[str, str], Path]:
     if ENV_PATH.is_file() and not force:
         values = read_env()
-        if values.get("MP_SANDBOX_PORT") and values.get("WP_URL"):
+        if values.get("MP_WP_PORT") and values.get("WP_URL"):
             return values, ENV_PATH
     values = generated_env()
     write_env(values)
@@ -188,7 +188,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     fixtures = ensure_fixtures(Path(args.mp_zip), Path(args.woo_zip))
     print(json.dumps({"fixtures_sha256": fixtures, "sandbox": str(SANDBOX)}, indent=2))
     compose("up", "-d", "--wait", "db", "wordpress")
-    compose("--profile", "tools", "run", "--rm", "cli", "bash", "/setup/setup.sh")
+    compose("--profile", "tools", "run", "--rm", "cli", "bash", "/bootstrap.sh")
     print(json.dumps(urls(values), indent=2))
     return 0
 
