@@ -716,7 +716,8 @@ class PortalTests(unittest.TestCase):
                                   "Resource":{"Ref":"GitHubAppSecretArn"}}])
         backup=[s for s in statements if s.get("Sid") in ("BackupReceiptsReadOnly","BackupReceiptObjectsOnly")]
         self.assertEqual([s["Sid"] for s in backup],["BackupReceiptsReadOnly","BackupReceiptObjectsOnly"])
-        self.assertEqual(backup[0]["Condition"]["StringEquals"]["s3:prefix"],["rehearsals/","rehearsals/*"])
+        self.assertEqual(backup[0]["Condition"]["StringLike"]["s3:prefix"],["rehearsals/","rehearsals/*"])
+        self.assertEqual(backup[0]["Condition"]["StringEquals"]["s3:ResourceAccount"],{"Ref":"AWS::AccountId"})
         receipts=str(backup[1]["Resource"])
         for name in ("receipt.json","remote-receipt.json","restore-drill-receipt.json"):
             self.assertIn(name,receipts)
