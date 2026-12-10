@@ -359,6 +359,9 @@ def main():
     ci_audit_parser = subparsers.add_parser(
         "ci-audit", help="measure and compare GitHub Actions run timings")
     ci_audit_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    ci_status_parser = subparsers.add_parser(
+        "ci-status", help="cached snapshot of recent GitHub Actions runs")
+    ci_status_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     e2e_parser = subparsers.add_parser(
         "e2e", help="run isolated local E2E scenarios against a sandbox")
     e2e_parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -368,7 +371,7 @@ def main():
     args, extras = parser.parse_known_args()
     if extras:
         if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit",
-                            "e2e", "adoption"}:
+                            "ci-status", "e2e", "adoption"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -430,6 +433,8 @@ def main():
             return toolkit("dev_inventory", args.arguments)
         elif args.command == "ci-audit":
             return toolkit("dev_ci_audit", args.arguments)
+        elif args.command == "ci-status":
+            return toolkit("dev_ci_status", args.arguments)
         elif args.command == "e2e":
             return toolkit("dev_e2e", args.arguments)
         elif args.command == "adoption":

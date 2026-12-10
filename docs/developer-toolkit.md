@@ -75,6 +75,7 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
 | `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
 | `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
+| `python scripts/bci.py ci-status [--refresh]` | snapshot cacheado 60 s de las últimas corridas (menos consultas `gh`) |
 | `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `recovery`, `intelligence`, `customer-service`) |
 | `python scripts/bci.py adoption --path Bakata-WA` | auditoría read-only de adopción del toolkit por worktree |
 
