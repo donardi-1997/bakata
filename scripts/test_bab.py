@@ -1,0 +1,428 @@
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+
+import bab
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = [sys.executable, str(ROOT / "scripts" / "bab.py")]
+
+
+def valid_message(**changes):
+    payload = {
+        "schema": bab.MESSAGE_SCHEMA,
+        "id": str(uuid.uuid4()),
+        "type": "request",
+        "sender": "A1",
+        "recipient": "A2",
+        "timestamp": "2026-12-10T00:00:00Z",
+        "priority": "normal",
+        "subject": "hello",
+        "content": "world",
+        "references": [],
+        "correlation_id": "corr-1",
+    }
+    payload.update(changes)
+    return payload
+
+
+class ValidateMessageTest(unittest.TestCase):
+    def test_valid_message(self):
+        self.assertEqual(bab.validate_message(valid_message())["type"], "request")
+
+    def test_missing_and_extra_fields(self):
+        payload = valid_message()
+        del payload["subject"]
+        payload["extra"] = 1
+        with self.assertRaisesRegex(ValueError, "fields mismatch"):
+            bab.validate_message(payload)
+
+    def test_uuid_and_type_rules(self):
+        for bad in ("not-a-uuid", "A" * 36, 7):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                bab.validate_message(valid_message(id=bad))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(type="unknown"))
+
+    def test_recipient_rules(self):
+        bab.validate_message(valid_message(type="broadcast", recipient="*"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(type="broadcast", recipient="A2"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(recipient="*"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(recipient="A1"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(recipient="A9"))
+
+    def test_timestamp_priority_and_bounds(self):
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(timestamp="2026-12-10 00:00"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(priority="critical"))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(subject=""))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(content="x" * (bab.MAX_CONTENT + 1)))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(references=["x"] * (bab.MAX_REFERENCES + 1)))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(references=[1]))
+        with self.assertRaises(ValueError):
+            bab.validate_message(valid_message(correlation_id=""))
+
+    def test_secret_like_content_is_rejected(self):
+        for content in (
+            "password=hunter2",
+            "AKIA" + "A" * 16,
+            "ghp_" + "a" * 24,
+            "-----BEGIN RSA PRIVATE KEY-----",
+        ):
+            with self.subTest(content), self.assertRaisesRegex(ValueError, "secret-like"):
+                bab.validate_message(valid_message(content=content))
+
+
+class WslPathTest(unittest.TestCase):
+    def test_windows_drive_mapping(self):
+        self.assertEqual(bab.wsl_path_from_windows("C:\\Users\\example"),
+                         "/mnt/c/Users/example")
+        self.assertEqual(bab.wsl_path_from_windows("d:/data/"), "/mnt/d/data")
+        self.assertIsNone(bab.wsl_path_from_windows("relative/path"))
+        self.assertIsNone(bab.wsl_path_from_windows(None))
+
+
+class RootTest(unittest.TestCase):
+    def test_root_must_be_outside_a_git_worktree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            worktree = Path(temporary) / "repo"
+            (worktree / ".git").mkdir(parents=True)
+            nested = worktree / "some" / "dir"
+            nested.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "independent of git worktrees"):
+                bab.validate_root(nested)
+            self.assertEqual(bab.validate_root(nested, allow_worktree=True), nested)
+            plain = Path(temporary) / "plain"
+            self.assertEqual(bab.validate_root(plain), plain)
+
+
+class BusTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name) / "Bakata-Agent-Bus"
+        bab.init_bus(self.root)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def send(self, sender="A1", recipient="A2", message_type="request", **changes):
+        payload = {
+            "sender": sender, "recipient": recipient, "message_type": message_type,
+            "subject": changes.pop("subject", f"{sender} to {recipient}"),
+            "content": changes.pop("content", "payload"),
+        }
+        payload.update(changes)
+        return bab.send_message(self.root, **payload)
+
+
+class InitTest(BusTestCase):
+    def test_structure_and_idempotence(self):
+        self.assertTrue((self.root / "PROTOCOL.json").is_file())
+        self.assertTrue((self.root / "PROTOCOL.md").is_file())
+        self.assertTrue((self.root / "broadcasts").is_dir())
+        for agent in bab.AGENTS:
+            self.assertTrue((self.root / "agents" / agent / "inbox").is_dir())
+            self.assertTrue((self.root / "agents" / agent / "state.json").is_file())
+
+        protocol = self.root / "PROTOCOL.json"
+        original = protocol.read_bytes()
+        protocol.write_bytes(original + b"\n")
+        custom = protocol.read_bytes()
+        readme = self.root / "README.md"
+        self.assertTrue(readme.is_file())
+        readme.write_text("custom readme\n", encoding="utf-8")
+        result = bab.init_bus(self.root)
+        self.assertEqual(protocol.read_bytes(), custom)
+        self.assertEqual(readme.read_text(encoding="utf-8"), "custom readme\n")
+        self.assertEqual(result["created"], [])
+
+    def test_stale_temp_files_are_repaired(self):
+        inbox = self.root / "agents" / "A1" / "inbox"
+        old = inbox / ".tmp-old"
+        fresh = inbox / ".tmp-fresh"
+        old.write_text("partial", encoding="utf-8")
+        fresh.write_text("partial", encoding="utf-8")
+        stale = time.time() - 7200
+        os.utime(old, (stale, stale))
+        repaired = bab.init_bus(self.root)["repaired"]
+        self.assertIn(str(old), repaired)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+
+
+class SendInboxAckTest(BusTestCase):
+    def test_direct_message_ack_and_ack_notification(self):
+        message, path = self.send(subject="review", content="please review")
+        self.assertTrue(path.is_file())
+        inbox, invalid = bab.read_inbox(self.root, "A2")
+        self.assertEqual([item["id"] for item in inbox], [message["id"]])
+        self.assertEqual(invalid, [])
+        self.assertEqual(bab.read_inbox(self.root, "A1")[0], [])
+
+        first = bab.ack_message(self.root, "A2", message["id"], note="looked")
+        self.assertEqual(first["status"], "acked")
+        second = bab.ack_message(self.root, "A2", message["id"])
+        self.assertEqual(second["status"], "already-acked")
+        self.assertEqual(bab.read_inbox(self.root, "A2")[0], [])
+        self.assertEqual(len(bab.read_inbox(self.root, "A2", include_acked=True)[0]), 1)
+
+        notifications = bab.read_inbox(self.root, "A1")[0]
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0]["type"], "ack")
+        self.assertEqual(notifications[0]["references"], [message["id"]])
+        self.assertEqual(notifications[0]["correlation_id"], message["correlation_id"])
+
+    def test_ack_requires_an_existing_message(self):
+        with self.assertRaises(bab.MessageNotFound):
+            bab.ack_message(self.root, "A2", str(uuid.uuid4()))
+
+    def test_broadcast_reaches_every_agent_and_acks_individually(self):
+        message, _path = self.send(sender="A3", recipient="*", message_type="broadcast")
+        for agent in bab.AGENTS:
+            inbox = bab.read_inbox(self.root, agent)[0]
+            self.assertEqual([item["id"] for item in inbox if item["id"] == message["id"]],
+                             [message["id"]])
+        bab.ack_message(self.root, "A1", message["id"])
+        self.assertEqual([item for item in bab.read_inbox(self.root, "A1")[0]
+                          if item["id"] == message["id"]], [])
+        self.assertTrue([item for item in bab.read_inbox(self.root, "A2")[0]
+                         if item["id"] == message["id"]])
+
+    def test_duplicate_message_id_is_never_overwritten(self):
+        fixed = str(uuid.uuid4())
+        _message, path = self.send(message_id=fixed)
+        original = path.read_bytes()
+        with self.assertRaises(FileExistsError):
+            self.send(content="different", message_id=fixed)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_message_is_immutable_json(self):
+        message, path = self.send()
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), message)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600 if os.name != "nt" else path.stat().st_mode & 0o777)
+
+
+class StateBoardTest(BusTestCase):
+    def test_state_updates_and_board(self):
+        state = bab.update_state(
+            self.root, "A1", goal="ship BAB", task="tests", blockers=["CI pending"],
+            checkpoint="step-1", worktree="C:/repo/agent1", responsibility="agent bus",
+        )
+        self.assertEqual(state["goal"], "ship BAB")
+        self.assertEqual(state["blockers"], ["CI pending"])
+        self.assertIsNotNone(state["last_activity"])
+        self.send(sender="A2", recipient="A1")
+        rows = {row["agent"]: row for row in bab.board(self.root)}
+        self.assertEqual(rows["A1"]["unread"], 1)
+        self.assertEqual(rows["A1"]["worktree"], "C:/repo/agent1")
+        self.assertTrue(rows["A1"]["claimed"])
+        self.assertFalse(rows["A2"]["claimed"])
+        cleared = bab.update_state(self.root, "A1", clear_blockers=True)
+        self.assertEqual(cleared["blockers"], [])
+
+    def test_state_refuses_secret_like_content(self):
+        with self.assertRaisesRegex(ValueError, "secret-like"):
+            bab.update_state(self.root, "A1", goal="token=abcdef")
+
+
+class ConcurrencyTest(BusTestCase):
+    def test_five_agents_send_simultaneously_without_loss(self):
+        recipients = ("A2", "A3", "A4", "A5", "A1")
+
+        def send(index):
+            sender = bab.AGENTS[index % 5]
+            recipient = recipients[index % 5]
+            return self.send(sender=sender, recipient=recipient,
+                             subject=f"concurrent {index}")[0]["id"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            identifiers = list(pool.map(send, range(25)))
+        self.assertEqual(len(set(identifiers)), 25)
+        seen = set()
+        for agent in bab.AGENTS:
+            for message in bab.read_inbox(self.root, agent, include_acked=True)[0]:
+                self.assertNotIn(message["id"], seen)
+                seen.add(message["id"])
+        self.assertEqual(len(seen), 25)
+
+    def test_concurrent_ack_is_idempotent(self):
+        message, _path = self.send()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            results = list(pool.map(
+                lambda _index: bab.ack_message(self.root, "A2", message["id"]), range(5)))
+        statuses = sorted(result["status"] for result in results)
+        self.assertEqual(statuses, ["acked"] + ["already-acked"] * 4)
+        ledger = bab.read_acks(self.root, "A2")
+        self.assertEqual(list(ledger["acks"]), [message["id"]])
+        notifications = [item for item in bab.read_inbox(self.root, "A1")[0]
+                         if item["type"] == "ack"]
+        self.assertEqual(len(notifications), 1)
+
+
+class MetricsTest(BusTestCase):
+    def test_b6_dependency_chain_resolves_without_a_human(self):
+        correlation = "b6-correlation"
+        requests = []
+        for agent in ("A1", "A2"):
+            message, _path = self.send(sender="A3", recipient=agent,
+                                       correlation_id=correlation, subject=f"B6 {agent}")
+            requests.append((agent, message))
+        initial = bab.metrics(self.root)
+        self.assertEqual(initial["dependencies"]["requests"], 2)
+        self.assertEqual(initial["dependencies"]["open"], 2)
+        for agent, request in requests:
+            bab.ack_message(self.root, agent, request["id"])
+            bab.send_message(
+                self.root, sender=agent, recipient="A3", message_type="response",
+                subject=f"B6 response {agent}", content="verified, activation=false",
+                references=[request["id"]], correlation_id=correlation,
+            )
+        final = bab.metrics(self.root)
+        self.assertEqual(final["dependencies"]["open"], 0)
+        self.assertEqual(final["dependencies"]["acked_unanswered"], 0)
+        self.assertEqual(final["dependencies"]["open_ids"], [])
+        by_type = final["messages"]["by_type"]
+        self.assertEqual((by_type["request"], by_type["response"], by_type["ack"]),
+                         (2, 2, 2))
+        self.assertEqual(final["messages"]["total"], 6)
+
+    def test_acked_but_unanswered_request_is_visible(self):
+        message, _path = self.send()
+        bab.ack_message(self.root, "A2", message["id"])
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["dependencies"]["open"], 1)
+        self.assertEqual(snapshot["dependencies"]["acked_unanswered"], 1)
+
+    def test_broadcast_is_counted_once_across_mailboxes(self):
+        self.send(sender="A3", recipient="*", message_type="broadcast")
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["messages"]["by_type"]["broadcast"], 1)
+        self.assertEqual(snapshot["messages"]["total"], 1)
+        self.assertEqual(snapshot["agents"][0]["unread"], 1)
+
+    def test_blockers_and_handoffs_are_aggregated(self):
+        bab.update_state(self.root, "A1", blockers=["waiting on CI"])
+        self.send(sender="A2", recipient="A3", message_type="blocker", subject="blocked")
+        self.send(sender="A2", recipient="A4", message_type="handoff", subject="take over")
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["blockers"], 1)
+        self.assertEqual(snapshot["handoffs"], 1)
+        self.assertEqual(snapshot["totals"]["blockers"], 1)
+
+
+class CliTest(BusTestCase):
+    def cli(self, *args, timeout=60):
+        return subprocess.run(
+            [*CLI, *[str(arg) for arg in args]], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+        )
+
+    def test_full_cli_lifecycle(self):
+        sent = self.cli("send", "--root", self.root, "--from", "A1", "--to", "A2",
+                        "--type", "request", "--subject", "CLI hello",
+                        "--content", "please ack", "--priority", "high")
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        message_id = sent.stdout.split()[1]
+
+        inbox = self.cli("inbox", "--root", self.root, "--agent", "A2", "--json")
+        self.assertEqual(inbox.returncode, 0, inbox.stderr)
+        payload = json.loads(inbox.stdout)
+        self.assertEqual([item["id"] for item in payload["messages"]], [message_id])
+
+        ack = self.cli("ack", "--root", self.root, "--agent", "A2", message_id)
+        self.assertEqual(ack.returncode, 0, ack.stderr)
+        self.assertEqual(json.loads(ack.stdout)["status"], "acked")
+        again = self.cli("ack", "--root", self.root, "--agent", "A2", message_id)
+        self.assertEqual(json.loads(again.stdout)["status"], "already-acked")
+
+        status = self.cli("status", "--root", self.root, "--agent", "A1",
+                          "--goal", "goal", "--task", "task", "--blocker", "waiting",
+                          "--worktree", "C:/repo/agent1", "--responsibility", "bus", "--json")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(json.loads(status.stdout)["blockers"], ["waiting"])
+        read = self.cli("status", "--root", self.root, "--agent", "A1", "--json")
+        self.assertEqual(json.loads(read.stdout)["goal"], "goal")
+
+        board = self.cli("board", "--root", self.root, "--json")
+        self.assertEqual(board.returncode, 0, board.stderr)
+        rows = {row["agent"]: row for row in json.loads(board.stdout)["agents"]}
+        self.assertEqual(rows["A2"]["unread"], 0)
+        self.assertEqual(rows["A1"]["unread"], 1)  # ACK notification
+
+        metrics = self.cli("metrics", "--root", self.root, "--json")
+        self.assertEqual(metrics.returncode, 0, metrics.stderr)
+        self.assertEqual(json.loads(metrics.stdout)["schema"], "bakata-agent-bus-metrics-v1")
+
+        broadcast = self.cli("broadcast", "--root", self.root, "--from", "A3",
+                             "--subject", "all hands", "--content", "sync")
+        self.assertEqual(broadcast.returncode, 0, broadcast.stderr)
+        for agent in bab.AGENTS:
+            inbox = json.loads(self.cli("inbox", "--root", self.root, "--agent", agent,
+                                       "--json").stdout)
+            self.assertTrue([item for item in inbox["messages"]
+                             if item["type"] == "broadcast"])
+
+    def test_wait_times_out_with_exit_code_three(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "bus"
+            self.cli("init", "--root", root)
+            started = time.perf_counter()
+            result = self.cli("wait", "--root", root, "--agent", "A5",
+                              "--timeout", 0.3, "--json", timeout=30)
+            elapsed = time.perf_counter() - started
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["messages"], [])
+        self.assertGreaterEqual(elapsed, 0.25)
+        self.assertLess(elapsed, 15)
+
+    def test_five_agent_processes_send_simultaneously(self):
+        processes = []
+        for index in range(5):
+            sender = bab.AGENTS[index]
+            recipient = bab.AGENTS[(index + 1) % 5]
+            processes.append(subprocess.Popen(
+                [*CLI, "send", "--root", str(self.root), "--from", sender,
+                 "--to", recipient, "--subject", f"process {index}",
+                 "--content", "concurrent"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            ))
+        for process in processes:
+            _out, error = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, error)
+        total = sum(len(bab.read_inbox(self.root, agent, include_acked=True)[0])
+                    for agent in bab.AGENTS)
+        self.assertGreaterEqual(total, 5)
+
+
+class WorktreeIsolationTest(BusTestCase):
+    def test_messages_survive_worktree_removal(self):
+        worktree = Path(self.temporary.name) / "agent-worktree"
+        worktree.mkdir()
+        (worktree / "file.txt").write_text("agent", encoding="utf-8")
+        message, _path = self.send()
+        import shutil
+        shutil.rmtree(worktree)
+        self.assertFalse(worktree.exists())
+        inbox = bab.read_inbox(self.root, "A2")[0]
+        self.assertEqual([item["id"] for item in inbox], [message["id"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

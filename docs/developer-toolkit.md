@@ -79,6 +79,7 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py topology-project --run <run>` | proyección reproducible de V2/B/C desde los datos medidos de ci-audit |
 | `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `recovery`, `intelligence`, `customer-service`) |
 | `python scripts/bci.py adoption --path Bakata-WA` | auditoría read-only de adopción del toolkit por worktree |
+| `python scripts/bci.py bab <comando>` | Bakatá Agent Bus: `init`, `send`, `inbox`, `wait`, `ack`, `status`, `board`, `broadcast` |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
