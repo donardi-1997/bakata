@@ -9,6 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import bakata_prod_release_executor as executor
+from test_bakata_prod_release_executor import backup_fixture, release_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = ROOT / "infra/ops-control/release_executor.py"
 
@@ -76,8 +79,46 @@ class EntrypointTests(unittest.TestCase):
     def test_entrypoint_wires_adapter_and_has_no_runpy_bypass(self):
         source = ENTRYPOINT.read_text(encoding="utf-8")
         self.assertIn("RuntimeAdapter().apply", source)
-        self.assertIn("migration_policy=release_policy", source)
+        self.assertIn("migration_policy=migration_policy or release_policy", source)
         self.assertNotIn("runpy", source)
+
+    def test_real_entrypoint_executor_success(self):
+        target = release_fixture(self.root / "releases", "a" * 40 + "-digest")
+        backup_fixture(self.root / "backups")
+        executor._point(self.root / "current", target)
+        calls = []
+        code = self.entrypoint.entrypoint(
+            ["--sha", "a" * 40, "--correlation-id", "c" * 64, "--base", str(self.root)],
+            runtime_apply=lambda value: calls.append(value),
+            migration_policy=lambda value: "backward-compatible", smoke=lambda: None)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [target])
+        self.assertTrue((self.root / "runtime-consumes-current").is_file())
+
+    def test_real_entrypoint_executor_rolls_back_runtime(self):
+        releases = self.root / "releases"
+        previous = release_fixture(releases, "b" * 40 + "-digest")
+        target = release_fixture(releases, "a" * 40 + "-digest")
+        backup_fixture(self.root / "backups")
+        executor._point(self.root / "current", previous)
+        calls = []
+        def runtime(value):
+            calls.append(value)
+            if value == target:
+                raise RuntimeError("injected")
+        import contextlib
+        import io
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = self.entrypoint.entrypoint(
+                ["--sha", "a" * 40, "--correlation-id", "c" * 64, "--base", str(self.root)],
+                runtime_apply=runtime,
+                migration_policy=lambda value: "backward-compatible", smoke=lambda: None)
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output.getvalue())["reason"], "smoke-failed-rolled-back")
+        self.assertEqual(Path(os.readlink(self.root / "current")), previous)
+        self.assertEqual(calls, [target, previous])
+        self.assertFalse((self.root / "runtime-consumes-current").exists())
 
     def test_real_entrypoint_fails_closed_without_current(self):
         process = subprocess.run(
