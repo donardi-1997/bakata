@@ -20,7 +20,8 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Cleanup dry-run by default | done | `dev_inventory --clean-cache` plans; `--apply --yes` required |
 | Adoption contract for agents 1/2/3/5 | in-progress | `adoption` audit delivered; Bakata-DX is 136 commits behind main and Bakata-WA is 20 behind with an older toolkit |
 | Bakatá Agent Bus (BAB) | in-progress | `scripts/bab.py`, `docs/agent-bus.md`, OpenCode skill; mailboxes A1-A5, immutable JSON, ACK/dedup, state/board, bounded wait |
-| Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 23 tests on Windows and WSL |
+| Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 27 tests on Windows and WSL |
+| Agent registration visibility | done | `board` reports `registered: X/5` from worktree/responsibility; shared README documents adoption for A1-A5 |
 | Agent observability metrics | done | `bab metrics --json`: aggregate message types, open/acked-unanswered dependencies, blockers, handoffs and per-agent activity; no Control portal implementation |
 
 ## P1 — CI/CD
