@@ -67,3 +67,20 @@ class ActionSchedulerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PolicyHoldExactnessTests(unittest.TestCase):
+    def test_lower_bound_is_never_presented_as_exact(self):
+        lower = scheduler.aggregate(document(policy_hold=2, policy_hold_exact=False), NOW)
+        self.assertEqual(scheduler.indicators(lower)["policy_hold"], "≥2")
+        exact = scheduler.aggregate(document(policy_hold=2, policy_hold_exact=True), NOW)
+        self.assertEqual(scheduler.indicators(exact)["policy_hold"], "2")
+        default = scheduler.aggregate(document(policy_hold=2), NOW)
+        self.assertEqual(scheduler.indicators(default)["policy_hold"], "≥2")
+        zero = scheduler.aggregate(document(policy_hold=0), NOW)
+        self.assertEqual(scheduler.indicators(zero)["policy_hold"], "≥0")
+
+    def test_exactness_flag_is_validated(self):
+        self.assertEqual(scheduler.aggregate(document(policy_hold_exact="yes"), NOW)["state"], "unknown")
+        self.assertEqual(scheduler.aggregate(document(policy_hold_exact=1), NOW)["state"], "unknown")
+

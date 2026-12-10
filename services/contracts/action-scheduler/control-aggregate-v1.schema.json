@@ -15,6 +15,7 @@
     "failed": { "type": "integer", "minimum": 0, "description": "Actions in failed state; never greater than total." },
     "runner": { "enum": ["active", "disabled", "unknown"], "description": "Observed runner state; Control never activates it." },
     "policy_hold": { "type": "integer", "minimum": 0, "description": "Actions held by policy; never greater than total." },
+    "policy_hold_exact": { "type": "boolean", "description": "True only when policy_hold is an exact count; false or absent means a lower bound (>=N)." },
     "last_execution": { "type": ["integer", "null"], "minimum": 1, "description": "Epoch seconds of the last observed execution, or null." },
     "captured": { "type": "integer", "minimum": 1, "description": "Optional epoch seconds of collection." }
   }
