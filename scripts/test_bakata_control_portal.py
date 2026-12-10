@@ -314,7 +314,7 @@ class PortalTests(unittest.TestCase):
             collect_p0.parse_host(text+"secret=bad")
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-        s3=[s for s in statements if "s3:GetObject" in s["Action"]]
+        s3=[s for s in statements if "s3:GetObject" in s["Action"] and isinstance(s["Resource"],dict)]
         self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
              "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/"+key+"/current.json"},
              "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1","p2")])
@@ -708,12 +708,21 @@ class PortalTests(unittest.TestCase):
             statements=r[kind+"Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
             actions={x for statement in statements for x in statement["Action"]}
             expected={"logs:CreateLogStream","logs:PutLogEvents"}
-            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject","secretsmanager:GetSecretValue"}
+            if kind=="Data":expected|={"lightsail:GetInstances","lightsail:GetStaticIps","lightsail:GetInstanceSnapshots","s3:GetObject","s3:ListBucket","secretsmanager:GetSecretValue"}
             self.assertEqual(actions,expected)
         statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
         secret=[s for s in statements if s.get("Action")==["secretsmanager:GetSecretValue"]]
         self.assertEqual(secret,[{"Effect":"Allow","Action":["secretsmanager:GetSecretValue"],
                                   "Resource":{"Ref":"GitHubAppSecretArn"}}])
+        backup=[s for s in statements if s.get("Sid") in ("BackupReceiptsReadOnly","BackupReceiptObjectsOnly")]
+        self.assertEqual([s["Sid"] for s in backup],["BackupReceiptsReadOnly","BackupReceiptObjectsOnly"])
+        self.assertEqual(backup[0]["Condition"]["StringEquals"]["s3:prefix"],["rehearsals/","rehearsals/*"])
+        receipts=str(backup[1]["Resource"])
+        for name in ("receipt.json","remote-receipt.json","restore-drill-receipt.json"):
+            self.assertIn(name,receipts)
+        self.assertNotIn("database.sql.gz",receipts)
+        self.assertNotIn("wordpress.tar.gz",receipts)
+        self.assertNotIn("rehearsals/*\"",receipts.replace("/rehearsals/",""))
         variables=r["DataFunction"]["Properties"]["Environment"]["Variables"]
         self.assertEqual(variables["GITHUB_APP_SECRET_ARN"],{"Ref":"GitHubAppSecretArn"})
         self.assertEqual((variables["GITHUB_APP_ID"],variables["GITHUB_INSTALLATION_ID"]),("6122381","190603086"))

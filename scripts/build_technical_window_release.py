@@ -17,7 +17,6 @@ import bakata_candidate_runtime_layer as layer
 from bakata_release_mounts import _verify_tree, _write
 from bpr_qa_artifact import read_verified
 
-SOURCE = "748594ba7beb350f54cfc5b3a4e2feea4d666326"
 AUX = "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b"
 FONTS = {
     "inter-italic.woff2": "e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a",
@@ -71,6 +70,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
+    # The package manifest is the single source of the pinned source commit.
+    package = Path(__file__).resolve().parents[1] / "infra/ops-control/control-runtime-package-v1.json"
+    package_raw = package.read_bytes()
+    package_data = json.loads(package_raw)
+    source = package_data.get("source_commit")
+    if not isinstance(source, str) or len(source) != 40 or any(c not in "0123456789abcdef" for c in source):
+        raise SystemExit("invalid package source commit")
+
     stage = args.stage_root
     info = stage.lstat()
     if (stage.is_symlink() or not stage.is_dir() or info.st_uid != os.geteuid()
@@ -78,11 +85,11 @@ def main():
             or not stage.name.startswith("bakata-release-stage-")):
         raise SystemExit("unsafe stage root")
 
-    report, files = read_verified(args.bpr_zip, args.bpr_sha, SOURCE)
+    report, files = read_verified(args.bpr_zip, args.bpr_sha, source)
     expanded = dict(files)
     for name, expected in FONTS.items():
-        source = args.fonts_dir / name
-        data = source.read_bytes()
+        font_path = args.fonts_dir / name
+        data = font_path.read_bytes()
         if digest(data) != expected:
             raise SystemExit("font digest mismatch")
         relative = "wp-content/themes/bakata/assets/fonts/" + name
@@ -90,11 +97,11 @@ def main():
             raise SystemExit("BPR/auxiliary path conflict")
         expanded[relative] = data
 
-    layer.COMMIT, layer.BPR, layer.AUX = SOURCE, args.bpr_sha, AUX
+    layer.COMMIT, layer.BPR, layer.AUX = source, args.bpr_sha, AUX
     manifest = layer.manifest_for(expanded)
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     identity = digest(raw)
-    base = stage / (SOURCE + "-" + identity)
+    base = stage / (source + "-" + identity)
     write_release(base, expanded, raw)
 
     roots = {"official-8.11.0": args.mp_official, "outage-candidate-8.11.0": args.mp_candidate}
@@ -109,13 +116,9 @@ def main():
         }
 
     package = Path(__file__).resolve().parents[1] / "infra/ops-control/control-runtime-package-v1.json"
-    package_raw = package.read_bytes()
-    package_data = json.loads(package_raw)
-    if package_data.get("source_commit") != SOURCE:
-        raise SystemExit("package manifest source mismatch")
     output = {
         "schema": "bakata-technical-window-release-digests-v1",
-        "source_commit": SOURCE,
+        "source_commit": source,
         "bpr_artifact_sha256": args.bpr_sha,
         "auxiliary_manifest_sha256": AUX,
         "font_file_sha256": FONTS,

@@ -65,12 +65,19 @@ final class Policy
     public function colombiaNow(): \DateTimeImmutable
     { return (new \DateTimeImmutable('@'.$this->clock->now()))->setTimezone(new \DateTimeZone('America/Bogota')); }
 
-    /** Ley 2300/2023 default: Mon-Fri 07:00-19:00, Sat 08:00-15:00, no Sundays/holidays. */
+    /** Configurable window; defaults preserve Ley 2300/2023: Mon-Fri 07:00-19:00, Sat 08:00-15:00, no Sundays/holidays. */
     public function withinAttentionWindow(?\DateTimeImmutable $local=null): bool
     {
+        if($this->config->get('attention_window')==='always')return true;
         $d=$local??$this->colombiaNow(); $weekday=(int)$d->format('N'); $hm=(int)$d->format('Hi');
         if($this->isHoliday($d)) return false;
-        return $weekday<=5 ? $hm>=700 && $hm<1900 : ($weekday===6 && $hm>=800 && $hm<1500);
+        if($weekday===7)return false;
+        [$start,$end]=$weekday===6
+            ?[(string)$this->config->get('attention_saturday_start'),(string)$this->config->get('attention_saturday_end')]
+            :[(string)$this->config->get('attention_start'),(string)$this->config->get('attention_end')];
+        $from=Config::minutes($start);$to=Config::minutes($end);
+        $minute=intdiv($hm,100)*60+$hm%100;
+        return $minute>=$from&&$minute<$to;
     }
 
     public function isHoliday(\DateTimeImmutable $date): bool

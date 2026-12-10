@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bakata-action-scheduler-v1",
+  "title": "Action Scheduler aggregate for Bakata Control",
+  "description": "Read-only aggregate produced by the fixed BCS PHP helper over the authenticated SSM transport. Never enables the runner, never includes hook names, arguments or personal data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "generated_at", "total", "pending", "past_due", "failed", "runner", "policy_hold", "last_execution"],
+  "properties": {
+    "schema": { "const": "bakata-action-scheduler-v1" },
+    "generated_at": { "type": "integer", "minimum": 1, "description": "Epoch seconds when the aggregate was produced." },
+    "total": { "type": "integer", "minimum": 0, "description": "All rows observed; bounds every other count." },
+    "pending": { "type": "integer", "minimum": 0, "description": "Actions in pending state." },
+    "past_due": { "type": "integer", "minimum": 0, "description": "Pending actions whose scheduled time has passed; never greater than pending." },
+    "failed": { "type": "integer", "minimum": 0, "description": "Actions in failed state; never greater than total." },
+    "runner": { "enum": ["active", "disabled", "unknown"], "description": "Observed runner state; Control never activates it." },
+    "policy_hold": { "type": "integer", "minimum": 0, "description": "Actions held by policy; never greater than total." },
+    "last_execution": { "type": ["integer", "null"], "minimum": 1, "description": "Epoch seconds of the last observed execution, or null." },
+    "captured": { "type": "integer", "minimum": 1, "description": "Optional epoch seconds of collection." }
+  }
+}

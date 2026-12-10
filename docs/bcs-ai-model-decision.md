@@ -40,6 +40,22 @@ Nova Micro es la alternativa de mínimo costo para texto puro; Claude Haiku 5.5
 es la alternativa de mayor calidad a ~1.8x el costo de Nova Lite; Haiku 4.5
 solo se justificaría con evidencia de calidad que compense ~18x.
 
+## Benchmark económico reproducible
+
+`scripts/bcs_bedrock_bench.py` calcula el costo por llamada con el rate card
+versionado para una carga estándar (900 tokens de entrada, 160 de salida):
+
+| Modelo | USD/llamada | USD/1.000 llamadas |
+|---|---:|---:|
+| amazon.nova-micro-v1:0 | 0.00005390 | 0.053900 |
+| amazon.nova-lite-v1:0 | 0.00009240 | 0.092400 |
+| anthropic.claude-haiku-5-5 | 0.00018700 | 0.187000 |
+| anthropic.claude-haiku-4-5 | 0.00187000 | 1.870000 |
+
+Latencia y calidad se reportan como **no medidas**: sin credenciales ni
+autorización de gasto no se hacen llamadas reales. `--live` se rechaza
+explícitamente. Pruebas: `scripts/test_bcs_bedrock_bench.py`.
+
 ## Consecuencias
 
 - La calidad y la latencia no se afirman sin medición: el piloto debe comparar

@@ -82,6 +82,65 @@ final class IntentEngine
     }
 }
 
+/**
+ * Deterministic commercial context: purchase stage, explicit budget and
+ * objections. It only reads what the customer wrote; it never infers a
+ * discount, availability or benefit.
+ */
+final class SalesContext
+{
+    public const STAGES=['greeting','exploring','evaluating','objection','ready','post_sale','unknown'];
+
+    /** @return array{stage:string,budget_minor:?int,objections:list<string>} */
+    public function analyze(string $text): array
+    {
+        $fold=mb_strtolower(trim(strip_tags(mb_substr($text,0,4096))));
+        $objections=[];
+        $rules=[
+            'price'=>['muy caro','costoso','caro','precio alto','no tengo presupuesto'],
+            'availability'=>['no hay','agotado','sin stock','no está disponible','no esta disponible'],
+            'trust'=>['no confío','no confio','desconfío','desconfio','es seguro','garantía','garantia'],
+            'shipping'=>['tarda mucho','cuánto tarda','cuanto tarda','envío costoso','envio costoso'],
+        ];
+        foreach($rules as $objection=>$phrases)foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$objections[]=$objection;break;}
+        $stage='unknown';
+        $order=[
+            'post_sale'=>['pedido','orden','devolución','devolucion','garantía','garantia','llegó','llego','reembolso'],
+            'ready'=>['lo quiero','quiero comprar','cómo compro','como compro','cómo pago','como pago','checkout','finalizar compra','enlace de pago','link de pago'],
+            'objection'=>['por qué tan caro','por que tan caro','es confiable','no confío','no confio','tarda mucho','no hay','agotado'],
+            'evaluating'=>[' vs ','comparar','comparación','comparacion','diferencia entre','cuál es mejor','cual es mejor'],
+            'exploring'=>['busco','quiero ver','muéstrame','muestrame','tienes','estoy buscando','necesito'],
+            'greeting'=>['hola','buenas','buenos días','buenos dias','buenas tardes'],
+        ];
+        foreach($order as $candidate=>$phrases){
+            if($objections!==[]&&$candidate==='evaluating')continue;
+            foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$stage=$candidate;break 2;}
+        }
+        if($objections!==[]&&in_array($stage,['unknown','exploring','evaluating','greeting'],true))$stage='objection';
+        return ['stage'=>$stage,'budget_minor'=>self::budget($text),'objections'=>array_values(array_unique($objections))];
+    }
+
+    /** Explicit budget only: currency marker, "presupuesto/hasta" or "N mil". COP major units become minor. */
+    public static function budget(string $text): ?int
+    {
+        if(preg_match('/(?:presupuesto|hasta|tengo|m[aá]ximo)\s*(?:es|de|:)?\s*\$?\s*([\d.,]{3,15})/iu',$text,$m)===1
+            ||preg_match('/\$\s*([\d.,]{3,15})/u',$text,$m)===1){
+            $raw=preg_replace('/[.,](?=\d{3}\b)/','',$m[1])??$m[1];
+            $digits=preg_replace('/\D+/','',$raw)??'';
+            if($digits==='')return null;
+            $value=(int)$digits;
+            if(preg_match('/\d\s*mil\b/iu',$text)===1)$value*=1000;
+            return $value>0&&$value<=10_000_000_000?$value*100:null;
+        }
+        if(preg_match('/([\d.,]{2,12})\s*mil\b/iu',$text,$m)===1){
+            $digits=preg_replace('/\D+/','',$m[1])??'';
+            $value=(int)$digits*1000;
+            return $value>0&&$value<=10_000_000_000?$value*100:null;
+        }
+        return null;
+    }
+}
+
 /** Answers only from explicitly configured text; an empty catalog yields null (escalate). */
 final class FaqResponder
 {
@@ -128,7 +187,7 @@ final class GroundedRecommender
     public function __construct(private Config $config) {}
 
     /** @param list<array<string,mixed>> $candidates @return list<array<string,mixed>> */
-    public function recommend(array $candidates,array $purchasedSkus=[],int $limit=3): array
+    public function recommend(array $candidates,array $purchasedSkus=[],int $limit=3,?int $maxPriceMinor=null): array
     {
         $limit=max(1,min(3,$limit));$base=$this->baseHost();$out=[];
         foreach($candidates as $item){
@@ -137,6 +196,7 @@ final class GroundedRecommender
             $price=(int)($item['price_minor']??0);
             $url=(string)($item['url']??'');
             if($sku===''||in_array($sku,$purchasedSkus,true)||($item['in_stock']??false)!==true||$price<=0||$name==='')continue;
+            if($maxPriceMinor!==null&&$price>$maxPriceMinor)continue;
             // A supplied link must be https on the approved host; otherwise the
             // candidate is untrusted and dropped. Missing links are allowed.
             if($url!==''){
@@ -289,6 +349,181 @@ final class ConversationAnalyzer
         $analysis=$this->analyze($since,$until,$limit);
         if(function_exists('update_option'))update_option(self::OPTION,$analysis,false);
         return $analysis;
+    }
+}
+
+/** Operator tags for contacts: bounded, normalized and never free text in SQL. */
+final class Tags
+{
+    public const MAX=10;
+    public const MAX_LENGTH=40;
+
+    /** @return list<string> */
+    public static function normalize(string $raw): array
+    {
+        $out=[];
+        foreach(explode(',',$raw) as $tag){
+            $tag=preg_replace('/[^a-z0-9_-]/','',mb_strtolower(trim($tag)))??'';
+            $tag=mb_substr($tag,0,self::MAX_LENGTH);
+            if($tag!==''&&!in_array($tag,$out,true))$out[]=$tag;
+            if(count($out)>=self::MAX)break;
+        }
+        return $out;
+    }
+
+    /** @param list<string> $tags @return list<string> */
+    public static function add(array $tags,string $tag): array
+    {
+        return self::normalize(implode(',',[...$tags,$tag]));
+    }
+
+    /** @param list<string> $tags @return list<string> */
+    public static function remove(array $tags,string $tag): array
+    {
+        return array_values(array_filter($tags,static fn(string $item):bool=>$item!==$tag));
+    }
+
+    public static function matches(string $stored,string $tag): bool
+    {
+        $tag=self::normalize($tag)[0]??'';
+        return $tag!==''&&in_array($tag,self::normalize($stored),true);
+    }
+}
+
+/**
+ * Post-sale case classification from authorized order facts. It never
+ * promises a refund, replacement or amount, never changes the order and
+ * always routes legal/commercial decisions to a human.
+ */
+final class AfterSales
+{
+    public const RETRACT_WINDOW_DAYS=5; // calendar-day proxy, stricter than 5 business days
+
+    /** @return array{case:string,eligible:?bool,reason:string,handoff:bool,required_evidence:list<string>} */
+    public function classify(?array $order,int $deliveredAt,int $now,string $text): array
+    {
+        $fold=mb_strtolower(trim(strip_tags(mb_substr($text,0,4096))));
+        $case='unknown';
+        $rules=[
+            'warranty'=>['garantía','garantia','defecto','roto','no funciona','dañado','danado'],
+            'return'=>['devolución','devolucion','retracto'],
+            'refund'=>['reembolso','devolver el dinero','devolver dinero'],
+            'exchange'=>['cambio','cambiar'],
+            'delivery_issue'=>['no llegó','no llego','nunca llegó','nunca llego','demora','retraso'],
+        ];
+        foreach($rules as $candidate=>$phrases){
+            foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$case=$candidate;break 2;}
+        }
+        $evidence=match($case){
+            'warranty'=>['foto o video del defecto','número de pedido','correo de la compra'],
+            'return','refund','exchange'=>['número de pedido','correo de la compra','motivo'],
+            'delivery_issue'=>['número de pedido','guía si existe'],
+            default=>[],
+        };
+        if($case==='unknown')return ['case'=>'unknown','eligible'=>null,'reason'=>'not_a_post_sale_request','handoff'=>false,'required_evidence'=>[]];
+        if($order===null)return ['case'=>$case,'eligible'=>null,'reason'=>'order_required','handoff'=>true,'required_evidence'=>$evidence];
+        if($case==='delivery_issue')return ['case'=>$case,'eligible'=>null,'reason'=>'logistics_review','handoff'=>true,'required_evidence'=>$evidence];
+        if($case==='warranty')return ['case'=>$case,'eligible'=>null,'reason'=>'warranty_requires_human_review','handoff'=>true,'required_evidence'=>$evidence];
+        if($deliveredAt<=0)return ['case'=>$case,'eligible'=>null,'reason'=>'missing_delivery_date','handoff'=>true,'required_evidence'=>$evidence];
+        if($deliveredAt>$now)return ['case'=>$case,'eligible'=>null,'reason'=>'delivery_date_in_future','handoff'=>true,'required_evidence'=>$evidence];
+        if(($order['paid']??false)!==true)return ['case'=>$case,'eligible'=>null,'reason'=>'refund_review_required','handoff'=>true,'required_evidence'=>$evidence];
+        $eligible=$now-$deliveredAt<=self::RETRACT_WINDOW_DAYS*86400;
+        return ['case'=>$case,'eligible'=>$eligible,'reason'=>$eligible?'within_retract_window':'outside_retract_window',
+            'handoff'=>true,'required_evidence'=>$evidence];
+    }
+
+    /** Operator-facing text with no promised amount, replacement or timeline. */
+    public function message(array $result): string
+    {
+        return match($result['reason']??'') {
+            'warranty_requires_human_review'=>'Puedo registrar tu caso de garantía. Un asesor revisará el defecto con las fotos o el video; no puedo confirmar reemplazo ni reembolso por anticipado.',
+            'within_retract_window'=>'Tu solicitud está dentro de la ventana técnica de retracto. Un asesor confirmará las condiciones antes de cualquier reembolso.',
+            'outside_retract_window'=>'La solicitud parece estar fuera de la ventana técnica de retracto. Un asesor revisará si aplica alguna excepción.',
+            'logistics_review'=>'Un asesor revisará la novedad de entrega con la transportadora y te dará seguimiento.',
+            'refund_review_required'=>'Un asesor debe revisar el pago y las condiciones antes de cualquier reembolso.',
+            'missing_delivery_date'=>'Necesito la fecha de entrega para revisar la ventana. Un asesor puede verificarla con tu pedido.',
+            'order_required'=>'Comparte tu número de pedido y verifica tu identidad para revisar el caso.',
+            default=>'¿Quieres gestionar una garantía, devolución o novedad de entrega de un pedido?',
+        };
+    }
+}
+
+/**
+ * Builds reviewable proposals from anonymized aggregates. It never changes
+ * FAQ, templates, flags or policies: every proposal requires an operator.
+ */
+final class LearningLoop
+{
+    public const OPTION='bakata_bcs_learning_proposal';
+    public const SCHEMA='bakata-bcs-learning-proposal-v1';
+
+    public function __construct(private Store $store,private ConversationAnalyzer $analyzer,private ?Clock $clock=null) {}
+
+    private function now(): int { return $this->clock?->now()??$this->store->clock->now(); }
+
+    /** @return array<string,mixed> */
+    public function build(int $since,int $until,int $minMessages=20): array
+    {
+        $analysis=$this->analyzer->analyze($since,$until);
+        $csat=(new Satisfaction($this->store,$this->clock))->aggregate($since,$until);
+        $handoffs=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->store->db->table('audit')
+            .' WHERE action LIKE ? AND at>=? AND at<?',['handoff.%',$since,$until])['n']??0);
+        $fallbacks=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->store->db->table('audit')
+            .' WHERE action=? AND at>=? AND at<?',['ai.fallback',$since,$until])['n']??0);
+        $messages=$analysis['messages_analyzed'];
+        $document=[
+            'schema'=>self::SCHEMA,
+            'generated_at'=>$this->now(),
+            'period'=>['since'=>$since,'until'=>$until],
+            'sample'=>['messages'=>$messages,'csat_responses'=>$csat['responses'],'csat_average'=>$csat['average'],
+                'handoffs'=>$handoffs,'ai_fallbacks'=>$fallbacks],
+            'proposals'=>[],
+            'insufficient_data'=>$messages<$minMessages,
+            'auto_applied'=>false,
+            'requires_review'=>true,
+        ];
+        if($document['insufficient_data']){
+            $document['note']='Muestra insuficiente; no se proponen cambios.';
+            return $document;
+        }
+        $proposals=[];
+        $unknownRatio=$analysis['unknown']/$messages;
+        if($unknownRatio>=0.3){
+            $proposals[]=['id'=>'faq_gap','severity'=>$unknownRatio>=0.5?'high':'medium',
+                'evidence'=>['unknown'=>$analysis['unknown'],'messages'=>$messages],
+                'suggestion'=>'Revisar respuestas frecuentes para las intenciones no reconocidas.','action'=>'operator_review'];
+        }
+        $complaints=array_sum($analysis['complaints']);
+        if($complaints/$messages>=0.2){
+            arsort($analysis['complaints']);
+            $proposals[]=['id'=>'complaint_review','severity'=>'high',
+                'evidence'=>['complaints'=>$complaints,'top_category'=>(string)array_key_first($analysis['complaints'])],
+                'suggestion'=>'Revisar la causa de reclamos más frecuente y su escalamiento.','action'=>'operator_review'];
+        }
+        if($csat['responses']>=5&&$csat['average']!==null&&$csat['average']<3.5){
+            $proposals[]=['id'=>'csat_review','severity'=>'high',
+                'evidence'=>['responses'=>$csat['responses'],'average'=>$csat['average']],
+                'suggestion'=>'Revisar calidad de respuestas y tiempos de atención.','action'=>'operator_review'];
+        }
+        if($handoffs>0&&$handoffs/$messages>=0.1){
+            $proposals[]=['id'=>'handoff_review','severity'=>'medium',
+                'evidence'=>['handoffs'=>$handoffs,'messages'=>$messages],
+                'suggestion'=>'Revisar motivos de transferencia y carga del equipo humano.','action'=>'operator_review'];
+        }
+        if($fallbacks>0){
+            $proposals[]=['id'=>'ai_fallback_review','severity'=>'low',
+                'evidence'=>['ai_fallbacks'=>$fallbacks],
+                'suggestion'=>'Revisar disponibilidad, presupuesto y errores del proveedor de IA.','action'=>'operator_review'];
+        }
+        $document['proposals']=$proposals;
+        return $document;
+    }
+
+    public function publish(int $since,int $until,int $minMessages=20): array
+    {
+        $document=$this->build($since,$until,$minMessages);
+        if(function_exists('update_option'))update_option(self::OPTION,$document,false);
+        return $document;
     }
 }
 

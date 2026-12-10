@@ -29,6 +29,11 @@ php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
 - **Permisos:** reutiliza la sesión SSM autenticada (`AWS-RunShellScript`) y el
   usuario del contenedor WordPress. No crea IAM, roles, credenciales, listeners
   de red ni endpoints públicos; no consulta MariaDB directamente.
+- **Descubrimiento en el runtime compuesto:** se seleccionan contenedores con
+  la etiqueta `bakata.release` y mount `/var/www/html`; debe existir
+  **exactamente uno** o la lectura falla (`exit 3`). No se usa la etiqueta
+  histórica `bakata.purpose=isolated-wp-recovery` ni el nombre físico del
+  contenedor.
 - **Entrada fija:** el script no acepta argumentos y solo corre bajo `PHP_SAPI
   === 'cli'`; no hay entrada de llamador que llegue a un shell.
 - **Lectura:** `get_option('bakata_bcs_control_projection')` mediante
