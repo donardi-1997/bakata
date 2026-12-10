@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -668,6 +669,96 @@ def find_cycles(graph, limit=20):
     return cycles
 
 
+def _all_messages(root):
+    messages = {}
+    invalid = 0
+    for agent in AGENTS:
+        for path in message_paths(root, agent):
+            try:
+                message = load_message(path)
+            except (OSError, ValueError, json.JSONDecodeError):
+                invalid += 1
+                continue
+            messages.setdefault(message["id"], message)
+    return messages, invalid
+
+
+def source_digest(root):
+    """Deterministic digest of state and message identities (no bodies)."""
+    digest = hashlib.sha256()
+    for agent in AGENTS:
+        state = read_state(root, agent)
+        digest.update(json.dumps({
+            "agent": agent, "goal": state["goal"], "task": state["task"],
+            "blockers": state["blockers"], "checkpoint": state["checkpoint"],
+            "worktree": state["worktree"], "responsibility": state["responsibility"],
+            "last_activity": state["last_activity"],
+        }, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+        for message_id in sorted(read_acks(root, agent)["acks"]):
+            digest.update(("ack:" + message_id).encode("utf-8"))
+    messages, _invalid = _all_messages(root)
+    for message_id in sorted(messages):
+        digest.update(("msg:" + message_id).encode("utf-8"))
+    return "sha256:" + digest.hexdigest()
+
+
+def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now=None):
+    """Sanitized Control aggregate: no bodies, secrets, paths or commands."""
+    snapshot = metrics(root, stale_seconds=stale_seconds, now=now)
+    sessions = active_sessions if isinstance(active_sessions, dict) else {}
+    errors = []
+    agents = []
+    for agent in AGENTS:
+        state = read_state(root, agent)
+        unread, invalid = read_inbox(root, agent)
+        if invalid:
+            errors.append(f"{agent}: {len(invalid)} invalid message(s)")
+        session = sessions.get(agent)
+        session_id = None
+        active = "unknown"
+        if isinstance(session, dict):
+            session_id = session.get("session_id")
+            if isinstance(session.get("active"), bool):
+                active = session["active"]
+            else:
+                errors.append(f"{agent}: active session value is not a boolean")
+        elif session is not None:
+            errors.append(f"{agent}: active session entry is not an object")
+        agents.append({
+            "id": agent,
+            "registered": bool(state["worktree"] or state["responsibility"]),
+            "session_id": session_id,
+            "active_session": active,
+            "responsibility": state["responsibility"] or None,
+            "goal": state["goal"] or None,
+            "task": state["task"] or None,
+            "blockers": len(state["blockers"]),
+            "pending_messages": len(unread),
+            "checkpoint": state["checkpoint"] or None,
+            "last_activity": state["last_activity"],
+        })
+    return {
+        "schema": "bakata-bab-aggregate-v1",
+        "meta": {
+            "generated_at": utc_now(),
+            "protocol_version": 1,
+            "source_digest": source_digest(root),
+            "counts": {
+                "agents": len(agents),
+                "registered": sum(1 for row in agents if row["registered"]),
+                "pending_messages": sum(row["pending_messages"] for row in agents),
+                "blockers": sum(row["blockers"] for row in agents),
+                "open_dependencies": snapshot["dependencies"]["open"],
+                "cycles": len(snapshot["dependencies"]["cycles"]),
+                "stale": len(snapshot["stale"]["agents"]),
+                "invalid_messages": snapshot["messages"]["invalid"],
+            },
+            "errors": errors,
+        },
+        "agents": agents,
+    }
+
+
 def protocol_payload():
     return {
         "schema": PROTOCOL_SCHEMA,
@@ -699,6 +790,7 @@ def protocol_payload():
             "status": "python scripts/bab.py status --agent A1 --goal ... --task ...",
             "board": "python scripts/bab.py board",
             "metrics": "python scripts/bab.py metrics --json",
+            "aggregate": "python scripts/bab.py aggregate --output control-bab.json",
             "broadcast": "python scripts/bab.py broadcast --from A1 --subject ... --content ...",
         },
     }
@@ -925,6 +1017,11 @@ def main(argv=None):
                                           help="aggregate observability metrics for Control")
     metrics_parser.add_argument("--json", action="store_true")
     metrics_parser.add_argument("--stale-seconds", type=float, default=STALE_STATE_SECONDS)
+    aggregate_parser = subparsers.add_parser("aggregate", parents=[root_parent],
+                                           help="sanitized aggregate for the Control portal")
+    aggregate_parser.add_argument("--output", type=Path)
+    aggregate_parser.add_argument("--active-sessions", type=Path,
+                                  help="JSON map agent -> {session_id, active}")
 
     broadcast_parser = subparsers.add_parser("broadcast", parents=[root_parent],
                                             help="send one message to every agent")
@@ -1033,6 +1130,21 @@ def main(argv=None):
                 for row in payload["agents"]:
                     print(f"  {row['agent']} unread={row['unread']} acked={row['acked']} "
                           f"blockers={row['blockers']} last={row['last_activity'] or '-'}")
+            return 0
+        if args.command == "aggregate":
+            active = {}
+            load_error = None
+            if args.active_sessions:
+                try:
+                    active = json.loads(args.active_sessions.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    load_error = str(exc)
+            payload = aggregate(root, active_sessions=active)
+            if load_error:
+                payload["meta"]["errors"].append("active-sessions: " + load_error)
+            if args.output:
+                write_json_atomic(args.output, payload)
+            print(json.dumps(payload, indent=2, sort_keys=True))
             return 0
     except TimeoutError as exc:
         print(f"BAB lock timeout: {exc}", file=sys.stderr)

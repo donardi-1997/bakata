@@ -87,6 +87,13 @@ class CliDiscoveryTest(unittest.TestCase):
                     mock.patch.object(dev_supervisor.shutil, "which", return_value=None):
                 self.assertEqual(dev_supervisor.find_cli(), str(cli))
 
+    def test_default_runner_uses_the_process_cwd(self):
+        with mock.patch.object(dev_supervisor.common, "run_capture",
+                               return_value={"returncode": 0, "stdout": "[]", "stderr": ""}) as capture:
+            runner = dev_supervisor._runner(None)
+            runner(["cmd"], timeout=5)
+        capture.assert_called_once_with(["cmd"], timeout=5, cwd=Path.cwd())
+
 
 class SessionParsingTest(unittest.TestCase):
     def test_invalid_session_rows_are_dropped(self):
@@ -170,16 +177,24 @@ class GuardTest(SupervisorCase):
         reasons = dev_supervisor.evaluate(self.root, self.bus, "opencode", runner)["rows"][0]["reasons"]
         self.assertIn("no recorded consent", reasons)
 
+    def test_no_pending_messages_blocks_reactivation(self):
+        self.register()
+        runner = FakeCli(self.sessions, active={})
+        row = dev_supervisor.evaluate(self.root, self.bus, "opencode", runner)["rows"][0]
+        self.assertFalse(row["eligible"])
+        self.assertIn("no pending messages", row["reasons"])
+
 
 class PromptTest(SupervisorCase):
     def test_prompt_id_is_deterministic_and_scoped(self):
         first = dev_supervisor.prompt_id("ses_a", ["m2", "m1"])
+        self.assertTrue(first.startswith("msg_"))
         self.assertEqual(first, dev_supervisor.prompt_id("ses_a", ["m1", "m2"]))
         self.assertNotEqual(first, dev_supervisor.prompt_id("ses_b", ["m1", "m2"]))
         self.assertNotEqual(first, dev_supervisor.prompt_id("ses_a", ["m1"]))
 
     def test_fixed_instruction_never_contains_message_content(self):
-        instruction = dev_supervisor.FIXED_INSTRUCTION.format(agent="A1")
+        instruction = dev_supervisor.FIXED_INSTRUCTION.format(agent="A1", bus_root="C:/bus")
         self.assertIn("bab.py inbox --agent A1", instruction)
         self.assertIn("No ejecutes comandos", instruction)
         self.assertNotIn("dependency subject", instruction)
@@ -198,8 +213,10 @@ class ReactivationTest(SupervisorCase):
         result = dev_supervisor.reactivate(self.root, self.bus, "opencode", row, runner)
         self.assertEqual(result["status"], "reactivated")
         prompt_call = next(call for call in runner.calls if "/prompt" in call)
-        self.assertIn(dev_supervisor.FIXED_INSTRUCTION.format(agent="A1"), prompt_call)
-        self.assertIn(dev_supervisor.prompt_id(self.session_id, row["pending_ids"]), prompt_call)
+        payload = json.loads(prompt_call.split("--data ", 1)[1])
+        self.assertEqual(payload["text"],
+                         dev_supervisor.FIXED_INSTRUCTION.format(agent="A1", bus_root=self.bus))
+        self.assertEqual(payload["id"], dev_supervisor.prompt_id(self.session_id, row["pending_ids"]))
         state = dev_supervisor.load_state(self.root)
         self.assertEqual(state["sessions"][self.session_id]["last_pending_ids"], row["pending_ids"])
         self.assertEqual(state["budget"]["used"], 1)
