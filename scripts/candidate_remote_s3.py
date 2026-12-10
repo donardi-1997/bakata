@@ -35,7 +35,7 @@ class ExclusiveJournal:
     """Append-only durable metadata journal; refuse reuse after any interruption."""
     def __init__(self, directory, name="remote-publication-attempt-01.jsonl"):
         directory = Path(directory)
-        if name not in ("remote-publication-attempt-01.jsonl", "remote-restore-attempt-01.jsonl"):
+        if not re.fullmatch(r"remote-(?:publication|restore)-attempt-[0-9]{2}\.jsonl", name):
             raise ValueError("invalid journal name")
         if (directory.is_symlink() or not directory.is_dir()
                 or directory.stat().st_uid != 0 or stat.S_IMODE(directory.stat().st_mode) != 0o700):
@@ -136,15 +136,17 @@ def require_candidate_host():
         raise ValueError("wrong host")
 
 
-def persist_pin(directory, pin):
+def persist_pin(directory, pin, name=PIN_NAME):
     """Persist a new local pin; its hash must be retained independently."""
+    if not re.fullmatch(r"remote-publication-attempt-[0-9]{2}\.pin\.json", name):
+        raise ValueError("invalid pin name")
     directory = Path(directory)
     check_pin(pin)
     if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0
             or stat.S_IMODE(directory.stat().st_mode) != 0o700):
         raise ValueError("unsafe pin directory")
     data = canonical(pin)
-    fd = os.open(directory / PIN_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as output:
         output.write(data)
         output.flush()
@@ -157,15 +159,17 @@ def persist_pin(directory, pin):
     return sha(data)
 
 
-def read_pin(directory, expected_pin_sha):
+def read_pin(directory, expected_pin_sha, name=PIN_NAME):
     """Read a root-only pin against a separately obtained trusted SHA-256."""
+    if not re.fullmatch(r"remote-publication-attempt-[0-9]{2}\.pin\.json", name):
+        raise ValueError("invalid pin name")
     directory = Path(directory)
     if not isinstance(expected_pin_sha, str) or not HASH.fullmatch(expected_pin_sha):
         raise ValueError("independent pin hash required")
     if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0
             or stat.S_IMODE(directory.stat().st_mode) != 0o700):
         raise ValueError("unsafe pin directory")
-    fd = os.open(directory / PIN_NAME, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
@@ -207,11 +211,13 @@ def validate_local(files):
     return backup["source_commit"], backup["runtime_digest"]
 
 
-def put(client, name, data):
-    if name not in (*FILES, FINAL) or not isinstance(data, bytes) or not 0 < len(data) <= MAX_OBJECT:
+def put(client, name, data, prefix=PREFIX):
+    if (name not in (*FILES, FINAL) or not isinstance(prefix, str)
+            or not re.fullmatch(r"rehearsals/backup-[0-9]{8}T[0-9]{6}Z/attempt-[0-9]{2}/", prefix)
+            or not isinstance(data, bytes) or not 0 < len(data) <= MAX_OBJECT):
         raise ValueError("invalid publication object")
     try:
-        response = client.put_object(Bucket=BUCKET, Key=PREFIX + name, Body=data,
+        response = client.put_object(Bucket=BUCKET, Key=prefix + name, Body=data,
                                      ExpectedBucketOwner=ACCOUNT, IfNoneMatch="*",
                                      ServerSideEncryption="AES256", ChecksumSHA256=checksum(data))
     except Exception as exc:
@@ -222,42 +228,58 @@ def put(client, name, data):
     return {"version": response["VersionId"], "sha256": sha(data), "bytes": len(data)}
 
 
-def publish(client, sts, files, journal):
+def publish(client, sts, files, journal, prefix=PREFIX):
     """Publish once; journal must durably record each transition, never auto-resume."""
     client_pair(client, sts)
     identity(sts, "BakataCandidateBackupPublisher")
     sdk_contract(client)
     commit, runtime = validate_local(files)
-    journal("started", {"prefix": PREFIX})
+    journal("started", {"prefix": prefix})
     objects = {}
     for name in FILES:
         journal("inflight", {"name": name, "sha256": sha(files[name])})
-        objects[name] = put(client, name, files[name])
+        objects[name] = put(client, name, files[name], prefix)
         journal("stored", {"name": name, **objects[name]})
     receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": "bakata-prod-2gb",
                          "backup": "backup-20261209T130701Z", "objects": objects,
                          "source_commit": commit, "runtime_digest": runtime,
                          "restore_verified": False})
     journal("inflight", {"name": FINAL, "sha256": sha(receipt)})
-    result = put(client, FINAL, receipt)
+    result = put(client, FINAL, receipt, prefix)
     journal("stored", {"name": FINAL, **result})
     journal("complete", {"name": FINAL, **result})
     return result
 
 
-def publish_from_local(client, sts):
-    """Publish the fixed local point under its shared lock; never resume a journal."""
+def publish_from_local(client, sts, *, backup_dir=None, workspace=None, prefix=None,
+                       expected_backup_receipt=None, expected_local_restore=None,
+                       pin_name=None, journal_name="remote-publication-attempt-01.jsonl"):
+    """Publish one explicitly identified local point; never resume a journal."""
     import fcntl
     from bakata_candidate_backup import ROOT, LOCK
 
     require_candidate_host()
-    if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
-            or stat.S_IMODE(ROOT.stat().st_mode) != 0o700):
-        raise ValueError("unsafe backup root")
-    base = ROOT / "backup-20261209T130701Z"
-    if (base.is_symlink() or not base.is_dir() or base.stat().st_uid != 0
-            or stat.S_IMODE(base.stat().st_mode) != 0o700):
-        raise ValueError("unsafe backup directory")
+    base = Path(backup_dir) if backup_dir is not None else ROOT / "backup-20261209T130701Z"
+    workspace = Path(workspace) if workspace is not None else ROOT
+    # Module constants are resolved at call time so reviewed test pins remain
+    # effective; explicit fresh-point values are still mandatory by identity.
+    prefix = prefix if prefix is not None else (
+        PREFIX if base == ROOT / "backup-20261209T130701Z" else f"rehearsals/{base.name}/attempt-01/")
+    expected_backup_receipt = expected_backup_receipt or BACKUP_RECEIPT_SHA
+    expected_local_restore = expected_local_restore or LOCAL_RESTORE_SHA
+    pin_name = pin_name or PIN_NAME
+    if (base.parent != ROOT or not re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", base.name)
+            or workspace not in (ROOT, base)
+            or not re.fullmatch(r"rehearsals/" + base.name + r"/attempt-[0-9]{2}/", prefix)
+            or not isinstance(expected_backup_receipt, str)
+            or not HASH.fullmatch(expected_backup_receipt)
+            or not isinstance(expected_local_restore, str)
+            or not HASH.fullmatch(expected_local_restore)):
+        raise ValueError("invalid backup point identity")
+    for directory in (workspace, base):
+        if (directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0
+                or stat.S_IMODE(directory.stat().st_mode) != 0o700):
+            raise ValueError("unsafe backup directory")
     marker = Path("/var/lib/bakata/production/installation-in-progress")
     if marker.exists() or marker.is_symlink():
         raise ValueError("installation unreconciled")
@@ -283,34 +305,37 @@ def publish_from_local(client, sts):
                         or after.st_mtime_ns != info.st_mtime_ns):
                     raise ValueError("backup file changed")
                 files[name] = data
-        if sha(files["receipt.json"]) != BACKUP_RECEIPT_SHA:
+        if sha(files["receipt.json"]) != expected_backup_receipt:
             raise ValueError("unexpected backup receipt")
-        if sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA:
+        if sha(files["restore-drill-receipt.json"]) != expected_local_restore:
             raise ValueError("unexpected local restore receipt")
         validate_local(files)
         client_pair(client, sts)
         identity(sts, "BakataCandidateBackupPublisher")
         sdk_contract(client)
-        if (ROOT / PIN_NAME).exists() or (ROOT / PIN_NAME).is_symlink():
+        if (workspace / pin_name).exists() or (workspace / pin_name).is_symlink():
             raise ValueError("pin already exists")
-        journal = ExclusiveJournal(ROOT)
+        journal = ExclusiveJournal(workspace, journal_name)
         try:
-            pin = publish(client, sts, files, journal)
-            pin_hash = persist_pin(ROOT, pin)
+            pin = publish(client, sts, files, journal, prefix)
+            pin_hash = persist_pin(workspace, pin, pin_name)
             journal("pin-persisted", {"pin_sha256": pin_hash})
-            return {"pin_sha256": pin_hash, "receipt": pin}
+            return {"pin_sha256": pin_hash, "receipt": pin, "prefix": prefix,
+                    "backup_name": base.name, "pin_name": pin_name}
         finally:
             journal.close()
 
 
-def download(client, name, entry):
+def download(client, name, entry, prefix=PREFIX):
     if (name not in (*FILES, FINAL) or not isinstance(entry, dict)
             or set(entry) != {"version", "sha256", "bytes"}
+            or not isinstance(prefix, str)
+            or not re.fullmatch(r"rehearsals/backup-[0-9]{8}T[0-9]{6}Z/attempt-[0-9]{2}/", prefix)
             or not version(entry["version"]) or not isinstance(entry["sha256"], str)
             or not HASH.fullmatch(entry["sha256"]) or type(entry["bytes"]) is not int
             or not 0 < entry["bytes"] <= MAX_OBJECT):
         raise ValueError("invalid pinned object")
-    response = client.get_object(Bucket=BUCKET, Key=PREFIX + name, VersionId=entry["version"],
+    response = client.get_object(Bucket=BUCKET, Key=prefix + name, VersionId=entry["version"],
                                  ExpectedBucketOwner=ACCOUNT, ChecksumMode="ENABLED")
     body = response["Body"]
     try:
@@ -325,20 +350,20 @@ def download(client, name, entry):
     return data
 
 
-def fetch_verified(client, sts, pin):
+def fetch_verified(client, sts, pin, prefix=PREFIX):
     """Download only pinned versions; returned bytes are confidential."""
     client_pair(client, sts)
     identity(sts, "BakataCandidateBackupRestore")
     sdk_contract(client)
     check_pin(pin)
-    receipt = parse_json(download(client, FINAL, pin))
+    receipt = parse_json(download(client, FINAL, pin, prefix))
     if (not isinstance(receipt, dict) or set(receipt) !=
             {"schema", "candidate", "backup", "objects", "source_commit", "runtime_digest", "restore_verified"}
             or receipt["schema"] != "bakata-remote-backup-v1" or receipt["candidate"] != "bakata-prod-2gb"
             or receipt["backup"] != "backup-20261209T130701Z" or receipt["restore_verified"] is not False
             or not isinstance(receipt["objects"], dict) or set(receipt["objects"]) != set(FILES)):
         raise ValueError("remote receipt mismatch")
-    files = {name: download(client, name, receipt["objects"][name]) for name in FILES}
+    files = {name: download(client, name, receipt["objects"][name], prefix) for name in FILES}
     commit, runtime = validate_local(files)
     if (commit, runtime) != (receipt["source_commit"], receipt["runtime_digest"]):
         raise ValueError("runtime binding mismatch")
@@ -355,22 +380,29 @@ def reconcile_version(client, sts, name, pin):
             "bytes": len(data), "publication_resumed": False}
 
 
-def restore_isolated(files, remote_pin):
+def restore_isolated(files, remote_pin, *, expected_backup_receipt=None,
+                     expected_local_restore=None, workspace=None,
+                     journal_name="remote-restore-attempt-01.jsonl"):
     """Restore already-verified bytes in disposable resources on the reviewed host."""
     import fcntl
     import shutil
     import bakata_candidate_backup_restore_drill as drill
     from bakata_candidate_backup import LOCK, ROOT
 
+    workspace = Path(workspace) if workspace is not None else ROOT
+    expected_backup_receipt = expected_backup_receipt or BACKUP_RECEIPT_SHA
+    expected_local_restore = expected_local_restore or LOCAL_RESTORE_SHA
     validate_local(files)
     check_pin(remote_pin)
-    if (sha(files["receipt.json"]) != BACKUP_RECEIPT_SHA
-            or sha(files["restore-drill-receipt.json"]) != LOCAL_RESTORE_SHA):
+    if (not isinstance(expected_backup_receipt, str) or not HASH.fullmatch(expected_backup_receipt)
+            or not isinstance(expected_local_restore, str) or not HASH.fullmatch(expected_local_restore)
+            or sha(files["receipt.json"]) != expected_backup_receipt
+            or sha(files["restore-drill-receipt.json"]) != expected_local_restore):
         raise ValueError("unexpected local backup evidence")
     require_candidate_host()
-    if (ROOT.is_symlink() or not ROOT.is_dir() or ROOT.stat().st_uid != 0
-            or stat.S_IMODE(ROOT.stat().st_mode) != 0o700
-            or shutil.disk_usage(ROOT).free < 2 * 1024**3):
+    if (workspace.is_symlink() or not workspace.is_dir() or workspace.stat().st_uid != 0
+            or stat.S_IMODE(workspace.stat().st_mode) != 0o700
+            or shutil.disk_usage(workspace).free < 2 * 1024**3):
         raise ValueError("unsafe restore workspace")
     descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r+b") as lock:
@@ -381,11 +413,11 @@ def restore_isolated(files, remote_pin):
         marker = Path("/var/lib/bakata/production/installation-in-progress")
         if marker.exists() or marker.is_symlink():
             raise ValueError("installation unreconciled")
-        journal = ExclusiveJournal(ROOT, "remote-restore-attempt-01.jsonl")
+        journal = ExclusiveJournal(workspace, journal_name)
         try:
             journal("started", {"backup_receipt_sha256": sha(files["receipt.json"]),
                                 "remote_receipt": remote_pin})
-            with tempfile.TemporaryDirectory(prefix=".remote-restore-", dir=ROOT) as temporary:
+            with tempfile.TemporaryDirectory(prefix=".remote-restore-", dir=workspace) as temporary:
                 stage = Path(temporary)
                 for name in FILES[:2]:
                     fd = os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -404,7 +436,14 @@ def restore_isolated(files, remote_pin):
             journal.close()
 
 
-def restore_from_s3(client, sts, pin_directory, expected_pin_sha):
+def restore_from_s3(client, sts, pin_directory, expected_pin_sha, *, pin_name=None,
+                    prefix=None, workspace=None, journal_name="remote-restore-attempt-01.jsonl",
+                    expected_backup_receipt=None, expected_local_restore=None):
     """Require an independently supplied pin hash; restore only isolated resources."""
-    pin = read_pin(pin_directory, expected_pin_sha)
-    return restore_isolated(fetch_verified(client, sts, pin), pin)
+    pin_name = pin_name or PIN_NAME
+    prefix = prefix if prefix is not None else PREFIX
+    pin = read_pin(pin_directory, expected_pin_sha, pin_name)
+    return restore_isolated(fetch_verified(client, sts, pin, prefix), pin,
+                            expected_backup_receipt=expected_backup_receipt,
+                            expected_local_restore=expected_local_restore,
+                            workspace=workspace, journal_name=journal_name)
