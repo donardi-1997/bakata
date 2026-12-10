@@ -129,6 +129,26 @@ def admission(data, *, now, hostname):
     return data
 
 
+def unchanged_runtime(before, *, daemon, commerce):
+    """Post-install check without re-running the pre-install unit policy."""
+    require(daemon == before["docker"] and commerce == before["commerce"],
+            "Commercial runtime changed during install")
+    return {"docker": daemon, "commerce": commerce}
+
+
+def post_install_check(before, *, unit_states, daemon, commerce):
+    """Installed units are expected to be loaded and inactive.
+
+    The migration preflight classifies them as unexpected because it is a
+    pre-install gate; reusing it here would always reject a successful install.
+    """
+    for name in package.NAMES:
+        state = unit_states[name]
+        require(state.get("load") == "loaded" and state.get("active") == "inactive",
+                "Boot unit not inactive: " + name)
+    return unchanged_runtime(before, daemon=daemon, commerce=commerce)
+
+
 def plan(raw, commit, digest):
     files = package.verify(raw, commit, digest)
     release = {path.removeprefix("release/"): data for path, data in files.items()
@@ -242,7 +262,8 @@ class Transaction:
             package.atomic(self.receipt, json.dumps(self.accepted(), sort_keys=True).encode(), 0o600)
             return self.accepted()
 
-    def rollback(self, *, validate=lambda: None, fault=lambda phase, name: None):
+    def rollback(self, *, validate=lambda: None, fault=lambda phase, name: None,
+                 reload=lambda: None):
         with self.locked():
             data = json.loads(read_exact(self.journal, 0o600))
             require(data.get("schema") == JOURNAL_SCHEMA
@@ -282,6 +303,7 @@ class Transaction:
                                data["previous"]["dropin"]["mode"])
             if self.units.is_dir():
                 package.syncdir(self.units)
+            reload()
             if not os.path.lexists(self.rolled_back):
                 package.atomic(self.rolled_back, package.json.dumps(
                     {"schema": "bakata-boot-install-rollback-v1",
@@ -312,29 +334,25 @@ def main():
     import research_boot_production_preflight as preflight
     before = preflight.inspect_production()
     require(before["mode"] == "first-install", "Clean host required for a new boot release")
-    for name, state in preflight.boot_units().items():
+    for name, state in preflight.unit_states().items():
         if name in package.NAMES:
-            require(state["ActiveState"] != "active", "Boot unit already active: " + name)
+            require(state.get("active") != "active", "Boot unit already active: " + name)
     transaction = Transaction("/", plan_value, admission_value,
                               docker=before["docker"], commerce=before["commerce"])
 
     def validate():
         subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60)
-        states = {name: preflight.boot_units()[name] for name in package.NAMES}
-        for name, state in states.items():
-            require(state["LoadState"] == "loaded" and state["ActiveState"] == "inactive",
-                    "Boot unit not inactive: " + name)
         subprocess.run(["/usr/bin/systemd-analyze", "verify", "--man=no", "--generators=no",
                         *("/etc/systemd/system/"+name for name in package.NAMES)],
                        check=True, timeout=90)
-        after = preflight.inspect_production()
-        require(after["docker"] == before["docker"] and after["commerce"] == before["commerce"],
-                "Commercial runtime changed during install")
+        post_install_check(before, unit_states=preflight.unit_states(),
+                           daemon=preflight.daemon(), commerce=preflight.commerce())
 
     if args.action == "install":
         result = transaction.install(validate=validate)
     else:
-        result = transaction.rollback(validate=lambda: None)
+        result = transaction.rollback(reload=lambda: subprocess.run(
+            ["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60))
     print(json.dumps(result, sort_keys=True))
 
 

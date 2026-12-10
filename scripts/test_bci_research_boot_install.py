@@ -5,7 +5,8 @@ import unittest
 
 import research_boot_release_package as package
 from research_boot_install_transaction import (ADMISSION_SCHEMA, APPROVED, LINKS,
-    PASS, Transaction, admission)
+    PASS, Transaction, admission, post_install_check, unchanged_runtime)
+from research_boot_production_preflight import classify_units
 
 
 class BootInstallTests(unittest.TestCase):
@@ -87,6 +88,36 @@ class BootInstallTests(unittest.TestCase):
                     {**self.admission, "commit": "x"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 admission(bad, now=self.NOW, hostname=os.uname().nodename)
+
+    def test_post_install_accepts_loaded_inactive_units_unlike_migration_gate(self):
+        installed = {name: {"load": "loaded", "active": "inactive", "enabled": "static"}
+                     for name in package.NAMES}
+        before = {"docker": {"MainPID": "1"}, "commerce": {"mode": "composite"}}
+        result = post_install_check(before, unit_states=installed,
+                                    daemon=before["docker"], commerce=before["commerce"])
+        self.assertEqual(result, before)
+        # The pre-install migration policy must keep rejecting this state: that
+        # is exactly why the installer cannot reuse it after installation.
+        with self.assertRaisesRegex(ValueError, "Unexpected existing boot unit"):
+            classify_units(installed)
+        for name, state in (("active", {"active": "active"}),
+                            ("missing", {"load": "not-found"})):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "not inactive"):
+                post_install_check(before, unit_states={
+                    **installed, package.NAMES[0]: {**installed[package.NAMES[0]], **state}},
+                    daemon=before["docker"], commerce=before["commerce"])
+        with self.assertRaisesRegex(ValueError, "Commercial runtime changed"):
+            post_install_check(before, unit_states=installed,
+                               daemon={"MainPID": "2"}, commerce=before["commerce"])
+
+    def test_rollback_reloads_only_after_restoring(self):
+        transaction = self.transaction()
+        transaction.install()
+        observed = []
+        result = transaction.rollback(reload=lambda: observed.append(
+            {name: (transaction.units/name).exists() for name in package.NAMES}))
+        self.assertEqual(result["state"], "ROLLED_BACK")
+        self.assertEqual(observed, [{name: False for name in package.NAMES}])
 
     def test_legacy_pilot_unit_is_not_packaged_or_linked(self):
         self.assertNotIn("bakata-live-pilot-recovery.service", package.NAMES)

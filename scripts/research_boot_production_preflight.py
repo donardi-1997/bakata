@@ -75,7 +75,8 @@ def classify_units(states):
     return {name:dict(states[name]) for name in sorted(states)}
 
 
-def boot_units():
+def unit_states():
+    """Raw observations only; migration policy is applied by classify_units."""
     states={}
     for name in UNITS:
         states[name]={"load":command("/usr/bin/systemctl","show",name,"-p","LoadState","--value")}
@@ -88,7 +89,11 @@ def boot_units():
                     and s.st_uid==0 and stat.S_IMODE(s.st_mode) in (0o600,0o644)
                     and 0<s.st_size<=8192,"Boot egress unit custody")
             states[name]["sha256"]=hashlib.sha256(fragment.read_bytes()).hexdigest()
-    return classify_units(states)
+    return states
+
+
+def boot_units():
+    return classify_units(unit_states())
 
 
 def prior_recovery():
