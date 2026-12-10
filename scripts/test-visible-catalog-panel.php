@@ -93,13 +93,17 @@ echo "Customer service factual read-only reader PASS\n";
 
 $auth=\Bakata\Core\Intelligence\RecommendationAuthorization::class;
 $clock=1796830000;
-$unapproved=['schema'=>'bakata-recommendation-policy-v1','approved'=>false,'approval_ref'=>null,
+$unapproved=['schema'=>'bakata-recommendation-policy-v2','criterion_version'=>'customer-recommendation-criterion-v1','approved'=>false,'approval_ref'=>null,
  'valid_until'=>null,'allowed_actions'=>[],'min_margin_bps'=>null,'allowed_risk_flags'=>[],'max_age_seconds'=>null];
-$policy=['schema'=>'bakata-recommendation-policy-v1','approved'=>true,'approval_ref'=>'owner-policy-1',
+$policy=['schema'=>'bakata-recommendation-policy-v2','criterion_version'=>'customer-recommendation-criterion-v1','approved'=>true,'approval_ref'=>'owner-policy-1',
  'valid_until'=>$clock+3600,'allowed_actions'=>['scale'],'min_margin_bps'=>2000,
  'allowed_risk_flags'=>['reviewed'],'max_age_seconds'=>3600];
 $rec=['product_ref'=>'dropi-1-96','action'=>'scale','margin_bps'=>2500,
- 'risk_flags'=>['reviewed'],'as_of'=>$clock-60,'evidence_refs'=>['review-1']];
+ 'risk_flags'=>['reviewed'],'as_of'=>$clock-60,'evidence_as_of'=>$clock-120,
+ 'published'=>true,'commercially_authorized'=>true,'price_verified'=>true,
+ 'stock_verified'=>true,'availability_verified'=>true,
+ 'profitability_evidence_ref'=>'profit-1','logistics_evidence_ref'=>'logistics-1',
+ 'evidence_refs'=>['review-1','profit-1','logistics-1']];
 ck($auth::evaluate($rec,$policy,$clock)['authorized']===true);
 foreach ([['action'=>'hold'],['margin_bps'=>100],['risk_flags'=>['unreviewed']],
           ['as_of'=>$clock-7200],['as_of'=>$clock+60],['evidence_refs'=>[]]] as $bad) {
@@ -107,6 +111,17 @@ foreach ([['action'=>'hold'],['margin_bps'=>100],['risk_flags'=>['unreviewed']],
  $check=$auth::evaluate($mut,$policy,$clock);
  ck($check['authorized']===false && $check['reasons']!==[]);
 }
+foreach ([['published','not-published'],['commercially_authorized','not-commercially-authorized'],
+          ['price_verified','price-unverified'],['stock_verified','stock-unverified'],
+          ['availability_verified','availability-unverified']] as [$field,$reason]) {
+ $mut=$rec;$mut[$field]=false;
+ $check=$auth::evaluate($mut,$policy,$clock);
+ ck($check['authorized']===false && in_array($reason,$check['reasons'],true));
+}
+$mut=$rec;$mut['evidence_as_of']=$clock-7200;
+ck(in_array('evidence-stale',$auth::evaluate($mut,$policy,$clock)['reasons'],true));
+$mut=$rec;$mut['evidence_as_of']=$clock+60;
+ck(in_array('evidence-future',$auth::evaluate($mut,$policy,$clock)['reasons'],true));
 ck($auth::evaluate($rec,null,$clock)['reasons']===['policy-missing']);
 ck($auth::evaluate($rec,$unapproved,$clock)['reasons']===['policy-unapproved']);
 ck($auth::evaluate($rec,array_merge($policy,['valid_until'=>$clock-1]),$clock)['reasons']===['policy-expired']);
