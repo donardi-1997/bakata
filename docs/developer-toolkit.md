@@ -252,6 +252,7 @@ python scripts\bci.py e2e run customer-service
 | `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
 | `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
 | `recovery` | sí | migración HPOS, rollback a posts storage y restauración de base de datos |
+| `scheduler` | sí | Action Scheduler: encolado, ejecución del callback y cola vacía |
 | `release-recovery` | no | identidad de release, install/rollback/recuperación desde `/srv/bakata/current` (WSL) y contrato de arranque del runtime compuesto |
 | `runtime-rehearsal` | no | ensayo WP/MariaDB de migración, rollback y recuperación con Docker aislado (WSL) |
 | `control-portal` | no | inventario read-only del portal Control con backend simulado |
@@ -311,6 +312,7 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `commerce` | 145.2 s (10/10) |
 | `account` | 191.8 s (11/11) |
 | `recovery` | 86.0 s (1/1) |
+| `scheduler` | 26.6 s (1/1) |
 | `release-recovery` | 1.3 s (2/2) |
 | `runtime-rehearsal` | 28.9 s (1/1) |
 | `analytics` | 14.1 s (2/2) |

@@ -1,4 +1,4 @@
-"""Concurrent, joined preparation of two independent browser QA prerequisites."""
+"""Concurrent, joined preparation of isolated Store and locked npm/Chromium."""
 import os
 import subprocess
 import sys
@@ -21,6 +21,7 @@ def run_pair(commands):
 def main():
     if (len(sys.argv) != 2 or sys.argv[1] not in ("", "true", "false")
             or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or not os.environ.get("GITHUB_RUN_ID")
             or not os.environ.get("GITHUB_JOB")
             or os.environ.get("COMPOSE_PROJECT_NAME") !=
@@ -28,11 +29,11 @@ def main():
         raise SystemExit("Parallel setup requires a prepared isolated CI store")
     started = time.monotonic()
     chromium, store = run_pair([
-        ["bash", "scripts/bci-chromium-runtime.sh", sys.argv[1]],
-        ["bash", "scripts/bootstrap.sh"],
+        ["bash", "scripts/bci-browser-runtime.sh", sys.argv[1]],
+        ["bash", "scripts/bootstrap.sh", "--ci-isolated-browser"],
     ])
     timing = (f"BCI_TIMING parallel_setup_seconds={time.monotonic()-started:.2f} "
-              f"chromium_seconds={chromium[1]} bootstrap_seconds={store[1]} "
+              f"browser_runtime_seconds={chromium[1]} bootstrap_seconds={store[1]} "
               f"chromium_exit={chromium[0]} bootstrap_exit={store[0]}")
     print(timing, flush=True)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
