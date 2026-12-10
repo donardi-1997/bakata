@@ -20,7 +20,7 @@ def agent_row(**over):
 def document(rows=None, **over):
     rows = rows if rows is not None else [agent_row()]
     counts = {"registered": sum(1 for r in rows if r["registered"]),
-              "active": sum(1 for r in rows if r["active_session"]),
+              "active": sum(1 for r in rows if r["active_session"] is True),
               "blockers": sum(r["blockers"] for r in rows),
               "pending_messages": sum(r["pending_messages"] for r in rows)}
     row = {"schema": "bakata-bab-aggregate-v1", "generated_at": NOW - 60,
@@ -47,7 +47,7 @@ class BabAggregateTests(unittest.TestCase):
         self.assertEqual(bab.aggregate(document([agent_row(registered=False, active_session=True)]), NOW)["state"], "unknown")
 
     def test_invalid_rows(self):
-        for broken in (agent_row(id="A9"), agent_row(blockers=-1), agent_row(blockers=True),
+        for broken in (agent_row(id="A0"), agent_row(blockers=-1), agent_row(blockers=True),
                        agent_row(extra="x"), agent_row(last_activity="now"),
                        agent_row(pending_messages=1.5)):
             self.assertEqual(bab.aggregate(document([broken]), NOW)["state"], "unknown", broken)
@@ -74,3 +74,25 @@ class BabAggregateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtendedAgentTests(unittest.TestCase):
+    def test_unknown_session_is_not_active(self):
+        rows = [agent_row(active_session="unknown")]
+        view = bab.aggregate(document(rows), NOW)
+        self.assertEqual(view["state"], "fresh")
+        labels = bab.indicators(view)
+        self.assertEqual((labels["active"], labels["active_unknown"]), (0, 1))
+
+    def test_a6_and_beyond_are_supported(self):
+        rows = [agent_row(id="A6"), agent_row(id="A12")]
+        counts = {"registered": 2, "active": 2, "blockers": 0, "pending_messages": 4}
+        view = bab.aggregate(document(rows, counts=counts), NOW)
+        self.assertEqual(view["state"], "fresh")
+        self.assertEqual([r["id"] for r in view["agents"]], ["A6", "A12"])
+
+    def test_invalid_session_values_rejected(self):
+        for bad in ("active", 1, None):
+            self.assertEqual(bab.aggregate(document([agent_row(active_session=bad)]), NOW)["state"], "unknown")
+        self.assertEqual(bab.aggregate(document([agent_row(id="a1")]), NOW)["state"], "unknown")
+
