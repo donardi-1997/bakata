@@ -24,11 +24,12 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 
 | Item | Status | Evidence / next action |
 |---|---|---|
-| CI timing and cache audit | next | Collect per-job times from recent `ci.yml` runs; compare lanes |
-| Foundation checks optimization | next | Identify duplicated setup in `offline_contracts` |
-| Full CI optimization | next | Parallel lanes already exist; look for artifact reuse |
-| Dropify catalog validation | next | Audit workflow steps and caches |
-| Playwright runtime reuse | next | Centralized browser cache exists; check CI download step |
+| CI timing and cache audit | done | `docs/ci/timing-audit-2026-12-09.md` + `dev_ci_audit.py` (`bci.py ci-audit`) |
+| Foundation checks optimization | done | actionlint binary cache: `offline_contracts` 69 s -> 59 s (-10 s) |
+| Full CI optimization | done | Playwright shell cache: browser setup 48 s -> 34 s (-29 %); critical-path headroom is now ~20 s |
+| Topology V3 decision | done (deferred) | 2026-12-09 decision: keep V2 (A) until Control activation; re-evaluate C with a coordinated migration and benchmarks |
+| Dropify catalog validation | deferred | Audited: critical path is real install/activate coverage; pre-baking or sharing the store would reduce what is validated |
+| Playwright runtime reuse | done | Shell-only CI cache: restore 14.5 s -> 8.0 s (-45 %), browser setup 48 s -> 34 s (-29 %) |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
 | Parallelization / failure diagnostics | in-progress | `bci.py resume`, `dev_domains` domain output, evidence bundles |
 | Reproducible benchmarks | done | `dev_bench.py --repeat/--baseline/--compare` |
@@ -43,7 +44,11 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Customer Service E2E | done | `e2e run customer-service`: WhatsApp foundation contract |
 | Reusable E2E runner + isolated base URL | done | `dev_e2e.py`; all browser scripts honor `BAKATA_QA_BASE_URL` |
 | Migrations / HPOS / rollback / recovery | done | `e2e run recovery`: HPOS enable/sync/mutate/disable + DB export/import restore |
+| Release identity / dynamic startup / rollback recovery | done | `e2e run release-recovery`: 18/18 release-executor tests under WSL + composite-runtime startup contract; coordinated with Agent 3's runtime docs |
+| WP/Woo/DB independent reproduction | done | `e2e run runtime-rehearsal`: isolated WP/MariaDB migration + recovery, PASS 28.9 s |
+| Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
+| Action Scheduler E2E | done | `e2e run scheduler`: action queued, callback executed (`result=ran`), queue empty afterwards |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
@@ -52,7 +57,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Item | Status | Evidence / next action |
 |---|---|---|
 | RAM limits for heavy work | done | `dev_slot` (2 slots on 16 GB), sandbox memory caps |
-| CPU/Docker disk optimization | in-progress | Inventory reports 8.54 GB reclaimable images + 2.4 GB build cache |
+| CPU/Docker disk optimization | in-progress | Inventory reports shared reclaimable space; guarded per-project cleanup (`--docker-apply`, dry-run default) delivered; pruning shared images/build cache still needs operator authorization |
 | Tool evaluation | done | Composer, WP-CLI, Mailpit, Moto, DuckDB, Playwright, Trivy, zizmor, actionlint |
 | Reduce manual diagnosis | done | `dev_doctor` 3.4 s, `preflight` 3.7 s |
 | Operational documentation | in-progress | `docs/developer-toolkit.md` kept with measurements |
@@ -71,6 +76,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
 | Local E2E `account` / `recovery` | 191.8 s / 86.0 s (both pass) |
 | Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
+| Local E2E `scheduler` | 26.6 s (pass) |
 | Adoption audit (3 filtered worktrees) | 12.7 s |
 
 ## Conventions

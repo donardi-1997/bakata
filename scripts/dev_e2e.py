@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shlex
 import sys
 import time
 
@@ -21,11 +23,13 @@ import dev_common as common
 import dev_sandbox
 import dev_slot
 
-SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "control-portal",
-             "intelligence", "customer-service", "provider-failures")
-SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery"})
-OFFLINE_SCENARIOS = frozenset({"control-portal", "intelligence", "customer-service",
-                              "provider-failures"})
+SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "scheduler",
+             "release-recovery", "runtime-rehearsal", "control-portal", "intelligence",
+             "customer-service", "provider-failures")
+SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery",
+                               "scheduler"})
+OFFLINE_SCENARIOS = frozenset({"release-recovery", "runtime-rehearsal", "control-portal",
+                              "intelligence", "customer-service", "provider-failures"})
 
 
 @dataclass
@@ -74,6 +78,19 @@ def plan_scenario(name, sandbox=None, root=None):
             Step("Dynamo conditional-write failure mutations", "tool-python",
                  ["scripts/test-research-pair-dynamo-mutations.py"]),
         ]
+    if name == "release-recovery":
+        return [
+            Step("release identity, install, rollback and recovery", "wsl-python",
+                 ["scripts/test_bakata_prod_release_executor.py"]),
+            Step("composite runtime startup contract", "tool-python",
+                 ["scripts/test_bci_composite_runtime.py"]),
+        ]
+    if name == "runtime-rehearsal":
+        return [
+            Step("WP/MariaDB migration and recovery rehearsal", "wsl-python",
+                 ["scripts/test_runtime_wp_db_rehearsal.py"],
+                 env={"BAKATA_WP_DB_REHEARSAL": "1"}),
+        ]
     _require_sandbox(sandbox, root)
     if name == "catalog":
         return [
@@ -94,6 +111,11 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("HPOS migration, rollback and DB restore", "wp-script",
                  script="scripts/recovery-hpos-rollback.sh"),
+        ]
+    if name == "scheduler":
+        return [
+            Step("Action Scheduler execution probe", "wp-script",
+                 script="scripts/scheduler-action-probe.sh"),
         ]
     if name == "commerce":
         return [
@@ -134,6 +156,10 @@ def qa_environment(values, run_id, base=None):
     return environment
 
 
+def safe_step_name(name):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name or "").strip("-") or "step"
+
+
 def parse_account_output(output):
     values = {}
     for line in (output or "").splitlines():
@@ -156,6 +182,18 @@ def bash_executable():
         if candidate.is_file():
             return str(candidate)
     return common.which("bash")
+
+
+def to_wsl_path(path):
+    """Convert a Windows drive path to its WSL /mnt equivalent."""
+    resolved = Path(path).resolve()
+    if os.name != "nt":
+        return str(resolved)
+    posix = resolved.as_posix()
+    drive = resolved.drive.rstrip(":")
+    if not drive or len(drive) != 1:
+        return posix
+    return "/mnt/" + drive.lower() + posix[len(resolved.drive):]
 
 
 def ensure_fonts(root=common.ROOT):
@@ -242,7 +280,18 @@ def step_command(step, sandbox, values, context, root=None):
             sandbox, run_args + ["cli", "sh", "-eu", "-c", script], root=root,
         )
         return argv, {}, common.ROOT
-    if step.kind == "tool-python":
+    if step.kind in {"tool-python", "wsl-python"}:
+        if step.kind == "wsl-python" and os.name == "nt" and common.which("wsl"):
+            assignments = " ".join(
+                f"{key}={shlex.quote(str(value))}"
+                for key, value in {"PYTHONPATH": "services/intelligence", **step.env}.items()
+            )
+            inner = (
+                "cd " + shlex.quote(to_wsl_path(common.ROOT))
+                + f" && {assignments} python3 "
+                + " ".join(shlex.quote(str(argument)) for argument in step.args)
+            )
+            return ["wsl", "-e", "bash", "-lc", inner], {}, common.ROOT
         cache = common.cache_root()
         candidate = cache / "pyenv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         executable = str(candidate) if candidate.exists() else sys.executable
@@ -308,7 +357,8 @@ def run_scenario(name, sandbox=None, root=None, fresh=False, slot_timeout=900,
             step_started = time.perf_counter()
             result = common.run_capture(command, cwd=cwd, timeout=900, env=environment)
             seconds = round(time.perf_counter() - step_started, 2)
-            log = evidence_dir / f"{index:02d}-{step.name.replace(' ', '-')}.log"
+            safe_name = safe_step_name(step.name)
+            log = evidence_dir / f"{index:02d}-{safe_name}.log"
             rendered = " ".join(command)
             secret = context.get("BAKATA_CI_ACCOUNT_PASSWORD")
             if secret:

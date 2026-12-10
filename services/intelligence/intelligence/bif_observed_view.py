@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 
-from .bif_filter import FilterPolicy, screen_bridge
+from .bif_filter import FilterPolicy, screen_bridge, STATES
 from .operational_publish import regular
 from .storage import encode
 
@@ -20,8 +20,6 @@ NAME = "observed-funnel.json"
 SCHEMA = "bakata-bif-observed-view-v1"
 MAX_BYTES = 256*1024
 MAX_DECISIONS = 10
-ORDER = {"shortlisted": 0, "eligible": 1, "watch": 2, "review": 3,
-         "excluded": 4, "blocked": 5}
 COUNT_KEYS = ("blocked", "review", "excluded", "watch", "shortlisted")
 FIELDS = ("schema", "mode", "as_of", "store_id", "policy_digest", "input_digest",
           "evaluated", "counts", "shortlist", "ranking", "ranking_truncated",
@@ -41,8 +39,7 @@ def project(path, store, *, now, policy=None, limit=60, offset=0):
     result = screen_bridge(path, store, now=now, policy=policy,
                            limit=limit, offset=offset)
     summary = result.summary()
-    decisions = sorted(result.decisions,
-                       key=lambda d: (ORDER[d.state], -(d.stock_reported or 0), d.candidate_id))
+    decisions = result.ranking()
     view = {"schema": SCHEMA, "mode": summary["mode"], "as_of": now,
             "store_id": store, "policy_digest": summary["policy_digest"],
             "input_digest": summary["input_digest"], "evaluated": summary["evaluated"],
@@ -79,7 +76,7 @@ def valid(view):
     for entry in view["ranking"]:
         if (not isinstance(entry, dict)
                 or set(entry) != {"position", "candidate_id", "state", "reasons", "stock_reported"}
-                or entry["position"] != previous + 1 or entry["state"] not in ORDER
+                or entry["position"] != previous + 1 or entry["state"] not in STATES
                 or not isinstance(entry["candidate_id"], str)
                 or not isinstance(entry["reasons"], list)
                 or any(not isinstance(reason, str) for reason in entry["reasons"])

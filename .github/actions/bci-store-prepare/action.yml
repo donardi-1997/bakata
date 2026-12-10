@@ -1,11 +1,19 @@
 name: BCI isolated store preparation
-description: Create per-job synthetic credentials and start a disposable Compose project.
+description: Create per-job synthetic credentials and optionally start a disposable Compose project.
+inputs:
+  start-store:
+    description: Start DB and WordPress immediately; false defers startup to joined browser setup.
+    default: 'true'
+    required: false
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        BCI_START_STORE: ${{ inputs.start-store }}
       run: |
         set -euo pipefail
+        case "$BCI_START_STORE" in true|false) ;; *) exit 2 ;; esac
         umask 077
         cp .env.example .env
         for key in WP_ADMIN_PASSWORD DB_PASSWORD DB_ROOT_PASSWORD; do
@@ -16,4 +24,6 @@ runs:
         export COMPOSE_PROJECT_NAME="bci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
         printf 'COMPOSE_PROJECT_NAME=%s\n' "$COMPOSE_PROJECT_NAME" >> "$GITHUB_ENV"
         docker compose config --quiet
-        docker compose up -d db wordpress
+        if [[ "$BCI_START_STORE" == true ]]; then
+          docker compose up -d db wordpress
+        fi

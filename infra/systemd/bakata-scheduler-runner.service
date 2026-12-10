@@ -1,0 +1,16 @@
+[Unit]
+Description=Bounded single Action Scheduler runner for Bakatá PROD
+After=docker.service bakata-prod-runtime.service
+Requires=docker.service
+ConditionPathExists=/run/lock/bakata-candidate-ops.lock
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 /usr/local/lib/bakata/bakata_scheduler_runner.py
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/lock /var/lib/bakata/production

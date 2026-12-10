@@ -51,6 +51,21 @@ class BifFilterTests(unittest.TestCase):
         self.assertFalse(r.summary()["coverage_verified"])
         self.assertEqual(r.summary()["provider_queries"], 0)
 
+    def test_ranking_orders_by_state_then_reported_stock(self):
+        self.ingest([{}, {"simple_stock": 0}, {"simple_stock": None},
+                     {"simple_stock": 4}, {"simple_stock": 9}])
+        r = screen(self.h, now=NOW)
+        ranking = r.ranking()
+        weights = {"shortlisted": 0, "eligible": 1, "watch": 2, "review": 3,
+                   "excluded": 4, "blocked": 5}
+        self.assertEqual({d.candidate_id for d in ranking},
+                         {d.candidate_id for d in r.decisions})
+        self.assertEqual([weights[d.state] for d in ranking],
+                         sorted(weights[d.state] for d in ranking))
+        for state in {d.state for d in ranking}:
+            stocks = [d.stock_reported or 0 for d in ranking if d.state == state]
+            self.assertEqual(stocks, sorted(stocks, reverse=True))
+
     def test_category_policy_and_precedence(self):
         self.ingest([{"categories": ["  Electrónica  "]},
                      {"categories": ["Hogar", "Restringida"]}, {}])

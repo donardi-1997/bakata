@@ -1,0 +1,14 @@
+[Unit]
+Description=Run the bounded Action Scheduler maintenance runner
+Requires=bakata-scheduler-runner.service
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Persistent=false
+Unit=bakata-scheduler-runner.service
+
+[Install]
+WantedBy=timers.target

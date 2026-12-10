@@ -179,8 +179,8 @@ class SlotManager:
         return False
 
 
-def run_in_slot(command, slots=None, timeout=0, ttl=None):
-    manager = SlotManager(slots=slots, ttl=ttl, command=" ".join(command))
+def run_in_slot(command, slots=None, timeout=0, ttl=None, owner=None):
+    manager = SlotManager(slots=slots, ttl=ttl, owner=owner)
     try:
         manager.acquire(timeout=timeout, command=" ".join(command))
     except SlotTimeout as exc:
@@ -262,7 +262,8 @@ def main(argv=None):
         command = command[1:]
     if not command:
         parser.error("run requires a command after --")
-    return run_in_slot(command, slots=args.slots, timeout=args.timeout, ttl=args.ttl)
+    return run_in_slot(command, slots=args.slots, timeout=args.timeout, ttl=args.ttl,
+                       owner=args.owner)
 
 
 if __name__ == "__main__":

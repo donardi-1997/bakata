@@ -4,7 +4,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Catalog.php';
-use Bakata\Core\WhatsApp\{CatalogGateway,CatalogResponder,CheckoutLinks,CommerceAgent,Config,FaqResponder,GroundedRecommender,IntentEngine,RuleBasedAgent,WooCatalogGateway};
+use Bakata\Core\WhatsApp\{CatalogGateway,CatalogResponder,CheckoutLinks,CommerceAgent,CompositeCatalogGateway,Config,FaqResponder,FixedClock,GroundedRecommender,IntelligenceCatalogSource,IntentEngine,RuleBasedAgent,WooCatalogGateway};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC catalog: '.$label);}
 
@@ -87,5 +87,43 @@ $answer=$agent->answer([], 'hola', []);
 co(($answer['tool']??null)===null&&!isset($answer['faq_id']),'unrelated input falls back to rules');
 $answer=$agent->answer([], 'tengo un reclamo por demora', []);
 co(($answer['tool']??null)===null,'a complaint is not answered from the catalog');
+
+// Intelligence bridge: observed facts only, never implicit authorization.
+$intClock=new FixedClock(1700000000);
+$intRows=['rows'=>[
+    ['sku'=>'I-1','title'=>'Camisa observada','display_price_minor'=>5000000,'stock_reported'=>3,'currency'=>null,'commercial_authorized'=>false],
+    ['sku'=>'I-2','title'=>'Autorizada por la fuente','display_price_minor'=>5000000,'stock_reported'=>3,'commercial_authorized'=>true],
+    ['sku'=>'I-3','title'=>'Sin stock','display_price_minor'=>5000000,'stock_reported'=>0],
+    ['sku'=>'I-4','title'=>'Stock desconocido','display_price_minor'=>5000000,'stock_reported'=>null],
+    ['sku'=>'I-5','title'=>'Sin precio','display_price_minor'=>0,'stock_reported'=>5],
+]];
+$intSource=new IntelligenceCatalogSource(
+    static fn(string $q,int $now,int $limit):array=>$intRows,
+    static fn(int $now,array $candidates,?array $policy):array=>['state'=>'awaiting-authorization-criterion','policy_ref'=>null,'reason'=>'sin criterio','commercial_authorized'=>false,'rows'=>[['product_ref'=>'I-1']]],
+    $intClock
+);
+$observedRows=$intSource->search('camisa');
+co(count($observedRows)===1&&$observedRows[0]['sku']==='I-1'&&$observedRows[0]['source']==='intelligence'&&$observedRows[0]['observed']===true,'only confirmed observed facts survive');
+co($observedRows[0]['commercial_authorized']===false&&$observedRows[0]['url']==='','observed facts carry no authorization or link');
+$state=$intSource->recommendationsState();
+co($state['available']===true&&$state['state']==='awaiting-authorization-criterion'&&$state['authorized']===0,'unauthorized recommendations are not surfaced');
+$authorizedSource=new IntelligenceCatalogSource(null,
+    static fn(int $now,array $c,?array $p):array=>['state'=>'authorized-for-read','policy_ref'=>'ref-1','commercial_authorized'=>true,'rows'=>[['product_ref'=>'I-1'],['product_ref'=>'I-2']]],
+    $intClock);
+$state=$authorizedSource->recommendationsState();
+co($state['authorized']===2&&$state['policy_ref']==='ref-1','authorized count is exposed without product data');
+$brokenSource=new IntelligenceCatalogSource(static fn()=>throw new RuntimeException('x'),static fn()=>throw new RuntimeException('x'),$intClock);
+co($brokenSource->search('x')===[]&&$brokenSource->recommendationsState()['available']===false,'intelligence failures fail closed');
+
+// Composite: Woo is authoritative; observed facts only fill an empty result and are labelled.
+$primary=new FakeCatalog([['id'=>7,'sku'=>'W-1','name'=>'Woo','price_minor'=>1000,'in_stock'=>true,'url'=>'']]);
+$composite=new CompositeCatalogGateway($primary,$intSource);
+co(count($composite->search('x'))===1&&$composite->search('x')[0]['sku']==='W-1','primary catalog wins');
+$emptyPrimary=new FakeCatalog([]);
+co((new CompositeCatalogGateway($emptyPrimary,$intSource))->search('x')[0]['sku']==='I-1','observed catalog is a fallback');
+co((new CompositeCatalogGateway($emptyPrimary,$intSource))->product(1)===null,'product detail is never synthesized from observed facts');
+$observedResponder=new CatalogResponder(new CompositeCatalogGateway($emptyPrimary,$intSource),new GroundedRecommender($config));
+co(str_contains($observedResponder->search('x')['text'],'observado'),'observed source is labelled in the answer');
+co(str_contains($verified->search('ropa')['text'],'verificados'),'Woo source keeps the verified wording');
 
 echo "BCC catalog: OK\n";

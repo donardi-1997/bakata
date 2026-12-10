@@ -87,20 +87,91 @@ synthetic WooCommerce draft CRUD" (~59 s), seguido del boot del candidato live.
 La matriz ya reutiliza artefactos del job de preparación; el costo restante es
 trabajo real de instalación/activación en WordPress.
 
+## Actionlint binary cache (measured)
+
+`offline_contracts` restores the pinned actionlint binary instead of running
+`go install` every time (cache saved from protected main only).
+
+| Run | Restore | go install + validate | Save | `offline_contracts` job |
+|---|---:|---:|---:|---:|
+| 48421902388 (cache miss, first main run) | 0 s | 11 s | 2 s | 69 s |
+| 48422280924 (cache hit, next main run) | 3 s | 0 s | skipped | 59 s |
+
+Net: **-10 s (-14.5 %)** in `offline_contracts`, with the same actionlint version
+and the same negative control. Wall clock is unchanged because this lane is not
+the critical path.
+
+## Playwright browser cache
+
+All required CI browser suites launch headless browsers. The cached Playwright
+installation therefore stores only the Chromium headless shell plus ffmpeg
+instead of the full Chromium download. The cache key carries a `-shell` marker,
+so an older full-browser cache is never mistaken for the new layout.
+
+Local size evidence on this workstation:
+
+| Installed browsers | Size |
+|---|---:|
+| full Chromium + headless shell + ffmpeg | 742.7 MiB |
+| headless shell + ffmpeg (CI layout) | ~290.5 MiB |
+
+Measured on the first cache hit after the shell-only cache was saved
+(main run 48426359215, `browser_commerce`):
+
+| Step | Before (full cache) | After (shell cache) | Delta |
+|---|---:|---:|---:|
+| Restore Playwright browser cache | 14.5 s | **8.0 s** | **-6.5 s (-45 %)** |
+| Install/verify Chromium runtime | 26 s | 22.1 s | -3.9 s |
+| Whole "Install isolated browser QA tools" | 48 s | **34 s** | **-14 s (-29 %)** |
+
+No browser engine or headless suite was removed. Headed manual QA still
+installs full Chromium locally, outside CI.
+
+## Post-optimization Full CI shape
+
+Main run 48426359215 (success, cache hits for actionlint and Playwright), per-job
+durations from `bci.py ci-audit`:
+
+| Job | Seconds |
+|---|---:|
+| browser_commerce | 168 |
+| browser_product_account | 148 |
+| browser_admin | 141 |
+| browser_catalog | 139 |
+| backup_restore | 121 |
+| store_runtime | 118 |
+| intelligence_runtime | 67 |
+| offline_contracts | 44 |
+| checks | 9 |
+
+Job durations are the comparable metric; wall time across runs also includes
+queue/dispatch overhead (187 s in this run versus 286 s in the earlier audit
+run), which is not attributable to the caches. The critical path is still
+`browser_commerce`, but its margin over `browser_product_account` is only
+**20 s**. Further browser-setup optimization is therefore capped at about 20 s
+of wall clock before another lane becomes critical; beyond that requires
+sharing the prepared store across jobs (topology/artifact change).
+
+The same comparison also bounds the Playwright claim honestly: the setup step
+dropped 14 s, while the `browser_commerce` job only dropped 6 s (174 s → 168 s)
+because browser test time varies by about that much. Only the setup-step delta
+is attributed to the cache.
+
 ## Recomendaciones priorizadas
 
-| Prioridad | Acción | Ganancia estimada | Riesgo |
+| Prioridad | Acción | Estado / ganancia | Riesgo |
 |---|---|---|---|
-| P0 | Usar el Developer Toolkit local (`quick --domain auto`, `preflight`) para iterar antes de despachar CI | Reduce corridas remotas y tiempo de diagnóstico | Bajo; no cambia CI |
-| P1 | Documentar/automatizar la auditoría de tiempos (`dev_bench` + esta tabla) | Detecta regresiones de duración | Bajo |
-| P2 | Cachear el binario de actionlint por versión | ~10 s en `offline_contracts` | Medio; no mejora el tiempo de pared |
-| P2 | Rebalancear pruebas entre lanes de navegador | ~7 s de pared | Medio-alto; exige revisión de manifiesto/topología |
-| P3 | Dividir `browser_commerce` o pre-hornear el store | ~41 s o más | Alto; topología V3/artefactos compartidos |
+| P0 | Usar el Developer Toolkit local (`quick --domain auto`, `preflight`) | aplicado; menos corridas remotas y diagnóstico más rápido | Bajo |
+| P1 | Auditoría de tiempos reproducible (`dev_bench`, `ci-audit`) | aplicado | Bajo |
+| P2 | Cachear el binario de actionlint | **aplicado: -10 s** en `offline_contracts` | Medio; no cambia wall clock |
+| P2 | Cachear solo el headless shell de Playwright | **aplicado: setup -14 s (-29 %)**, headroom de pared ≤20 s | Medio |
+| P2 | Rebalancear pruebas entre lanes | no aplicado; ganancia ≤20 s | Medio-alto; exige manifiesto/topología |
+| P3 | Compartir el store preparado o dividir `browser_commerce` | no aplicado | Alto; topología V3/artefactos compartidos |
 
-Conclusión: las mejoras seguras de esta iteración están en el plano local
-(preflight, dominios, inventario y benchmark). Las ganancias restantes de CI
-requieren cambios transversales que deben coordinarse con los otros agentes y
-con revisión del contrato de topología; no se aplicaron en esta auditoría.
+Conclusión: se aplicaron y midieron dos optimizaciones de caché sin reducir
+cobertura. La ruta crítica restante es trabajo real de integración; los cambios
+estructurales que quedan deben coordinarse con los otros agentes y con revisión
+del contrato de topología.
 
 ## Condiciones de comparación
 

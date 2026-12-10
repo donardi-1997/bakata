@@ -1,0 +1,72 @@
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from intelligence.commercial_funnel import evaluate
+from intelligence.dropify_bridge import BridgeArchive
+import test_research_live_pilot as fixtures
+
+
+class CommercialFunnelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)/"bridge.sqlite"
+        fixture = fixtures.LivePilotTests(methodName="test_partial_stop_archive_and_no_replay")
+        fixture.now = 1795748400
+        with closing(sqlite3.connect(self.path)) as db:
+            archive = BridgeArchive(db)
+            raw = fixture.raw({"run": "pilot-ci", "store": "1", "page": 1}, count=3)
+            archive.ingest(raw, "ci", datetime.fromtimestamp(fixture.now, timezone.utc))
+        self.now = fixture.now + 10
+        self.inputs = {"schema": "bakata-candidate-inputs-v1", "products": [
+            {"product_ref": "dropi-1-1", "sale_price_minor": 100000,
+             "supplier_cost_minor": 40000, "shipping_minor": 10000,
+             "fixed_fee_minor": 2000, "return_reserve_minor": 3000,
+             "other_cost_minor": 0, "variable_deduction_bps": 500, "ad_cost_minor": 5000,
+             "demand_score": 80, "competition_score": 70, "supplier_score": 90,
+             "logistics_score": 60, "advertising_score": 50, "safety_blocked": False}]}
+
+    def test_stages_merge_into_explainable_selection(self):
+        view = evaluate(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
+        self.assertEqual(view["schema"], "bakata-commercial-funnel-v1")
+        self.assertEqual(view["quality"]["identities"], 3)
+        self.assertEqual(view["selection_ready"], 1)
+        self.assertEqual(view["policy"]["counts"]["states"],
+                         {"ranked": 1, "uncertain": 0, "blocked": 2})
+        self.assertEqual(view["policy"]["counts"]["bands"]["validation-candidate"], 1)
+        first = view["candidates"][0]
+        self.assertEqual((first["product_ref"], first["policy_state"], first["policy_total"],
+                          first["policy_band"]), ("dropi-1-1", "ranked", 83, "validation-candidate"))
+        self.assertEqual(first["margin_bps"], 3500)
+        self.assertEqual(first["max_cpa_minor"], 40000)
+        self.assertEqual(first["break_even_price_minor"], 63158)
+        self.assertTrue(all(item["policy_state"] == "blocked" for item in view["candidates"][1:]))
+        self.assertFalse(view["coverage_verified"])
+        self.assertFalse(view["commercial_authorized"])
+        self.assertEqual(view["provider_queries"], 0)
+
+    def test_without_reviewed_inputs_nothing_is_selected(self):
+        view = evaluate(self.path, "1", now=self.now, limit=10)
+        self.assertEqual(view["selection_ready"], 0)
+        self.assertEqual(view["policy"]["counts"]["states"]["blocked"], 3)
+        self.assertTrue(all(item["policy_band"] is None for item in view["candidates"]))
+
+    def test_empty_page_and_unknown_inputs(self):
+        empty = evaluate(self.path, "1", now=self.now, limit=10, offset=100)
+        self.assertEqual(empty["quality"]["identities"], 0)
+        self.assertEqual(empty["selection_ready"], 0)
+        self.assertEqual(empty["candidates"], [])
+        with self.assertRaises(ValueError):
+            evaluate(self.path, "1", now=self.now, inputs={
+                "schema": "bakata-candidate-inputs-v1",
+                "products": [{"product_ref": "dropi-1-999"}]}, limit=10)
+        with self.assertRaises(ValueError):
+            evaluate(self.path, "1", now=self.now, limit=0)
+
+
+if __name__ == "__main__":
+    unittest.main()

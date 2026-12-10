@@ -617,6 +617,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -680,6 +682,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -786,6 +790,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -863,6 +869,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -1554,6 +1562,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -1619,6 +1629,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -1727,6 +1739,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies
@@ -1806,6 +1820,8 @@ jobs:
           persist-credentials: false
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+        with:
+          start-store: 'false'
       - name: Install isolated browser QA tools
         id: browser_setup
         uses: ./.github/actions/bci-qa-dependencies

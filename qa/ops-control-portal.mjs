@@ -33,7 +33,10 @@ try{
         qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
       scope:"read-only-inventory",deploy_enabled:false}
   };
-  const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  data.bcs={state:"fresh",generated_at:1765000000,document:{schema:"bakata-bcs-control-v1",generated_at:1765000000,health:{ok:true},
+  conversations:{total:5,open:2,human:1,handoffs:1},messages:{recorded:40,failed:1,ambiguous:0},
+  quality:{ai_fallbacks:2},commerce:{cost_minor:150,profitability_minor:null},activation:{whatsapp_send:false,campaigns:false}}};
+const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
   // A synthetic document performs navigation, so each subsequent request
   // is independently intercepted; do not rely on mocked HTTP redirect chains.
@@ -116,7 +119,7 @@ try{
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),9);
+  assert.equal(await nav.getByRole("link").count(),10);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
@@ -129,6 +132,16 @@ try{
   assert.match(await config.innerText(),/Activación: no configurada/);
   assert.match(await config.innerText(),/Activación: pausada/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
+  assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
+  const bcs=page.locator("#bcs");
+  assert.match(await bcs.innerText(),/Customer Service \(BCS\)/i);
+  assert.match(await bcs.innerText(),/Conversaciones abiertas/i);
+  assert.match(await bcs.innerText(),/Atención humana/i);
+  assert.match(await bcs.innerText(),/Beneficio: sin COGS/i);
+  assert.match(await bcs.innerText(),/ninguna bandera activa/i);
+  data.bcs=null;
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await bcs.innerText(),/Proyección no disponible/);
   assert.equal(await releases.locator("[data-target]").count(),2);
   assert.match(await releases.innerText(),/Versiones y commits de main/);
   assert.match(await releases.innerText(),/acceso público sin credencial/);
