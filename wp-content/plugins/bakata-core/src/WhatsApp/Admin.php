@@ -7,7 +7,7 @@ final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     public static function register(): void
-    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
+    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
     public static function menu(): void { add_submenu_page('bakata-intelligence','BCC WhatsApp','BCC WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
     private static function guard(): void { if(!current_user_can(self::CAP))wp_die('Acceso no autorizado.','',['response'=>403]); }
     private static function store(): Store { $db=new WpdbDb($GLOBALS['wpdb']);$cfg=Config::fromWordPress();(new Migrator($db))->migrate();return new Store($db,new SystemClock(),$cfg); }
@@ -30,6 +30,24 @@ final class Admin
         $url=admin_url('admin.php?page='.self::SLUG.'&faq_saved=1'.($parsed['errors']!==[]?'&faq_errors='.count($parsed['errors']):''));
         wp_safe_redirect($url);exit;
     }
+    public static function tag(): void
+    {
+        self::guard();check_admin_referer('bcc_tag');
+        $contactId=absint($_POST['contact_id']??0);
+        $tag=Tags::normalize((string)($_POST['tag']??''))[0]??'';
+        $operation=($_POST['operation']??'add')==='remove'?'remove':'add';
+        if($contactId>0&&$tag!==''){
+            $store=self::store();$contact=$store->contactById($contactId);
+            if($contact!==null){
+                $tags=Tags::normalize((string)($contact['tags']??''));
+                $tags=$operation==='remove'?Tags::remove($tags,$tag):Tags::add($tags,$tag);
+                $store->db->update('contacts',['tags'=>implode(',',$tags),'updated_at'=>time()],['id'=>$contactId]);
+                $store->audit('wp:'.get_current_user_id(),'contact.tag.'.$operation,'contact',(string)$contactId,['tag'=>$tag]);
+            }
+        }
+        self::redirect();
+    }
+
     /** Guided WhatsApp connection checklist; names, counts and URLs only. */
     private static function renderOnboarding(Config $config): void
     {
@@ -77,26 +95,40 @@ final class Admin
         if($detailId>0)$args['conversation_id']=$detailId;
         return add_query_arg($args,admin_url('admin.php'));
     }
+    /** Portable search over preview, name, BSUID, tags, last4 and exact numeric ids. */
+    private static function searchClause(string $query,array &$params): ?string
+    {
+        if($query==='')return null;
+        $like='%'.$query.'%';
+        foreach([$like,$like,$like,$like,$like] as $value)$params[]=$value;
+        $clause='(c.last_preview LIKE ? OR ct.name LIKE ? OR ct.bsuid LIKE ? OR ct.tags LIKE ? OR ct.phone_last4 LIKE ?';
+        if(ctype_digit($query)){$clause.=' OR c.id = ? OR c.contact_id = ?';$params[]=(int)$query;$params[]=(int)$query;}
+        return $clause.')';
+    }
+
     public static function render(): void
     {
         self::guard();$store=self::store();$config=Config::fromWordPress();$status=isset($_GET['status'])&&is_string($_GET['status'])?sanitize_key($_GET['status']):'';$mode=isset($_GET['mode'])&&is_string($_GET['mode'])?sanitize_key($_GET['mode']):'';$query=isset($_GET['q'])&&is_string($_GET['q'])?mb_substr(sanitize_text_field(wp_unslash($_GET['q'])),0,80):'';$detailId=isset($_GET['conversation_id'])&&is_string($_GET['conversation_id'])?absint($_GET['conversation_id']):0;
         if(!in_array($status,['open','closed'],true))$status='';
         if(!in_array($mode,['ai','human','paused'],true))$mode='';
-        $filters=['status'=>$status,'mode'=>$mode,'q'=>$query];
-        $where=[];$params=[];if(in_array($status,['open','closed'],true)){$where[]='c.status=?';$params[]=$status;}if(in_array($mode,['ai','human','paused'],true)){$where[]='c.mode=?';$params[]=$mode;}if($query!==''){$where[]='(c.last_preview LIKE ? OR ct.name LIKE ? OR ct.bsuid LIKE ?)';array_push($params,'%'.$query.'%','%'.$query.'%','%'.$query.'%');}
-        $sql='SELECT c.*,ct.name contact_name,ct.bsuid contact_bsuid,ct.phone_last4 FROM '.$store->db->table('conversations').' c JOIN '.$store->db->table('contacts').' ct ON ct.id=c.contact_id'.($where?' WHERE '.implode(' AND ',$where):'').' ORDER BY c.last_message_at DESC LIMIT 100';
+        $tag=isset($_GET['tag'])&&is_string($_GET['tag'])?(Tags::normalize(sanitize_key($_GET['tag']))[0]??''):'';
+        $filters=['status'=>$status,'mode'=>$mode,'q'=>$query,'tag'=>$tag];
+        $where=[];$params=[];if(in_array($status,['open','closed'],true)){$where[]='c.status=?';$params[]=$status;}if(in_array($mode,['ai','human','paused'],true)){$where[]='c.mode=?';$params[]=$mode;}
+        if($tag!==''){$where[]='(ct.tags = ? OR ct.tags LIKE ? OR ct.tags LIKE ? OR ct.tags LIKE ?)';array_push($params,$tag,$tag.',%','%,'.$tag,'%,'.$tag.',%');}
+        if(($clause=self::searchClause($query,$params))!==null)$where[]=$clause;
+        $sql='SELECT c.*,ct.name contact_name,ct.bsuid contact_bsuid,ct.phone_last4,ct.tags contact_tags FROM '.$store->db->table('conversations').' c JOIN '.$store->db->table('contacts').' ct ON ct.id=c.contact_id'.($where?' WHERE '.implode(' AND ',$where):'').' ORDER BY c.last_message_at DESC LIMIT 100';
         try{$rows=$store->db->all($sql,$params);$operational=true;}catch(\Throwable){$rows=[];$operational=false;}
         $health=Runtime::health();$secretStatus=$config->secretStatus();
         // The takeover queue is independent from the table filter: an operator must not
         // lose AI conversations just because they are browsing human/paused chats.
-        $aiWhere=['c.mode=?'];$aiParams=['ai'];if(in_array($status,['open','closed'],true)){$aiWhere[]='c.status=?';$aiParams[]=$status;}if($query!==''){$aiWhere[]='(c.last_preview LIKE ? OR ct.name LIKE ? OR ct.bsuid LIKE ?)';array_push($aiParams,'%'.$query.'%','%'.$query.'%','%'.$query.'%');}
-        try{$aiRows=$store->db->all('SELECT c.*,ct.name contact_name,ct.bsuid contact_bsuid,ct.phone_last4 FROM '.$store->db->table('conversations').' c JOIN '.$store->db->table('contacts').' ct ON ct.id=c.contact_id WHERE '.implode(' AND ',$aiWhere).' ORDER BY c.last_message_at DESC LIMIT 50',$aiParams);$aiAvailable=true;}catch(\Throwable){$aiRows=[];$aiAvailable=false;}
+        $aiWhere=['c.mode=?'];$aiParams=['ai'];if(in_array($status,['open','closed'],true)){$aiWhere[]='c.status=?';$aiParams[]=$status;}if(($clause=self::searchClause($query,$aiParams))!==null)$aiWhere[]=$clause;
+        try{$aiRows=$store->db->all('SELECT c.*,ct.name contact_name,ct.bsuid contact_bsuid,ct.phone_last4,ct.tags contact_tags FROM '.$store->db->table('conversations').' c JOIN '.$store->db->table('contacts').' ct ON ct.id=c.contact_id WHERE '.implode(' AND ',$aiWhere).' ORDER BY c.last_message_at DESC LIMIT 50',$aiParams);$aiAvailable=true;}catch(\Throwable){$aiRows=[];$aiAvailable=false;}
         echo '<div class="wrap bk-intel bk-bcc-app">'.AdminCharts::header('BCC WhatsApp','Centro de conversaciones · supervisa la IA, toma el control cuando lo necesites y protege la privacidad.',AdminCharts::badge($operational&&$health['ok']?'Operativo':'Requiere revisión',$operational&&$health['ok']?'success':'warning'));
         $metric=(new Metrics($store))->snapshot(time()-86400,time()+1);echo AdminCharts::kpis([['label'=>'Mensajes 24h','value'=>(string)$metric['messages'],'hint'=>'salientes registrados','tone'=>'primary'],['label'=>'Enviados','value'=>(string)$metric['sent'],'hint'=>'estado confirmado','tone'=>'success'],['label'=>'Fallidos','value'=>(string)$metric['failed'],'hint'=>'requieren revisión','tone'=>$metric['failed']?'error':'muted'],['label'=>'Costo Meta','value'=>AdminCharts::money($metric['cost_minor']),'hint'=>'estimado; no gasto real','tone'=>'accent'],['label'=>'Conversiones','value'=>(string)$metric['conversions'],'hint'=>'atribución disponible','tone'=>'warning']]);
         if(current_user_can('manage_options'))echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-intelligence')).'">Volver a Intelligence</a></p>';
         echo '<nav class="bk-detail-nav" aria-label="Secciones de conversaciones"><a href="#bk-bcc-inbox">Bandeja</a><a href="#bk-bcc-supervision">Supervisión IA</a><a href="#bk-bcc-operations">Configuración y estado</a><a href="#bk-bcc-privacy">Privacidad</a></nav>';
         echo '<div class="bk-bcc-workspace'.($detailId?' has-detail':'').'"><section id="bk-bcc-inbox" aria-label="Bandeja de conversaciones">';
-        echo '<form method="get" class="bk-card bk-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"/><label>Buscar <input type="search" name="q" value="'.esc_attr($query).'" maxlength="80"/></label><label>Estado <select name="status"><option value="">Todos</option><option value="open"'.selected($status,'open',false).'>Abierta</option><option value="closed"'.selected($status,'closed',false).'>Cerrada</option></select></label><label>Modo <select name="mode"><option value="">Todos</option><option value="ai"'.selected($mode,'ai',false).'>IA</option><option value="human"'.selected($mode,'human',false).'>Humano</option><option value="paused"'.selected($mode,'paused',false).'>Pausada</option></select></label> '.get_submit_button('Filtrar','secondary','',false).' <a class="button" href="'.esc_url(self::filterUrl([])).'">Limpiar filtros</a></form>';
+        echo '<form method="get" class="bk-card bk-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"/><label>Buscar <input type="search" name="q" value="'.esc_attr($query).'" maxlength="80"/></label><label>Etiqueta <input type="text" name="tag" value="'.esc_attr($tag).'" maxlength="40" pattern="[a-zA-Z0-9_-]+"/></label><label>Estado <select name="status"><option value="">Todos</option><option value="open"'.selected($status,'open',false).'>Abierta</option><option value="closed"'.selected($status,'closed',false).'>Cerrada</option></select></label><label>Modo <select name="mode"><option value="">Todos</option><option value="ai"'.selected($mode,'ai',false).'>IA</option><option value="human"'.selected($mode,'human',false).'>Humano</option><option value="paused"'.selected($mode,'paused',false).'>Pausada</option></select></label> '.get_submit_button('Filtrar','secondary','',false).' <a class="button" href="'.esc_url(self::filterUrl([])).'">Limpiar filtros</a></form>';
         echo '<section class="bk-card"><h2>Bandeja <span class="bk-muted">('.count($rows).')</span></h2><p class="bk-muted">Hasta 100 conversaciones recientes según los filtros. No es el total global.</p>';
         if(!$operational)echo '<p role="status">Bandeja no disponible. No se pudo confirmar el listado.</p>';
         elseif(!$rows)echo '<div class="bk-empty-state"><strong>No hay conversaciones para estos filtros.</strong><span>Prueba con otros criterios.</span></div>';
@@ -152,7 +184,15 @@ final class Admin
         foreach(['ai','human','paused'] as $mode)echo '<option value="'.esc_attr($mode).'"'.selected($conversation['mode'],$mode,false).'>'.esc_html(self::modePresentation($mode)['label']).'</option>';
         echo '</select></label> <button type="submit" class="button button-primary">Guardar modo</button></form><form class="bk-assignee-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_assign','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_assign"/><input type="hidden" name="conversation_id" value="'.(int)$id.'"/><label>Asignar a <select name="assigned_to"><option value="0"'.selected((int)$conversation['assigned_to'],0,false).'>Sin asignar</option>';
         foreach($operators as $operator)echo '<option value="'.(int)$operator->ID.'"'.selected((int)$conversation['assigned_to'],(int)$operator->ID,false).'>'.esc_html($operator->display_name).'</option>';
-        echo '</select></label> <button type="submit" class="button">Guardar operador</button><p class="description">Asignar cambia el modo a humano.</p></form></div></section>';
+        echo '</select></label> <button type="submit" class="button">Guardar operador</button><p class="description">Asignar cambia el modo a humano.</p></form>';
+        $contact=$store->contactById((int)$conversation['contact_id']);
+        $tags=$contact!==null?Tags::normalize((string)($contact['tags']??'')):[];
+        echo '<div class="bk-assignee-form"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_tag','_wpnonce',true,false)
+            .'<input type="hidden" name="action" value="bakata_bcc_tag"/><input type="hidden" name="contact_id" value="'.(int)$conversation['contact_id'].'"/>'
+            .'<label>Etiqueta <input type="text" name="tag" maxlength="40" pattern="[a-zA-Z0-9_-]+" required/></label> '
+            .'<select name="operation"><option value="add">Agregar</option><option value="remove">Quitar</option></select> '
+            .'<button type="submit" class="button">Guardar etiqueta</button></form>'
+            .'<p class="description">Etiquetas actuales: '.esc_html($tags===[]?'ninguna':implode(', ',$tags)).'</p></div></div></section>';
     }
 
     private static function renderRow(array $row,array $filters,int $detailId): void
@@ -160,6 +200,7 @@ final class Admin
         $name=$row['contact_name']?:'Contacto sin nombre';
         $identity=$row['contact_bsuid']?substr((string)$row['contact_bsuid'],0,4).'…':($row['phone_last4']?'•••• '.(string)$row['phone_last4']:'identidad pendiente');
         $id=(int)$row['id'];$state=self::modePresentation((string)$row['mode']);
-        echo '<a class="bk-bcc-thread" href="'.esc_url(self::filterUrl($filters,$id)).'"'.($id===$detailId?' aria-current="page"':'').'><div class="bk-bcc-thread__top"><strong>'.esc_html($name).'</strong><small>'.esc_html(gmdate('d/m H:i',(int)$row['last_message_at'])).' UTC</small></div><p class="bk-muted">'.esc_html($identity).'</p><div class="bk-bcc-thread__meta">'.AdminCharts::badge($row['status']==='open'?'Abierta':'Cerrada',$row['status']==='open'?'success':'muted').AdminCharts::badge($state['label'],$state['tone']).'<span>'.esc_html((string)$row['unread']).' no leídos</span></div><p class="bk-bcc-thread__preview">'.esc_html((string)($row['last_preview']??'Sin mensajes')).'</p></a>';
+        $tags=Tags::normalize((string)($row['contact_tags']??''));
+        echo '<a class="bk-bcc-thread" href="'.esc_url(self::filterUrl($filters,$id)).'"'.($id===$detailId?' aria-current="page"':'').'><div class="bk-bcc-thread__top"><strong>'.esc_html($name).'</strong><small>'.esc_html(gmdate('d/m H:i',(int)$row['last_message_at'])).' UTC</small></div><p class="bk-muted">'.esc_html($identity).($tags!==[]?' · '.esc_html(implode(', ',$tags)):'').'</p><div class="bk-bcc-thread__meta">'.AdminCharts::badge($row['status']==='open'?'Abierta':'Cerrada',$row['status']==='open'?'success':'muted').AdminCharts::badge($state['label'],$state['tone']).'<span>'.esc_html((string)$row['unread']).' no leídos</span></div><p class="bk-bcc-thread__preview">'.esc_html((string)($row['last_preview']??'Sin mensajes')).'</p></a>';
     }
 }
