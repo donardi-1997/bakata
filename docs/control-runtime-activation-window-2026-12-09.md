@@ -306,3 +306,129 @@ punto mensual retenido 12 meses**, aprobada y probada con listado/restore antes
 de aplicarla. Versionado no sustituye retención; las versiones noncurrent deben
 revisarse. No se aplicó ningún lifecycle. Retención no es RPO/RTO: RPO 24 h y
 RTO 2 h siguen sin garantía operativa hasta timer, alertas y ejercicio medido.
+
+## 10. Solicitud final de autorización técnica (no ejecutada)
+
+### 10.1 Aceptaciones y eliminación de la dependencia circular
+
+- **A1 (Control): ACEPTADO CON EVIDENCIA.** Comentario de A1 en #434 sobre
+  #434 `f7836c27…` y #427 `35e42554…`: PASS independiente
+  `test_runtime_adapter_docker.py` en **97.844 s**, hashes de entrada
+  coincidentes (MP oficial `07e8…`, candidato `789c…`, Woo
+  `1502600c…`), rollback exacto, `commercial_data_marker=preserved`,
+  `database_container_replaced=false`. Su hallazgo bloqueante sobre la firma
+  `cli_install` está resuelto en `main`:
+  `cli_install(*, sha, correlation_id, base=None, smoke=None, now=None,
+  runtime_apply=None, migration_policy="unknown")` (verificado en el archivo,
+  líneas 423-424, no solo por comentario).
+- **A2 (runtime/admisión): CONDICIÓN FORMALIZADA, NO ACEPTACIÓN PREVIA.**
+  No consta una aceptación escrita de A2 en #427/#430/#434/#436. No se
+  atribuye una. Para esta ventana técnica A2 no es precondición: la identidad
+  efectiva en PROD y la readmisión de Intelligence se comprueban **después**
+  de instalar. A2 debe confirmar readmisión antes de reabrir comercio; sus
+  aprobaciones de catálogo, envíos y legal pertenecen al GO comercial.
+- Esta separación elimina el ciclo A1/A2/A3: A1 acepta el mecanismo, A3 ejecuta
+  la verificación real posterior, A2 valida identidad/readmisión después.
+
+### 10.2 SHA y paquete exactos
+
+Fuente del paquete host: `748594ba7beb350f54cfc5b3a4e2feea4d666326`
+(`main` en esta auditoría). Manifiesto versionado:
+`infra/ops-control/control-runtime-package-v1.json`, 13 archivos,
+132175 bytes, SHA-256 del manifiesto
+`acaeb67e32ec6b9458cf21de3b8ffec52b44a2e0d98cb42d724a15236a1e424f`.
+Incluye el shim `/usr/local/lib/bakata/release_executor.py`, ejecutor, latch,
+adaptador, boot/upstream, verificadores y gramática Intelligence.
+Si `main` avanza, regenerar el manifiesto y repetir Full CI: no reutilizar esta
+tabla para otro commit.
+
+La **release WordPress** a montar se construye desde el mismo SHA con los
+builders fijados (BPR + vendor MP + fonts). Su digest compuesto **no se inventa
+aquí**: debe generarse, verificarse y registrarse en el registro de
+autorización. La fase 2 no es despachable hasta fijarlo.
+
+### 10.3 Estado actual de PROD (última lectura autorizada)
+
+SSM `cf5be4cf-10e4-4778-895c-275b194f422d`, Success/0:
+ejecutor instalado `e40a35e4…` (antiguo), wrapper
+`13a9f564…`, `/srv/bakata/current` y marcador de consumo ausentes, journal
+ausente, WP/DB corriendo con binds directos a `ee6bccce…-80a3c10a…`, red
+interna, lock root 0600. No se ha vuelto a modificar PROD. Esta lectura debe
+repetirse antes de la ventana.
+
+### 10.4 Respaldo fresco exigido
+
+Existe un punto verificado: `backup-20261209T130701Z`, recibo remoto
+`YUYgGBQPOXP_i2fdUtmDgv.oBculssxa` (SHA `c71ba8fb…`), pin local
+`9039f86c…`, correspondiente a la release actualmente ejecutada
+(`runtime_digest 80a3c10a…`, `source_commit ee6bccce…`), restaurado en clon
+aislado con 72 tablas/10100 archivos y red none.
+**No se considera fresco para la ventana.** Antes de autorizar se debe crear un
+punto nuevo bajo lock, custodiar su pin fuera del host/S3 y repetir restore
+aislado, siguiendo `docs/prod-remote-backup-runbook.md`; no se inventa aquí una
+interfaz CLI. Binds externos siguen requiriendo fuentes independientes.
+
+### 10.5 Comandos
+
+Solo lectura, ya ejecutables y revisados:
+
+```powershell
+aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output json
+aws ssm get-command-invocation --region us-east-1 `
+  --command-id <ID_LECTURA_REVISADA> --instance-id mi-071156ed6317fad48
+Get-FileHash <ruta>/control-runtime-package-v1.json -Algorithm SHA256
+```
+
+Mutantes (NO ejecutar; secuencia de la ventana):
+
+1. Capturar y verificar el backup fresco; pin fuera del host.
+2. Instalar el paquete exacto root:root, directorios no escribibles por el
+   servicio; verificar cada SHA del manifiesto. Propiedad de Control.
+3. Crear el puntero con staging + rename atómico, apuntando a la release
+   actualmente ejecutada y verificada:
+   `ln -s <release> /srv/bakata/current.next && mv -T /srv/bakata/current.next /srv/bakata/current`.
+4. Reiniciar en orden revisado `bakata-prod-runtime.service` y
+   `bakata-wordpress-upstream-prepare.service`; comprobar que ambos resuelven
+   `current` y que WP sigue ejecutando esa release (sin recrear aún).
+5. Ejecutar la transacción fijada:
+   `/usr/local/sbin/bakata-prod-release <SHA_MAIN_40> <CORRELATION_ID_64>`
+   (o `Bakata-Prod-Deploy` versión fijada). El adaptador recrea WP, verifica
+   mounts/manifiesto/HTTP/DB y revierte runtime ante fallo.
+6. Smoke técnico y repetición de lectura. Solo entonces
+   `install -o root -g root -m 0400 /dev/null /etc/bakata/runtime-consumes-current`.
+7. A2 verifica readmisión de Intelligence; `activation` sigue `false`.
+8. Control solo se “habilita” con un cambio revisado posterior que actualice su
+   registro de adaptador. El marcador no cambia `deploy_enabled` por sí solo.
+
+`<SHA_MAIN_40>` y `<CORRELATION_ID_64>` son campos obligatorios del registro
+final; el SHA debe ser el commit comercial-final en `main` con Full CI propio y
+el correlation ID lo emite Control una sola vez. No despachar con placeholders.
+
+### 10.6 Impacto, duración y recuperación
+
+Impacto: reinicio/recreación de WordPress y CLI; DB no se recrea en el camino
+feliz. Duración estimada 60–120 min; indisponibilidad WP 15–30 min; no es RTO
+medido. Riesgos: arranque/upstream, mounts incorrectos, configuración perdida,
+secreto temporal, migración incompatible, rollback de vendor incompleto.
+Mitigación: plantilla preservada, verificación de bytes por consumidor, DB
+intacta, rollback ensayado, latch durable, mantenimiento/fence y backup.
+
+Smoke: DB ready; HTTP privado; `current` resuelto; manifiesto; plugins/tema/
+versiones; admin MP sin fatal; carrito/checkout render seguro sin pedido real;
+cero pedidos nuevos; logs sin fatal.
+
+Interrumpir: cualquier drift de identidad, mount, manifiesto, HTTP/DB, latch o
+lock; no reintentar el dispatch; conservar marcador y journal. Rollback de
+código no implica rollback de datos ni recuperación comercial.
+
+### 10.7 Separación y decisión
+
+Esta ventana **no** ejecuta Action Scheduler (`bakata-scheduler-runner` no está
+instalado ni se ejecuta aquí), no habilita Mercado Pago, Dropi, WhatsApp ni
+publica productos. Esas son puertas P0/P1 independientes.
+
+**Decisión solicitada: autorizar la ventana técnica de las fases 1-4 y el
+checkpoint de smoke; NO se autoriza todavía crear el marcador ni habilitar
+Control hasta presentar su readback.** El operador debe responder con la
+autorización específica y fijar fecha/hora UTC. Mantener `deploy_enabled=false`
+e Intelligence `activation=false`, TEST intacto.
