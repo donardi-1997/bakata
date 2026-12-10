@@ -1,9 +1,9 @@
-# Política E y solicitud del piloto F
+# Política E aprobada y piloto F autorizado condicionalmente
 
-Fecha: 2026-12-09. Estado: **límites de diseño aprobados; activación NO aprobada**.
-`activation=false`. No se realizan solicitudes al proveedor.
+Fecha: 2026-12-09. Estado: **E aprobada por el operador; F autorizado con condiciones
+que aún no se cumplen**. `activation=false`; no se ejecuta ninguna captura.
 
-## 1. Registro de diseño de la política E
+## 1. Política E aprobada
 
 | Límite | Valor aprobado |
 |---|---|
@@ -18,73 +18,56 @@ Fecha: 2026-12-09. Estado: **límites de diseño aprobados; activación NO aprob
 | Vigencia máxima | `7` días |
 | `approval_ref` | Referencia `catalog-<32 hex>` de la solicitud WP |
 
-Política en `infra/research-worker/catalog-census-policy.census.example.json`
-(`approved=false` hasta la aprobación real).
+La aprobación es de **diseño**. La política del host sigue `approved=false` hasta
+que se cumplan las condiciones de F y se registre con la referencia real.
 
-### Requisitos para activar E
+## 2. Piloto F autorizado condicionalmente
 
-1. Aceptación formal del runtime compuesto con A3 e identidad efectiva.
-2. Admisión boot-install regenerada para el host vigente.
-3. Configuración root del controlador (proveedor `18.119.227.107`, imágenes por digest, octeto de red).
-4. Admisión del lector ligada al manifiesto compuesto.
-5. Solicitud WP vigente de un actor con capacidad.
-6. Archivo de política `approved=true` con `approval_ref` igual a la solicitud y `valid_until` ≤ 7 días.
-7. Pruebas de aislamiento, watchdog, revocación, pausa, reanudación, recuperación e idempotencia en verde para el SHA exacto.
+Límites efectivos autorizados:
 
-### Revocación
+- **Una sola ventana.**
+- Máximo **10 páginas**.
+- Máximo **10 solicitudes totales, incluidos reintentos**.
+- Inicio en la página 14, conservando el checkpoint de 13 páginas / 130 identidades.
 
-Pausa/cancelación desde WP; deshabilitar perfil y trust anchor; schedules del watchdog; intents de parada de emergencia; expiración de la política; parada del servicio y cierre de egreso en `finally`.
+Reglas: detenerse ante bloqueo, rate limiting, error de autenticación o
+incumplimiento de integridad. Al finalizar se revoca la activación, se conservan
+las evidencias y se presentan resultados. El censo recurrente G **no está
+autorizado**.
 
-## 2. Solicitud del piloto F
+## 3. Condiciones de la autorización
 
-**Objetivo:** demostrar una captura real, acotada y verificable reanudando desde la página 14 con el checkpoint de 13 páginas / 130 identidades intacto.
+| Condición | Evidencia actual | Estado |
+|---|---|---|
+| Intervención técnica de A3 completada | No confirmada en este checkout | **Pendiente** |
+| Identidad efectiva del runtime verificada | Manifiesto `80a3c10a…73bc`, `source_commit ee6bccc`; host `d92e0afb…` | Verificada |
+| Aceptación formal y readmisión boot-install | Evidencia boot-install ligada al host anterior; sin regenerar | **Pendiente** |
+| PKI | CA controlador hasta 2027-12-09; cliente hasta 2027-03-09; helper con hash exacto | Verificada |
+| Aislamiento | WP monta el runtime compuesto en solo lectura; sin socket Docker ni volúmenes compartidos con el lector | Verificado por inspección |
+| Proxy | Contratos y pruebas offline; sin verificación en vivo | Parcial |
+| Watchdog | Contratos offline; sin ejecución en vivo | Parcial |
+| Revocación | Perfil/ancla del lector y del controlador `enabled=false`; 0 schedules | Verificada |
+| Política E registrada en el host | `approved=false`; falta la solicitud WP y las condiciones | **Pendiente** |
+| Controles efectivos | Admisión del lector instalada; sin ventana ejecutada | Parcial |
 
-| Parámetro | Solicitud |
-|---|---|
-| Ventanas | 1 ventana inicial de hasta 10 páginas; tras pausa verificada, opcionalmente 1 segunda ventana |
-| Solicitudes máximas | `20` |
-| Duración máxima | `2` horas desde la primera reserva |
-| Inicio | página 14, continuando el checkpoint adoptado |
-| Cancelación | No se ejecuta «Cancelar»: es final para la solicitud y bloquearía G |
-| Presupuesto | El cargado por la política E; sin reservas adicionales |
+## 4. Plan de ejecución cuando se cumplan las condiciones
 
-### Evidencias que se recogerán
-
-- Estado JSON del coordinador antes y después: páginas, identidades, siguiente página, stock desconocido, errores, inciertos, duplicados.
-- Auditoría del archivo puente y hashes de página.
-- Publicación verificada en WordPress con lectura de identidades, tiempos y digests.
-- Cero mutaciones en WooCommerce (productos, pedidos, inventario, configuración).
-- Cero consultas fuera del endpoint autorizado; watchdog armado y leído antes de habilitar.
-- Perfil/ancla deshabilitados y schedules propios eliminados al cierre; egreso cerrado.
-- Checkpoint final ≥ 13 páginas / 130 identidades, sin pérdida.
-
-### Reglas de parada
-
-Página terminal observada, meta, techo de página, presupuesto total o diario, expiración, página incierta, error de publicación, deriva de identidad/archivo, fallo de watchdog o cierre de egreso, o pausa/cancelación del operador. Una página incierta se reconcilia; nunca se reintenta ni se salta.
-
-### Rollback
-
-Pausa → reconciliación de la ventana activa → cierre verificado del lector y egreso. El checkpoint y el archivo se conservan; no se reinicia el presupuesto. Los recursos del piloto se retiran en `finally`.
-
-### Autorización solicitada
-
-> «AUTORIZO EL PILOTO F ACOTADO: una ventana inicial de hasta 10 páginas desde la página 14 y, tras pausa verificada, una segunda ventana opcional, con máximo 20 solicitudes, 2 horas, política E aprobada, admisión boot-install vigente y las reglas de parada anteriores.»
-
-## 3. Censo G
-
-Autorización independiente y posterior. Solo si F cierra sin anomalías, con la misma política, hasta página terminal, meta, techo, presupuesto o expiración. No se deriva de este documento.
-
-## 4. Primeros productos
-
-Estado actual sobre las 130 identidades recuperadas: **0 candidatos con evidencia suficiente**. Todas están bloqueadas por stock desconocido (130/130) y por insumos de rentabilidad faltantes (precio de venta, costo de proveedor, envío, comisiones, publicidad). No se fuerza ningún resultado.
-
-Para pasar a 30 candidatos evaluables hace falta, por producto: stock reportado, precio de venta, costo de proveedor, envío, fijos, reserva de devoluciones, comisión, publicidad y los cinco scores revisados (demanda, competencia, proveedor, logística, publicidad). Con esa evidencia, el embudo `bakata-commercial-funnel-v1` produce margen de contribución, CPA máximo, precio de equilibrio, sensibilidad y banda.
+1. Verificar de nuevo identidad de host, manifiesto, admisión y checkpoint.
+2. Registrar la política E aprobada con `approval_ref` de la solicitud WP y
+   `valid_until` ≤ 7 días.
+3. Arrancar el servicio una vez y capturar la ventana autorizada (máximo 10 páginas).
+4. Detenerse por cualquier regla de parada; no reintentar una página incierta.
+5. Cerrar y verificar lector y egreso; revocar la activación.
+6. Recolectar evidencias: estado JSON, auditoría, publicación WP, hashes, cero
+   mutaciones WooCommerce, watchdog, y checkpoint final ≥ 13/130.
 
 ## 5. GO/NO-GO
 
-| Fase | Estado | Bloqueo |
+| Fase | Estado | Motivo |
 |---|---|---|
-| E | NO-GO | Bootstrap runtime, política sin aprobar, sin solicitud WP |
-| F | NO-GO | E sin aprobar |
-| G | NO-GO | F sin ejecutar |
-| Primeros 30 productos | 0/30 | Datos comerciales faltantes |
+| E (registro en host) | NO-GO | Faltan condiciones de F y solicitud WP |
+| F | **NO-GO** | A3, boot-install y registro de E pendientes |
+| G | NO-GO | No autorizado |
+
+`activation=false`; TEST intacto; sin solicitudes al proveedor; PROD sin cambios
+fuera de las lecturas de verificación.
