@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import math
 from statistics import median
 
+from .economics_contract import break_even_price, scenario_metrics
 from .scoring import UnitEconomics
 
 
@@ -20,6 +20,7 @@ class Costs:
     fixed_fee_minor: int = 0
     return_reserve_minor: int = 0
     variable_fee_bps: int = 0
+    other_cost_minor: int = 0
 
     def missing(self) -> list[str]:
         return [n for n in ("supplier_cost_minor", "shipping_minor") if getattr(self, n) is None]
@@ -44,26 +45,26 @@ def unit_economics(price: int, costs: Costs, key=SCENARIO_KEY) -> UnitEconomics:
     """Delegate to the shared scoring engine so rounding matches Bakatá Core pricing."""
     return UnitEconomics(key, "market-price-scenario", datetime.now(timezone.utc), "COP", price,
                          costs.supplier_cost_minor, costs.shipping_minor, costs.fixed_fee_minor,
-                         costs.return_reserve_minor, 0, costs.variable_fee_bps)
+                         costs.return_reserve_minor, costs.other_cost_minor,
+                         costs.variable_fee_bps)
 
 
 def scenario(price: int, costs: Costs, key=SCENARIO_KEY) -> dict:
-    economics = unit_economics(price, costs, key)
-    contribution = economics.contribution_minor
-    return {"price_minor": price, "contribution_minor": contribution,
-            "margin_pct": float(round(economics.margin_pct, 2)),
-            "max_cpa_minor": max(contribution, 0),
-            "breakeven_roas": round(price / contribution, 2) if contribution > 0 else None}
+    values = scenario_metrics(unit_economics(price, costs, key), price)
+    return {**values, "margin_pct": float(round(values["margin_pct"], 2)),
+            "breakeven_roas": (float(round(values["breakeven_roas"], 2))
+                               if values["breakeven_roas"] is not None else None)}
 
 
 def min_viable_price(costs: Costs) -> int:
     """Lowest price whose shared-engine contribution is not negative (before advertising)."""
-    fixed = costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor + costs.return_reserve_minor
-    price = max(1, math.ceil(fixed / (1 - costs.variable_fee_bps / 10000)))
-    while unit_economics(price, costs).contribution_minor < 0:
-        price += 1
-    while price > 1 and unit_economics(price - 1, costs).contribution_minor >= 0:
-        price -= 1
+    if costs.missing():
+        raise ValueError("Known costs required")
+    fixed = (costs.supplier_cost_minor + costs.shipping_minor + costs.fixed_fee_minor
+             + costs.return_reserve_minor + costs.other_cost_minor)
+    price = break_even_price(fixed, costs.variable_fee_bps)
+    if price is None:
+        raise ValueError("Variable fees must be below 100%")
     return price
 
 

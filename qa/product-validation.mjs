@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1');
-const base = new URL(process.env.BAKATA_QA_URL || 'http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 assert(base.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(base.hostname));
 const reports = new URL('./reports/', import.meta.url);
 await mkdir(reports, { recursive: true });

@@ -91,6 +91,26 @@ class UnitEconomics:
         with localcontext(_SCORING_CONTEXT):
             return Decimal(contribution) * 100 / Decimal(self.sale_price_minor)
 
+    def loaded_contribution_minor(self, ad_cost_minor: int) -> int | None:
+        """Contribution after explicit advertising cost per order.
+
+        COD fees and payment commissions are already representable as
+        ``fixed_fee_minor`` and ``variable_deduction_bps``; returns use
+        ``return_reserve_minor``. Advertising stays outside the unit engine
+        because it is per order, not per unit.
+        """
+        if type(ad_cost_minor) is not int or not 0 <= ad_cost_minor <= MAX_MINOR:
+            raise ValueError("Invalid advertising cost")
+        contribution = self.contribution_minor
+        return None if contribution is None else contribution - ad_cost_minor
+
+    def loaded_margin_pct(self, ad_cost_minor: int) -> Decimal | None:
+        contribution = self.loaded_contribution_minor(ad_cost_minor)
+        if contribution is None:
+            return None
+        with localcontext(_SCORING_CONTEXT):
+            return Decimal(contribution) * 100 / Decimal(self.sale_price_minor)
+
 
 @dataclass(frozen=True, slots=True)
 class CriterionReview:

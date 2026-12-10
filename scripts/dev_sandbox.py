@@ -207,6 +207,7 @@ if ! wp core is-installed; then
   wp core install --url="$WP_URL" --title="$WP_TITLE" --admin_user="$WP_ADMIN_USER" \
     --admin_password="$WP_ADMIN_PASSWORD" --admin_email="$WP_ADMIN_EMAIL" --skip-email
   wp option update timezone_string America/Bogota
+  wp option update blogdescription "Descubre soluciones para tu día a día"
   wp rewrite structure "/%postname%/"
   wp option update woocommerce_currency COP
   wp option update woocommerce_default_country CO
@@ -369,6 +370,12 @@ def parse_worktrees(text):
                 current["branch"] = value.removeprefix("refs/heads/")
             elif key == "detached":
                 current["detached"] = True
+            elif key in ("locked", "prunable"):
+                current[key] = True
+                if value:
+                    current[key + "_reason"] = value
+            elif key == "bare":
+                current["bare"] = True
     if current:
         entries.append(current)
     return entries

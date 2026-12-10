@@ -92,6 +92,14 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(dev_doctor.core_worktree_check("relative/dir", "win32").status, "warn")
         self.assertEqual(dev_doctor.core_worktree_check("/home/x", "linux").status, "info")
 
+    def test_dotgit_mnt_path_fails_on_windows_only(self):
+        text = "gitdir: /mnt/c/Users/x/Bakata/.git/worktrees/agent"
+        self.assertEqual(dev_doctor.dotgit_check(text, "win32").status, "fail")
+        self.assertEqual(dev_doctor.dotgit_check(text, "linux").status, "ok")
+        self.assertEqual(dev_doctor.dotgit_check("", "win32").status, "ok")
+        self.assertEqual(
+            dev_doctor.dotgit_check("gitdir: C:/repo/.git/worktrees/a", "win32").status, "ok")
+
     def test_summary_exit_codes(self):
         ok = [Check("a", "ok", ""), Check("b", "info", "")]
         warn = ok + [Check("c", "warn", "")]

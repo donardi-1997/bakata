@@ -7,7 +7,7 @@ final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     public static function register(): void
-    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
+    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
     public static function menu(): void { add_submenu_page('bakata-intelligence','BCC WhatsApp','BCC WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
     private static function guard(): void { if(!current_user_can(self::CAP))wp_die('Acceso no autorizado.','',['response'=>403]); }
     private static function store(): Store { $db=new WpdbDb($GLOBALS['wpdb']);$cfg=Config::fromWordPress();(new Migrator($db))->migrate();return new Store($db,new SystemClock(),$cfg); }
@@ -19,6 +19,29 @@ final class Admin
     {
         self::guard();check_admin_referer('bcc_settings');$allowed=['daily_message_cap','marketing_per_contact_days','retention_days','monthly_budget_minor'];$input=[];foreach($allowed as $key)$input[$key]=absint($_POST[$key]??Config::DEFAULTS[$key]);
         $current=get_option(Config::OPTION,[]);update_option(Config::OPTION,Config::sanitize(array_merge(is_array($current)?$current:[],$input)),false);self::redirect();
+    }
+    public static function faq(): void
+    {
+        self::guard();check_admin_referer('bcc_faq');
+        $parsed=FaqCatalog::parseLines((string)wp_unslash($_POST['faq']??''));
+        (new FaqCatalog($parsed['entries']))->save();
+        $url=admin_url('admin.php?page='.self::SLUG.'&faq_saved=1'.($parsed['errors']!==[]?'&faq_errors='.count($parsed['errors']):''));
+        wp_safe_redirect($url);exit;
+    }
+    /** Operator-maintained FAQ text. It never enables sending or AI by itself. */
+    private static function renderFaq(): void
+    {
+        $catalog=FaqCatalog::fromWordPress();
+        $saved=isset($_GET['faq_saved']);
+        $errors=isset($_GET['faq_errors'])?absint($_GET['faq_errors']):0;
+        echo '<section class="bk-card"><h2>Respuestas frecuentes</h2>';
+        if($saved)echo '<p role="status">'.esc_html($errors>0?'Guardado con correcciones: '.$errors.' línea(s) inválidas fueron descartadas.':'Respuestas guardadas.').'</p>';
+        echo '<p class="bk-muted">Una por línea: <code>id | palabra1, palabra2 | respuesta</code>. Solo se responde el texto configurado; sin coincidencia se escala al operador. Máximo '.FaqCatalog::MAX_ENTRIES.' respuestas y 1.000 caracteres por respuesta.</p>';
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_faq','_wpnonce',true,false)
+            .'<input type="hidden" name="action" value="bakata_bcc_faq"/>'
+            .'<textarea name="faq" rows="8" class="large-text code" aria-label="Respuestas frecuentes">'.esc_textarea(implode("\n",$catalog->lines())).'</textarea>'
+            .get_submit_button('Guardar respuestas','secondary','',false).'</form>';
+        echo '<p class="description">Esta configuración no habilita envíos ni IA; los borradores siguen requiriendo revisión.</p></section>';
     }
 
     /** Display state is not a claim that the AI runtime or live delivery is enabled. */
@@ -71,6 +94,7 @@ final class Admin
         self::renderAiQueue($aiRows,$filters,$aiAvailable);
         echo '</div><div id="bk-bcc-operations">';
         self::renderStatus($config,$health,$secretStatus,$metric);
+        self::renderFaq();
         echo '</div><section class="bk-card" id="bk-bcc-privacy"><h2>Privacidad</h2><p>WordPress también integra BCC en Herramientas → Exportar/Borrar datos personales.</p><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_erase','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_erase"/><label>ID de contacto <input type="number" name="contact_id" min="1" required/></label> '.get_submit_button('Anonimizar contacto','delete','',false).'</form></section></div>';
     }
 

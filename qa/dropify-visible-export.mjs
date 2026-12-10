@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
+const fixture = process.env.BAKATA_DROPIFY_VISIBLE_FIXTURE
+  || join(tmpdir(), 'bakata-dropify-visible-fixture.json');
 const script = 'wp-content/plugins/bakata-core/assets/dropify-visible-export.js';
 const browser = await chromium.launch();
 try {
@@ -18,7 +22,7 @@ try {
   assert.equal(parsed.schema,'bakata-dropify-visible-v1');
   assert.deepEqual(parsed.rows,[{external_id:'96',sku:'025216',title:'Producto de prueba',display_price:'7.000',suggested_price:'17.000',display_stock:'412',category:'Otro',warehouse:'Fixture',store:'fixture-store'}]);
   assert(!/canary|https:|Importar/.test(data));
-  await writeFile('/tmp/bakata-dropify-visible-fixture.json',data,{mode:0o600});
+  await writeFile(fixture,data,{mode:0o600});
   await page.locator('tbody').evaluate(el=>el.insertAdjacentHTML('beforeend',el.innerHTML));
   await button.click();
   assert((await page.getByRole('status').innerText()).includes('Identidades repetidas'));

@@ -35,6 +35,7 @@ Run RAM-heavy suites inside a slot so parallel agents do not exhaust memory:
 ```powershell
 python scripts\dev_slot.py status
 python scripts\dev_slot.py run --timeout 900 -- python scripts\bci.py fast
+python scripts\dev_inventory.py            # read-only; cleanup is dry-run
 ```
 
 Slots are machine-wide (`%LOCALAPPDATA%\Bakata\slots` on Windows). Leases are

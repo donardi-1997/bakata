@@ -24,6 +24,13 @@ function renderSummary(data){
     metric("Respaldos",b?.state==="inventory-complete"?"Completo":b?"Incompleto":"Sin verificar",b?"Inventario · restauración sin verificar":"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
     metric("Agentes BBA · QA",a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar","Programación diaria, no resultados comerciales"));
+  const github=data.github,githubState=github?.state==="available"
+    ? ({app:"App autenticada",public:"pública",injected:"verificada"}[github.auth]||"sin verificar")
+    : github?.auth==="failed"?"fallo de autenticación":"no disponible";
+  const freshness=element("p",["P0 "+(p0?"fresca":"obsoleta"),"P1 "+(p1?"fresca":"obsoleta"),
+    "P2 "+(p2?"fresca":"obsoleta"),"GitHub "+githubState].join(" · "),"note");
+  freshness.id="freshness";
+  panel.append(freshness);
 }
 function toggleTheme(){
   const dark=document.documentElement.dataset.theme!=="dark";
@@ -34,7 +41,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -646,15 +653,8 @@ function renderConfig(data){
   dl.append(element("dt","Modo"),element("dd","Solo lectura"+(data.deploy_enabled===false?" · despliegues deshabilitados":"")));
   dl.append(element("dt","Alcance del inventario"),element("dd",typeof data.scope==="string"?data.scope:"Sin verificar"));
   dl.append(element("dt","Captura"),element("dd",localDate(data.captured)));
-  container.append(dl,heading("Ambientes observados","config-environments"));
-  const env=element("div",null,"grid");
-  for(const item of Array.isArray(data.environments)?data.environments:[]){
-    const card=element("article",null,"card");card.append(element("h3",item.label||item.environment));
-    const rows=element("dl");
-    for(const [k,v] of [["Instancia deseada",item.desired],["Instancia observada",item.actual],["Etiqueta",item.tag],["Estado",item.state],["Red",item.network],["Snapshots",item.snapshots]]) rows.append(element("dt",k),element("dd",v??"Sin verificar"));
-    card.append(rows);env.append(card);
-  }
-  container.append(env,heading("Destinos de despliegue","config-targets"));
+  // Environment inventory lives in the Infraestructura module; no duplication here.
+  container.append(dl,link("Ver ambientes observados","#environments"),heading("Destinos de despliegue","config-targets"));
   const targets=element("dl"),gh=data.github;
   if(gh?.state==="available"&&gh.targets){
     for(const id of ["production","qa"]){
@@ -665,6 +665,33 @@ function renderConfig(data){
     targets.append(element("dt","Autenticación GitHub"),element("dd",{app:"App (token temporal)",public:"Público (sin credencial)",failed:"Fallo de autenticación"}[gh.auth]||"Sin verificar"));
   }else targets.append(element("dt","Destinos"),element("dd","Inventario GitHub no disponible"));
   container.append(targets,element("p","Solo valores observados o contractuales; este módulo no edita configuración ni contiene credenciales.","note"));
+}
+
+// BCO-BCS: Customer Service module. Aggregates only; simulated fixtures never
+// count as production evidence and an absent projection is shown as unavailable.
+function renderBcs(data){
+  const container=$("bcs");container.replaceChildren();
+  container.append(element("h2","Customer Service (BCS)"));
+  const b=data.bcs;
+  if(!b||b.state==="unavailable"){
+    container.append(element("p","Proyección no disponible: el transporte autorizado aún no está instalado en producción. No se muestran datos simulados como reales.","note"));
+    return;
+  }
+  const doc=b.document||{},health=doc.health||{},c=doc.conversations||{},m=doc.messages||{},
+    q=doc.quality||{},commerce=doc.commerce||{},activation=doc.activation||{};
+  const count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Estado WhatsApp",health.ok===true?"Operativo":health.ok===false?"Con incidencia":"Sin verificar","Agregado BCS, no prueba de entrega"),
+    metric("Conversaciones abiertas",count(c.open),"Total "+count(c.total)),
+    metric("Atención humana",count(c.human),"Handoffs "+count(c.handoffs)),
+    metric("Mensajes registrados",count(m.recorded),"Fallidos "+count(m.failed)+" · ambiguos "+count(m.ambiguous)),
+    metric("Fallbacks IA",count(q.ai_fallbacks),"Automatización/Bedrock"),
+    metric("Costo BCS",Number.isSafeInteger(commerce.cost_minor)?commerce.cost_minor+" minor":"Sin verificar",commerce.profitability_minor==null?"Beneficio: sin COGS":"Beneficio disponible"));
+  container.append(grid);
+  const flags=Object.entries(activation).filter(([,v])=>v===true).map(([k])=>k);
+  container.append(element("p","Activación observada: "+(flags.length?flags.join(", "):"ninguna bandera activa")+".","note"));
+  const stamp=Number.isSafeInteger(doc.generated_at)&&doc.generated_at>0?localDate(new Date(doc.generated_at*1000).toISOString()):"Sin verificar";
+  container.append(element("p","Proyección agregada de BCS (sin PII) generada "+stamp+" · estado: "+(b.state||"sin verificar")+".","note"));
 }
 
 function render(data){
@@ -681,7 +708,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -699,7 +726,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){

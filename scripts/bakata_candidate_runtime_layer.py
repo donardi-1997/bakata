@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import shutil
 import stat
 import sys
 import tempfile
+import zipfile
+from pathlib import PurePosixPath
 
 COMMIT = "ee6bccce3425ece18f3a9e4f3415e0e05377e47c"
 BPR = "e7361c65693ba9567e7e0c6c729d8b52b81f3fa0d5c584c540369be74067b5af"
@@ -23,6 +26,147 @@ ROOT = Path("/srv/bakata/releases")
 STAGING = Path("/var/lib/bakata/restore-staging")
 BASE = ROOT / (COMMIT + "-" + BPR)
 ASSETS = Path("/srv/bakata/auxiliary") / (COMMIT + "-" + AUX)
+MP_ARTIFACTS = {
+    "official-8.11.0": "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989",
+    "outage-candidate-8.11.0": "789cb8aa1ae8f83c331f965585aee4ce084e7485b02afdc3b6a7ce7fa5deddf0",
+}
+MP_PATH = "wp-content/plugins/woocommerce-mercadopago/"
+
+
+def stage_mp_layer(root, base, expected_base_sha, archive, variant):
+    """Offline scratch staging only; same manifest grammar, no activation.
+
+    Stage official and candidate from the SAME independently pinned base to
+    make a full vendor rollback possible. Never replace an installed plugin.
+    """
+    from bakata_release_mounts import _root, _write, _verify_tree, _unseal
+    root = _root(root)
+    base = Path(base)
+    verified = verify_runtime_release(base)
+    if verified["manifest_sha256"] != expected_base_sha:
+        raise ValueError("base-runtime-pin-mismatch")
+    expected_vendor = MP_ARTIFACTS.get(variant)
+    if expected_vendor is None:
+        raise ValueError("unreviewed-vendor-variant")
+    descriptor = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 32 * 1024 * 1024:
+            raise ValueError("unsafe-vendor-archive")
+        raw_archive = stream.read(32 * 1024 * 1024 + 1)
+        if len(raw_archive) != info.st_size:
+            raise ValueError("vendor-archive-changed")
+    if hashlib.sha256(raw_archive).hexdigest() != expected_vendor:
+        raise ValueError("vendor-artifact-pin-mismatch")
+    manifest = json.loads((base / "runtime-manifest.json").read_bytes())
+    files = {entry["path"]: (base / entry["path"]).read_bytes() for entry in manifest["files"]}
+    if any(name.startswith(MP_PATH) for name in files):
+        raise ValueError("vendor-already-present-in-base")
+    seen = set()
+    total = sum(len(raw) for raw in files.values())
+    with zipfile.ZipFile(io.BytesIO(raw_archive)) as package:
+        if len(package.infolist()) > 10000:
+            raise ValueError("vendor-inventory-too-large")
+        for entry in package.infolist():
+            name = entry.filename
+            parts = PurePosixPath(name).parts
+            if (name in seen or not name.startswith("woocommerce-mercadopago/")
+                    or "\\" in name or "\x00" in name or ".." in parts
+                    or any(part in ("", ".", "..") for part in name.rstrip("/").split("/"))
+                    or stat.S_IFMT(entry.external_attr >> 16) == stat.S_IFLNK):
+                raise ValueError("unsafe-vendor-member")
+            seen.add(name)
+            if entry.is_dir():
+                continue
+            if not 0 <= entry.file_size <= 16 * 1024 * 1024:
+                raise ValueError("vendor-member-too-large")
+            total += entry.file_size
+            if total > 256 * 1024 * 1024:
+                raise ValueError("composite-runtime-too-large")
+            files["wp-content/plugins/" + name] = package.read(entry)
+    if MP_PATH + "woocommerce-mercadopago.php" not in files:
+        raise ValueError("vendor-bootstrap-missing")
+    manifest["files"] = [{"path": name, "bytes": len(raw),
+                          "sha256": hashlib.sha256(raw).hexdigest()}
+                         for name, raw in sorted(files.items())]
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    identity = hashlib.sha256(raw).hexdigest()
+    final = root / (manifest["source_commit"] + "-" + identity)
+    payload = {**files, "runtime-manifest.json": raw}
+    incoming = None
+    try:
+        if final.exists() or final.is_symlink():
+            _verify_tree(final, payload)
+        else:
+            incoming = Path(tempfile.mkdtemp(prefix=".incoming-vendor-", dir=root))
+            for name, data in sorted(payload.items()):
+                _write(incoming / name, data)
+            directories = [path for path in incoming.rglob("*") if path.is_dir()]
+            for directory in sorted(directories, key=lambda path: len(path.parts), reverse=True) + [incoming]:
+                directory.chmod(0o555)
+                sync(directory)
+            _verify_tree(incoming, payload)
+            incoming.rename(final)
+            incoming = None
+            sync(root)
+        result = verify_runtime_release(final)
+        return {**result, "release_dir": str(final), "vendor_artifact_sha256": expected_vendor,
+                "base_runtime_sha256": expected_base_sha, "deployment_authorized": False}
+    finally:
+        if incoming is not None and incoming.exists():
+            _unseal(incoming)
+            shutil.rmtree(incoming)
+
+
+def verify_runtime_release(release):
+    """Verify the existing composite format, never synthesize a second manifest.
+
+    Reuses Intelligence's manifest grammar and immutable staging's full-tree
+    verifier. The source commit and digest must also match the directory name.
+    """
+    from bakata_release_mounts import _verify_tree
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services/intelligence"))
+    from intelligence.composite_runtime import _valid, MAX_BYTES
+
+    release = Path(release)
+    if not release.is_absolute() or release.resolve() != release or not release.is_dir():
+        raise ValueError("unsafe-composite-release")
+    path = release / "runtime-manifest.json"
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_BYTES:
+        raise ValueError("invalid-runtime-manifest")
+    raw = path.read_bytes()
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate runtime manifest key")
+            result[key] = value
+        return result
+    manifest = _valid(json.loads(raw, object_pairs_hook=unique))
+    identity = hashlib.sha256(raw).hexdigest()
+    if release.name != manifest["source_commit"] + "-" + identity:
+        raise ValueError("composite-release-identity-mismatch")
+    files = {}
+    total = 0
+    for entry in manifest["files"]:
+        name = entry["path"]
+        member = release / name
+        if name == "runtime-manifest.json" or member.resolve() != member:
+            raise ValueError("unsafe-composite-member")
+        info = member.lstat()
+        total += entry["bytes"]
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_size != entry["bytes"] or info.st_size > MAX_BYTES
+                or total > 256 * 1024 * 1024):
+            raise ValueError("composite-member-shape-mismatch")
+        data = member.read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise ValueError("composite-member-digest-mismatch")
+        files[name] = data
+    _verify_tree(release, {**files, "runtime-manifest.json": raw})
+    return {"files": len(files), "manifest_sha256": identity,
+            "source_commit": manifest["source_commit"],
+            "manifest_schema": manifest["schema"]}
 
 
 def sync(path):

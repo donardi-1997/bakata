@@ -11,6 +11,48 @@ coordina con el Agente 1. No se crea un segundo sistema de administración.
 - Consumidor: Control Bakatá. La lectura usa el adaptador existente hacia
   WordPress; **no se agrega un endpoint público nuevo**. Cualquier endpoint
   autenticado futuro requiere contrato y revisión de seguridad conjunta.
+- Lector de referencia del consumidor: `scripts/bcs_control_ingest.py`
+  (valida esquema, rechaza PII, detecta proyección obsoleta y resume estado).
+  Control puede adoptarlo sin redefinir la lectura. Pruebas:
+  `scripts/test_bcs_control_ingest.py`.
+
+## Transporte de lectura sin wp-cli
+
+PROD no garantiza el binario `wp`. El colector existente
+(`infra/ops-control/collect_bcs.py`) ejecuta por SSM un comando fijo que
+descubre el contenedor de WordPress y corre:
+
+```sh
+php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
+```
+
+- **Permisos:** reutiliza la sesión SSM autenticada (`AWS-RunShellScript`) y el
+  usuario del contenedor WordPress. No crea IAM, roles, credenciales, listeners
+  de red ni endpoints públicos; no consulta MariaDB directamente.
+- **Entrada fija:** el script no acepta argumentos y solo corre bajo `PHP_SAPI
+  === 'cli'`; no hay entrada de llamador que llegue a un shell.
+- **Lectura:** `get_option('bakata_bcs_control_projection')` mediante
+  `wp-load.php`. Nunca escribe la opción.
+- **Frescura:** la evalúa el consumidor (`bcs_projection`, `max_age=1800` s). Un
+  documento viejo se etiqueta `stale`, nunca se oculta ni se reinventa.
+- **Integridad:** el script exige `schema=bakata-bcs-control-v1`,
+  `privacy.aggregate_only=true` y `privacy.contains_pii=false`; el colector
+  revalida el esquema completo y rechaza PII antes de renderizar.
+- **Límites:** salida máxima 65.536 bytes; `option` ausente o no-array se trata
+  como no disponible.
+- **Estados del script:** `0` ok, `3` no disponible, `4` demasiado grande,
+  `5` contrato inválido, `64` uso incorrecto, `69` `wp-load.php` ausente.
+- **Estados del colector:** `host-read-failed`, `host-output-invalid`,
+  `projection-invalid`, `projection-size`, `projection-encoding`. Control
+  muestra "no disponible", nunca ceros ficticios.
+
+Evidencia en sandbox aislado (instancia `9d72cd`, WordPress + WooCommerce +
+Bakatá Core reales): opción válida → salida 0 y roundtrip de 1.041 bytes;
+sin opción → 3; `contains_pii=true` → 5; documento sobredimensionado → 4; la
+opción no cambió tras las lecturas. Pruebas offline:
+`scripts/test-bcc-control-contract.php`,
+`scripts/test_bcs_projection_transport.py` y
+`scripts/test_bcs_projection_consumer.py`.
 
 ## Garantías
 

@@ -101,24 +101,44 @@ def _assert_prunable(root):
     return root
 
 
-def prune(root=None, days=30, clean=False):
-    """Delete cache files older than ``days`` (or all files with ``clean``)."""
+def planned_prune(root=None, days=30, clean=False):
+    """Files that prune would remove; never deletes anything."""
     root = _assert_prunable(Path(root) if root is not None else common.cache_root())
     cutoff = time.time() - int(days) * 86400
-    removed = []
+    planned = []
     for directory in layout(root).values():
         if not directory.exists():
             continue
-        for current, _dirs, names in os.walk(directory, topdown=False):
+        for current, _dirs, names in os.walk(directory):
             for name in names:
                 candidate = Path(current) / name
                 try:
                     if not clean and candidate.stat().st_mtime >= cutoff:
                         continue
-                    candidate.unlink()
-                    removed.append(str(candidate))
+                    planned.append(candidate)
                 except OSError:
                     continue
+    return sorted(planned)
+
+
+def prune(root=None, days=30, clean=False, dry_run=False):
+    """Delete cache files older than ``days`` (or all with ``clean``).
+
+    ``dry_run`` returns the same paths without deleting them.
+    """
+    planned = planned_prune(root, days, clean)
+    if dry_run:
+        return [str(candidate) for candidate in planned]
+    removed = []
+    for candidate in planned:
+        try:
+            candidate.unlink()
+            removed.append(str(candidate))
+        except OSError:
+            continue
+    root = _assert_prunable(Path(root) if root is not None else common.cache_root())
+    for directory in layout(root).values():
+        for current, _dirs, _names in os.walk(directory, topdown=False):
             try:
                 Path(current).rmdir()
             except OSError:

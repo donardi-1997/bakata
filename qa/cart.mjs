@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { runCartViewports } from './cart-viewports.mjs';
 const require = createRequire(import.meta.url);
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
-const base = new URL('http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const reports = new URL('./reports/',import.meta.url);
 await mkdir(reports,{recursive:true});
 const out = name => fileURLToPath(new URL(name,reports));

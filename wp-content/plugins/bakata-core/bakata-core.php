@@ -31,6 +31,8 @@ require_once __DIR__ . '/src/WhatsApp/Runtime.php';
 require_once __DIR__ . '/src/WhatsApp/AgentProviders.php';
 require_once __DIR__ . '/src/WhatsApp/Bedrock.php';
 require_once __DIR__ . '/src/WhatsApp/Control.php';
+require_once __DIR__ . '/src/WhatsApp/Assist.php';
+require_once __DIR__ . '/src/WhatsApp/Catalog.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
 add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
 add_action('plugins_loaded', static function (): void {
@@ -45,7 +47,28 @@ add_action('rest_api_init', static function (): void {
     (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
     $store = new \Bakata\Core\WhatsApp\Store($db, new \Bakata\Core\WhatsApp\SystemClock(), $config);
     $policy = new \Bakata\Core\WhatsApp\Policy($store, $config, new \Bakata\Core\WhatsApp\SystemClock());
-    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy)))->register();
+    $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
+        new \Bakata\Core\WhatsApp\CommerceAgent(
+            new \Bakata\Core\WhatsApp\IntentEngine(),
+            new \Bakata\Core\WhatsApp\CatalogResponder(
+                new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                new \Bakata\Core\WhatsApp\GroundedRecommender($config)
+            ),
+            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
+        ),
+        $config,
+        $store,
+        new \Bakata\Core\WhatsApp\RuleBasedAgent()
+    );
+    $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
+        new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
+        new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
+    );
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent, $mediaIngestor)))->register();
 });
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
@@ -111,6 +134,10 @@ add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
+require_once __DIR__ . '/src/Intelligence/RecommendationAuthorization.php';
+require_once __DIR__ . '/src/Intelligence/ObservedFunnelPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
 Intelligence\DropiCredentialPanel::register();
@@ -118,6 +145,7 @@ Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterIngest.php';
+require_once __DIR__ . '/src/Intelligence/CommercialCenterPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterPanel.php';
 Intelligence\CommercialCenterPanel::register();
 Intelligence\CommercialCenterIngest::register();

@@ -28,20 +28,30 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-03 | Sin decisión documentada Meta Cloud API vs AWS End User Messaging Social ni modelo de costos | ADR con precios oficiales vigentes + modelo reproducible en `scripts/bcs_cost_model.py` |
 | BCS-P0-04 | Sin contrato de integración BCS → Control Bakatá | Esquema JSON versionado + proyección agregada sin PII + validador PHP |
 | BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
+| BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
 
 ### P1
 
 | ID | Brecha | Plan |
 |---|---|---|
 | BCS-P1-01 | Plano asíncrono AWS opcional no preparado | `infra/bcs/serverless.yaml` con `Activation=false`; solo SQS+DLQ, DynamoDB, Lambda, CloudWatch justificados |
-| BCS-P1-02 | Recomendaciones de catálogo fundamentadas y enlaces de compra | Reutilizar catálogo verificado; pendiente de bloque independiente |
-| BCS-P1-03 | Métricas de conversión asistida y calidad ya existen parcialmente | Extender proyección Control con esos agregados |
+| BCS-P1-02 | Recomendaciones de catálogo fundamentadas y enlaces de compra | `GroundedRecommender`: solo hechos autorizados (stock, precio, nombre), enlace únicamente en el host aprobado y máximo 3 |
+| BCS-P1-03 | Métricas de conversión asistida y calidad ya existen parcialmente | Proyección Control con esos agregados (hecho) |
+| BCS-P1-04 | Clasificación de reclamaciones, escalamiento, FAQ configurable | `IntentEngine` determinista, `EscalationPolicy` con cola/prioridad y auditoría sin PII, `FaqResponder` sin invención |
+| BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
+| BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
+| BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
 
 ### P2
 
 | ID | Brecha | Plan |
 |---|---|---|
 | BCS-P2-01 | Análisis de conversaciones y multimedia opcional | Los adaptadores existen apagados; evaluar costo/privacidad antes de activar |
+| BCS-P2-02 | Contexto acotado por tokens y redacción | `ContextWindow`: mensajes recientes primero, resumen por conteos, correo/teléfono redactados, sin llamadas de red |
+| BCS-P2-03 | Selección de modelo justificada | `docs/bcs-ai-model-decision.md`: Nova Lite por defecto, alternativas con precios oficiales |
+| BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
+| BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
+| BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
 
 ## Decisiones arquitectónicas
 
@@ -77,6 +87,18 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P0-04 contrato Control | Hecho | `services/contracts/bcs/control-projection-v1.schema.json`, `test-bcc-control-contract.php` |
 | 2026-12-09 | BCS-P0-05 GO/NO-GO | Hecho | `docs/bcs-go-no-go.md` |
 | 2026-12-09 | BCS-P1-01 IaC inactiva | Hecho | `infra/bcs/serverless.yaml`, `test_bcs_serverless_template.py` (11 pruebas) |
+| 2026-12-09 | BCS-P1-02/04 asistencia comercial | Hecho | `Assist.php` + `test-bcc-assist.php`: intenciones, reclamaciones, escalamiento, FAQ y recomendaciones fundamentadas |
+| 2026-12-09 | BCS-P1-05 borrador de respuesta | Hecho | `Inbound.php` + `test-bcc-autoreply.php`: borrador idempotente, `auto_reply=false` por defecto, sin respuesta a STOP ni en modo humano |
+| 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
+| 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
+| 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
+| 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
+| 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
+| 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |
+
+### Integración
+- PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.
+- Bloque de asistencia comercial: se valida localmente y se integra mediante el siguiente PR con Full CI propio.
 
 ## Evidencia de verificación local (2026-12-09)
 
