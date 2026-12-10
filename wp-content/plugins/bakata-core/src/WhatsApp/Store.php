@@ -478,6 +478,26 @@ final class Store
         return $this->db->one('SELECT * FROM ' . $this->t('conversations') . ' WHERE id=?', [$id]);
     }
 
+    /** Open human conversations only; no message body or customer identity.
+     * Age is since latest inbound message, not a response SLA.
+     * @return list<array{id:int,assigned_to:?int,last_inbound_at:?int,age_seconds:?int}>
+     */
+    public function humanQueue(int $limit=50): array
+    {
+        $rows=$this->db->all('SELECT c.id,c.assigned_to,'
+            .'(SELECT MAX(m.created_at) FROM '.$this->t('messages').' m WHERE m.conversation_id=c.id AND m.direction=?) AS last_inbound_at'
+            .' FROM '.$this->t('conversations').' c WHERE c.status=? AND c.mode=?'
+            .' ORDER BY CASE WHEN c.assigned_to IS NULL OR c.assigned_to=0 THEN 0 ELSE 1 END,'
+            .' CASE WHEN last_inbound_at IS NULL THEN 1 ELSE 0 END, last_inbound_at ASC,c.id ASC LIMIT '.max(1,min(100,$limit)),
+            ['in','open','human']);
+        $now=$this->now();
+        return array_map(static function(array $row)use($now):array{
+            $at=$row['last_inbound_at']===null?null:(int)$row['last_inbound_at'];
+            return ['id'=>(int)$row['id'],'assigned_to'=>empty($row['assigned_to'])?null:(int)$row['assigned_to'],
+                'last_inbound_at'=>$at,'age_seconds'=>$at!==null&&$at>0&&$at<=$now?$now-$at:null];
+        },$rows);
+    }
+
     public function closeConversation(int $id, string $actor): void
     {
         $this->db->exec('UPDATE ' . $this->t('conversations') . ' SET status=?, open_key=NULL, updated_at=? WHERE id=?', ['closed', $this->now(), $id]);
