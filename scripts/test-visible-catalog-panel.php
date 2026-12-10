@@ -94,6 +94,19 @@ $bound=$fact;$bound['supplier_store_id']='1';
 ck($reader::joinFact('dropi-1-96',$bound,'025216')['exact']===true);
 ck($reader::joinFact('dropi-1-96',$bound)['exact']===true);
 ck($reader::joinFact('dropi-1-96',$bound,'other')['reason']==='sku-mismatch');
+$v2=$data;$v2['schema']='bakata-dropify-visible-v2';
+foreach ($v2['rows'] as $index=>$row) $v2['rows'][$index]['supplier_store_id']='1';
+$decodedV2=$decode($v2);
+ck($decodedV2[0]['identity']===$r['identity']);
+$factV2=$reader::project($decodedV2[0],$now);
+ck($factV2['supplier_store_id']==='1');
+ck($reader::joinFact('dropi-1-96',$factV2,'025216')['exact']===true);
+$bad=$v2;unset($bad['rows'][0]['supplier_store_id']);
+try {$decode($bad);throw new RuntimeException('accepted v2 without supplier store');} catch(InvalidArgumentException) {}
+foreach (['0','abc',''] as $value) {
+ $bad=$v2;$bad['rows'][0]['supplier_store_id']=$value;
+ try {$decode($bad);throw new RuntimeException('accepted invalid supplier store');} catch(InvalidArgumentException) {}
+}
 foreach ([0,-1] as $at) {
  try {$reader::project($r,$at);throw new RuntimeException('accepted invalid time');} catch(InvalidArgumentException) {}
 }

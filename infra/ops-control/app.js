@@ -41,7 +41,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -722,6 +722,32 @@ function renderActionScheduler(data){
   container.append(element("p","Solo lectura: Control no activa el runner ni ejecuta tareas.","note"));
 }
 
+// BAB: Agents module. Registered is not active; absent aggregate is unavailable.
+function renderAgents(data){
+  const container=$("agents");container.replaceChildren();
+  container.append(element("h2","Agents (BAB)"));
+  const a=data.agents;
+  if(!a||a.state==="unknown"){
+    container.append(element("p","No disponible: sin agregado verificado de BAB. No se muestran datos simulados.","note"));
+    return;
+  }
+  const counts=a.counts||{},count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Agentes registrados",count(counts.registered),"Presencia declarada"),
+    metric("Sesiones activas",count(counts.active),"Distinto de registrado"),
+    metric("Bloqueos",count(counts.blockers),"Abiertos reportados"),
+    metric("Mensajes pendientes",count(counts.pending_messages),"Sin cuerpos ni PII"),
+    metric("Frescura",a.state==="fresh"?"Reciente":"Vencido",Number.isSafeInteger(a.captured)?localDate(new Date(a.captured*1000).toISOString()):"Sin verificar"));
+  container.append(grid);
+  const list=element("dl");
+  for(const row of Array.isArray(a.agents)?a.agents:[]){
+    if(!row||typeof row.id!=="string"||!/^A[1-5]$/.test(row.id))continue;
+    const session=row.active_session===true?"Sesión activa":row.registered===true?"Solo registrado":"Ausente";
+    list.append(element("dt",row.id),element("dd",session+" · tarea: "+(row.task||"sin declarar")+" · bloqueos "+count(row.blockers)+" · pendientes "+count(row.pending_messages)));
+  }
+  container.append(list,element("p","Un agente registrado no implica una sesión activa. Solo se muestran metadatos agregados: sin secretos, PII ni comandos.","note"));
+}
+
 function render(data){
   const environments=$("environments");environments.replaceChildren();
   $("capture").textContent="Captura: "+localDate(data.captured)+" · Instancias en la región: "+data.instance_count;
@@ -736,7 +762,7 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);renderActionScheduler(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);renderActionScheduler(data);renderAgents(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
@@ -754,7 +780,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){

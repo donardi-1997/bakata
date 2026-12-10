@@ -5,6 +5,10 @@ Installs the reviewed boot release, the guarded units, the historical-stop
 drop-in and the Docker dependency links. It never starts a service, never
 restarts commercial containers and never installs the legacy pilot recovery
 unit. Installation requires a separate root-only admission.
+
+The admission's ``full_ci`` is an operator-supplied integer: this offline
+transaction does not query GitHub to confirm it. The delivering agent must
+state the exact Full CI run in the handoff.
 """
 import argparse
 from contextlib import contextmanager
@@ -242,7 +246,8 @@ class Transaction:
             package.atomic(self.receipt, json.dumps(self.accepted(), sort_keys=True).encode(), 0o600)
             return self.accepted()
 
-    def rollback(self, *, validate=lambda: None, fault=lambda phase, name: None):
+    def rollback(self, *, validate=lambda: None, finalize=lambda: None,
+                 fault=lambda phase, name: None):
         with self.locked():
             data = json.loads(read_exact(self.journal, 0o600))
             require(data.get("schema") == JOURNAL_SCHEMA
@@ -283,10 +288,11 @@ class Transaction:
             if self.units.is_dir():
                 package.syncdir(self.units)
             if not os.path.lexists(self.rolled_back):
-                package.atomic(self.rolled_back, package.json.dumps(
+                package.atomic(self.rolled_back, json.dumps(
                     {"schema": "bakata-boot-install-rollback-v1",
                      "commit": data["admission"]["commit"], "state": "ROLLED_BACK"},
                     sort_keys=True).encode(), 0o600)
+            finalize()
             return {"state": "ROLLED_BACK", "commit": data["admission"]["commit"]}
 
 
@@ -327,14 +333,18 @@ def main():
         subprocess.run(["/usr/bin/systemd-analyze", "verify", "--man=no", "--generators=no",
                         *("/etc/systemd/system/"+name for name in package.NAMES)],
                        check=True, timeout=90)
-        after = preflight.inspect_production()
-        require(after["docker"] == before["docker"] and after["commerce"] == before["commerce"],
+        # The migration preflight requires the boot units to be absent, so it
+        # cannot be repeated after installation. Compare the live identities
+        # directly with the snapshot taken before any write.
+        require(preflight.daemon() == before["docker"]
+                and preflight.commerce() == before["commerce"],
                 "Commercial runtime changed during install")
 
     if args.action == "install":
         result = transaction.install(validate=validate)
     else:
-        result = transaction.rollback(validate=lambda: None)
+        result = transaction.rollback(finalize=lambda: subprocess.run(
+            ["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=60))
     print(json.dumps(result, sort_keys=True))
 
 
