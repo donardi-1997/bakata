@@ -14,6 +14,7 @@ from intelligence.catalog_census_coordinator import (
 from intelligence.dropify_bridge import BridgeArchive
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger, run
+from intelligence.storage import encode
 from test_research_live_pilot import LivePilotTests
 
 
@@ -85,6 +86,15 @@ class FailingRuntime(OfflineRuntime):
     """Fails before writing runtime-receipt.json, as a disabled identity does."""
     def execute(self, *, root, claim, archive, policy_path):
         self.executions += 1
+        directory = Path(root)/claim["directory"]
+        directory.mkdir(mode=0o700, exist_ok=True)
+        manifest = directory/"run.json"
+        manifest.write_bytes(encode(claim["plan"]).encode())
+        manifest.chmod(0o600)
+        with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+            ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                            now=self.now, predecessor=predecessor)
+        ledger.close()
         raise RuntimeError("controller identity unavailable")
 
 
@@ -278,6 +288,58 @@ class RuntimeIntegrationTests(unittest.TestCase):
         final = status(self.root, now=1795748600)
         self.assertEqual((final["active"], final["budget_charged"]),
                          (claim["active"], claim["budget_charged"]))
+
+    def test_pre_receipt_failure_retains_claim_and_never_reissues(self):
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual(claim["errors"], before["errors"]+1)
+        self.assertEqual(claim["budget_charged"],
+                         before["budget_charged"]+claim["active"]["reserved"])
+        self.assertEqual((claim["next_page"], claim["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        again = tick(self.root, policy_path=self.policy, now=1795748600,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        with self.assertRaises(ValueError):
+            reconcile_active(self.root, adapter=runtime, now=1795748600)
+        final = status(self.root, now=1795748600)
+        self.assertEqual((final["active"], final["budget_charged"]),
+                         (claim["active"], claim["budget_charged"]))
+
+    def test_pre_receipt_failure_can_be_abandoned_conservatively(self):
+        from intelligence.catalog_census_coordinator import abandon_active
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        result = abandon_active(self.root, now=1795748600,
+                                stop_verifier=lambda directory: True)
+        self.assertEqual(result["state"], "ABANDONED_BEFORE_PROVIDER")
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["active"])
+        self.assertEqual(after["budget_charged"], claim["budget_charged"])
+        self.assertEqual((after["next_page"], after["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        self.assertIsNotNone(after["retry_hold"])
+        receipt = json.loads((self.root/claim["active"]["directory"]/"abandoned.json").read_text())
+        self.assertFalse(receipt["receipt_fabricated"])
+        self.assertEqual((receipt["budget_policy"], receipt["refunded_minor"]),
+                         ("conservative", 0))
+        self.assertEqual(receipt["provider_calls"], 0)
+        with self.assertRaises(ValueError):
+            abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        parked = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(parked["tick_state"], "retry-parked")
+        self.assertEqual(runtime.executions, 1)
 
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
