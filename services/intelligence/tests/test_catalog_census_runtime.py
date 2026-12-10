@@ -81,6 +81,13 @@ class OfflineRuntime:
         return self.publish(directory, hashes)
 
 
+class FailingRuntime(OfflineRuntime):
+    """Fails before writing runtime-receipt.json, as a disabled identity does."""
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        raise RuntimeError("controller identity unavailable")
+
+
 class RuntimeIntegrationTests(unittest.TestCase):
     def setUp(self):
         import tempfile
@@ -245,6 +252,32 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(runtime.PUBLISHER,
                          root/"infra/research-worker/catalog-census-publication.php")
         self.assertTrue(runtime.PUBLISHER.is_file())
+
+    def test_pre_receipt_failure_retains_claim_and_never_reissues(self):
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual(claim["errors"], before["errors"]+1)
+        self.assertEqual(claim["budget_charged"],
+                         before["budget_charged"]+claim["active"]["reserved"])
+        self.assertEqual((claim["next_page"], claim["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        self.assertEqual(claim["windows"], before["windows"])
+        again = tick(self.root, policy_path=self.policy, now=1795748600,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        # No receipt exists, so reconciliation must fail closed without
+        # releasing budget or changing the claim.
+        with self.assertRaises(ValueError):
+            reconcile_active(self.root, adapter=runtime, now=1795748600)
+        final = status(self.root, now=1795748600)
+        self.assertEqual((final["active"], final["budget_charged"]),
+                         (claim["active"], claim["budget_charged"]))
 
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
