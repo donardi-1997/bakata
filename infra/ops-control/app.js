@@ -741,7 +741,7 @@ function renderAgents(data){
   container.append(grid);
   const list=element("dl");
   for(const row of Array.isArray(a.agents)?a.agents:[]){
-    if(!row||typeof row.id!=="string"||!/^A[1-5]$/.test(row.id))continue;
+    if(!row||typeof row.id!=="string"||!/^A[1-9][0-9]?$/.test(row.id))continue;
     const session=row.active_session===true?"Sesión activa":row.registered===true?"Solo registrado":"Ausente";
     list.append(element("dt",row.id),element("dd",session+" · tarea: "+(row.task||"sin declarar")+" · bloqueos "+count(row.blockers)+" · pendientes "+count(row.pending_messages)));
   }
