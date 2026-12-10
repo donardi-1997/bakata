@@ -29,6 +29,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
 | Central coordination workspace | done | `bab workspace`: agents/sessions/worktrees, tasks with dependencies and cycle rejection, cooperative claims with TTL, checkpoints, sandboxes/ports, reactivation candidates and Control counts; 17 tests |
 | Message triage and accumulation control | done | `inbox --triage` (action/resolved/informational, priority order), `ack --informational`, `wait --actionable`, workspace `pending_triage`; an ACK never resolves a request |
+| Dropify PROD HTTP block | in-progress | Browser evidence on the Dropify admin page; root cause is the global HTTP block without a centralized `WP_ACCESSIBLE_HOSTS` (Dropify + Mercado Pago). Wrong `http_request_host_is_external` fallback withdrawn after review; real-WordPress `block_request()` probe now reproduces and resolves the block. Deployment needs A3/A1 authorization |
 
 ## P1 — CI/CD
 
