@@ -235,7 +235,7 @@ def read_journal(path):
 
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
-            migration_policy="unknown"):
+            migration_policy="unknown", activation=None):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
@@ -319,6 +319,20 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                                     "runtime_required": runtime_apply is not None,
                                     "migration_policy": migration_policy,
                                     "commercial_recovery_verified": False})
+            if activation is not None and activation_state(activation) != "active":
+                try:
+                    _create_activation(activation)
+                except OSError:
+                    # The runtime change succeeded but permanent enablement
+                    # could not be recorded: never report a clean success.
+                    write_journal(journal, {
+                        "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
+                        "reason": "activation-record-failed",
+                        "target": str(Path(release).resolve()),
+                        "previous": str(previous) if previous else None,
+                        "runtime_required": runtime_apply is not None,
+                        "migration_policy": migration_policy})
+                    raise ValueError("activation-record-failed")
             receipt.update(state="succeeded", verified=True, previous=str(previous) if previous else None)
         finally:
             if not journal_block(journal):
@@ -490,27 +504,21 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
                         reverse=True)
     if not candidates:
         return dict(receipt, state="blocked", reason="no-backup")
+    was_active = activation_state(activation) == "active"
     try:
         result = install(release=matches[0], backup=candidates[0], current=current,
                          journal=journal, marker=marker, smoke=smoke or default_smoke, now=now,
                          lock_factory=(lambda: operations_lock(root / "ops.lock")) if root else operations_lock,
                          migration_policy=policy,
+                         activation=activation if runtime_apply is not None else None,
                          runtime_apply=runtime_apply)
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise
-    marker_created = False
-    if activation_state(activation) != "active":
-        try:
-            _create_activation(activation)
-        except OSError:
-            _append_ledger(ledger, dict(receipt, state="failed",
-                                       reason="activation-record-failed"))
-            raise
-        marker_created = True
     row = dict(receipt, state=result["state"], verified=result["verified"],
                release=str(matches[0]), commercial_recovery_verified=False,
-               marker_created=marker_created,
+               marker_created=(runtime_apply is not None and not was_active
+                               and activation_state(activation) == "active"),
                verification_scope=result["verification_scope"])
     _append_ledger(ledger, row)
     return row
