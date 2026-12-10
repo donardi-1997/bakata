@@ -21,7 +21,8 @@ EVIDENCE=Path("/var/lib/bakata-boot-install-rehearsal")
 RELEASE_BASE=Path(ROOT)
 LINKS={name:UNITS/("docker.service.requires" if i<2 else "multi-user.target.wants")/name
        for i,name in enumerate(NAMES)}
-LEGACY=NAMES[-1]
+# Prior-host service kept independent from the packaged boot units.
+LEGACY="bakata-live-pilot-recovery.service"
 LEGACY_BYTES=b"[Unit]\nDescription=Disposable prior recovery fixture\n[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n[Install]\nWantedBy=multi-user.target\n"
 
 
@@ -198,6 +199,7 @@ def main():
     atomic(UNITS/LEGACY,LEGACY_BYTES,0o640)
     ctl("enable",LEGACY)
     ctl("start",LEGACY)
+    legacy_original=unit_snapshot(UNITS/LEGACY)
     original=read_inventory()
     for fault in (*range(1,len(NAMES)+1),None):
         journal=EVIDENCE/("success.json" if fault is None else "fault-"+str(fault)+".json")
@@ -222,7 +224,7 @@ def main():
     # can run on the same runner. Retain versioned release and journals.
     ctl("stop",LEGACY)
     ctl("disable",LEGACY)
-    require(unit_snapshot(UNITS/LEGACY)==original[LEGACY]["unit"],"Fixture drift")
+    require(unit_snapshot(UNITS/LEGACY)==legacy_original,"Fixture drift")
     (UNITS/LEGACY).unlink()
     syncdir(UNITS)
     ctl("daemon-reload")
