@@ -675,6 +675,39 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
             "checkpoint": receipt["checkpoint"], "retry_hold": True}
 
 
+def clear_retry_hold(root, *, now, approval_ref):
+    """Remove the retry hold after an explicit operator authorization.
+
+    Only the hold is cleared: budget, checkpoint and captured evidence keep
+    their exact values, and an active claim blocks the operation.
+    """
+    root = private_root(root)
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        hold = state.get("retry_hold")
+        if hold is None:
+            raise ValueError("No retry hold to clear")
+        receipt = {"schema": "bakata-retry-hold-clear-v1", "cleared_at": now,
+                   "approval_ref": approval_ref, "hold": hold,
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "budget_charged": state["budget_charged"]}
+        path = root/"retry-hold-cleared.json"
+        if os.path.lexists(path):
+            raise ValueError("Retry hold already cleared")
+        durable(path, encode(receipt).encode())
+        r._txn(r._put(KEY, state, dict(state, retry_hold=None)))
+    return {"state": "RETRY_HOLD_CLEARED", "approval_ref": approval_ref,
+            "checkpoint": receipt["checkpoint"],
+            "budget_charged": receipt["budget_charged"]}
+
+
 def reconcile_active(root, *, adapter, now):
     """Explicit read-only recovery. Never executes the runtime or replays persist."""
     root = private_root(root)
