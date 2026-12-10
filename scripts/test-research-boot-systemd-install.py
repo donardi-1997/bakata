@@ -183,7 +183,7 @@ def main():
     ctl("enable",LEGACY)
     ctl("start",LEGACY)
     original=read_inventory()
-    for fault in (1,2,3,4,None):
+    for fault in (*range(1,len(NAMES)+1),None):
         journal=EVIDENCE/("success.json" if fault is None else "fault-"+str(fault)+".json")
         try:transaction(files,args.commit,journal,identity,fault)
         except InjectedFault:
