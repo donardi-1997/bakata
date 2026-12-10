@@ -145,7 +145,12 @@ final class GroundedRecommender
             } else {
                 $link=null;
             }
-            $out[]=['sku'=>$sku,'name'=>$name,'price_minor'=>$price,'in_stock'=>true,'url'=>$link];
+            $out[]=['sku'=>$sku,'name'=>$name,'price_minor'=>$price,'in_stock'=>true,'url'=>$link,
+                'currency'=>mb_substr((string)($item['currency']??''),0,8),
+                'stock_quantity'=>is_int($item['stock_quantity']??null)?$item['stock_quantity']:null,
+                'source'=>($item['source']??'catalog')==='intelligence'?'intelligence':'catalog',
+                'observed'=>($item['observed']??false)===true,
+                'commercial_authorized'=>($item['commercial_authorized']??false)===true];
             if(count($out)===$limit)break;
         }
         return $out;
