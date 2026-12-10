@@ -7,7 +7,7 @@ final class Admin
 {
     public const SLUG='bakata-bcc-inbox'; public const CAP='manage_woocommerce';
     public static function register(): void
-    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
+    { add_action('admin_menu',[self::class,'menu']);foreach(['mode','assign','erase','settings','faq','tag','templates'] as $action)add_action('admin_post_bakata_bcc_'.$action,[self::class,$action]); }
     public static function menu(): void { add_submenu_page('bakata-intelligence','BCC WhatsApp','BCC WhatsApp',self::CAP,self::SLUG,[self::class,'render']); }
     private static function guard(): void { if(!current_user_can(self::CAP))wp_die('Acceso no autorizado.','',['response'=>403]); }
     private static function store(): Store { $db=new WpdbDb($GLOBALS['wpdb']);$cfg=Config::fromWordPress();(new Migrator($db))->migrate();return new Store($db,new SystemClock(),$cfg); }
@@ -30,6 +30,14 @@ final class Admin
         $url=admin_url('admin.php?page='.self::SLUG.'&faq_saved=1'.($parsed['errors']!==[]?'&faq_errors='.count($parsed['errors']):''));
         wp_safe_redirect($url);exit;
     }
+    public static function templates(): void
+    {
+        self::guard();check_admin_referer('bcc_templates');
+        $lines=preg_split('/\R/u',(string)wp_unslash($_POST['templates']??''))?:[];
+        (new TemplateAllowlist($lines))->save();
+        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG.'&templates_saved=1'));exit;
+    }
+
     public static function tag(): void
     {
         self::guard();check_admin_referer('bcc_tag');
@@ -77,6 +85,29 @@ final class Admin
             .'<textarea name="faq" rows="8" class="large-text code" aria-label="Respuestas frecuentes">'.esc_textarea(implode("\n",$catalog->lines())).'</textarea>'
             .get_submit_button('Guardar respuestas','secondary','',false).'</form>';
         echo '<p class="description">Esta configuración no habilita envíos ni IA; los borradores siguen requiriendo revisión.</p></section>';
+    }
+
+    /** Read-only template inventory plus the optional usage allowlist. */
+    private static function renderTemplates(): void
+    {
+        $store=self::store();
+        $allowlist=TemplateAllowlist::fromWordPress();
+        $rows=$store->db->all('SELECT name,language,category,status,purpose,quality FROM '.$store->db->table('templates')
+            .' ORDER BY status,name LIMIT 100');
+        echo '<section class="bk-card" id="bk-bcc-templates"><h2>Plantillas</h2>';
+        if(isset($_GET['templates_saved']))echo '<p role="status">Allowlist guardada.</p>';
+        echo '<p class="bk-muted">Inventario sincronizado desde Meta (solo lectura). La allowlist restringe qué plantillas pueden encolarse; vacía = sin restricción adicional. Desde aquí nunca se envían mensajes.</p>';
+        echo '<table class="widefat striped"><thead><tr><th>Nombre</th><th>Idioma</th><th>Categoría</th><th>Estado</th><th>Propósito</th><th>Calidad</th></tr></thead><tbody>';
+        if($rows===[])echo '<tr><td colspan="6">Sin plantillas sincronizadas.</td></tr>';
+        foreach($rows as $row)echo '<tr><td>'.esc_html((string)$row['name']).'</td><td>'.esc_html((string)$row['language']).'</td><td>'
+            .esc_html((string)$row['category']).'</td><td>'.esc_html((string)$row['status']).'</td><td>'
+            .esc_html((string)$row['purpose']).'</td><td>'.esc_html((string)$row['quality']).'</td></tr>';
+        echo '</tbody></table>';
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_templates','_wpnonce',true,false)
+            .'<input type="hidden" name="action" value="bakata_bcc_templates"/>'
+            .'<p><label>Allowlist (una por línea, <code>nombre:idioma</code>)<textarea name="templates" rows="4" class="large-text code">'
+            .esc_textarea(implode("\n",$allowlist->entries())).'</textarea></label></p>'
+            .get_submit_button('Guardar allowlist','secondary','',false).'</form></section>';
     }
 
     /** Display state is not a claim that the AI runtime or live delivery is enabled. */
@@ -145,6 +176,7 @@ final class Admin
         self::renderStatus($config,$health,$secretStatus,$metric);
         self::renderOnboarding($config);
         self::renderFaq();
+        self::renderTemplates();
         echo '</div><section class="bk-card" id="bk-bcc-privacy"><h2>Privacidad</h2><p>WordPress también integra BCC en Herramientas → Exportar/Borrar datos personales.</p><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_erase','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_erase"/><label>ID de contacto <input type="number" name="contact_id" min="1" required/></label> '.get_submit_button('Anonimizar contacto','delete','',false).'</form></section></div>';
     }
 

@@ -115,6 +115,49 @@ final class Policy
     }
 }
 
+/** Optional operator allowlist for outbound templates. Empty means no extra restriction. */
+final class TemplateAllowlist
+{
+    public const OPTION='bakata_bcc_template_allowlist';
+    public const MAX=200;
+    /** @var list<string> */
+    private array $entries;
+
+    public function __construct(array $entries=[]) { $this->entries=self::normalize($entries); }
+
+    public static function fromWordPress(): self
+    {
+        $stored=function_exists('get_option')?get_option(self::OPTION,[]):[];
+        return new self(is_array($stored)?$stored:[]);
+    }
+
+    /** @return list<string> entries in `name:language` form */
+    public static function normalize(array $entries): array
+    {
+        $out=[];
+        foreach($entries as $entry){
+            $entry=mb_strtolower(trim(strip_tags((string)$entry)));
+            if(preg_match('/\A[a-z0-9_]{1,128}:[a-z]{2,3}(?:_[a-z]{2})?\z/',$entry)!==1)continue;
+            if(!in_array($entry,$out,true))$out[]=$entry;
+            if(count($out)>=self::MAX)break;
+        }
+        return $out;
+    }
+
+    /** @return list<string> */
+    public function entries(): array { return $this->entries; }
+
+    public function allowed(string $name,string $language): bool
+    {
+        return $this->entries===[]||in_array(mb_strtolower($name.':'.$language),$this->entries,true);
+    }
+
+    public function save(): bool
+    {
+        return function_exists('update_option')&&(bool)update_option(self::OPTION,$this->entries,false);
+    }
+}
+
 final class TemplateCatalog
 {
     public function __construct(private Store $store,private Config $config) {}
