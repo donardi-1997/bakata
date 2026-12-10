@@ -1,0 +1,72 @@
+name: bakata-mp-sandbox
+
+x-wordpress-env: &wordpress-env
+  WORDPRESS_DB_HOST: db:3306
+  WORDPRESS_DB_NAME: ${DB_NAME:?Define DB_NAME in .env}
+  WORDPRESS_DB_USER: ${DB_USER:?Define DB_USER in .env}
+  WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD in .env}
+  WORDPRESS_DEBUG: "0"
+
+services:
+  db:
+    image: mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:?}
+      MARIADB_USER: ${DB_USER:?}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  wordpress:
+    image: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # Loopback only: the sandbox is never exposed to the network.
+      - "127.0.0.1:${MP_WP_PORT:-18082}:80"
+    environment: *wordpress-env
+    volumes:
+      - wp_data:/var/www/html
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/www/html/wp-config.php && test -f /var/www/html/wp-includes/version.php"]
+      interval: 2s
+      timeout: 2s
+      retries: 90
+      start_period: 5s
+
+  cli:
+    image: wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
+    user: "33:33"
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_started
+    working_dir: /var/www/html
+    environment:
+      <<: *wordpress-env
+      HOME: /tmp
+      WP_URL: ${WP_URL:?}
+      WP_TITLE: ${WP_TITLE:-Bakata MP Sandbox}
+      WP_ADMIN_USER: ${WP_ADMIN_USER:?}
+      WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:?}
+      WP_ADMIN_PASSWORD: ${WP_ADMIN_PASSWORD:?}
+      WC_VERSION: "11.3.1"
+      MP_VERSION: "8.11.0"
+    volumes:
+      - wp_data:/var/www/html
+      - ./bootstrap.sh:/bootstrap.sh:ro
+
+volumes:
+  db_data:
+  wp_data:
