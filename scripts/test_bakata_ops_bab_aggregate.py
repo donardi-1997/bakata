@@ -1,0 +1,76 @@
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "infra/ops-control"))
+import bab_aggregate as bab
+
+NOW = 1_800_000_000
+
+
+def agent_row(**over):
+    row = {"id": "A1", "registered": True, "active_session": True, "responsibility": "Control",
+           "goal": "g", "task": "t", "blockers": 0, "pending_messages": 2,
+           "checkpoint": "cp", "last_activity": "2026-12-10T10:00:00Z"}
+    row.update(over)
+    return row
+
+
+def document(rows=None, **over):
+    rows = rows if rows is not None else [agent_row()]
+    counts = {"registered": sum(1 for r in rows if r["registered"]),
+              "active": sum(1 for r in rows if r["active_session"]),
+              "blockers": sum(r["blockers"] for r in rows),
+              "pending_messages": sum(r["pending_messages"] for r in rows)}
+    row = {"schema": "bakata-bab-aggregate-v1", "generated_at": NOW - 60,
+           "source_digest": "a" * 64, "agents": rows, "counts": counts}
+    row.update(over)
+    return row
+
+
+class BabAggregateTests(unittest.TestCase):
+    def test_valid_document_separates_registered_from_active(self):
+        view = bab.aggregate(document(), NOW)
+        self.assertEqual(view["state"], "fresh")
+        self.assertEqual(view["counts"], {"active": 1, "blockers": 0,
+                                         "pending_messages": 2, "registered": 1})
+        labels = bab.indicators(view)
+        self.assertEqual((labels["registered"], labels["active"]), (1, 1))
+
+    def test_registered_without_active_session(self):
+        view = bab.aggregate(document([agent_row(active_session=False)]), NOW)
+        self.assertEqual(bab.indicators(view)["active"], 0)
+        self.assertEqual(bab.indicators(view)["registered"], 1)
+
+    def test_active_requires_registered(self):
+        self.assertEqual(bab.aggregate(document([agent_row(registered=False, active_session=True)]), NOW)["state"], "unknown")
+
+    def test_invalid_rows(self):
+        for broken in (agent_row(id="A9"), agent_row(blockers=-1), agent_row(blockers=True),
+                       agent_row(extra="x"), agent_row(last_activity="now"),
+                       agent_row(pending_messages=1.5)):
+            self.assertEqual(bab.aggregate(document([broken]), NOW)["state"], "unknown", broken)
+        self.assertEqual(bab.aggregate(document([agent_row(), agent_row()]), NOW)["state"], "unknown")
+
+    def test_no_pii_secrets_or_commands(self):
+        row = agent_row()
+        row["command"] = "rm -rf /"
+        self.assertEqual(bab.aggregate(document([row]), NOW)["state"], "unknown")
+        self.assertEqual(bab.aggregate(document([agent_row(goal="line1\nline2")]), NOW)["state"], "unknown")
+
+    def test_counts_must_match(self):
+        counts = {"registered": 2, "active": 1, "blockers": 0, "pending_messages": 2}
+        self.assertEqual(bab.aggregate(document(counts=counts), NOW)["state"], "unknown")
+
+    def test_freshness_and_absence(self):
+        self.assertEqual(bab.aggregate(document(), NOW + 2000)["state"], "stale")
+        self.assertEqual(bab.aggregate(document(), NOW - 1000)["state"], "unknown")
+        empty = bab.aggregate({}, NOW)
+        self.assertEqual((empty["state"], empty["agents"]), ("unknown", None))
+        self.assertEqual(bab.indicators(empty)["active"], "Sin verificar")
+        self.assertEqual(bab.aggregate(document(), "bad")["state"], "unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()
