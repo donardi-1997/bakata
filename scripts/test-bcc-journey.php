@@ -10,7 +10,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Automation.php'
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Assist.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Catalog.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Inbound.php';
-use Bakata\Core\WhatsApp\{Agent,BudgetGuard,CatalogGateway,CatalogResponder,CircuitBreaker,CommerceAgent,Config,Dispatcher,EscalationPolicy,FaqResponder,FixedClock,GroundedRecommender,InboundProcessor,IntentEngine,Migrator,OrderActions,OrderGateway,PdoDb,Policy,Privacy,RuleBasedAgent,SecureOrderLookup,SimulatedSender,Store};
+use Bakata\Core\WhatsApp\{Agent,BudgetGuard,CatalogGateway,CatalogResponder,CircuitBreaker,CommerceAgent,Config,Dispatcher,EscalationPolicy,FaqResponder,FixedClock,GroundedRecommender,InboundProcessor,IntentEngine,Migrator,OrderActions,OrderGateway,PdoDb,Policy,Privacy,RuleBasedAgent,Satisfaction,SecureOrderLookup,SimulatedSender,Store};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC journey: '.$label);}
 
@@ -43,7 +43,8 @@ $faq=new FaqResponder([['id'=>'envio','keywords'=>['envío','entrega'],'answer'=
 $catalog=new CatalogResponder(new JourneyCatalog(),new GroundedRecommender($config));
 $lookup=new SecureOrderLookup(new OrderActions(new JourneyOrders(),$store,$config));
 $agent=new Agent(new CommerceAgent(new IntentEngine(),$catalog,$faq,new RuleBasedAgent(),$lookup),$config,$store,new RuleBasedAgent());
-$inbound=new InboundProcessor($store,$config,$policy,$agent);
+$csat=new Satisfaction($store,$clock);
+$inbound=new InboundProcessor($store,$config,$policy,$agent,null,$csat);
 
 function deliver(InboundProcessor $inbound,Store $store,string $key,string $wamid,string $text): void
 {
@@ -102,6 +103,14 @@ co(count($store->history(1))===$before+1,'paused adds no AI draft');
 $store->setMode(1,'ai',null,'operator');
 deliver($inbound,$store,'msg:6','wamid.6','¿cuánto tarda el envío?');
 co(lastOut($store)['status']==='suggested','resumed drafts again');
+
+// 5b. A pending satisfaction survey consumes the rating without an AI reply.
+$csat->request(1);
+$before=count($store->history(1));
+deliver($inbound,$store,'msg:csat','wamid.csat','5');
+co(count($store->history(1))===$before+1,'rating adds no AI draft');
+$aggregate=$csat->aggregate(0,$clock->now()+1);
+co($aggregate['responses']===1&&$aggregate['average']===5.0,'rating aggregated');
 
 // 6. Duplicate webhook events are rejected before processing.
 $duplicate=['kind'=>'message','key'=>'msg:7','wamid'=>'wamid.7','bsuid'=>'CO.journey','phone'=>'573001112233','type'=>'text','text'=>'hola'];

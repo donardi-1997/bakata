@@ -44,6 +44,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
 | BCS-P1-08 | No se consumían hechos ni autorizaciones de Intelligence | `IntelligenceCatalogSource` mapea hechos observados etiquetados y solo expone el estado de autorización; `CompositeCatalogGateway` prefiere WooCommerce |
 | BCS-P1-09 | Sin diagnóstico de credenciales ni runbook de sandbox Meta | `MetaSandboxReadiness` (solo nombres/booleanos), estado en bandeja y `docs/bcs-meta-sandbox.md` con secretos, webhook, plantillas y activación gradual |
+| BCS-P1-10 | Bedrock tenía presupuesto y timeout, pero no cuota diaria ni circuit breaker | `AiQuota` (`ai_daily_call_cap`) y `AiCircuitBreaker` antes de cualquier llamada; fallback determinista |
 
 ### P2
 
