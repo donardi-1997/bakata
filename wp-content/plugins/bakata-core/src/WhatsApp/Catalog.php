@@ -87,11 +87,12 @@ final class CatalogResponder
     public function __construct(private CatalogGateway $catalog,private GroundedRecommender $recommender) {}
 
     /** @return array{ok:bool,text:string,products:list<array<string,mixed>>} */
-    public function search(string $query,array $purchasedSkus=[]): array
+    public function search(string $query,array $purchasedSkus=[],?int $maxPriceMinor=null): array
     {
         $products=$this->catalog->search($query,5);
         if($products===[])return ['ok'=>false,'text'=>'No encontré productos publicados que coincidan. ¿Quieres que un asesor te ayude?','products'=>[]];
-        $recommended=$this->recommender->recommend($products,$purchasedSkus,3);
+        $recommended=$this->recommender->recommend($products,$purchasedSkus,3,$maxPriceMinor);
+        if($recommended===[]&&$maxPriceMinor!==null)return ['ok'=>false,'text'=>'No encontré productos publicados dentro de ese presupuesto. ¿Quieres que un asesor te ayude?','products'=>[]];
         if($recommended===[])return ['ok'=>false,'text'=>'Encontré productos, pero no tienen precio y disponibilidad confirmados para recomendarlos.','products'=>[]];
         $lines=[];$observed=false;
         foreach($recommended as $product){
@@ -186,16 +187,25 @@ final class SecureOrderLookup
 final class CommerceAgent implements AgentProvider
 {
     public function __construct(private IntentEngine $intents,private CatalogResponder $catalog,
-        private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null) {}
+        private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null,
+        private ?SalesContext $sales=null,private ?CheckoutLinks $links=null) {}
+
+    private function withCheckout(string $text,array $sales): string
+    {
+        $link=$this->links?->checkout();
+        return $sales['stage']==='ready'&&$link!==null?$text."\nPuedes finalizar tu compra aquí: ".$link:$text;
+    }
 
     public function answer(array $context,string $input,array $facts): array
     {
         $faq=$this->faq->answer($input);
         if($faq!==null)return ['text'=>$faq['text'],'tool'=>null,'faq_id'=>$faq['id']];
         $classification=$this->intents->classify($input);
+        $sales=$this->sales?->analyze($input)??['stage'=>'unknown','budget_minor'=>null,'objections'=>[]];
         if(in_array($classification['intent'],['catalog','price','stock'],true)){
-            $result=$this->catalog->search($input);
-            return ['text'=>$result['text'],'tool'=>$classification['intent'],'grounded'=>$result['ok']];
+            $result=$this->catalog->search($input,[],$sales['budget_minor']);
+            return ['text'=>$this->withCheckout($result['text'],$sales),'tool'=>$classification['intent'],
+                'grounded'=>$result['ok'],'stage'=>$sales['stage'],'budget_minor'=>$sales['budget_minor']];
         }
         if($classification['intent']==='order_status'&&$this->orders!==null){
             $orderRef=$classification['order_ref'];
@@ -204,6 +214,11 @@ final class CommerceAgent implements AgentProvider
             if(!is_array($contact))return ['text'=>'No puedo verificar tu identidad en este canal. Un asesor puede ayudarte.','tool'=>'order','verified'=>false];
             $result=$this->orders->answer((int)$orderRef,$contact,$input);
             return ['text'=>$result['text'],'tool'=>'order','verified'=>$result['verified']];
+        }
+        if($sales['stage']==='objection'){
+            $result=$this->catalog->search($input);
+            return ['text'=>$result['text']."\nSolo puedo darte precios y disponibilidad publicados; no aplico descuentos ni beneficios que no estén publicados. Para condiciones especiales, un asesor puede revisar tu caso.",
+                'tool'=>'catalog','grounded'=>$result['ok'],'stage'=>'objection','objections'=>$sales['objections']];
         }
         return $this->fallback->answer($context,$input,$facts);
     }

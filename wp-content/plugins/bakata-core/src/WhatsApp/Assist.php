@@ -82,6 +82,65 @@ final class IntentEngine
     }
 }
 
+/**
+ * Deterministic commercial context: purchase stage, explicit budget and
+ * objections. It only reads what the customer wrote; it never infers a
+ * discount, availability or benefit.
+ */
+final class SalesContext
+{
+    public const STAGES=['greeting','exploring','evaluating','objection','ready','post_sale','unknown'];
+
+    /** @return array{stage:string,budget_minor:?int,objections:list<string>} */
+    public function analyze(string $text): array
+    {
+        $fold=mb_strtolower(trim(strip_tags(mb_substr($text,0,4096))));
+        $objections=[];
+        $rules=[
+            'price'=>['muy caro','costoso','caro','precio alto','no tengo presupuesto'],
+            'availability'=>['no hay','agotado','sin stock','no está disponible','no esta disponible'],
+            'trust'=>['no confío','no confio','desconfío','desconfio','es seguro','garantía','garantia'],
+            'shipping'=>['tarda mucho','cuánto tarda','cuanto tarda','envío costoso','envio costoso'],
+        ];
+        foreach($rules as $objection=>$phrases)foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$objections[]=$objection;break;}
+        $stage='unknown';
+        $order=[
+            'post_sale'=>['pedido','orden','devolución','devolucion','garantía','garantia','llegó','llego','reembolso'],
+            'ready'=>['lo quiero','quiero comprar','cómo compro','como compro','cómo pago','como pago','checkout','finalizar compra','enlace de pago','link de pago'],
+            'objection'=>['por qué tan caro','por que tan caro','es confiable','no confío','no confio','tarda mucho','no hay','agotado'],
+            'evaluating'=>[' vs ','comparar','comparación','comparacion','diferencia entre','cuál es mejor','cual es mejor'],
+            'exploring'=>['busco','quiero ver','muéstrame','muestrame','tienes','estoy buscando','necesito'],
+            'greeting'=>['hola','buenas','buenos días','buenos dias','buenas tardes'],
+        ];
+        foreach($order as $candidate=>$phrases){
+            if($objections!==[]&&$candidate==='evaluating')continue;
+            foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$stage=$candidate;break 2;}
+        }
+        if($objections!==[]&&in_array($stage,['unknown','exploring','evaluating','greeting'],true))$stage='objection';
+        return ['stage'=>$stage,'budget_minor'=>self::budget($text),'objections'=>array_values(array_unique($objections))];
+    }
+
+    /** Explicit budget only: currency marker, "presupuesto/hasta" or "N mil". COP major units become minor. */
+    public static function budget(string $text): ?int
+    {
+        if(preg_match('/(?:presupuesto|hasta|tengo|m[aá]ximo)\s*(?:es|de|:)?\s*\$?\s*([\d.,]{3,15})/iu',$text,$m)===1
+            ||preg_match('/\$\s*([\d.,]{3,15})/u',$text,$m)===1){
+            $raw=preg_replace('/[.,](?=\d{3}\b)/','',$m[1])??$m[1];
+            $digits=preg_replace('/\D+/','',$raw)??'';
+            if($digits==='')return null;
+            $value=(int)$digits;
+            if(preg_match('/\d\s*mil\b/iu',$text)===1)$value*=1000;
+            return $value>0&&$value<=10_000_000_000?$value*100:null;
+        }
+        if(preg_match('/([\d.,]{2,12})\s*mil\b/iu',$text,$m)===1){
+            $digits=preg_replace('/\D+/','',$m[1])??'';
+            $value=(int)$digits*1000;
+            return $value>0&&$value<=10_000_000_000?$value*100:null;
+        }
+        return null;
+    }
+}
+
 /** Answers only from explicitly configured text; an empty catalog yields null (escalate). */
 final class FaqResponder
 {
@@ -128,7 +187,7 @@ final class GroundedRecommender
     public function __construct(private Config $config) {}
 
     /** @param list<array<string,mixed>> $candidates @return list<array<string,mixed>> */
-    public function recommend(array $candidates,array $purchasedSkus=[],int $limit=3): array
+    public function recommend(array $candidates,array $purchasedSkus=[],int $limit=3,?int $maxPriceMinor=null): array
     {
         $limit=max(1,min(3,$limit));$base=$this->baseHost();$out=[];
         foreach($candidates as $item){
@@ -137,6 +196,7 @@ final class GroundedRecommender
             $price=(int)($item['price_minor']??0);
             $url=(string)($item['url']??'');
             if($sku===''||in_array($sku,$purchasedSkus,true)||($item['in_stock']??false)!==true||$price<=0||$name==='')continue;
+            if($maxPriceMinor!==null&&$price>$maxPriceMinor)continue;
             // A supplied link must be https on the approved host; otherwise the
             // candidate is untrusted and dropped. Missing links are allowed.
             if($url!==''){
