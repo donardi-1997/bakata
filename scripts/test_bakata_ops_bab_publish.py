@@ -66,3 +66,22 @@ class PublishTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class BusCommandTests(unittest.TestCase):
+    def test_from_bus_uses_the_real_command_without_extra_flags(self):
+        import subprocess
+        from unittest import mock
+        document = aggregate()
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(document).encode())
+        with mock.patch.object(pub.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(pub.from_bus(), document)
+        self.assertEqual(run.call_args.args[0], ["python", "scripts/bab.py", "aggregate"])
+
+    def test_from_bus_rejects_failure_and_invalid_output(self):
+        import subprocess
+        from unittest import mock
+        for returncode, stdout in ((1, b""), (0, b"not-json"), (0, b""), (0, b"x" * (pub.MAX_BYTES + 1))):
+            completed = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout)
+            with mock.patch.object(pub.subprocess, "run", return_value=completed):
+                with self.assertRaises(ValueError):
+                    pub.from_bus()
