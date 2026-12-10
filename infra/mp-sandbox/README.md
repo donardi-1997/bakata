@@ -106,6 +106,11 @@ fuera de alcance y se valida con contratos firmados offline.
 
 ## HTTPS / callback
 
+- Sondeo de compatibilidad 2026-12-10: la API de onboarding de Mercado Pago
+  aceptó el callback HTTP sobre `localhost` y respondió `status=200` con
+  `integration_id` y `onboarding_url` (la URL no se imprimió ni se guardó). La
+  creación de la integración local es compatible; si la redirección final del
+  navegador falla, aplicar las opciones siguientes.
 - El callback nativo es `WC()->api_request_url('WC_WooMercadoPago_Integration_Webhook')`,
   que en este sandbox es HTTP sobre `localhost`. Si Mercado Pago rechaza ese
   callback (por exigir HTTPS o un host público), la pantalla vuelve con

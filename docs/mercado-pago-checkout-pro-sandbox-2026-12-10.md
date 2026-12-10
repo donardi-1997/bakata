@@ -39,6 +39,14 @@ La vinculación la realiza el operador en su navegador desde
 botón nativo **Vincular mi cuenta**. El plugin crea la integración y obtiene las
 credenciales; **no se solicitan Access Token ni Public Key manuales**.
 
+Sondeo de compatibilidad del callback (2026-12-10, ejecutado dentro del
+contenedor WordPress con el plugin oficial): `getIntegrationLoginUrl('MCO')`
+devolvió HTTP `200` con las claves `integration_id`, `onboarding_url` e `id`.
+El callback HTTP sobre `localhost` fue aceptado al crear la integración; no se
+imprimió la URL, no se vinculó ninguna cuenta y no se leyó ninguna credencial.
+Si el retorno final del navegador falla, el README documenta las alternativas
+(TLS local, túnel autorizado o credenciales manuales custodiadas).
+
 Pasos exactos: ver `infra/mp-sandbox/README.md`. Al volver del panel de
 Mercado Pago, verificar la identidad efectiva con:
 
