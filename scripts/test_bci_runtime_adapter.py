@@ -3,6 +3,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import bakata_prod_runtime_adapter as adapter
 import bakata_prod_upstream as upstream
@@ -89,6 +90,31 @@ class AdapterValidationTests(unittest.TestCase):
         ]))
         with self.assertRaises(adapter.RuntimeAdapterError):
             self.adapter.expected_tree({"files": []})
+
+
+class AdapterReadinessTests(unittest.TestCase):
+    def test_retries_bounded_until_ready(self):
+        adapter_ = adapter.RuntimeAdapter()
+        values = iter(["0", "0", "200"])
+        adapter_.php = lambda name, code: next(values)
+        with patch.object(adapter.time, "sleep", lambda _: None):
+            self.assertEqual(adapter_._retry_php("x", "code", {"200"}, "web", attempts=3), "200")
+
+    def test_exhaustion_and_exec_failures_are_explicit(self):
+        adapter_ = adapter.RuntimeAdapter()
+        adapter_.php = lambda name, code: "0"
+        with patch.object(adapter.time, "sleep", lambda _: None):
+            with self.assertRaises(adapter.RuntimeAdapterError):
+                adapter_._retry_php("x", "code", {"200"}, "web", attempts=3)
+        calls = []
+        def failing(name, code):
+            calls.append(name)
+            raise adapter.RuntimeAdapterError("exec-failed")
+        adapter_.php = failing
+        with patch.object(adapter.time, "sleep", lambda _: None):
+            with self.assertRaises(adapter.RuntimeAdapterError):
+                adapter_._retry_php("x", "code", {"ok"}, "db", attempts=2)
+        self.assertEqual(calls, ["x", "x"])
 
 
 @unittest.skipUnless(os.name == "posix", "0600 env custody requires POSIX")

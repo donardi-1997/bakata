@@ -23,6 +23,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 import bakata_prod_upstream as upstream
 
@@ -208,19 +209,31 @@ echo hash_final($ctx);
                  if (release / relative).is_dir()]
         actual = self.php(name, self.PHP_TREE % json.dumps(roots))
         _require(actual == self.expected_tree(manifest), "effective-inventory-mismatch")
-        web = self.php(name, r"""$c=@fsockopen('127.0.0.1',80,$e,$s,5);
+        self._retry_php(name, r"""$c=@fsockopen('127.0.0.1',80,$e,$s,5);
 if(!$c)exit(1);fwrite($c,"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
-$line=fgets($c);echo preg_match('#^HTTP/\S+\s+([0-9]{3})#',$line,$m)?$m[1]:0;""")
-        _require(web in ("200", "301", "302"), "web-server-unavailable")
-        db = self.php(name, r"""mysqli_report(MYSQLI_REPORT_OFF);
+$line=fgets($c);echo preg_match('#^HTTP/\S+\s+([0-9]{3})#',$line,$m)?$m[1]:0;""",
+                       {"200", "301", "302"}, "web-server-unavailable")
+        self._retry_php(name, r"""mysqli_report(MYSQLI_REPORT_OFF);
 $host=getenv('WORDPRESS_DB_HOST');$port=3306;
 if(str_contains($host,':'))[$host,$port]=explode(':',$host,2);
 $m=@new mysqli($host,getenv('WORDPRESS_DB_USER'),getenv('WORDPRESS_DB_PASSWORD'),
  getenv('WORDPRESS_DB_NAME'),(int)$port);
 if($m->connect_errno){echo 'err'.$m->connect_errno;exit(0);}$r=$m->query('SELECT 1');
-echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
-        _require(db == "ok", "database-unavailable")
+echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
+                       {"ok"}, "database-unavailable")
         return info["Id"]
+
+    def _retry_php(self, name, code, accepted, reason, attempts=30, delay=2):
+        """Bounded readiness only; no mutation and no unbounded wait."""
+        for _ in range(attempts):
+            try:
+                value = self.php(name, code)
+            except RuntimeAdapterError:
+                value = None
+            if value in accepted:
+                return value
+            time.sleep(delay)
+        raise RuntimeAdapterError(reason)
 
     # -- preserve identity/config without printing or retaining secrets --
     def create(self, name, template, release, address=None):
