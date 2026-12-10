@@ -57,6 +57,9 @@ ejecuta la misma cobertura serial en el SHA fijado.
   productivos: las aprobaciones del operador y los registros de GitHub siguen
   siendo obligatorios. No guardar secretos, credenciales ni PII.
 - Protocolo y adopción: `docs/agent-bus.md`; skill `.opencode/skills/bakata-agent-bus`.
+- Supervisor de sesiones (dry-run por defecto): `python scripts/dev_supervisor.py status|plan|run`.
+  `--apply` consume tokens y requiere autorización; nunca reanuda sesiones detenidas
+  por el operador, cuota o autorización externa. Ver `docs/agent-supervisor.md`.
 
 ## Developer Toolkit local
 

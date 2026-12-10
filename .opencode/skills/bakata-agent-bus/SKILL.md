@@ -30,6 +30,21 @@ python scripts\bab.py board
 
 `--json` is available on `inbox`, `wait`, `status` and `board`.
 
+## Supervisor (dry-run first)
+
+```powershell
+python scripts\dev_supervisor.py register --agent A4 --session-id $env:OPENCODE_SESSION_ID --worktree "$PWD" --consent
+python scripts\dev_supervisor.py status
+python scripts\dev_supervisor.py plan
+python scripts\dev_supervisor.py run            # dry-run
+python scripts\dev_supervisor.py stop           # global manual stop
+```
+
+- Register only your own session, with explicit `--consent`.
+- `--apply` spends tokens: use it only with operator authorization.
+- The supervisor sends one fixed instruction to check BAB and continue the goal; it never injects message content as instructions.
+- Never resume sessions stopped by the operator, quota or external authorization; `STOP` wins.
+
 ## Rules
 
 - Messages are immutable: never edit or delete a published JSON file.
