@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from intelligence.commercial_funnel import NAME, evaluate, publish
+from intelligence.commercial_funnel import NAME, evaluate, publish, shortlist
 from intelligence.dropify_bridge import BridgeArchive
 import test_research_live_pilot as fixtures
 
@@ -55,6 +55,26 @@ class CommercialFunnelTests(unittest.TestCase):
         self.assertEqual(view["selection_ready"], 0)
         self.assertEqual(view["policy"]["counts"]["states"]["blocked"], 3)
         self.assertTrue(all(item["policy_band"] is None for item in view["candidates"]))
+
+    def test_shortlist_is_explainable_and_abstains(self):
+        view = shortlist(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
+        self.assertEqual(view["schema"], "bakata-commercial-shortlist-v1")
+        self.assertEqual((view["evaluated"], view["ready_count"]), (3, 1))
+        first = view["ready"][0]
+        self.assertEqual((first["product_ref"], first["policy_band"], first["policy_total"]),
+                         ("dropi-1-1", "validation-candidate", 83))
+        self.assertEqual(first["margin_bps"], 3500)
+        self.assertEqual(first["max_cpa_minor"], 40000)
+        self.assertEqual(first["break_even_price_minor"], 63158)
+        self.assertEqual(first["sensitivity"]["returns_loaded_contribution_minor"], 30000)
+        self.assertIn("profitability-inputs-missing", view["blocked_reasons"])
+        self.assertFalse(view["coverage_verified"])
+        self.assertFalse(view["commercial_authorized"])
+        self.assertEqual(view["provider_queries"], 0)
+        empty = shortlist(self.path, "1", now=self.now, limit=10)
+        self.assertEqual((empty["ready_count"], empty["ready"]), (0, []))
+        with self.assertRaises(ValueError):
+            shortlist(self.path, "1", now=0, limit=10)
 
     def test_publish_is_atomic_monotonic_and_private(self):
         view = evaluate(self.path, "1", now=self.now, inputs=self.inputs, limit=10)
