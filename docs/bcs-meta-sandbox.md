@@ -36,6 +36,28 @@ requiere una llamada a Meta, que no se hace sin autorización.
 - `secretStatus()` y `MetaSandboxReadiness` son los únicos resúmenes permitidos.
 - Un secreto ausente nunca se registra con su valor; solo su nombre.
 
+### 2b. Canal seguro: el operador nunca entrega secretos por chat, GitHub ni BAB
+
+Los valores **no** deben pasar por esta conversación, un issue/PR, BAB, correo
+ni capturas. A5 no recibe secretos y no los necesita para operar.
+
+1. El operador abre una sesión autorizada en el host (SSM/terminal aprobado).
+2. Edita `wp-config.php` del release (o el entorno del contenedor aprobado) con
+   los valores reales; no los pega en ningún canal compartido.
+3. Verifica solo por booleanos, desde el host autorizado:
+
+   ```powershell
+   docker exec <contenedor-wp> php /var/www/html/wp-content/plugins/bakata-core/bin/meta-readiness.php
+   # JSON con items booleanos; exit 0 solo si los prerrequisitos están completos
+   ```
+
+   La bandeja muestra el mismo resumen («Sandbox Meta: Prerrequisitos
+   completos / Configuración incompleta») sin valores.
+4. Al terminar el sandbox: revoca el token en Meta, rota `APP_SECRET` si aplica y
+   vuelve a verificar que el diagnóstico refleje la ausencia.
+5. Si un valor se filtró: revócalo en Meta de inmediato; no se intenta “limpiar”
+   el historial de chat, Git o BAB.
+
 ## 3. Webhook
 
 1. URL pública HTTPS (por ejemplo `https://<dominio>/wp-json/bakata-bcc/v1/webhook`).

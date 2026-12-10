@@ -287,10 +287,12 @@ final class IntelligenceCatalogSource
         $title=mb_substr(trim(strip_tags((string)($row['title']??''))),0,120);
         $price=(int)($row['display_price_minor']??0);
         $stock=$row['stock_reported']??null;
+        $store=$row['supplier_store_id']??null;
+        if($store!==null&&(!is_string($store)||preg_match('/\A[1-9][0-9]{0,9}\z/',$store)!==1))return null;
         if($sku===''||$title===''||$price<=0||!is_int($stock)||$stock<=0)return null;
         if(($row['commercial_authorized']??false)===true)return null;
         return ['id'=>0,'sku'=>$sku,'external_id'=>mb_substr((string)($row['external_id']??''),0,80),
-            'name'=>$title,'price_minor'=>$price,
+            'supplier_store_id'=>$store,'name'=>$title,'price_minor'=>$price,
             'currency'=>mb_substr((string)($row['currency']??''),0,8),'in_stock'=>true,
             'stock_quantity'=>$stock,'url'=>'','type'=>'observed','source'=>'intelligence',
             'observed'=>true,'commercial_authorized'=>false];

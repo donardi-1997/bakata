@@ -111,6 +111,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
 | 2026-12-10 | BCS-P0-10 exactitud de `policy_hold` | Hecho | `test-bcc-action-scheduler.php` + `test_bcs_action_scheduler_contract/transport.py`: cota marcada, indicador ≥N, cero exacto |
 | 2026-12-10 | Delta de release y onboarding | Hecho | `docs/bcs-prod-release-delta-2026-12-10.md`: `ba9677ab` = digest de runtime, release git `3899853`, delta por grupo y sin migraciones |
+| 2026-12-10 | Esquema catálogo v2 (A2 #510) | Hecho | `IntelligenceCatalogSource::facts` propaga `supplier_store_id` validado; fixtures demuestran join exacto solo con tienda, SKU discrepante y descarte de IDs inválidos |
+| 2026-12-10 | Canal seguro de secretos Meta | Hecho | `bin/meta-readiness.php` (solo nombres/booleanos) y guía del operador sin valores por chat/GitHub/BAB |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 | 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
 | 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |
