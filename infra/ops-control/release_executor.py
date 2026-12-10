@@ -55,6 +55,11 @@ def release_policy(release):
     return data["policy"]
 
 
+def entrypoint(argv=None, *, runtime_apply=None, migration_policy=None, smoke=None):
+    """The deployed callable; injection exists only for isolated sandbox proofs."""
+    return main(argv, runtime_apply=runtime_apply or RuntimeAdapter().apply,
+                migration_policy=migration_policy or release_policy, smoke=smoke)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main(runtime_apply=RuntimeAdapter().apply,
-                          migration_policy=release_policy))
+    raise SystemExit(entrypoint())
