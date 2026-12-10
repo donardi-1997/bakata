@@ -159,6 +159,37 @@ En orden inverso: reglas iptables y ruta bridge → `docker network disconnect`
 → restaurar `wp-config.php` → `apache2ctl graceful` → comprobar que la página
 sigue respondiendo y que Coming soon permanece.
 
+## Hotfix de categoría sobre PROD (post #551)
+
+El artefacto de `main` ya contiene el parche en el builder. Para aplicarlo al
+plugin desplegado sin reemplazar el ZIP completo:
+
+```bash
+CUSTODY=/var/backups/bakata/dropify-hotfix-$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$CUSTODY/source" "$CUSTODY/backup"
+WP=bakata-recovery-wp-v3-20261208
+BASE=/var/www/html/wp-content/plugins/wc-dropi-integration
+docker cp $WP:$BASE/clasess/models/ProductsModel.php "$CUSTODY/source/"
+docker cp $WP:$BASE/clasess/tables/Product_List.php "$CUSTODY/source/"
+python3 scripts/dropify_category_hotfix.py apply --root "$CUSTODY/source" --backup-dir "$CUSTODY/backup"
+docker cp "$CUSTODY/source/ProductsModel.php" $WP:$BASE/clasess/models/ProductsModel.php
+docker cp "$CUSTODY/source/Product_List.php" $WP:$BASE/clasess/tables/Product_List.php
+docker exec $WP php -l $BASE/clasess/models/ProductsModel.php
+docker exec $WP php -l $BASE/clasess/tables/Product_List.php
+```
+
+Rollback:
+
+```bash
+docker cp "$CUSTODY/backup/ProductsModel.php" $WP:$BASE/clasess/models/ProductsModel.php
+docker cp "$CUSTODY/backup/Product_List.php" $WP:$BASE/clasess/tables/Product_List.php
+```
+
+El backup incluye `hotfix-manifest.json` con hashes antes/después. El script es
+idempotente y fail-closed (`test_bci_dropify_category_hotfix.py`, 5 tests).
+Validación obligatoria en Chrome tras el hotfix: `category_filter=1247` y
+`1248` deben devolver conjuntos de SKU distintos, además de la matriz completa.
+
 ## Responsables
 
 | Tarea | Responsable |
