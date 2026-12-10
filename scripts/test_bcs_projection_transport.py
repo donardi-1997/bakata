@@ -48,3 +48,19 @@ class TransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ExportTransportTests(unittest.TestCase):
+    def test_export_read_is_bounded_and_private(self):
+        document = fixture()
+        invocation = Mock(return_value=("Success", json.dumps(document), 0))
+        result = collect_bcs.read_export(invocation, SCHEMA, now=document["generated_at"] + 5)
+        self.assertEqual(result["transport"]["source"], "private-file-export")
+        self.assertEqual(result["transport"]["path"], "/var/lib/bakata-bcs/control-projection.json")
+        command = invocation.call_args.args[1]
+        for forbidden in ("wp ", "/var/www", "docker exec -i"):
+            self.assertNotIn(forbidden, command)
+        for required in ("test ! -L", "stat -c %a", "head -c"):
+            self.assertIn(required, command)
+        for answer in (("Failed", "", 1), ("Success", "", 0), ("Success", "x" * (collect_bcs.MAX_OUTPUT + 1), 0)):
+            with self.assertRaises(ValueError):
+                collect_bcs.read_export(Mock(return_value=answer), SCHEMA)
