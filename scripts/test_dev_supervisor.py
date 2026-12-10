@@ -223,6 +223,19 @@ class ReactivationTest(SupervisorCase):
         again = dev_supervisor.reactivate(self.root, self.bus, "opencode", row, runner)
         self.assertEqual(again["status"], "cooldown")
 
+    def test_resume_timeout_is_forwarded_to_the_api_call(self):
+        row = self.row()
+        self.write_config(resume_timeout_seconds=7)
+        seen = []
+
+        def runner(command, timeout=0):
+            seen.append(timeout)
+            return response({"data": {"id": "prompt"}})
+
+        result = dev_supervisor.reactivate(self.root, self.bus, "opencode", row, runner)
+        self.assertEqual(result["status"], "reactivated")
+        self.assertEqual(seen, [7])
+
     def test_failure_applies_exponential_backoff(self):
         row = self.row()
         runner = FakeCli(self.sessions, prompt=RuntimeError("api down"))
