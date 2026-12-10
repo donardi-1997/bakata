@@ -5,7 +5,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Bedrock.php';
-use Bakata\Core\WhatsApp\{Agent,AiBudget,AwsSigV4,BedrockConverseProvider,BedrockException,Config,FakeTransport,FixedClock,HttpResponse,Migrator,PdoDb,RuleBasedAgent,Store,TransportException};
+use Bakata\Core\WhatsApp\{Agent,AiBudget,AiCircuitBreaker,AwsSigV4,BedrockConverseProvider,BedrockException,Config,FakeTransport,FixedClock,HttpResponse,Migrator,PdoDb,RuleBasedAgent,Store,TransportException};
 
 function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC bedrock: '.$label);}
 function cfg(array $settings,array $secrets=[]):Config
@@ -98,5 +98,33 @@ co($counting->calls===0,'provider not called on injection');
 // Rule provider remains fully functional without any AI credentials.
 $agent=new Agent(new RuleBasedAgent(),$defaults,$store);
 co(($agent->respond([],'hola',[])['text']??'')!=='','deterministic provider works offline');
+
+// Independent hard stops: daily quota and AI circuit breaker.
+$quotaDb=PdoDb::memory();$quotaClock=new FixedClock(1700000000);(new Migrator($quotaDb))->migrate();
+$quotaCfg=cfg(['ai_external'=>true,'ai_provider'=>'bedrock','ai_budget_micros_usd'=>1000000,
+    'ai_daily_call_cap'=>1,'breaker_threshold'=>2],$creds);
+$quotaStore=new Store($quotaDb,$quotaClock,$quotaCfg);
+$quotaHttp=new FakeTransport();
+$quotaHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'ok']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
+$quotaHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'otra']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
+$quotaProvider=new BedrockConverseProvider($quotaCfg,$quotaHttp,$quotaStore);
+co($quotaProvider->answer([],'hola',[])['text']==='ok','first call consumes quota');
+try{$quotaProvider->answer([],'hola',[]);co(false,'quota must stop');}catch(RuntimeException $e){co($e->getMessage()==='AI daily quota exhausted.','quota reason');}
+co(count($quotaHttp->requests)===1,'quota blocks before any network call');
+
+$breakerDb=PdoDb::memory();$breakerClock=new FixedClock(1700000000);(new Migrator($breakerDb))->migrate();
+$breakerCfg=cfg(['ai_external'=>true,'ai_provider'=>'bedrock','ai_budget_micros_usd'=>1000000,
+    'ai_daily_call_cap'=>100,'breaker_threshold'=>2],$creds);
+$breakerStore=new Store($breakerDb,$breakerClock,$breakerCfg);
+$breakerHttp=new FakeTransport();$breakerHttp->push(new HttpResponse(500,'{}'))->push(new HttpResponse(500,'{}'));
+$breakerProvider=new BedrockConverseProvider($breakerCfg,$breakerHttp,$breakerStore);
+for($i=0;$i<2;$i++){try{$breakerProvider->answer([],'hola',[]);co(false,'failure must throw');}catch(BedrockException){}}
+co((new AiCircuitBreaker($breakerStore,$breakerCfg))->open(),'breaker opens after consecutive failures');
+try{$breakerProvider->answer([],'hola',[]);co(false,'open breaker must stop');}catch(RuntimeException $e){co($e->getMessage()==='AI circuit breaker is open.','breaker reason');}
+co(count($breakerHttp->requests)===2,'open breaker blocks before any network call');
+$breakerClock->advance((int)$breakerCfg->get('breaker_cooldown')+1);
+$breakerHttp->push(new HttpResponse(200,json_encode(['output'=>['message'=>['content'=>[['text'=>'recuperado']]]],'usage'=>['inputTokens'=>10,'outputTokens'=>5]])));
+co($breakerProvider->answer([],'hola',[])['text']==='recuperado','breaker cooldown expires');
+co(!(new AiCircuitBreaker($breakerStore,$breakerCfg))->open(),'success closes the breaker');
 
 echo "BCC bedrock: OK\n";

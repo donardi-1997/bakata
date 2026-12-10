@@ -79,8 +79,11 @@ pantalla de configuración después de cambiarlo.
 
 ### Presupuesto de IA
 - `ai_budget_micros_usd=0` o agotado: el sistema responde con reglas.
+- Cuota diaria: `ai_daily_call_cap` (0 desactiva IA); contador `ai:calls:day`.
+- Circuit breaker de IA: `ai:breaker:open` tras fallos consecutivos; se cierra con
+  un éxito tras el cooldown. Mientras esté abierto se usa el fallback determinista.
 - Revisar gasto medido (`AiBudget::spent()`), modelos permitidos y límites.
-  No ampliar presupuesto sin autorización.
+  No ampliar presupuesto ni cuota sin autorización.
 
 ### DLQ con mensajes
 - Alarma `bakata-bcs-<env>-dead-letter`.
