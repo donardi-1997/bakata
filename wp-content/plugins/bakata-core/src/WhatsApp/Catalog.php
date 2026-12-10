@@ -52,6 +52,8 @@ final class WooCatalogGateway implements CatalogGateway
     /** @return array<string,mixed>|null */
     private function facts(object $product): ?array
     {
+        // The direct ID lookup must enforce the same publication boundary as search.
+        if($product->get_status()!=='publish')return null;
         $id=(int)$product->get_id();
         $name=mb_substr(trim(strip_tags((string)$product->get_name())),0,120);
         $price=$product->get_price();
@@ -190,10 +192,15 @@ final class CommerceAgent implements AgentProvider
         private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null,
         private ?SalesContext $sales=null,private ?CheckoutLinks $links=null) {}
 
-    private function withCheckout(string $text,array $sales): string
+    private function withCheckout(array $result,array $sales): string
     {
+        $text=$result['text'];
+        if($sales['stage']!=='ready'||!$result['ok']||$result['products']===[])return $text;
+        foreach($result['products'] as $product){
+            if(($product['source']??'')!=='catalog'||($product['observed']??false)===true)return $text;
+        }
         $link=$this->links?->checkout();
-        return $sales['stage']==='ready'&&$link!==null?$text."\nPuedes finalizar tu compra aquí: ".$link:$text;
+        return $link!==null?$text."\nPuedes finalizar tu compra aquí: ".$link:$text;
     }
 
     public function answer(array $context,string $input,array $facts): array
@@ -204,7 +211,7 @@ final class CommerceAgent implements AgentProvider
         $sales=$this->sales?->analyze($input)??['stage'=>'unknown','budget_minor'=>null,'objections'=>[]];
         if(in_array($classification['intent'],['catalog','price','stock'],true)){
             $result=$this->catalog->search($input,[],$sales['budget_minor']);
-            return ['text'=>$this->withCheckout($result['text'],$sales),'tool'=>$classification['intent'],
+            return ['text'=>$this->withCheckout($result,$sales),'tool'=>$classification['intent'],
                 'grounded'=>$result['ok'],'stage'=>$sales['stage'],'budget_minor'=>$sales['budget_minor']];
         }
         if($classification['intent']==='order_status'&&$this->orders!==null){
