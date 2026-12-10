@@ -216,6 +216,31 @@ final class OrderActions
     }
 }
 
+/** Customer-facing wording; Woo status is not a payment or carrier receipt. */
+final class PostSaleStatus
+{
+    public static function orderLabel(string $status): string
+    {
+        return match($status){
+            'pending'=>'pendiente',
+            'on-hold'=>'en espera',
+            'processing'=>'en procesamiento',
+            'completed'=>'finalizado en el sistema',
+            'cancelled'=>'cancelado en el sistema',
+            'refunded'=>'registrado como reembolsado en el sistema',
+            'failed'=>'con una incidencia en el pedido',
+            default=>'no confirmado',
+        };
+    }
+
+    public static function paymentNotice(string $method): string
+    {
+        return $method==='cod'
+            ?'Método: contra entrega. El estado del pedido no confirma que el dinero haya sido recibido.'
+            :'No puedo confirmar el estado del pago sin una conciliación verificada. Un asesor puede revisar tu caso.';
+    }
+}
+
 interface LogisticsGateway { public function lookup(int $orderId): ?array; }
 final class AuthorizedLogisticsGateway implements LogisticsGateway
 {
@@ -223,8 +248,9 @@ final class AuthorizedLogisticsGateway implements LogisticsGateway
     public function lookup(int $orderId): ?array
     {
         $o=$this->orders->get($orderId);if(!$o)return null;$tracking=trim((string)($o['tracking']??''));$status=(string)($o['status']??'');
-        $state=match(true){$status==='completed'=>'delivered',$status==='failed'||$status==='refunded'=>'incident',$tracking!==''&&in_array($status,['processing','on-hold'],true)=>'dispatched',default=>'unknown'};
-        return ['status'=>$state,'tracking'=>$tracking===''?null:mb_substr($tracking,0,100),'order_status'=>$status];
+        // Woo status and an assigned tracking number are not carrier evidence.
+        // Only a separate verified logistics adapter may authorize these events.
+        return ['status'=>'unknown','tracking'=>$tracking===''?null:mb_substr($tracking,0,100),'order_status'=>$status];
     }
 }
 
