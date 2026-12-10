@@ -201,6 +201,36 @@ Hallazgo residual de seguridad: `ProductsModel.php` usa `sslverify => false`
 en la llamada al proveedor. Debe revisarse con A2/A5, sin cambiar el plugin de
 terceros en esta incidencia.
 
+## Investigación del filtro de categoría (2026-12-10)
+
+Cadena comprobada en el código desplegado:
+
+- `Product_List.php:52` lee `$_GET['category_filter']` y lo pasa a `getProducts()`.
+- `ProductsModel.php:124` añade `category = <id>` al POST JSON a
+  `/integrations/products/index`.
+- No hay caché en `Product_List` ni en `ProductsModel`.
+- El upstream `common-repository/wc-dropi-integration` (main) tiene el mismo
+  código: no hay corrección publicada.
+- La API devolvió el mismo conjunto mixto de categorías con `category=1247` y
+  `category=1248`: o ignora el campo, o espera otro nombre/tipo. El contrato
+  oficial de la API no está accesible en el repositorio; no se parchea a ciegas.
+
+Corrección mínima y compatible con actualizaciones preparada en
+`scripts/dropify_category_filter_patch.py`:
+
+- corrige el typo del valor seleccionado (`category_filters` →
+  `category_filter`, solo afecta a la opción mostrada);
+- expone `apply_filters('wc_dropi_products_request_data', $data, …)` para que
+  Bakatá Core ajuste el payload al campo confirmado por Dropi sin volver a
+  editar el vendor;
+- el parche es fail-closed por contexto exacto y la segunda aplicación es
+  idempotente;
+- regresión automatizada `test_bci_dropify_category_filter_patch.py` (6 tests,
+  incluida en el batch BCI de Full CI).
+
+El filtro de descripción envía `notNulldescription=true` cuando se selecciona;
+falta validarlo en una nueva ventana con Chrome.
+
 ## Riesgos residuales
 
 - Las IPs de los proveedores pueden cambiar durante la ventana.
