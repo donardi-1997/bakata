@@ -25,7 +25,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Five-agent registration | done | Board observed **5/5**: A1 gentle-river, A2 crisp-cactus, A3 commercial-preflight-readback, A4 jolly-moon, A5 Bakata-WA |
 | OpenCode session supervisor | in-progress | `dev_supervisor.py` dry-run: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, budget, concurrency and STOP; official session/active/prompt API. No real reactivation executed (cost/authorization) |
 | Supervisor dependency demonstration | done | Isolated fake session resolves a real BAB A3→A1 dependency (`open=0`); the second cycle is deduplicated |
-| Agent observability metrics | done | `bab metrics --json`: aggregate message types, open/acked-unanswered dependencies, blockers, handoffs and per-agent activity; no Control portal implementation |
+| Agent observability metrics | done | `bab metrics --json`: aggregate message types, open/acked-unanswered dependencies, cycles, stale states, blockers, handoffs and per-agent activity; no Control portal implementation |
 
 ## P1 — CI/CD
 

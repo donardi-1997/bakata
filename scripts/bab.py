@@ -32,6 +32,7 @@ MAX_SUBJECT = 200
 MAX_CONTENT = 20000
 MAX_REFERENCES = 32
 STALE_TEMP_SECONDS = 3600
+STALE_STATE_SECONDS = 86400
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
@@ -564,16 +565,23 @@ def board(root):
     return rows
 
 
-def metrics(root):
+def metrics(root, stale_seconds=STALE_STATE_SECONDS, now=None):
     """Aggregate-only observability payload for Control; never message bodies."""
+    now = time.time() if now is None else now
     agents = []
     messages = {}
     invalid_total = 0
+    stale = []
     for agent in AGENTS:
         state = read_state(root, agent)
         ledger = read_acks(root, agent)["acks"]
         unread, invalid = read_inbox(root, agent)
         invalid_total += len(invalid)
+        if state["last_activity"]:
+            age = max(0.0, now - parse_timestamp(state["last_activity"]).timestamp())
+            if age > stale_seconds:
+                stale.append({"agent": agent, "age_seconds": round(age, 1),
+                              "last_activity": state["last_activity"]})
         agents.append({
             "agent": agent,
             "unread": len(unread),
@@ -611,7 +619,9 @@ def metrics(root):
             "acked_unanswered": len(acked_unanswered),
             "responses": by_type["response"],
             "open_ids": sorted(open_requests)[:20],
+            "cycles": find_cycles(message_graph(messages)),
         },
+        "stale": {"threshold_seconds": stale_seconds, "agents": stale},
         "blockers": by_type["blocker"],
         "handoffs": by_type["handoff"],
         "totals": {
@@ -620,6 +630,42 @@ def metrics(root):
             "blockers": sum(row["blockers"] for row in agents),
         },
     }
+
+
+def message_graph(messages):
+    """Directed reference graph over known message ids."""
+    graph = {message_id: set() for message_id in messages}
+    for message_id, message in messages.items():
+        for reference in message["references"]:
+            if reference in messages:
+                graph[message_id].add(reference)
+    return graph
+
+
+def find_cycles(graph, limit=20):
+    """Bounded DFS back-edge detection for malformed dependency graphs."""
+    cycles = []
+    visiting = set()
+    visited = set()
+    stack = []
+
+    def visit(node):
+        if len(cycles) >= limit or node in visited:
+            return
+        if node in visiting:
+            cycles.append(stack[stack.index(node):] + [node])
+            return
+        visiting.add(node)
+        stack.append(node)
+        for neighbour in sorted(graph.get(node, ())):
+            visit(neighbour)
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+
+    for node in sorted(graph):
+        visit(node)
+    return cycles
 
 
 def protocol_payload():
@@ -878,6 +924,7 @@ def main(argv=None):
     metrics_parser = subparsers.add_parser("metrics", parents=[root_parent],
                                           help="aggregate observability metrics for Control")
     metrics_parser.add_argument("--json", action="store_true")
+    metrics_parser.add_argument("--stale-seconds", type=float, default=STALE_STATE_SECONDS)
 
     broadcast_parser = subparsers.add_parser("broadcast", parents=[root_parent],
                                             help="send one message to every agent")
@@ -971,7 +1018,7 @@ def main(argv=None):
                 print(f"\nregistered: {sum(1 for row in rows if row['claimed'])}/{len(rows)}")
             return 0
         if args.command == "metrics":
-            payload = metrics(root)
+            payload = metrics(root, stale_seconds=args.stale_seconds)
             if args.json:
                 print(json.dumps(payload, indent=2, sort_keys=True))
             else:
@@ -981,6 +1028,8 @@ def main(argv=None):
                       f"open={payload['dependencies']['open']} "
                       f"acked_unanswered={payload['dependencies']['acked_unanswered']}")
                 print(f"blockers={payload['blockers']} handoffs={payload['handoffs']}")
+                print(f"cycles={len(payload['dependencies']['cycles'])} "
+                      f"stale_agents={len(payload['stale']['agents'])}")
                 for row in payload["agents"]:
                     print(f"  {row['agent']} unread={row['unread']} acked={row['acked']} "
                           f"blockers={row['blockers']} last={row['last_activity'] or '-'}")

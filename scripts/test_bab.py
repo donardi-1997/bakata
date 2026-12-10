@@ -326,6 +326,35 @@ class MetricsTest(BusTestCase):
         self.assertEqual(snapshot["handoffs"], 1)
         self.assertEqual(snapshot["totals"]["blockers"], 1)
 
+    def test_circular_dependencies_are_detected(self):
+        first = valid_message(type="request", sender="A1", recipient="A2")
+        second = valid_message(type="response", sender="A2", recipient="A1",
+                               references=[first["id"]])
+        first["references"] = [second["id"]]
+        inbox = self.root / "agents" / "A2" / "inbox"
+        for message in (first, second):
+            bab.publish_json(inbox / bab.message_filename(message), message)
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(len(snapshot["dependencies"]["cycles"]), 1)
+        self.assertIn(first["id"], snapshot["dependencies"]["cycles"][0])
+
+        chain_root = Path(self.temporary.name) / "chain"
+        bab.init_bus(chain_root)
+        origin, _ = bab.send_message(chain_root, "A1", "A2", "request", "origin", "x")
+        bab.send_message(chain_root, "A2", "A3", "response", "reply", "y",
+                         references=[origin["id"]])
+        self.assertEqual(bab.metrics(chain_root)["dependencies"]["cycles"], [])
+
+    def test_stale_state_is_detected(self):
+        state = bab.update_state(self.root, "A1", goal="x")
+        state["last_activity"] = "2020-01-01T00:00:00Z"
+        bab.write_json_atomic(bab.state_path(self.root, "A1"), state)
+        snapshot = bab.metrics(self.root, stale_seconds=60, now=time.time())
+        self.assertEqual([row["agent"] for row in snapshot["stale"]["agents"]], ["A1"])
+        self.assertGreater(snapshot["stale"]["agents"][0]["age_seconds"], 60)
+        fresh = bab.metrics(self.root, stale_seconds=10 ** 12)
+        self.assertEqual(fresh["stale"]["agents"], [])
+
 
 class CliTest(BusTestCase):
     def cli(self, *args, timeout=60):

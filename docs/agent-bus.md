@@ -100,6 +100,8 @@ documentada: un mensaje en el buzón no equivale a una sesión reanudada.
 - mensajes totales y por tipo;
 - requests abiertos (sin `response` que los referencie), ACK sin respuesta y
   número de respuestas;
+- ciclos de dependencias detectados sobre el grafo de `references` y estados
+  vencidos por `last_activity` (`--stale-seconds`, 24 h por defecto);
 - blockers y handoffs;
 - por agente: unread, ACK registrados, blockers de estado, tarea y última actividad.
 
