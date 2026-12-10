@@ -181,7 +181,7 @@ class ReleaseCenterTests(unittest.TestCase):
         artifact = {"state": "listed"}
         base = dict(on_main=True, ci=ci, artifact=artifact, deployed_sha=OTHER)
         self.assertEqual(rc.eligibility(SHA, "production", **base)["reasons"],
-                         ["deploy-adapter-not-configured"])
+                         ["operator-approval-required"])
         self.assertEqual(rc.eligibility(SHA, "qa", **base)["reasons"], ["environment-paused"])
         self.assertIn("already-deployed", rc.eligibility(SHA, "qa", **dict(base, deployed_sha=SHA))["reasons"])
         self.assertIn("not-on-main", rc.eligibility(SHA, "qa", **dict(base, on_main=False))["reasons"])
@@ -229,7 +229,7 @@ class ReleaseCenterTests(unittest.TestCase):
     def test_dispatch_is_closed_and_never_called(self):
         github = Mock(side_effect=AssertionError("no GitHub write allowed"))
         request = {"schema": rc.SCHEMA, "state": "queued", "target": "production", "sha": SHA}
-        self.assertEqual(rc.dispatch(github, request)["reason"], "deploy-adapter-not-configured")
+        self.assertEqual(rc.dispatch(github, request)["reason"], "operator-approval-required")
         request["target"] = "qa"
         self.assertEqual(rc.dispatch(github, request)["reason"], "environment-paused")
         self.assertEqual(rc.dispatch(github, dict(request, target="dev"))["reason"], "unsupported-target")
@@ -279,7 +279,7 @@ class ReleaseCenterTests(unittest.TestCase):
         self.assertFalse(first["full_ci_verified"])
         self.assertEqual(second["deployed_to"], ["production"])
         self.assertEqual(second["artifact"], "unknown")
-        self.assertEqual(result["targets"]["production"]["activation"], "not-configured")
+        self.assertEqual(result["targets"]["production"]["activation"], "blocked")
         self.assertEqual(result["targets"]["qa"]["activation"], "paused")
         self.assertEqual(result["next_page_estimate"], 2)  # per_page rows: more may exist
 

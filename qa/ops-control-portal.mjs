@@ -29,7 +29,7 @@ try{
         deployed_to:["production"],full_ci_verified:false}],
       deployed:{production:{target:"production",deployment_id:4,sha:"c".repeat(40),state:"success",created_at:"2026-12-09T10:00:00Z"},
         qa:{target:"qa",deployment_id:null,sha:null,state:"none",created_at:null}},
-      targets:{production:{label:"Producción",activation:"not-configured",workflow:null},
+      targets:{production:{label:"Producción",activation:"blocked",workflow:"ops-deploy.yml"},
         qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
       scope:"read-only-inventory",deploy_enabled:false}
   };
@@ -133,7 +133,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   const config=page.locator("#config");
   assert.match(await config.innerText(),/Configuración del portal/);
   assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
-  assert.match(await config.innerText(),/Activación: no configurada/);
+  assert.match(await config.innerText(),/Activación: bloqueada/);
   assert.match(await config.innerText(),/Activación: pausada/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
   assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
@@ -162,7 +162,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await releases.innerText(),/feat: fixture commit/);
   assert.match(await releases.innerText(),/CI exitoso/);
   assert.match(await releases.innerText(),/Desplegado en: PROD/);
-  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: no configurada/);
+  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: bloqueada/);
   assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: pausada/);
   assert.equal(await releases.locator("#release-commits .commit").count(),1);
   assert.match(await releases.innerText(),/CI exacto observado: success/);
