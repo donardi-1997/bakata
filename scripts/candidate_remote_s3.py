@@ -63,6 +63,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def backup_name(prefix):
+    """The receipt identity is derived only from the validated prefix."""
+    match = re.fullmatch(r"rehearsals/(backup-[0-9]{8}T[0-9]{6}Z)/attempt-[0-9]{2}/", prefix)
+    if match is None:
+        raise ValueError("invalid backup prefix")
+    return match.group(1)
+
+
 def checksum(data):
     return base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
 
@@ -241,7 +249,7 @@ def publish(client, sts, files, journal, prefix=PREFIX):
         objects[name] = put(client, name, files[name], prefix)
         journal("stored", {"name": name, **objects[name]})
     receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": "bakata-prod-2gb",
-                         "backup": "backup-20261209T130701Z", "objects": objects,
+                         "backup": backup_name(prefix), "objects": objects,
                          "source_commit": commit, "runtime_digest": runtime,
                          "restore_verified": False})
     journal("inflight", {"name": FINAL, "sha256": sha(receipt)})
@@ -360,7 +368,7 @@ def fetch_verified(client, sts, pin, prefix=PREFIX):
     if (not isinstance(receipt, dict) or set(receipt) !=
             {"schema", "candidate", "backup", "objects", "source_commit", "runtime_digest", "restore_verified"}
             or receipt["schema"] != "bakata-remote-backup-v1" or receipt["candidate"] != "bakata-prod-2gb"
-            or receipt["backup"] != "backup-20261209T130701Z" or receipt["restore_verified"] is not False
+            or receipt["backup"] != backup_name(prefix) or receipt["restore_verified"] is not False
             or not isinstance(receipt["objects"], dict) or set(receipt["objects"]) != set(FILES)):
         raise ValueError("remote receipt mismatch")
     files = {name: download(client, name, receipt["objects"][name], prefix) for name in FILES}
