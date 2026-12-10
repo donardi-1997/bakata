@@ -305,10 +305,20 @@ final class IntelligenceCatalogSource
  */
 final class AuthorizedRecommendationJoin
 {
+    /** @var callable(string,array,?string):array A2's joinFact is the single identity validator */
+    private $joinFact;
     /** @var callable(array,?array,int):array|null full A2 policy evaluation */
     private $evaluate;
 
-    public function __construct(?callable $evaluate=null) { $this->evaluate=$evaluate; }
+    public function __construct(?callable $joinFact=null,?callable $evaluate=null)
+    {
+        $this->joinFact=$joinFact??static function(string $productRef,array $fact,?string $sku):array{
+            $class='\\Bakata\\Core\\Intelligence\\CustomerServiceCatalogReader';
+            return class_exists($class)?$class::joinFact($productRef,$fact,$sku)
+                :['exact'=>false,'external_id_match'=>false,'store_match'=>false,'sku_match'=>false,'reason'=>'intelligence-unavailable'];
+        };
+        $this->evaluate=$evaluate;
+    }
 
     /**
      * @param list<array<string,mixed>> $recommendations authorized rows only
@@ -318,36 +328,34 @@ final class AuthorizedRecommendationJoin
      */
     public function join(array $recommendations,array $facts,?array $policy,int $now): array
     {
-        $byExternal=[];
-        foreach($facts as $fact){
-            $external=mb_strtolower(trim((string)($fact['external_id']??'')));
-            if($external!=='')$byExternal[$external][]=$fact;
-        }
         $joined=[];$abstained=[];
         foreach($recommendations as $row){
             $ref=mb_substr(trim((string)($row['product_ref']??'')),0,160);
             $reason=$this->rejection($row,$policy,$now);
-            $fact=null;
+            $fact=null;$assessment=null;
             if($reason===null){
-                $matches=[];
-                if(str_starts_with(mb_strtolower($ref),'dropi-')){
-                    foreach($byExternal as $external=>$candidates){
-                        if(str_ends_with(mb_strtolower($ref),'-'.$external))$matches=array_merge($matches,$candidates);
-                    }
+                $expected=mb_substr(trim((string)($row['sku']??'')),0,80);
+                $matches=[];$firstReason=null;
+                foreach($facts as $candidate){
+                    if(!is_array($candidate))continue;
+                    $result=($this->joinFact)($ref,$candidate,$expected!==''?$expected:null);
+                    if(!is_array($result)){$firstReason??='join-unavailable';continue;}
+                    if(($result['external_id_match']??false)===true)$matches[]=['fact'=>$candidate,'assessment'=>$result];
+                    elseif($firstReason===null&&is_string($result['reason']??null))$firstReason=$result['reason'];
                 }
-                if(count($matches)===0)$reason='no_catalog_match';
+                if(count($matches)===0)$reason=$firstReason??'no_catalog_match';
                 elseif(count($matches)>1)$reason='ambiguous_catalog_match';
-                else $fact=$matches[0];
+                else{$fact=$matches[0]['fact'];$assessment=$matches[0]['assessment'];}
             }
             if($reason===null){
-                $sku=mb_substr(trim((string)($fact['sku']??'')),0,80);
-                $expected=mb_substr(trim((string)($row['sku']??'')),0,80);
-                if($expected!==''&&$sku!==''&&strcasecmp($expected,$sku)!==0)$reason='sku_mismatch';
+                if(($assessment['exact']??false)!==true)$reason=(string)($assessment['reason']??'not_exact');
                 elseif((int)($fact['price_minor']??0)<=0||($fact['in_stock']??false)!==true)$reason='catalog_fact_unavailable';
-                else $joined[]=['product_ref'=>$ref,'sku'=>$sku,'name'=>mb_substr((string)($fact['name']??''),0,120),
+                else $joined[]=['product_ref'=>$ref,'sku'=>mb_substr(trim((string)($fact['sku']??'')),0,80),
+                    'name'=>mb_substr((string)($fact['name']??''),0,120),
                     'price_minor'=>(int)$fact['price_minor'],'url'=>is_string($fact['url']??null)?$fact['url']:null,
                     'action'=>mb_substr((string)($row['action']??''),0,32),
-                    'policy_ref'=>is_string($policy['approval_ref']??null)?$policy['approval_ref']:null];
+                    'policy_ref'=>is_string($policy['approval_ref']??null)?$policy['approval_ref']:null,
+                    'exact'=>true];
             }
             if($reason!==null)$abstained[]=['product_ref'=>$ref,'reason'=>$reason];
         }
