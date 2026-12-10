@@ -57,6 +57,15 @@ class CommerceProxyTests(unittest.TestCase):
                 manage.wait_gateway_ready("fixture", timeout=0)
             docker.assert_not_called()
 
+    def test_service_restart_preserves_wordpress_network(self):
+        unit = (SERVICE / "bakata-commerce-proxy.service").read_text()
+        self.assertIn("PartOf=docker.service", unit)
+        self.assertIn("After=docker.service network-online.target", unit)
+        self.assertIn("--no-build --pull never --exit-code-from gateway", unit)
+        self.assertIn("ExecStop=/usr/bin/docker compose -f compose.yaml stop gateway", unit)
+        self.assertNotIn("compose -f compose.yaml down", unit)
+        self.assertIn("Restart=always", unit)
+
     def test_only_public_ipv4(self):
         for value in ["127.0.0.1", "169.254.169.254", "10.1.2.3", "172.20.0.2",
                       "192.168.1.1", "100.64.0.1", "224.0.0.1", "::1", "2606:4700::1111"]:
