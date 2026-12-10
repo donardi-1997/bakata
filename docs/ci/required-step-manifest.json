@@ -1,7 +1,8 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "0470738f3e9876ea9dd988570ceed0665368181db153db4c3ad381ec47eb6cbc",
+  "ci_workflow_sha256": "ce21e14a7b2d3ab869708eaee4781f54e95b61176976148c25c9fde7889b491e",
   "required_steps": [
+    "Installed runtime wrapper — native isolated transaction and rollback",
     "Intelligence acquisition — offline deterministic DOM fixture",
     "Intelligence foundation — offline adapter and observation tests",
     "Intelligence pilot — controlled loopback TLS verification",
