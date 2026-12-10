@@ -32,11 +32,13 @@ co(ActionSchedulerSnapshot::compose(['all'=>'6','pending'=>-1],null,1700000000)[
 co(ActionSchedulerSnapshot::compose([],null,1700000000)['last_execution']===null,'invalid timestamp becomes null');
 
 // Runner: only fresh, known evidence is reported; never invented.
-co(ActionSchedulerSnapshot::runner($status,1700000000)===['runner'=>'unknown','policy_hold'=>null],'no timestamp means unknown');
-co(ActionSchedulerSnapshot::runner(['status'=>$status,'observed_at'=>1700000000-10],1700000000)===['runner'=>'active','policy_hold'=>3],'fresh policy hold counts held hooks');
-co(ActionSchedulerSnapshot::runner(['status'=>['schema'=>'bakata-scheduler-status-v1','decision'=>'maintenance'],'observed_at'=>1700000000],1700000000)===['runner'=>'active','policy_hold'=>0],'fresh maintenance has no hold');
-co(ActionSchedulerSnapshot::runner(['status'=>['schema'=>'bakata-scheduler-status-v1','decision'=>'error'],'observed_at'=>1700000000],1700000000)===['runner'=>'active','policy_hold'=>null],'error does not claim a hold');
-co(ActionSchedulerSnapshot::runner(['status'=>$status,'observed_at'=>1700000000-901],1700000000)===['runner'=>'unknown','policy_hold'=>null],'stale evidence');
+co(ActionSchedulerSnapshot::runner($status,1700000000)===['runner'=>'unknown','policy_hold'=>null,'policy_hold_exact'=>false],'no timestamp means unknown');
+$hold=ActionSchedulerSnapshot::runner(['status'=>$status,'observed_at'=>1700000000-10],1700000000);
+co($hold===['runner'=>'active','policy_hold'=>3,'policy_hold_exact'=>false],'fresh policy hold counts held hooks as a lower bound');
+co($hold['policy_hold_exact']===false,'a hook-based hold is never marked exact');
+co(ActionSchedulerSnapshot::runner(['status'=>['schema'=>'bakata-scheduler-status-v1','decision'=>'maintenance'],'observed_at'=>1700000000],1700000000)===['runner'=>'active','policy_hold'=>0,'policy_hold_exact'=>true],'fresh maintenance has an exact zero hold');
+co(ActionSchedulerSnapshot::runner(['status'=>['schema'=>'bakata-scheduler-status-v1','decision'=>'error'],'observed_at'=>1700000000],1700000000)===['runner'=>'active','policy_hold'=>null,'policy_hold_exact'=>false],'error does not claim a hold');
+co(ActionSchedulerSnapshot::runner(['status'=>$status,'observed_at'=>1700000000-901],1700000000)===['runner'=>'unknown','policy_hold'=>null,'policy_hold_exact'=>false],'stale evidence');
 co(ActionSchedulerSnapshot::runner(['status'=>$status,'observed_at'=>1700000000+301],1700000000)['runner']==='unknown','future evidence');
 co(ActionSchedulerSnapshot::runner(['schema'=>'other','decision'=>'policy-hold'],1700000000)['runner']==='unknown','wrong schema');
 co(ActionSchedulerSnapshot::runner(['schema'=>'bakata-scheduler-status-v1','decision'=>'invented'],1700000000)['runner']==='unknown','unknown decision');
