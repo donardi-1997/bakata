@@ -64,8 +64,9 @@ def _require_sandbox(sandbox, root=None):
 
 
 def _store_cleanup():
-    return Step("clear sample products", "wp-shell", [
+    return Step("reset synthetic store data", "wp-shell", [
         "wp post delete $(wp post list --post_type=product --post_status=any --format=ids) --force || true; "
+        "wp post delete $(wp post list --post_type=shop_coupon --post_status=any --format=ids) --force || true; "
         "for id in $(wp term list product_cat --field=term_id --format=ids); do wp term delete product_cat $id || true; done; "
         "for id in $(wp term list product_tag --field=term_id --format=ids); do wp term delete product_tag $id || true; done; "
         "wp cache flush",
