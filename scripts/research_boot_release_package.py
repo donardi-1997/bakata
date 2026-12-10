@@ -20,8 +20,9 @@ import zipfile
 
 MODULES="services/intelligence/intelligence/"
 UNITS="infra/research-worker/systemd/"
+# The legacy live-pilot recovery unit is retired for the effective host (A1).
 NAMES=("bakata-guarded-boot-stop.service","bakata-live-egress-stop.service",
-       "bakata-guarded-boot-recovery.service","bakata-live-pilot-recovery.service")
+       "bakata-guarded-boot-recovery.service")
 SCRIPTS=("research_live_guarded_service.py","research_live_staged_service.py","research_live_pki.py")
 ROOT="/opt/bakata/research-boot/releases/"
 SHA=re.compile(r"[0-9a-f]{40}")
@@ -189,7 +190,7 @@ def rollback_fixture(root):
 
 
 def rehearsal(files,commit):
-    for fail in (None,1,2,3,4):
+    for fail in (None,*range(1,len(NAMES)+1)):
         with tempfile.TemporaryDirectory(prefix="bk-boot-package-") as temp:
             root=Path(temp).resolve()
             units=root/"etc/systemd/system"
