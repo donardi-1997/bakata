@@ -2,15 +2,13 @@
 """Ordered startup of the exact recovered PROD containers, not a deployer."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import time
 
 import bakata_prod_upstream as upstream
 
-WP_ID = "09bda9aecb9d2a6c24a47bd1ecf50a3227f6e094bc2fe1b3b6cc2102a7924fbe"
-DB_ID = "626623e443a2d81d4c87b2f96234342ff3f84dc76f37e4fb56ba8367ac231fba"
 FORMAT = upstream.FORMAT[:-1] + ',"restart":{{json .HostConfig.RestartPolicy.Name}}}'
 DOCKER = "/usr/bin/docker"
 
@@ -19,21 +17,23 @@ def command(*args, timeout=30):
     return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def validate_pinned(net, wp, db):
+def validate_pinned(net, wp, db, release):
+    release = PurePosixPath(str(release))
     upstream.require(net["Name"] == upstream.NETWORK and net["Internal"] is True
                      and net["Driver"] == "bridge"
                      and len(net["IPAM"]["Config"]) == 1
                      and net["IPAM"]["Config"][0]["Subnet"] == str(upstream.SUBNET),
                      "boot-network-drift")
-    upstream.require(set(net.get("Containers") or {}) <= {WP_ID, DB_ID},
+    upstream.require(wp["id"] != db["id"]
+                     and set(net.get("Containers") or {}) <= {wp["id"], db["id"]},
                      "boot-network-members-drift")
-    for row, ident, name, image, dest, vol in (
-        (wp, WP_ID, upstream.WP, upstream.WP_IMAGE, "/var/www/html",
+    for row, name, image, dest, vol in (
+        (wp, upstream.WP, upstream.WP_IMAGE, "/var/www/html",
          "bakata-recovery-wp-data-v3-20261208"),
-        (db, DB_ID, upstream.DB, upstream.DB_IMAGE, "/var/lib/mysql",
+        (db, upstream.DB, upstream.DB_IMAGE, "/var/lib/mysql",
          "bakata-recovery-db-data-v3-20261208"),
     ):
-        upstream.require(row["id"] == ident and row["name"] == "/" + name
+        upstream.require(row["name"] == "/" + name
                          and row["image"] == image and row["purpose"] == upstream.PURPOSE
                          and row["network"] == upstream.NETWORK and row["ports"] == {}
                          and row["restart"] == "no"
@@ -43,25 +43,36 @@ def validate_pinned(net, wp, db):
         expected = {dest}
         upstream.require(len(mounts) == len(row["mounts"]), "boot-mount-duplicate")
         if name == upstream.WP:
-            for relative in ("wp-content/themes/bakata", "wp-content/plugins/bakata-core"):
+            for relative in upstream.CODE_MOUNTS:
                 path = dest + "/" + relative
                 expected.add(path)
                 m = mounts[path]
                 upstream.require(m["Type"] == "bind"
-                                 and m["Source"] == upstream.RELEASE + "/" + relative
+                                 and m["Source"] == str(release / relative)
                                  and m["RW"] is False, "boot-bind-drift")
+            for relative in upstream.OPTIONAL_MOUNTS:
+                path = dest + "/" + relative
+                if path in mounts:
+                    expected.add(path)
+                    m = mounts[path]
+                    upstream.require(m["Type"] == "bind"
+                                     and m["Source"] == str(release / relative)
+                                     and m["RW"] is False, "boot-bind-drift")
         upstream.require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                          and mounts[dest]["Name"] == vol and mounts[dest]["RW"] is True,
                          "boot-volume-drift")
     return wp["running"], db["running"]
 
 
-def inventory():
+def inventory(release=None):
+    resolved = upstream.resolve_release()
+    if release is not None and resolved != Path(release):
+        raise ValueError("boot-release-changed")
     nets = json.loads(command(DOCKER, "network", "inspect", upstream.NETWORK))
     upstream.require(len(nets) == 1, "boot-network-ambiguous")
     rows = [json.loads(command(DOCKER, "inspect", "--type=container",
-                                "--format", FORMAT, ident)) for ident in (WP_ID, DB_ID)]
-    return validate_pinned(nets[0], *rows)
+                                "--format", FORMAT, name)) for name in (upstream.WP, upstream.DB)]
+    return validate_pinned(nets[0], *rows, resolved)
 
 
 def retry(check, seconds=60):
@@ -94,18 +105,19 @@ def wordpress_ready():
 
 
 def start():
-    wp_running, db_running = inventory()
+    release = upstream.resolve_release()
+    wp_running, db_running = inventory(release)
     started = []
     try:
         if not db_running:
-            command(DOCKER, "start", DB_ID, timeout=45)
-            started.append(DB_ID)
+            command(DOCKER, "start", upstream.DB, timeout=45)
+            started.append(upstream.DB)
         retry(database_ready)
         if not wp_running:
-            command(DOCKER, "start", WP_ID, timeout=45)
-            started.append(WP_ID)
+            command(DOCKER, "start", upstream.WP, timeout=45)
+            started.append(upstream.WP)
         retry(wordpress_ready)
-        upstream.require(inventory() == (True, True), "boot-final-drift")
+        upstream.require(inventory(release) == (True, True), "boot-final-drift")
     except Exception:
         for ident in reversed(started):
             try:
@@ -118,9 +130,9 @@ def start():
 def stop():
     wp_running, db_running = inventory()
     if wp_running:
-        command(DOCKER, "stop", "--time", "20", WP_ID, timeout=35)
+        command(DOCKER, "stop", "--time", "20", upstream.WP, timeout=35)
     if db_running:
-        command(DOCKER, "stop", "--time", "30", DB_ID, timeout=45)
+        command(DOCKER, "stop", "--time", "30", upstream.DB, timeout=45)
 
 
 def main():

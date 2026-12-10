@@ -138,3 +138,37 @@ foreach ([['coverage_verified',true],['commercial_authorized',true],['provider_q
  try {$viewDecode($bad);throw new RuntimeException('accepted invalid observed view');} catch(InvalidArgumentException) {}
 }
 echo "Observed funnel view validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/RecommendationPolicyPublishedView.php';
+$policySha=str_repeat('a',64);
+$dimensions=[];
+foreach (['profitability','demand','competition','supplier','logistics','advertising'] as $name) {
+    $dimensions[]=['dimension'=>$name,'score'=>null,'weight_bps'=>1000,'points_bps'=>null,'reason'=>'missing-evidence'];
+}
+$candidate=['schema'=>'bakata-commercial-candidate-v1','kind'=>'commercial-candidate',
+ 'policy_version'=>'rec-policy-2026-12-09-v1','policy_sha256'=>$policySha,
+ 'product_ref'=>'dropi-1-96','observed_at'=>$now-60,'as_of'=>$now,'state'=>'blocked',
+ 'band'=>null,'total'=>null,'dimensions'=>$dimensions,'blockers'=>['stock-unknown'],
+ 'missing'=>['demand'],'economics'=>['currency'=>'COP','unit'=>'minor-100-per-peso'],
+ 'sensitivity'=>null,'authorized_recommendation'=>false,'approved_for_publication'=>false,
+ 'commercial_authorized'=>false,'coverage_verified'=>false];
+$report=['schema'=>'bakata-recommendation-report-v1','as_of'=>$now,
+ 'policy_version'=>'rec-policy-2026-12-09-v1','policy_sha256'=>$policySha,
+ 'candidates'=>[$candidate],
+ 'counts'=>['states'=>['ranked'=>0,'uncertain'=>0,'blocked'=>1],
+            'bands'=>['priority-candidate'=>0,'validation-candidate'=>0,'further-research'=>0,
+                      'low-priority'=>0,'discard'=>0,'unclassified'=>1]],
+ 'coverage_verified'=>false,'commercial_authorized'=>false];
+$reportDecode=static fn($d)=>\Bakata\Core\Intelligence\RecommendationPolicyPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($reportDecode($report)===$report);
+foreach ([['commercial_authorized',true],['coverage_verified',true],['as_of',$now+301],['extra',1]] as [$k,$value]) {
+ $bad=$report;$bad[$k]=$value;
+ try {$reportDecode($bad);throw new RuntimeException('accepted invalid report');} catch(InvalidArgumentException) {}
+}
+foreach ([['commercial_authorized',true],['band','priority-candidate'],['dimensions',array_slice($dimensions,0,5)]] as [$k,$value]) {
+ $bad=$report;$bad['candidates'][0][$k]=$value;
+ try {$reportDecode($bad);throw new RuntimeException('accepted invalid candidate');} catch(InvalidArgumentException) {}
+}
+$bad=$report;$bad['counts']['states']['blocked']=2;
+try {$reportDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
+echo "Recommendation policy report validation PASS\n";

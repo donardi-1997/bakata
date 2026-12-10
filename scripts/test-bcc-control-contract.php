@@ -84,4 +84,18 @@ co(ContractValidator::piiFindings($leak)!==[],'BSUID value detected');
 $leak=$p;$leak['health']['contact_name']='Ana';
 co(ContractValidator::piiFindings($leak)!==[],'forbidden key detected');
 
+// CLI transport payload: pure, bounded and fail-closed.
+co(ControlProjection::cliPayload(null)===['exit'=>3,'json'=>null,'error'=>'projection-unavailable'],'CLI unavailable');
+$wrong=$p;$wrong['schema']='bakata-bcs-control-v0';
+co(ControlProjection::cliPayload($wrong)['exit']===5,'CLI rejects an unsupported schema');
+$leaky=$p;$leaky['privacy']['contains_pii']=true;
+co(ControlProjection::cliPayload($leaky)['error']==='projection-privacy-invalid','CLI rejects a privacy violation');
+$oversized=$p;$oversized['transport_note']=str_repeat('x',70000);
+co(ControlProjection::cliPayload($oversized)['exit']===4,'CLI rejects oversize documents');
+co(ControlProjection::cliPayload($p,1)===ControlProjection::cliPayload($p,1024),'CLI clamps the minimum limit');
+$invalid=$p;$invalid['transport_note']="\xB1\x31";
+co(ControlProjection::cliPayload($invalid)['error']==='projection-encoding-invalid','CLI rejects invalid UTF-8');
+$ok=ControlProjection::cliPayload($p);
+co($ok['exit']===0&&json_decode((string)$ok['json'],true)===$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
+
 echo "BCC control contract: OK\n";

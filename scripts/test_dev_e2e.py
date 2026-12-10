@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,11 +52,20 @@ class PlanTest(unittest.TestCase):
             root = Path(temporary)
             dev_sandbox.init("control", root)
             recovery = dev_e2e.plan_scenario("recovery", "control", root)
+            scheduler = dev_e2e.plan_scenario("scheduler", "control", root)
         self.assertEqual(recovery[0].kind, "wp-script")
         self.assertEqual(recovery[0].script, "scripts/recovery-hpos-rollback.sh")
+        self.assertEqual(scheduler[0].kind, "wp-script")
+        self.assertEqual(scheduler[0].script, "scripts/scheduler-action-probe.sh")
         provider = dev_e2e.plan_scenario("provider-failures")
         self.assertEqual(provider[0].kind, "tool-python")
         self.assertEqual(provider[0].args, ["scripts/test-research-pair-dynamo-mutations.py"])
+        release = dev_e2e.plan_scenario("release-recovery")
+        self.assertEqual([step.kind for step in release], ["wsl-python", "tool-python"])
+        self.assertEqual(release[0].args, ["scripts/test_bakata_prod_release_executor.py"])
+        rehearsal = dev_e2e.plan_scenario("runtime-rehearsal")
+        self.assertEqual(rehearsal[0].kind, "wsl-python")
+        self.assertEqual(rehearsal[0].env, {"BAKATA_WP_DB_REHEARSAL": "1"})
 
     def test_unknown_scenario_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -77,6 +87,19 @@ class EnvironmentTest(unittest.TestCase):
         self.assertIn("PLAYWRIGHT_BROWSERS_PATH", environment)
         self.assertNotIn("BAKATA_CI_FIXTURES", environment)
         self.assertNotIn("BAKATA_QA_BASE_URL", environment)
+
+    def test_to_wsl_path_maps_windows_drives(self):
+        if os.name != "nt":
+            self.skipTest("drive mapping only applies on Windows")
+        self.assertEqual(dev_e2e.to_wsl_path(Path("C:/Users/example")),
+                         "/mnt/c/Users/example")
+
+    def test_safe_step_name_is_windows_safe(self):
+        self.assertEqual(
+            dev_e2e.safe_step_name("WP/MariaDB: migration \\ recovery"),
+            "WP-MariaDB-migration-recovery",
+        )
+        self.assertEqual(dev_e2e.safe_step_name("///"), "step")
 
     def test_account_fixture_output_is_parsed_strictly(self):
         output = ("BAKATA_CI_OWN_ORDER=12\nBAKATA_CI_OTHER_ORDER=34\n"

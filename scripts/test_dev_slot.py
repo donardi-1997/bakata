@@ -128,10 +128,117 @@ class SlotManagerTest(unittest.TestCase):
                 dev_slot.run_in_slot(["fake-command"])
         self.assertFalse((self.root / "slot-0.lock").exists())
 
+    def test_run_in_slot_executes_a_real_command_and_releases(self):
+        with mock.patch.dict(os.environ, {dev_slot.common.LOCK_ENV: str(self.root)}):
+            code = dev_slot.run_in_slot(
+                [sys.executable, "-c", "raise SystemExit(0)"], slots=1)
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / "slot-0.lock").exists())
+
     def test_pid_liveness(self):
         self.assertTrue(dev_slot.pid_alive(os.getpid()))
         self.assertFalse(dev_slot.pid_alive(-1))
         self.assertFalse(dev_slot.pid_alive(None))
+
+
+CLI = [sys.executable, str(Path(__file__).resolve().parents[1] / "scripts" / "dev_slot.py")]
+
+
+class SlotCliTest(unittest.TestCase):
+    """Exercise the real CLI, not just SlotManager internals."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name) / "slots"
+        self.children = []
+        self.addCleanup(self.temporary.cleanup)
+        self.addCleanup(self._terminate_children)
+
+    def _terminate_children(self):
+        for process in self.children:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    def _environment(self):
+        environment = dict(os.environ)
+        environment[dev_slot.common.LOCK_ENV] = str(self.root)
+        return environment
+
+    def cli(self, *args, timeout=90):
+        return subprocess.run(
+            CLI + [str(arg) for arg in args], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, env=self._environment(),
+        )
+
+    def start(self, *args):
+        process = subprocess.Popen(
+            CLI + [str(arg) for arg in args], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=self._environment(),
+        )
+        self.children.append(process)
+        return process
+
+    def wait_for_slot(self, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if (self.root / "slot-0.lock").exists():
+                return
+            time.sleep(0.05)
+        self.fail("slot lease was not created")
+
+    def test_cli_run_executes_and_releases(self):
+        result = self.cli("--slots", 1, "run", "--", sys.executable, "-c", "print('cli-ok')")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cli-ok", result.stdout)
+        self.assertNotIn("unexpected keyword argument", result.stderr)
+        self.assertEqual(list(self.root.glob("slot-*.lock")), [])
+
+    def test_cli_run_propagates_child_exit_code(self):
+        result = self.cli("--slots", 1, "run", "--", sys.executable, "-c",
+                          "raise SystemExit(7)")
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(list(self.root.glob("slot-*.lock")), [])
+
+    def test_cli_status_reports_owner_and_recovers_after_termination(self):
+        holder = self.start("--slots", 1, "--owner", "cli-holder", "run", "--",
+                            sys.executable, "-c", "import time; time.sleep(5)")
+        self.wait_for_slot()
+        status = self.cli("--slots", 1, "status", "--json")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        owners = [lease["lease"]["owner"] for lease in json.loads(status.stdout)["leases"]
+                  if lease["lease"]]
+        self.assertEqual(owners, ["cli-holder"])
+        holder.terminate()
+        holder.wait(timeout=15)
+        second = self.cli("--slots", 1, "run", "--timeout", 10, "--",
+                          sys.executable, "-c", "print('recovered')")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("recovered", second.stdout)
+
+    def test_cli_timeout_when_the_only_slot_is_busy(self):
+        holder = self.start("--slots", 1, "run", "--", sys.executable, "-c",
+                            "import time; time.sleep(5)")
+        self.wait_for_slot()
+        blocked = self.cli("--slots", 1, "run", "--timeout", 0.3, "--",
+                           sys.executable, "-c", "pass")
+        self.assertEqual(blocked.returncode, 75)
+        holder.terminate()
+        holder.wait(timeout=15)
+
+    def test_cli_prune_removes_a_stale_lease(self):
+        self.root.mkdir(parents=True)
+        path = self.root / "slot-0.lock"
+        path.write_text(json.dumps({"pid": -1, "owner": "gone"}), encoding="utf-8")
+        old = time.time() - 7200
+        os.utime(path, (old, old))
+        result = self.cli("--slots", 1, "prune")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":

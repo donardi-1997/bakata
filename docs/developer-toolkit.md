@@ -252,6 +252,9 @@ python scripts\bci.py e2e run customer-service
 | `commerce` | sí | carrito, accesibilidad de checkout, funnel con pago simulado y verificación de orden |
 | `account` | sí | shop, producto, validación, recarga y aislamiento de cuenta/pedidos |
 | `recovery` | sí | migración HPOS, rollback a posts storage y restauración de base de datos |
+| `scheduler` | sí | Action Scheduler: encolado, ejecución del callback y cola vacía |
+| `release-recovery` | no | identidad de release, install/rollback/recuperación desde `/srv/bakata/current` (WSL) y contrato de arranque del runtime compuesto |
+| `runtime-rehearsal` | no | ensayo WP/MariaDB de migración, rollback y recuperación con Docker aislado (WSL) |
 | `control-portal` | no | inventario read-only del portal Control con backend simulado |
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
@@ -266,7 +269,40 @@ propio antes de provisionar.
 `recovery` alterna HPOS con `wp wc hpos enable/disable --with-sync`, muta una
 orden sintética y restaura un snapshot con `wp db export/import` dentro del
 sandbox desechable. `provider-failures` ejecuta pruebas Moto con el venv
-compartido: nunca usa credenciales AWS reales.
+compartido: nunca usa credenciales AWS reales. `release-recovery` valida
+identidad, install/rollback/recuperación del ejecutor de releases con directorios
+temporales (18/18 tests bajo WSL) y el contrato de arranque del runtime
+compuesto; nunca toca `/srv/bakata/current` real ni PROD.
+
+Para los Agentes 1 y 3, `runtime-rehearsal` reproduce el ensayo WP/MariaDB en
+WSL con Docker y recursos exclusivos `bakata-a3-wpdb-*`:
+
+```powershell
+python scripts\bci.py e2e run runtime-rehearsal
+```
+
+La prueba real del adaptador productivo (`scripts/test_runtime_adapter_docker.py`)
+requiere, sin debilitar sus controles:
+
+- custodia `uid 0`: `/srv/bakata/current` (symlink), su target y el directorio de
+  releases deben pertenecer a root y el padre no ser escribible por grupo/otros
+  (`resolve_release` falla con `untrusted-release-custody` si no se cumple);
+- Docker disponible para el usuario que ejecuta la prueba;
+- ZIP oficial de Mercado Pago 8.11.0
+  (`sha256 07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989`) y
+  ZIP candidato `mp-admin-outage-canonical.zip`
+  (`sha256 789cb8aa1ae8f83c331f965585aee4ce084e7485b02afdc3b6a7ce7fa5deddf0`).
+
+```sh
+BAKATA_MP_ZIP=.cache/bakata/fixtures/woocommerce-mercadopago.8.11.0.zip \
+BAKATA_MP_CANDIDATE_ZIP=.cache/bakata/fixtures/mp-admin-outage-canonical.zip \
+BAKATA_ADAPTER_DOCKER_TEST=1 sudo -E python3 scripts/test_runtime_adapter_docker.py
+```
+
+Los ZIP quedan en `.cache/bakata/fixtures/` (ignorado por git). En este equipo WSL
+no tiene `sudo` sin contraseña, así que la prueba se detiene correctamente en
+`untrusted-release-custody`; debe ejecutarse en un host con esa custodia. No se
+debilita la comprobación de custodia para hacerla pasar.
 
 Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 
@@ -276,6 +312,9 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `commerce` | 145.2 s (10/10) |
 | `account` | 191.8 s (11/11) |
 | `recovery` | 86.0 s (1/1) |
+| `scheduler` | 26.6 s (1/1) |
+| `release-recovery` | 1.3 s (2/2) |
+| `runtime-rehearsal` | 28.9 s (1/1) |
 | `analytics` | 14.1 s (2/2) |
 | `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
@@ -404,7 +443,20 @@ python scripts\dev_inventory.py --clean-cache --days 30
 python scripts\dev_inventory.py --clean-cache --days 30 --apply --yes
 ```
 
-Nunca elimina ramas, worktrees, volúmenes ni archivos históricos.
+Limpieza Docker acotada a un proyecto de sandbox nombrado explícitamente:
+
+```powershell
+python scripts\dev_inventory.py --docker-apply bakata-sbx-<instancia>-control
+python scripts\dev_inventory.py --docker-apply bakata-sbx-<instancia>-control --yes
+```
+
+Sin `--yes` solo imprime el comando. Se rechaza un proyecto desconocido, con
+contenedores en ejecución o perteneciente a un worktree existente (salvo
+`--allow-owned`). La ejecución es exactamente
+`docker compose -p <proyecto> down --volumes`: nunca `docker prune`, ni borrado
+de imágenes o build cache compartidas.
+
+Nunca elimina ramas, worktrees, volúmenes ni archivos históricos por sí solo.
 
 ## Uso desde OpenCode
 

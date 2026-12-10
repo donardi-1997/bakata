@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from statistics import median
 
-from .economics_contract import break_even_price
+from .economics_contract import break_even_price, scenario_metrics
 from .scoring import UnitEconomics
 
 
@@ -50,12 +50,10 @@ def unit_economics(price: int, costs: Costs, key=SCENARIO_KEY) -> UnitEconomics:
 
 
 def scenario(price: int, costs: Costs, key=SCENARIO_KEY) -> dict:
-    economics = unit_economics(price, costs, key)
-    contribution = economics.contribution_minor
-    return {"price_minor": price, "contribution_minor": contribution,
-            "margin_pct": float(round(economics.margin_pct, 2)),
-            "max_cpa_minor": max(contribution, 0),
-            "breakeven_roas": round(price / contribution, 2) if contribution > 0 else None}
+    values = scenario_metrics(unit_economics(price, costs, key), price)
+    return {**values, "margin_pct": float(round(values["margin_pct"], 2)),
+            "breakeven_roas": (float(round(values["breakeven_roas"], 2))
+                               if values["breakeven_roas"] is not None else None)}
 
 
 def min_viable_price(costs: Costs) -> int:

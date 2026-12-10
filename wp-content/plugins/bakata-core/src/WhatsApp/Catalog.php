@@ -93,12 +93,18 @@ final class CatalogResponder
         if($products===[])return ['ok'=>false,'text'=>'No encontré productos publicados que coincidan. ¿Quieres que un asesor te ayude?','products'=>[]];
         $recommended=$this->recommender->recommend($products,$purchasedSkus,3);
         if($recommended===[])return ['ok'=>false,'text'=>'Encontré productos, pero no tienen precio y disponibilidad confirmados para recomendarlos.','products'=>[]];
-        $lines=[];
+        $lines=[];$observed=false;
         foreach($recommended as $product){
+            $isObserved=($product['source']??'')==='intelligence';
+            $observed=$observed||$isObserved;
             $lines[]='• '.$product['name'].' · '.self::money((int)$product['price_minor'])
+                .($isObserved?' (dato observado)':'')
                 .($product['url']!==null?' · '.$product['url']:'');
         }
-        return ['ok'=>true,'text'=>"Estos productos están publicados y verificados:\n".implode("\n",$lines),'products'=>$recommended];
+        $intro=$observed
+            ?"Estos productos provienen del catálogo observado; confirma precio y disponibilidad antes de comprar:"
+            :"Estos productos están publicados y verificados:";
+        return ['ok'=>true,'text'=>$intro."\n".implode("\n",$lines),'products'=>$recommended];
     }
 
     /** @return array{ok:bool,text:string,product:?array<string,mixed>} */
@@ -200,6 +206,92 @@ final class CommerceAgent implements AgentProvider
             return ['text'=>$result['text'],'tool'=>'order','verified'=>$result['verified']];
         }
         return $this->fallback->answer($context,$input,$facts);
+    }
+}
+
+/**
+ * Bridge to Agent 2's published Customer Service catalog contract. Facts are
+ * observed data, never a commercial authorization; customer-facing
+ * recommendations stay unavailable until an operator-approved policy exists.
+ */
+final class IntelligenceCatalogSource
+{
+    /** @var callable(string,int,int):array */
+    private $lookup;
+    /** @var callable(int,array,?array):array */
+    private $recommendations;
+
+    public function __construct(?callable $lookup=null,?callable $recommendations=null,private ?Clock $clock=null)
+    {
+        $this->lookup=$lookup??static function(string $query,int $now,int $limit):array{
+            $class='\\Bakata\\Core\\Intelligence\\CustomerServiceCatalogReader';
+            return class_exists($class)?$class::lookup($query,$now,$limit):[];
+        };
+        $this->recommendations=$recommendations??static function(int $now,array $rows,?array $policy):array{
+            $class='\\Bakata\\Core\\Intelligence\\CustomerServiceCatalogReader';
+            return class_exists($class)?$class::recommendations($now,$rows,$policy):[];
+        };
+    }
+
+    private function now(): int { return $this->clock?->now()??time(); }
+
+    /** @return list<array<string,mixed>> */
+    public function search(string $query,int $limit=5): array
+    {
+        if(trim($query)==='')return [];
+        try{$lookup=($this->lookup)($query,$this->now(),max(1,min(10,$limit)));}
+        catch(\Throwable){return [];}
+        $out=[];
+        foreach((array)($lookup['rows']??[]) as $row){
+            $fact=is_array($row)?self::facts($row):null;
+            if($fact!==null)$out[]=$fact;
+        }
+        return $out;
+    }
+
+    /**
+     * Authorization state only; it never returns unauthorized product rows.
+     * The caller joins authorized product references with factual catalog data.
+     * @return array{available:bool,state:string,policy_ref:?string,reason:?string,authorized:int}
+     */
+    public function recommendationsState(array $candidates=[],?array $policy=null): array
+    {
+        try{$result=($this->recommendations)($this->now(),$candidates,$policy);}
+        catch(\Throwable){return ['available'=>false,'state'=>'unavailable','policy_ref'=>null,'reason'=>'intelligence_error','authorized'=>0];}
+        if(!is_array($result)||$result===[])return ['available'=>false,'state'=>'unavailable','policy_ref'=>null,'reason'=>'intelligence_unavailable','authorized'=>0];
+        $authorized=($result['commercial_authorized']??false)===true;
+        return ['available'=>true,'state'=>(string)($result['state']??'unknown'),
+            'policy_ref'=>$result['policy_ref']??null,'reason'=>$result['reason']??null,
+            'authorized'=>$authorized?count((array)($result['rows']??[])):0];
+    }
+
+    /** Conservative mapping: unconfirmed price/stock or an authorization claim is dropped. */
+    public static function facts(array $row): ?array
+    {
+        $sku=mb_substr(trim((string)($row['sku']??'')),0,80);
+        $title=mb_substr(trim(strip_tags((string)($row['title']??''))),0,120);
+        $price=(int)($row['display_price_minor']??0);
+        $stock=$row['stock_reported']??null;
+        if($sku===''||$title===''||$price<=0||!is_int($stock)||$stock<=0)return null;
+        if(($row['commercial_authorized']??false)===true)return null;
+        return ['id'=>0,'sku'=>$sku,'name'=>$title,'price_minor'=>$price,
+            'currency'=>mb_substr((string)($row['currency']??''),0,8),'in_stock'=>true,
+            'stock_quantity'=>$stock,'url'=>'','type'=>'observed','source'=>'intelligence',
+            'observed'=>true,'commercial_authorized'=>false];
+    }
+}
+
+/** WooCommerce facts are preferred; observed Intelligence facts are a labelled fallback. */
+final class CompositeCatalogGateway implements CatalogGateway
+{
+    public function __construct(private CatalogGateway $primary,private IntelligenceCatalogSource $observed) {}
+
+    public function product(int $productId): ?array { return $this->primary->product($productId); }
+
+    public function search(string $query,int $limit=5): array
+    {
+        $rows=$this->primary->search($query,$limit);
+        return $rows!==[]?$rows:array_slice($this->observed->search($query,$limit),0,max(0,$limit));
     }
 }
 

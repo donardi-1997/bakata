@@ -41,6 +41,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-05 | La respuesta del agente se descartaba y no quedaba evidencia | Borrador `suggested` persistido e idempotente; `auto_reply` opt-in encola un intent service que sigue sujeto a todos los gates del Dispatcher |
 | BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
 | BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
+| BCS-P1-08 | No se consumían hechos ni autorizaciones de Intelligence | `IntelligenceCatalogSource` mapea hechos observados etiquetados y solo expone el estado de autorización; `CompositeCatalogGateway` prefiere WooCommerce |
 
 ### P2
 
@@ -94,6 +95,8 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 | 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
+| 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |
+| 2026-12-09 | BCS-P1-08 puente Intelligence | Hecho | `test-bcc-catalog.php`: hechos observados sin autorización implícita, fallos cerrados, Woo primary y etiqueta en la respuesta |
 
 ### Integración
 - PR #375 (bloque P0 + IaC + costos): Full CI verde en `9ba12ca` (8 lanes + checks) e integrado a `main`.

@@ -8,6 +8,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -79,6 +80,18 @@ def require_host():
         raise ValueError("host-identity-mismatch")
 
 
+def database_binding():
+    # Recovery DB containers need not retain MARIADB_DATABASE after import.
+    # Use the application's existing database binding, never enumerate tenants.
+    raw = subprocess.check_output(
+        ["docker", "exec", WP, "sh", "-c", 'printf "%s" "${WORDPRESS_DB_NAME:-}"'],
+        timeout=10, stderr=subprocess.PIPE)
+    name = raw.decode("ascii")
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
+        raise ValueError("application-database-binding-unavailable")
+    return name
+
+
 def collect():
     require_host()
     result = {"scope": "read-only-go-preflight", "go_authorized": False,
@@ -108,11 +121,14 @@ def collect():
                        for mount in info["Mounts"]],
             "networks": sorted(info["NetworkSettings"]["Networks"]),
         })
+    database = database_binding()
     command = ["docker", "exec", "-i", DB, "sh", "-c",
-               'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" --batch --skip-column-names --database="$MARIADB_DATABASE"']
+               'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" --batch --skip-column-names --database="$1"',
+               "read-only-preflight", database]
     query = subprocess.run(command, input=SQL.encode(), capture_output=True, timeout=30)
     result["commercial"] = {
         "exit_code": query.returncode,
+        "database_binding_source": "wordpress-container-env",
         "aggregates": query.stdout.decode() if query.returncode == 0 else None,
         "error": "aggregate-query-failed" if query.returncode else None,
     }

@@ -166,5 +166,42 @@ class WorktreeRowsTest(unittest.TestCase):
             self.assertNotEqual(rows[0]["instance"], rows[1]["instance"])
 
 
+class CleanupTargetsTest(unittest.TestCase):
+    ROWS = [
+        {"project": "bakata-sbx-aaaa11-control", "orphaned": True, "running": 0},
+        {"project": "bakata-sbx-bbbb22-prod", "orphaned": True, "running": 1},
+        {"project": "bakata-sbx-cccc33-control", "orphaned": False, "running": 0},
+    ]
+
+    def test_accepts_only_stopped_orphans_by_default(self):
+        targets, refused = dev_inventory.cleanup_targets(
+            self.ROWS, [row["project"] for row in self.ROWS] + ["bakata-sbx-missing"])
+        self.assertEqual([row["project"] for row in targets],
+                         ["bakata-sbx-aaaa11-control"])
+        reasons = {row["project"]: row["reason"] for row in refused}
+        self.assertIn("running", reasons["bakata-sbx-bbbb22-prod"])
+        self.assertIn("existing worktree", reasons["bakata-sbx-cccc33-control"])
+        self.assertIn("unknown", reasons["bakata-sbx-missing"])
+
+    def test_allow_owned_permits_an_explicitly_named_project(self):
+        targets, refused = dev_inventory.cleanup_targets(
+            self.ROWS, ["bakata-sbx-cccc33-control"], allow_owned=True)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(refused, [])
+
+    def test_cleanup_targets_exactly_one_compose_project(self):
+        calls = []
+
+        def runner(command, timeout=0):
+            calls.append(command)
+            return {"returncode": 0, "stdout": "removed", "stderr": ""}
+
+        result = dev_inventory.docker_cleanup("bakata-sbx-aaaa11-control", runner)
+        self.assertEqual(calls, [["docker", "compose", "-p",
+                                  "bakata-sbx-aaaa11-control", "down", "--volumes"]])
+        self.assertEqual(result["returncode"], 0)
+        self.assertNotIn("prune", " ".join(calls[0]))
+
+
 if __name__ == "__main__":
     unittest.main()
