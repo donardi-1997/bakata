@@ -93,6 +93,21 @@ class MpSandboxTest(unittest.TestCase):
         self.assertNotIn("_mp_access_token", setup)
         self.assertNotIn("_mp_public_key", setup)
 
+    def test_order_verifier_is_canonical_and_prints_no_credentials(self):
+        verifier = (SANDBOX / "tools" / "verify-order.php").read_text(encoding="utf-8")
+        for required in (
+            "--self-test",
+            "WCQA-",
+            "test_user",
+            "transaction_amount_refunded",
+            "get_total_refunded",
+            "wp_remote_get",
+            "bakata_mp_sandbox_payment_failures",
+        ):
+            self.assertIn(required, verifier)
+        for forbidden in ("var_dump(", "print_r(", "echo $token", "error_log("):
+            self.assertNotIn(forbidden, verifier)
+
     def test_sandbox_env_is_gitignored(self):
         ignore = (SANDBOX / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertIn(".env", ignore)

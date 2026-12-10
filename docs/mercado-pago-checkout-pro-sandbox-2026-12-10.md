@@ -93,6 +93,7 @@ contrató ningún túnel ni se expuso ningún servicio**.
 | Inbox MariaDB en sandbox (`test-mp-webhook-queue-ci.php`) | PASS: 29 comprobaciones de cola, dedupe, lease, reintento y privacidad |
 | `python scripts/bci.py fast` | PASS: 45 pass, 5 skip, 0 fail |
 | `python -m unittest test_bci_mp_sandbox -v` | PASS: 8 contratos del sandbox |
+| `python scripts/mp_sandbox.py verify-order --self-test` | PASS: 23 casos de comparación pago canónico ↔ pedido Woo/HPOS (vendedor, app, `live_mode`, referencia, preferencia, moneda, importe, reembolso, estado Woo, `date_paid`, stock, catálogo e identidad de pago) |
 
 El contrato de reconciliación con el runtime real del plugin
 (`test-mp-webhook-reconciler-runtime.php`) sigue siendo una suite de Full CI:
