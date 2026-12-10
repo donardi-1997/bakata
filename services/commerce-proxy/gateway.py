@@ -68,23 +68,30 @@ def health(ok, ttl=0):
     temporary.replace(STATE)
 
 
+def resolve_once():
+    import dns.message
+    import dns.query
+    # Stateless single UDP exchange: no Resolver/nameserver state or EDNS.
+    query = dns.message.make_query(HOST, "A", use_edns=False)
+    response = dns.query.udp(query, "127.0.0.1", port=5353, timeout=2)
+    if response.rcode() != 0 or not response.answer:
+        raise ValueError("dns unavailable")
+    return response
+
+
 def refresh():
-    import dns.resolver
+    import dns.rdatatype
     global SNAPSHOT
-    resolver = dns.resolver.Resolver(configure=False)
-    resolver.nameservers = ["127.0.0.1"]
-    resolver.port = 5353
-    resolver.timeout = 2
-    resolver.lifetime = 4
     while True:
         delay = 2
         try:
-            answer = resolver.resolve(HOST, "A", search=False)
+            answer = resolve_once()
+            addresses = tuple(str(row) for rrset in answer.answer
+                              if rrset.rdtype == dns.rdatatype.A for row in rrset)
             # DNS chain TTL, not just final RRset; never extend a CNAME TTL.
-            ttl = min(300, *(rr.ttl for rr in answer.response.answer))
+            ttl = min(300, *(rr.ttl for rr in answer.answer))
             if ttl < 1:
                 raise ValueError("expired DNS response")
-            addresses = tuple(str(row) for row in answer)
             replace_addresses(addresses, ttl)
             with LOCK:
                 SNAPSHOT = (addresses, time.monotonic() + ttl)
