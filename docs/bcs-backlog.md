@@ -29,6 +29,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-04 | Sin contrato de integración BCS → Control Bakatá | Esquema JSON versionado + proyección agregada sin PII + validador PHP |
 | BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
 | BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
+| BCS-P0-07 | Sin recorrido E2E único de extremo a extremo | `test-bcc-journey.php`: FAQ → borrador → outbox → envío simulado → recibo → identidad/pedido → reclamo/humano → pausa/reanudación → duplicado → borrado |
 
 ### P1
 
