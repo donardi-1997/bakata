@@ -35,6 +35,14 @@ ck(Access::guard($prior,[],$url,static fn():bool=>true)===$prior,'prior response
 ck(Access::guard(false,['method'=>'POST'],$url,static fn():bool=>true)===false,'POST allowed');
 ck(Access::guard(false,['method'=>'TRACE'],$url,static fn():bool=>true) instanceof WP_Error,
    'unexpected method denied');
+ck(Access::guard(false,[],'https://api.dropi.co:8443/integrations/categories/',
+    static fn():bool=>true) instanceof WP_Error,'alternate port denied');
+ck(Access::guard(false,[],'https://user:pass@api.dropi.co/integrations/categories/',
+    static fn():bool=>true) instanceof WP_Error,'embedded credentials denied');
+ck(Access::guard(false,['sslverify'=>false],$url,static fn():bool=>true) instanceof WP_Error,
+   'unverified TLS denied');
+ck(Access::guard(false,['redirection'=>5],$url,static fn():bool=>true) instanceof WP_Error,
+   'provider redirects denied');
 $hardened=Access::harden_args(['sslverify'=>false,'redirection'=>5,'method'=>'GET'],$url);
 ck($hardened['sslverify']===true && $hardened['redirection']===0,'TLS kept and redirects disabled');
 $other=Access::harden_args(['sslverify'=>false,'redirection'=>5],'https://example.com/');
