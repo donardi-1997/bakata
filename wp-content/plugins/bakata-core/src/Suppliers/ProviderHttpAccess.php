@@ -6,7 +6,7 @@ namespace Bakata\Core\Suppliers;
  * Narrow HTTP access for the commercial Dropi connector.
  *
  * WordPress blocks every external request. Only the provider host becomes
- * accessible, and a pre-request guard rejects callers outside the reviewed
+ * accessible, and pre-request guards reject callers outside the reviewed
  * connector and paths other than /integrations/ over HTTPS. The isolated
  * Intelligence reader does not use WordPress HTTP and is unaffected.
  */
@@ -20,6 +20,7 @@ final class ProviderHttpAccess
     {
         if (!defined('WP_ACCESSIBLE_HOSTS')) define('WP_ACCESSIBLE_HOSTS',self::HOST);
         add_filter('pre_http_request',[self::class,'guard'],1,3);
+        add_filter('http_request_host_is_external',[self::class,'host_is_external'],1,3);
     }
 
     /** Keep the global block for every caller except the authorized connector. */
@@ -49,5 +50,20 @@ final class ProviderHttpAccess
             if (str_contains($file,self::CONNECTOR)) return true;
         }
         return false;
+    }
+
+    /**
+     * Fallback for a runtime that already defined WP_ACCESSIBLE_HOSTS for
+     * another provider: only the commercial connector may treat Dropi as local.
+     */
+    public static function host_is_external(mixed $external,string $host='',string $url='',
+                                            ?callable $origin=null): mixed
+    {
+        if ($host!==self::HOST) return $external;
+        $scheme=parse_url($url,PHP_URL_SCHEME);
+        $path=parse_url($url,PHP_URL_PATH) ?: '';
+        if ($scheme!=='https' || !str_starts_with($path,self::PATH_PREFIX)) return $external;
+        $origin=$origin ?? [self::class,'fromConnector'];
+        return $origin()===true ? false : $external;
     }
 }
