@@ -57,6 +57,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Action Scheduler E2E | done | `e2e run scheduler`: action queued, callback executed (`result=ran`), queue empty afterwards |
+| Commercial contracts E2E | done | `e2e run commercial-contracts`: 11/11 PHP checks (inventory, webhooks, payments, orders, logistics, post-sale, privacy) in the pinned PHP image, 9.8 s. Synthetic fixtures, not production evidence |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
