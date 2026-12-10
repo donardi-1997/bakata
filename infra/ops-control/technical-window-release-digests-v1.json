@@ -1,0 +1,30 @@
+{
+  "auxiliary_manifest_sha256": "5e626be625991b35e6092e53788282e06eebc9420e23dacdabba13ebbd03c48b",
+  "base_file_count": 162,
+  "base_runtime_sha256": "fdec4ef129d25971ce5986daaa7c817c77a7103710c811fa288688176708b59b",
+  "bpr_artifact_sha256": "dbf36cad05911677f0b0fc5f11c3f6d6ede4ff0aa86767f7b8e2e80a2ecefd57",
+  "composite_manifest_schema": "bakata-composite-runtime-v1",
+  "control_package_manifest_sha256": "acaeb67e32ec6b9458cf21de3b8ffec52b44a2e0d98cb42d724a15236a1e424f",
+  "control_package_source_commit": "748594ba7beb350f54cfc5b3a4e2feea4d666326",
+  "font_file_sha256": {
+    "inter-italic.woff2": "e564f652916db6c139570fefb9524a77c4d48f30c92928de9db19b6b5c7a262a",
+    "inter.woff2": "693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3",
+    "plus-jakarta-sans.woff2": "49c62cf1fb70f225ea113361f0134a48858c3a7d0175173aa3e38a0c6c8539d2"
+  },
+  "releases": {
+    "official-8.11.0": {
+      "files": 933,
+      "release_name": "748594ba7beb350f54cfc5b3a4e2feea4d666326-a12bc2f78deba2ebe83c42a9d26d0e4a0480bd6e6769c87a0a916c176622c9cb",
+      "runtime_sha256": "a12bc2f78deba2ebe83c42a9d26d0e4a0480bd6e6769c87a0a916c176622c9cb",
+      "vendor_artifact_sha256": "07e8eadb8de4cea555b471a7e821fbec4eb49bd48ec90a9695dbe761d00e3989"
+    },
+    "outage-candidate-8.11.0": {
+      "files": 933,
+      "release_name": "748594ba7beb350f54cfc5b3a4e2feea4d666326-78d9de7eba52a3dda2457f8a039f9e9702bcf69030bd1bedbc19469a656e2560",
+      "runtime_sha256": "78d9de7eba52a3dda2457f8a039f9e9702bcf69030bd1bedbc19469a656e2560",
+      "vendor_artifact_sha256": "789cb8aa1ae8f83c331f965585aee4ce084e7485b02afdc3b6a7ce7fa5deddf0"
+    }
+  },
+  "schema": "bakata-technical-window-release-digests-v1",
+  "source_commit": "748594ba7beb350f54cfc5b3a4e2feea4d666326"
+}
