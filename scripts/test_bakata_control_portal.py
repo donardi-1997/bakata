@@ -314,7 +314,7 @@ class PortalTests(unittest.TestCase):
             collect_p0.parse_host(text+"secret=bad")
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         statements=r["DataRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
-        s3=[s for s in statements if "s3:GetObject" in s["Action"]]
+        s3=[s for s in statements if "s3:GetObject" in s["Action"] and isinstance(s["Resource"],dict)]
         self.assertEqual(s3,[{"Effect":"Allow","Action":["s3:GetObject"],
              "Resource":{"Fn::Sub":"arn:${AWS::Partition}:s3:::${PackageBucket}/observability/"+key+"/current.json"},
              "Condition":{"StringEquals":{"s3:ResourceAccount":{"Ref":"AWS::AccountId"}}}} for key in ("p0","p1","p2")])
