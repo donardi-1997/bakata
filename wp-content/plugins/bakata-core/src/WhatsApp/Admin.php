@@ -28,6 +28,21 @@ final class Admin
         $url=admin_url('admin.php?page='.self::SLUG.'&faq_saved=1'.($parsed['errors']!==[]?'&faq_errors='.count($parsed['errors']):''));
         wp_safe_redirect($url);exit;
     }
+    /** Guided WhatsApp connection checklist; names, counts and URLs only. */
+    private static function renderOnboarding(Config $config): void
+    {
+        $webhook=function_exists('rest_url')?rest_url('bakata-bcc/v1/webhook'):'';
+        $report=(new MetaOnboarding($config,$webhook))->report();
+        echo '<section class="bk-card" id="bk-bcc-onboarding"><h2>Conexión con WhatsApp <span class="bk-count">'.(int)$report['completed'].'/'.(int)$report['total'].'</span></h2>'
+            .'<p class="bk-muted">Pasos guiados para el sandbox. Los pasos manuales requieren acción en Meta; ningún valor secreto se muestra aquí.</p><ol class="bk-bcc-onboarding">';
+        foreach($report['steps'] as $step){
+            echo '<li><strong>'.esc_html($step['title']).'</strong> '
+                .AdminCharts::badge($step['done']?'Hecho':($step['manual']?'Manual':'Pendiente'),$step['done']?'success':($step['manual']?'muted':'warning'))
+                .'<p>'.esc_html($step['detail']).'</p></li>';
+        }
+        echo '</ol></section>';
+    }
+
     /** Operator-maintained FAQ text. It never enables sending or AI by itself. */
     private static function renderFaq(): void
     {
@@ -94,6 +109,7 @@ final class Admin
         self::renderAiQueue($aiRows,$filters,$aiAvailable);
         echo '</div><div id="bk-bcc-operations">';
         self::renderStatus($config,$health,$secretStatus,$metric);
+        self::renderOnboarding($config);
         self::renderFaq();
         echo '</div><section class="bk-card" id="bk-bcc-privacy"><h2>Privacidad</h2><p>WordPress también integra BCC en Herramientas → Exportar/Borrar datos personales.</p><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('bcc_erase','_wpnonce',true,false).'<input type="hidden" name="action" value="bakata_bcc_erase"/><label>ID de contacto <input type="number" name="contact_id" min="1" required/></label> '.get_submit_button('Anonimizar contacto','delete','',false).'</form></section></div>';
     }
