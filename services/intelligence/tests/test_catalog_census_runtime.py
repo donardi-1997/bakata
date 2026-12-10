@@ -319,5 +319,56 @@ class AdminRequestTests(unittest.TestCase):
             process.assert_not_called()
 
 
+class WordpressDiscoveryTests(unittest.TestCase):
+    ROOT = Path("/srv/bakata/releases/3899853-ba9677ab")
+
+    def mounts(self, ident, *, source=None, rw=False, kind="bind",
+               destination="/var/www/html/wp-content/plugins/bakata-core"):
+        return {ident: [{"Type": kind,
+                         "Source": source or str(self.ROOT/"wp-content/plugins/bakata-core"),
+                         "Destination": destination, "RW": rw}]}
+
+    def test_unique_read_only_runtime_mount_selected(self):
+        from intelligence.catalog_census_runtime import select_wordpress_container
+        expected = "a"*64
+        inventory = {**self.mounts("other",
+                        source="/var/www/html/wp-content/plugins/commercial"),
+                     **self.mounts(expected)}
+        self.assertEqual(select_wordpress_container(inventory, self.ROOT), expected)
+
+    def test_ambiguous_or_wrong_mounts_rejected(self):
+        from intelligence.catalog_census_runtime import select_wordpress_container
+        for inventory in ({}, self.mounts("a", rw=True),
+                          self.mounts("a", destination="/var/www/html/wp-content/themes/bakata"),
+                          self.mounts("a", kind="volume"),
+                          self.mounts("a", source="/srv/bakata/releases/other/wp-content/plugins/bakata-core"),
+                          {**self.mounts("a"), **self.mounts("b")}):
+            with self.subTest(inventory=inventory), self.assertRaises(ValueError):
+                select_wordpress_container(inventory, self.ROOT)
+        with self.assertRaises(ValueError):
+            select_wordpress_container(self.mounts("a"), Path("relative"))
+
+    def test_wordpress_container_uses_docker_inventory(self):
+        from types import SimpleNamespace
+        from intelligence import catalog_census_runtime as runtime
+        release = str(self.ROOT)
+        manifest = release + "/runtime-manifest.json"
+        def fake(command, **kwargs):
+            if "ps" in command:
+                return SimpleNamespace(stdout=b"aaa\nbbb\n", returncode=0)
+            if "inspect" in command:
+                ident = command[-1]
+                mounts = ([{"Type": "bind",
+                            "Source": release + "/wp-content/plugins/bakata-core",
+                            "Destination": "/var/www/html/wp-content/plugins/bakata-core",
+                            "RW": False}] if ident == "aaa" else [])
+                return SimpleNamespace(stdout=json.dumps(mounts).encode(), returncode=0)
+            raise AssertionError(command)
+        with patch.object(runtime.subprocess, "run", side_effect=fake), \
+             patch("intelligence.reader_admission.read",
+                   return_value={"composite_runtime": {"manifest": manifest}}):
+            self.assertEqual(runtime.wordpress_container(), "aaa")
+
+
 if __name__ == "__main__":
     unittest.main()
