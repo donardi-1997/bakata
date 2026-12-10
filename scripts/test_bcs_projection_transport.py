@@ -27,8 +27,12 @@ class TransportTests(unittest.TestCase):
         target, command, timeout = invocation.call_args.args
         self.assertEqual((target, timeout), (NODE, 60))
         self.assertIn("php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php", command)
+        self.assertIn("--filter label=bakata.release", command)
+        self.assertNotIn("bakata.purpose", command)
         self.assertNotIn("wp option", command)
         self.assertNotIn("mysql", command)
+        # Ambiguous matches must fail closed instead of guessing a container.
+        self.assertIn('test -z "$wp" || exit 3', command)
         self.assertNotIn("{{", command.replace("{{range .Mounts}}{{.Destination}} {{end}}", ""))
 
     def test_failures_fail_closed(self):

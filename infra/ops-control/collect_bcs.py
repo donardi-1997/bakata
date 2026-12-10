@@ -3,8 +3,10 @@
 Runs exactly one fixed SSM read on the production node and validates the
 result with the BCS reference reader (via bcs_projection). The read uses the
 WordPress container's PHP binary, not wp-cli, which is not guaranteed to be
-installed in production. No caller input reaches the shell command; the
-projection is never written back and no database is queried directly.
+installed in production, and discovers the container by the composite
+runtime's release label (exactly one match), never by a historical purpose
+label. No caller input reaches the shell command; the projection is never
+written back and no database is queried directly.
 """
 import json
 import time
@@ -27,10 +29,15 @@ test "$mode" = 640 -o "$mode" = 600
 test "$(stat -c %s "$file")" -le 65536
 exec head -c 65537 "$file"
 '''
+# The composite runtime identifies its WordPress consumer with the release label,
+# not the historical purpose label. Exactly one match is required.
 HOST_COMMAND = r'''set -eu
 wp=
-for container in $(docker ps -q --filter label=bakata.purpose=isolated-wp-recovery); do
-  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then wp=$container; fi
+for container in $(docker ps -q --filter label=bakata.release); do
+  if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$container" | grep -qw /var/www/html; then
+    test -z "$wp" || exit 3
+    wp=$container
+  fi
 done
 test -n "$wp"
 exec docker exec "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
