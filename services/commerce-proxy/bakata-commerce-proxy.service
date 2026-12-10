@@ -1,0 +1,19 @@
+[Unit]
+Description=Bakata commerce egress (isolated from Intelligence)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/bakata/commerce-proxy/services/commerce-proxy
+EnvironmentFile=/etc/bakata-commerce/service.env
+# Foreground Compose prevents Docker restart-policy bypass of guard bootstrap.
+ExecStart=/usr/bin/docker compose -f compose.yaml up --no-build --pull never --abort-on-container-exit
+ExecStop=/usr/bin/docker compose -f compose.yaml down
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

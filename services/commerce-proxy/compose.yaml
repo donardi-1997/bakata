@@ -1,0 +1,49 @@
+name: bakata-commerce-proxy
+services:
+  gateway:
+    image: ${COMMERCE_IMAGE:?Set immutable image reference}
+    build: .
+    # No automatic Docker start before guards. systemd owns lifecycle.
+    restart: "no"
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_BIND_SERVICE, SETUID, SETGID, CHOWN, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    pids_limit: 80
+    mem_limit: 256m
+    cpus: 1
+    tmpfs:
+      - /run:rw,nosuid,nodev,noexec,size=16m
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+      - /var/log/squid:rw,nosuid,nodev,noexec,size=8m
+      - /var/spool/squid:rw,nosuid,nodev,noexec,size=8m
+    volumes:
+      - ${COMMERCE_SECRETS_DIR:?}:/run/commerce-secrets:ro
+    networks:
+      app:
+        aliases: [bakata-commerce-proxy]
+        ipv4_address: 172.30.246.2
+      outbound: {}
+    healthcheck:
+      test: ["CMD", "/usr/bin/python3", "/opt/commerce/gateway.py", "--health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 2m
+        max-file: "3"
+networks:
+  app:
+    name: bakata-commerce-app
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.246.0/28
+  outbound:
+    name: bakata-commerce-outbound
+    driver: bridge
+    enable_ipv6: false
