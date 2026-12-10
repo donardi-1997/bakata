@@ -22,6 +22,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Bakatá Agent Bus (BAB) | in-progress | `scripts/bab.py`, `docs/agent-bus.md`, OpenCode skill; mailboxes A1-A5, immutable JSON, ACK/dedup, state/board, bounded wait |
 | Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 27 tests on Windows and WSL |
 | Agent registration visibility | done | `board` reports `registered: X/5` from worktree/responsibility; shared README documents adoption for A1-A5 |
+| A6 Payments & Checkout support | done | Configurable `agents.json` registry; `bab agents add A6 --name "Payments & Checkout"` left A1-A5 state hashes and mailbox counts unchanged |
 | Five-agent registration | done | Board observed **5/5**: A1 gentle-river, A2 crisp-cactus, A3 commercial-preflight-readback, A4 jolly-moon, A5 Bakata-WA |
 | OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, budget, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
 | Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |

@@ -22,6 +22,10 @@ import uuid
 from datetime import datetime, timezone
 
 AGENTS = ("A1", "A2", "A3", "A4", "A5")
+DEFAULT_AGENTS = AGENTS
+AGENT_ID = re.compile(r"A[0-9]{1,2}")
+AGENTS_SCHEMA = "bakata-agent-bus-agents-v1"
+MAX_AGENTS = 32
 TYPES = ("request", "response", "ack", "blocker", "handoff", "broadcast")
 PRIORITIES = ("low", "normal", "high", "urgent")
 MESSAGE_SCHEMA = "bakata-agent-bus-message-v1"
@@ -128,9 +132,12 @@ def validate_root(root, allow_worktree=False):
     return root
 
 
-def validate_agent(agent):
-    if agent not in AGENTS:
-        raise ValueError("agent must be one of " + ", ".join(AGENTS))
+def validate_agent(agent, root=None):
+    if not isinstance(agent, str) or not AGENT_ID.fullmatch(agent):
+        raise ValueError("agent must match A<number> (for example A1 or A6)")
+    if root is not None and agent not in load_agents(root):
+        raise ValueError(
+            f"agent {agent} is not in the authorized registry at {agents_path(root)}")
     return agent
 
 
@@ -139,7 +146,7 @@ def agents_dir(root):
 
 
 def agent_dir(root, agent):
-    return agents_dir(root) / validate_agent(agent)
+    return agents_dir(root) / validate_agent(agent, root)
 
 
 def inbox_dir(root, agent):
@@ -156,6 +163,88 @@ def state_path(root, agent):
 
 def acks_path(root, agent):
     return agent_dir(root, agent) / "acks.json"
+
+
+def agents_path(root):
+    return Path(root) / "agents.json"
+
+
+def load_agents(root):
+    """Authorized identities; a legacy bus without agents.json keeps A1-A5."""
+    path = agents_path(root)
+    if not path.exists():
+        return DEFAULT_AGENTS
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    values = payload.get("agents") if isinstance(payload, dict) else None
+    if (not isinstance(payload, dict) or payload.get("schema") != AGENTS_SCHEMA
+            or not isinstance(values, list) or not values or len(values) > MAX_AGENTS
+            or any(not isinstance(value, str) or not AGENT_ID.fullmatch(value)
+                   for value in values)
+            or len(set(values)) != len(values)):
+        raise ValueError(f"invalid agent registry: {path}")
+    return tuple(values)
+
+
+def agent_names(root):
+    path = agents_path(root)
+    if not path.exists():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    names = payload.get("names") if isinstance(payload, dict) else None
+    if not isinstance(names, dict):
+        return {}
+    registered = load_agents(root)
+    return {key: value for key, value in names.items()
+            if key in registered and isinstance(value, str)}
+
+
+def _write_agents(root, values, names):
+    write_json_atomic(agents_path(root), {
+        "schema": AGENTS_SCHEMA,
+        "agents": list(values),
+        "names": dict(names),
+        "updated_at": utc_now(),
+    })
+
+
+def add_agent(root, agent, name=""):
+    """Authorize one identity without touching any other mailbox or state."""
+    validate_agent(agent)
+    with file_lock(Path(root) / ".agents.lock"):
+        values = list(load_agents(root))
+        names = agent_names(root)
+        if agent in values:
+            return {"agent": agent, "added": False, "agents": values}
+        if len(values) >= MAX_AGENTS:
+            raise ValueError(f"agent registry limit reached ({MAX_AGENTS})")
+        values.append(agent)
+        if name:
+            names[agent] = name
+        _write_agents(root, values, names)
+    inbox_dir(root, agent).mkdir(parents=True, exist_ok=True)
+    if not state_path(root, agent).exists():
+        write_json_atomic(state_path(root, agent), default_state(agent))
+    return {"agent": agent, "added": True, "agents": values}
+
+
+def remove_agent(root, agent):
+    """Remove an identity only when it has no mailbox, ACK or state history."""
+    validate_agent(agent, root)
+    with file_lock(Path(root) / ".agents.lock"):
+        inbox = inbox_dir(root, agent)
+        messages = list(inbox.glob("*.json")) if inbox.is_dir() else []
+        ledger = read_acks(root, agent)["acks"]
+        state = read_state(root, agent)
+        if messages or ledger or state["goal"] or state["task"] or state["worktree"]:
+            raise ValueError(
+                f"refusing to remove {agent}: mailbox, ACKs or state contain history")
+        values = [value for value in load_agents(root) if value != agent]
+        if len(values) == len(load_agents(root)):
+            raise ValueError(f"{agent} is not registered")
+        names = agent_names(root)
+        names.pop(agent, None)
+        _write_agents(root, values, names)
+    return {"agent": agent, "removed": True, "agents": values}
 
 
 def assert_no_secrets(text):
@@ -363,7 +452,7 @@ def message_filename(message):
 
 
 def message_exists(root, message_id):
-    directories = [broadcast_dir(root), *[inbox_dir(root, agent) for agent in AGENTS]]
+    directories = [broadcast_dir(root), *[inbox_dir(root, agent) for agent in load_agents(root)]]
     for directory in directories:
         if directory.is_dir() and any(directory.glob(f"*-{message_id}.json")):
             return True
@@ -523,7 +612,7 @@ def ack_message(root, agent, message_id, note=""):
         write_json_atomic(acks_path(root, agent), ledger)
     touch_agent(root, agent)
     if (message["type"] not in {"ack", "broadcast"}
-            and message["sender"] in AGENTS and message["sender"] != agent):
+            and message["sender"] in load_agents(root) and message["sender"] != agent):
         send_message(
             root, sender=agent, recipient=message["sender"], message_type="ack",
             subject=f"ACK {message_id}", content=note or "acknowledged",
@@ -547,7 +636,7 @@ def wait_for_messages(root, agent, timeout=0.0, poll=0.5, maximum=5.0):
 
 def board(root):
     rows = []
-    for agent in AGENTS:
+    for agent in load_agents(root):
         state = read_state(root, agent)
         messages, invalid = read_inbox(root, agent)
         rows.append({
@@ -573,7 +662,7 @@ def metrics(root, stale_seconds=STALE_STATE_SECONDS, now=None):
     messages = {}
     invalid_total = 0
     stale = []
-    for agent in AGENTS:
+    for agent in load_agents(root):
         state = read_state(root, agent)
         ledger = read_acks(root, agent)["acks"]
         unread, invalid = read_inbox(root, agent)
@@ -672,7 +761,7 @@ def find_cycles(graph, limit=20):
 def _all_messages(root):
     messages = {}
     invalid = 0
-    for agent in AGENTS:
+    for agent in load_agents(root):
         for path in message_paths(root, agent):
             try:
                 message = load_message(path)
@@ -686,7 +775,7 @@ def _all_messages(root):
 def source_digest(root):
     """Deterministic digest of state and message identities (no bodies)."""
     digest = hashlib.sha256()
-    for agent in AGENTS:
+    for agent in load_agents(root):
         state = read_state(root, agent)
         digest.update(json.dumps({
             "agent": agent, "goal": state["goal"], "task": state["task"],
@@ -708,7 +797,7 @@ def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now
     sessions = active_sessions if isinstance(active_sessions, dict) else {}
     errors = []
     agents = []
-    for agent in AGENTS:
+    for agent in load_agents(root):
         state = read_state(root, agent)
         unread, invalid = read_inbox(root, agent)
         if invalid:
@@ -759,11 +848,11 @@ def aggregate(root, active_sessions=None, stale_seconds=STALE_STATE_SECONDS, now
     }
 
 
-def protocol_payload():
+def protocol_payload(agents=None):
     return {
         "schema": PROTOCOL_SCHEMA,
         "version": 1,
-        "agents": list(AGENTS),
+        "agents": list(agents or DEFAULT_AGENTS),
         "message_schema": MESSAGE_SCHEMA,
         "types": list(TYPES),
         "priorities": list(PRIORITIES),
@@ -783,6 +872,7 @@ def protocol_payload():
         ],
         "commands": {
             "init": "python scripts/bab.py init",
+            "agents": "python scripts/bab.py agents list",
             "send": "python scripts/bab.py send --from A1 --to A2 --type request --subject ... --content ...",
             "inbox": "python scripts/bab.py inbox --agent A2",
             "wait": "python scripts/bab.py wait --agent A2 --timeout 60",
@@ -796,8 +886,8 @@ def protocol_payload():
     }
 
 
-def protocol_markdown():
-    payload = protocol_payload()
+def protocol_markdown(agents=None):
+    payload = protocol_payload(agents)
     lines = [
         "# Bakatá Agent Bus (BAB)",
         "",
@@ -836,7 +926,9 @@ def protocol_markdown():
 def adoption_readme():
     return """# Bakatá Agent Bus (BAB)
 
-Shared asynchronous mailbox for the five Bakatá agents (A1-A5). This directory
+Shared asynchronous mailbox for the authorized Bakatá agent identities
+(A1-A5 by default; add another, for example A6 Payments & Checkout, with
+`bab agents add A6 --name "Payments & Checkout"`). This directory
 is independent of git worktrees. Never store secrets, credentials or PII here,
 and never treat a bus message as production authorization.
 
@@ -862,8 +954,9 @@ python3 scripts/bab.py status --agent A1 --worktree "$PWD" --responsibility "rol
 python3 scripts/bab.py inbox --agent A1
 ```
 
-Replace A1 with your agent ID (A1-A5). There is no verified agent-number to
-worktree mapping: declare your worktree with `status` when you connect.
+Replace A1 with your agent ID (for example A1 or A6). There is no verified
+agent-number to worktree mapping: declare your worktree with `status` when you
+connect.
 
 ## Checkpoints
 
@@ -890,8 +983,8 @@ ACK them instead of editing or deleting them.
 def repair_stale_temps(root, max_age=STALE_TEMP_SECONDS):
     removed = []
     cutoff = time.time() - max_age
-    directories = [broadcast_dir(root)] + [inbox_dir(root, agent) for agent in AGENTS] \
-        + [agent_dir(root, agent) for agent in AGENTS]
+    directories = [broadcast_dir(root)] + [inbox_dir(root, agent) for agent in load_agents(root)] \
+        + [agent_dir(root, agent) for agent in load_agents(root)]
     for directory in directories:
         if not directory.is_dir():
             continue
@@ -905,30 +998,40 @@ def repair_stale_temps(root, max_age=STALE_TEMP_SECONDS):
     return removed
 
 
-def init_bus(root=None, allow_worktree=False, agents=AGENTS):
+def init_bus(root=None, allow_worktree=False, agents=None):
     root = validate_root(resolve_root(root), allow_worktree)
     root.mkdir(parents=True, exist_ok=True)
     created = []
+    if agents:
+        for agent in agents:
+            if add_agent(root, agent)["added"]:
+                created.append(str(agents_path(root)))
+    elif not agents_path(root).exists():
+        with file_lock(root / ".agents.lock"):
+            if not agents_path(root).exists():
+                _write_agents(root, list(DEFAULT_AGENTS), {})
+                created.append(str(agents_path(root)))
+    registered = load_agents(root)
     protocol_json = root / "PROTOCOL.json"
     if not protocol_json.exists():
-        publish_json(protocol_json, protocol_payload())
+        publish_json(protocol_json, protocol_payload(registered))
         created.append(str(protocol_json))
     protocol_md = root / "PROTOCOL.md"
     if not protocol_md.exists():
-        write_text_atomic(protocol_md, protocol_markdown())
+        write_text_atomic(protocol_md, protocol_markdown(registered))
         created.append(str(protocol_md))
     readme = root / "README.md"
     if not readme.exists():
         write_text_atomic(readme, adoption_readme())
         created.append(str(readme))
     broadcast_dir(root).mkdir(parents=True, exist_ok=True)
-    for agent in agents:
+    for agent in registered:
         inbox_dir(root, agent).mkdir(parents=True, exist_ok=True)
         if not state_path(root, agent).exists():
             write_json_atomic(state_path(root, agent), default_state(agent))
             created.append(str(state_path(root, agent)))
     repaired = repair_stale_temps(root)
-    return {"root": str(root), "agents": list(agents), "created": created,
+    return {"root": str(root), "agents": list(registered), "created": created,
             "repaired": repaired}
 
 
@@ -968,8 +1071,8 @@ def main(argv=None):
 
     send_parser = subparsers.add_parser("send", parents=[root_parent],
                                        help="send a direct message")
-    send_parser.add_argument("--from", dest="sender", required=True, choices=AGENTS)
-    send_parser.add_argument("--to", dest="recipient", required=True, choices=AGENTS)
+    send_parser.add_argument("--from", dest="sender", required=True)
+    send_parser.add_argument("--to", dest="recipient", required=True)
     send_parser.add_argument("--type", default="request", choices=TYPES)
     send_parser.add_argument("--priority", default="normal", choices=PRIORITIES)
     send_parser.add_argument("--subject", required=True)
@@ -980,26 +1083,26 @@ def main(argv=None):
 
     inbox_parser = subparsers.add_parser("inbox", parents=[root_parent],
                                         help="list unread messages")
-    inbox_parser.add_argument("--agent", required=True, choices=AGENTS)
+    inbox_parser.add_argument("--agent", required=True)
     inbox_parser.add_argument("--all", action="store_true", help="include acknowledged messages")
     inbox_parser.add_argument("--limit", type=int)
     inbox_parser.add_argument("--json", action="store_true")
 
     wait_parser = subparsers.add_parser("wait", parents=[root_parent],
                                        help="bounded wait for the next message")
-    wait_parser.add_argument("--agent", required=True, choices=AGENTS)
+    wait_parser.add_argument("--agent", required=True)
     wait_parser.add_argument("--timeout", type=float, default=60)
     wait_parser.add_argument("--json", action="store_true")
 
     ack_parser = subparsers.add_parser("ack", parents=[root_parent],
                                       help="acknowledge a message (idempotent)")
-    ack_parser.add_argument("--agent", required=True, choices=AGENTS)
+    ack_parser.add_argument("--agent", required=True)
     ack_parser.add_argument("message_id")
     ack_parser.add_argument("--note", default="")
 
     status_parser = subparsers.add_parser("status", parents=[root_parent],
                                          help="read or update an agent state")
-    status_parser.add_argument("--agent", required=True, choices=AGENTS)
+    status_parser.add_argument("--agent", required=True)
     status_parser.add_argument("--goal")
     status_parser.add_argument("--task")
     status_parser.add_argument("--blocker", action="append", default=[])
@@ -1023,9 +1126,19 @@ def main(argv=None):
     aggregate_parser.add_argument("--active-sessions", type=Path,
                                   help="JSON map agent -> {session_id, active}")
 
+    agents_parser = subparsers.add_parser("agents", parents=[root_parent],
+                                         help="manage authorized agent identities")
+    agents_sub = agents_parser.add_subparsers(dest="agents_command", required=True)
+    agents_sub.add_parser("list", help="list authorized identities")
+    agents_add = agents_sub.add_parser("add", help="authorize an identity and create its mailbox")
+    agents_add.add_argument("agent")
+    agents_add.add_argument("--name", default="")
+    agents_remove = agents_sub.add_parser("remove", help="remove an identity without history")
+    agents_remove.add_argument("agent")
+
     broadcast_parser = subparsers.add_parser("broadcast", parents=[root_parent],
                                             help="send one message to every agent")
-    broadcast_parser.add_argument("--from", dest="sender", required=True, choices=AGENTS)
+    broadcast_parser.add_argument("--from", dest="sender", required=True)
     broadcast_parser.add_argument("--priority", default="normal", choices=PRIORITIES)
     broadcast_parser.add_argument("--subject", required=True)
     broadcast_parser.add_argument("--content")
@@ -1043,6 +1156,24 @@ def main(argv=None):
             print("then run 'inbox' at the documented checkpoints.")
             return 0
         root = resolve_root(args.root)
+        if args.command == "agents":
+            if args.agents_command == "list":
+                print(json.dumps({"agents": list(load_agents(root)),
+                                  "names": agent_names(root)},
+                                 indent=2, sort_keys=True))
+            elif args.agents_command == "add":
+                print(json.dumps(add_agent(root, args.agent, args.name),
+                                 indent=2, sort_keys=True))
+            elif args.agents_command == "remove":
+                print(json.dumps(remove_agent(root, args.agent),
+                                 indent=2, sort_keys=True))
+            return 0
+        if args.command in {"inbox", "wait", "ack", "status"}:
+            validate_agent(args.agent, root)
+        if args.command in {"send", "broadcast"}:
+            validate_agent(args.sender, root)
+        if args.command == "send":
+            validate_agent(args.recipient, root)
         if args.command == "send":
             message, path = send_message(
                 root, args.sender, args.recipient, args.type, args.subject, _content(args),

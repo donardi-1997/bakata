@@ -60,6 +60,24 @@ por cada agente en su estado, y `metrics --json` entrega los agregados que
 Control puede consumir sin implementar su portal.
 En PowerShell, WSL y Linux se usa el mismo CLI de Python (en WSL: `python3`).
 
+## Identidades configurables (A1-A5 por defecto, A6+ opcional)
+
+`agents.json` en la raíz del bus es el registro de identidades autorizadas
+(`bakata-agent-bus-agents-v1`). Sin ese archivo, un bus histórico sigue
+resolviendo A1-A5. Los buzones y estados existentes nunca se reinicializan al
+añadir una identidad.
+
+```powershell
+python scripts\bab.py agents list
+python scripts\bab.py agents add A6 --name "Payments & Checkout"
+python scripts\bab.py agents remove A6   # solo si no tiene historial
+```
+
+`remove` se niega si el buzón, los ACK o el estado tienen historial: los
+archivos no se borran. A6 es "Payments & Checkout" y debe declarar su worktree
+con `status` al conectarse; hasta entonces el board lo muestra como no
+registrado (`registered: 5/6`).
+
 ## Checkpoints
 
 Cada agente consulta su buzón al iniciar, al terminar una tarea, al completar CI,
