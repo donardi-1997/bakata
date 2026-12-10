@@ -53,6 +53,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-12 | Sin flujo de garantías/devoluciones/retracto | `AfterSales`: clasificación con hechos autorizados, evidencia exigida, ventana conservadora y handoff humano; nunca promete monto, reemplazo ni plazo |
 | BCS-P1-13 | Join `product_ref` no implementado | `AuthorizedRecommendationJoin` delega la identidad en `CustomerServiceCatalogReader::joinFact` (A2, fuente única): sin `supplier_store_id` se abstiene con `supplier-store-unbound`; nunca declara coincidencia exacta por external_id/SKU; política revalidada por fila |
 | BCS-P1-14 | Sin caché de respuestas de IA | `AiCache` opcional (`ai_cache_ttl`, 0 por defecto): clave hash, TTL, nunca cachea texto con posible PII y un hit no consume cuota ni presupuesto |
+| BCS-P1-15 | Sin sandbox CS ni manual del piloto | `docs/bcs-cs-sandbox-pilot.md`: sandbox aislado, configuración determinista sin Bedrock, matriz de validación, manual breve y condiciones de reactivación |
 
 ### P2
 
