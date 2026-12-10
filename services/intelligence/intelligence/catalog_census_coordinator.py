@@ -667,12 +667,25 @@ def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
                                      "retained_stop_verified": True},
                    "provider_calls": 0, "receipt_fabricated": False, "aborted_at": now}
         durable(directory/"abandoned.json", encode(receipt).encode())
+        number = state["windows"]+1
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": plan["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": now, "reason": "aborted-before-provider"}
+        preserved = directory.with_name(f"{directory.name}-abandoned-{now}")
+        if os.path.lexists(preserved):
+            raise ValueError("Abandoned evidence path exists")
+        os.rename(directory, preserved)
         updated = dict(state, active=None,
                        retry_hold={"reason": "aborted-before-provider", "at": now})
-        r._txn(r._put(KEY, state, updated))
+        try:
+            r._txn(r._put(window_key(number), active, record), r._put(KEY, state, updated))
+        except BaseException:
+            os.rename(preserved, directory)
+            raise
     return {"state": "ABANDONED_BEFORE_PROVIDER", "run": plan["run"],
             "budget_charged": receipt["budget_charged_after"],
-            "checkpoint": receipt["checkpoint"], "retry_hold": True}
+            "checkpoint": receipt["checkpoint"], "retry_hold": True,
+            "evidence_directory": preserved.name}
 
 
 def clear_retry_hold(root, *, now, approval_ref):
@@ -706,6 +719,63 @@ def clear_retry_hold(root, *, now, approval_ref):
     return {"state": "RETRY_HOLD_CLEARED", "approval_ref": approval_ref,
             "checkpoint": receipt["checkpoint"],
             "budget_charged": receipt["budget_charged"]}
+
+
+def repair_abandoned_window(root, *, number, now, approval_ref):
+    """Rebind an already-abandoned window receipt without deleting evidence.
+
+    For windows abandoned before the receipt CAS existed: requires the
+    recorded abandoned.json, the matching superseded receipt and an explicit
+    approval reference. Budget and checkpoint numbers never change.
+    """
+    root = private_root(root)
+    if type(number) is not int or not 1 <= number <= 2000:
+        raise ValueError("Exact window number required")
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        directory = root/f"window-{number:04d}"
+        abandoned_path = directory/"abandoned.json"
+        evidence_path = directory/"abandoned-repair.json"
+        abandoned = json.loads(read_record(abandoned_path, 8192))
+        if (not isinstance(abandoned, dict) or abandoned.get("state") != "aborted-before-provider"
+                or abandoned.get("receipt_fabricated") is not False):
+            raise ValueError("Not an abandoned-before-provider window")
+        current = r._read(window_key(number))
+        if (not isinstance(current, dict) or current.get("state") == "adopted"
+                or (current.get("plan") or {}).get("run") != abandoned.get("run")
+                or current.get("directory") != directory.name):
+            raise ValueError("Window receipt does not match the abandoned claim")
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": abandoned["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": abandoned.get("aborted_at", now),
+                  "reason": "aborted-before-provider"}
+        evidence = {"schema": "bakata-abandoned-window-repair-v1", "repaired_at": now,
+                    "approval_ref": approval_ref, "window": number,
+                    "previous_sha256": hashlib.sha256(encode(current).encode()).hexdigest(),
+                    "replacement_sha256": hashlib.sha256(encode(record).encode()).hexdigest()}
+        if os.path.lexists(evidence_path):
+            prior = json.loads(read_record(evidence_path, 8192))
+            if (prior.get("previous_sha256") != evidence["previous_sha256"]
+                    or prior.get("replacement_sha256") != evidence["replacement_sha256"]):
+                raise ValueError("Existing repair evidence differs")
+        else:
+            durable(evidence_path, encode(evidence).encode())
+        preserved = directory.with_name(f"{directory.name}-abandoned-{now}")
+        if os.path.lexists(preserved):
+            raise ValueError("Abandoned evidence path exists")
+        os.rename(directory, preserved)
+        try:
+            r._txn(r._put(window_key(number), current, record))
+        except BaseException:
+            os.rename(preserved, directory)
+            raise
+    return {"state": "ABANDONED_WINDOW_REPAIRED", "window": number,
+            "approval_ref": approval_ref, "evidence_directory": preserved.name}
 
 
 def reconcile_active(root, *, adapter, now):
@@ -795,7 +865,14 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                      authorized_total=approved["total_request_budget"],
                      authorized_max_page=approved["max_catalog_page"],
                      authorized_goal=goal)
-        r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
+        target_key = window_key(state["windows"]+1)
+        target = r._read(target_key)
+        if target is not None and not (
+                isinstance(target, dict) and target.get("state") == "abandoned"
+                and target.get("reason") == "aborted-before-provider"
+                and target.get("pages") == 0 and target.get("page_hashes") == []):
+            raise ValueError("Existing window receipt requires reconciliation")
+        r._txn(r._put(target_key, target, active), r._put(KEY, state, claim))
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
             _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))

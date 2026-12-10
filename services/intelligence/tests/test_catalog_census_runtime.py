@@ -329,7 +329,7 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual((after["next_page"], after["unique_products"]),
                          (before["next_page"], before["unique_products"]))
         self.assertIsNotNone(after["retry_hold"])
-        receipt = json.loads((self.root/claim["active"]["directory"]/"abandoned.json").read_text())
+        receipt = json.loads((self.root/result["evidence_directory"]/"abandoned.json").read_text())
         self.assertFalse(receipt["receipt_fabricated"])
         self.assertEqual((receipt["budget_policy"], receipt["refunded_minor"]),
                          ("conservative", 0))
@@ -340,6 +340,63 @@ class RuntimeIntegrationTests(unittest.TestCase):
                       adapter=runtime, clock=lambda: runtime.now)
         self.assertEqual(parked["tick_state"], "retry-parked")
         self.assertEqual(runtime.executions, 1)
+        from intelligence.catalog_census_coordinator import ledger, window_key
+        with ledger(self.root) as r:
+            record = r._read(window_key(2))
+        self.assertEqual((record["state"], record["run"], record["pages"]),
+                         ("abandoned", claim["active"]["plan"]["run"], 0))
+
+    def test_abandoned_window_allows_next_reservation(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        result = tick(self.root, policy_path=self.policy, now=successor.now,
+                      adapter=successor, clock=lambda: successor.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["windows"], 2)
+        self.assertIsNone(result["active"])
+
+    def test_legacy_abandoned_receipt_is_repaired(self):
+        from intelligence.catalog_census_coordinator import (KEY, clear_retry_hold,
+            ledger, repair_abandoned_window, window_key)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)["active"]
+        directory = self.root/claim["directory"]
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state, dict(state, active=None,
+                retry_hold={"reason": "aborted-before-provider", "at": 1795748600})))
+        receipt = {"schema": "bakata-census-claim-abort-v1",
+                   "state": "aborted-before-provider", "run": claim["plan"]["run"],
+                   "first": claim["plan"]["first"], "last": claim["plan"]["last"],
+                   "reserved": claim["reserved"], "refunded_minor": 0,
+                   "budget_policy": "conservative", "budget_charged_before": 23,
+                   "budget_charged_after": 23, "checkpoint": {}, "preconditions": {},
+                   "provider_calls": 0, "receipt_fabricated": False, "aborted_at": 1795748600}
+        (directory/"abandoned.json").write_bytes(encode(receipt).encode())
+        with self.assertRaises(ValueError):
+            repair_abandoned_window(self.root, number=2, now=1795748600, approval_ref="bad ref")
+        result = repair_abandoned_window(self.root, number=2, now=1795748600,
+                                         approval_ref="owner-repair-20261210")
+        self.assertEqual(result["state"], "ABANDONED_WINDOW_REPAIRED")
+        self.assertFalse(directory.exists())
+        self.assertTrue((self.root/result["evidence_directory"]/"abandoned-repair.json").is_file())
+        with ledger(self.root) as r:
+            self.assertEqual(r._read(window_key(2))["state"], "abandoned")
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=successor.now,
+            adapter=successor, clock=lambda: successor.now)["tick_state"], "window-reconciled")
 
     def test_retry_hold_requires_explicit_clear(self):
         from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
