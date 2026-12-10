@@ -77,6 +77,7 @@ class CliDiscoveryTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"OPENCODE_CLI": str(cli)}):
                 self.assertEqual(dev_supervisor.find_cli(), str(cli))
 
+    @unittest.skipUnless(os.name == "nt", "Windows APPDATA discovery")
     def test_globs_appdata_when_not_on_path(self):
         with tempfile.TemporaryDirectory() as temporary:
             cli = Path(temporary) / "ai.opencode.desktop" / "cli" / "2.4.5-x64" / "opencode-cli.exe"
@@ -134,6 +135,20 @@ class VerificationTest(SupervisorCase):
             dev_supervisor.register(self.root, "A1", "bad-id", self.worktree)
         with self.assertRaises(ValueError):
             dev_supervisor.register(self.root, "A1", self.session_id, self.base / "absent")
+
+
+class ConfigurableAgentTest(SupervisorCase):
+    def test_a6_can_register_when_authorized(self):
+        bab.add_agent(self.bus, "A6", "Payments & Checkout")
+        entry = dev_supervisor.register(self.root, "A6", "ses_testA6", self.worktree,
+                                       consent=True, bus_root=self.bus)
+        self.assertEqual(entry["agent"], "A6")
+        self.assertEqual(entry["session_id"], "ses_testA6")
+
+    def test_unregistered_agent_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "authorized registry"):
+            dev_supervisor.register(self.root, "A6", "ses_testA6", self.worktree,
+                                    consent=True, bus_root=self.bus)
 
 
 class GuardTest(SupervisorCase):

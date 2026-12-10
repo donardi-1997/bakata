@@ -25,6 +25,9 @@ sesiones registradas con consentimiento, habilitadas y ociosas.
 `enabled` y fecha. `registry` valida cada entrada contra `session list`: la
 sesión debe existir y su `directory` debe coincidir con el worktree. Una entrada
 sin consentimiento, deshabilitada o con worktree distinto nunca es elegible.
+El agente se valida contra el registro de identidades del bus, así que A6
+(Payments & Checkout) o cualquier identidad autorizada posterior funciona sin
+límites rígidos de cinco agentes.
 
 ## Controles
 
@@ -44,7 +47,7 @@ sin consentimiento, deshabilitada o con worktree distinto nunca es elegible.
 
 ```powershell
 python scripts\dev_supervisor.py sessions
-python scripts\dev_supervisor.py register --agent A4 --session-id ses_... --worktree "$PWD" --consent
+python scripts\dev_supervisor.py register --agent A6 --session-id ses_... --worktree "$PWD" --consent
 python scripts\dev_supervisor.py registry
 python scripts\dev_supervisor.py status
 python scripts\dev_supervisor.py plan
