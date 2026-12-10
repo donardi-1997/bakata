@@ -465,11 +465,13 @@
                   ],
                   "Resource": "arn:aws:s3:::bakata-prod-candidate-backups-765761474007-us-east-1",
                   "Condition": {
-                    "StringEquals": {
+                    "StringLike": {
                       "s3:prefix": [
                         "rehearsals/",
                         "rehearsals/*"
-                      ],
+                      ]
+                    },
+                    "StringEquals": {
                       "s3:ResourceAccount": {
                         "Ref": "AWS::AccountId"
                       }
