@@ -371,10 +371,13 @@ def main():
     topology_parser = subparsers.add_parser(
         "topology-project", help="project V3 topology options from measured ci-audit data")
     topology_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    bab_parser = subparsers.add_parser(
+        "bab", help="Bakatá Agent Bus: mailboxes, state, ACK and broadcasts")
+    bab_parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args, extras = parser.parse_known_args()
     if extras:
         if args.command in {"doctor", "bench", "sandbox", "slots", "inventory", "ci-audit",
-                            "ci-status", "topology-project", "e2e", "adoption"}:
+                            "ci-status", "topology-project", "e2e", "adoption", "bab"}:
             args.arguments = extras + list(args.arguments or [])
         else:
             parser.error("unrecognized arguments: " + " ".join(extras))
@@ -440,6 +443,8 @@ def main():
             return toolkit("dev_ci_status", args.arguments)
         elif args.command == "topology-project":
             return toolkit("dev_topology_projection", args.arguments)
+        elif args.command == "bab":
+            return toolkit("bab", args.arguments)
         elif args.command == "e2e":
             return toolkit("dev_e2e", args.arguments)
         elif args.command == "adoption":
