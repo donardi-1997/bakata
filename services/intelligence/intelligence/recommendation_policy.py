@@ -424,17 +424,37 @@ def from_bridge(path, store, *, now, inputs=None, limit=20, offset=0):
     return results
 
 
+def inputs_template(path, store, *, now, limit=20, offset=0):
+    """Empty reviewed-inputs document naming a bounded bridge page.
+
+    Only product references are emitted: no price, cost or score is invented.
+    """
+    from .bif_catalog import bridge_candidates
+    rows = bridge_candidates(path, store, now=now, limit=limit, offset=offset)
+    return {"schema": INPUTS_SCHEMA,
+            "products": [{"product_ref": row.candidate_id} for row in rows]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", required=True, type=Path)
     parser.add_argument("--store", required=True)
-    parser.add_argument("--directory", required=True, type=Path)
+    parser.add_argument("--directory", type=Path)
     parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--template", action="store_true",
+                        help="Print an empty reviewed-inputs document for this page")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--offset", type=int, default=0)
     args = parser.parse_args()
     os.umask(0o077)
     now = int(time.time())
+    if args.template:
+        print(json.dumps(inputs_template(args.bridge, args.store, now=now,
+                                        limit=args.limit, offset=args.offset),
+                         sort_keys=True))
+        return
+    if args.directory is None:
+        parser.error("--directory required unless --template")
     inputs = None
     if args.inputs is not None:
         inputs = json.loads(args.inputs.read_text(encoding="utf-8"))
