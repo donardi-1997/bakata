@@ -410,6 +410,85 @@ final class AfterSales
     }
 }
 
+/**
+ * Builds reviewable proposals from anonymized aggregates. It never changes
+ * FAQ, templates, flags or policies: every proposal requires an operator.
+ */
+final class LearningLoop
+{
+    public const OPTION='bakata_bcs_learning_proposal';
+    public const SCHEMA='bakata-bcs-learning-proposal-v1';
+
+    public function __construct(private Store $store,private ConversationAnalyzer $analyzer,private ?Clock $clock=null) {}
+
+    private function now(): int { return $this->clock?->now()??$this->store->clock->now(); }
+
+    /** @return array<string,mixed> */
+    public function build(int $since,int $until,int $minMessages=20): array
+    {
+        $analysis=$this->analyzer->analyze($since,$until);
+        $csat=(new Satisfaction($this->store,$this->clock))->aggregate($since,$until);
+        $handoffs=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->store->db->table('audit')
+            .' WHERE action LIKE ? AND at>=? AND at<?',['handoff.%',$since,$until])['n']??0);
+        $fallbacks=(int)($this->store->db->one('SELECT COUNT(*) n FROM '.$this->store->db->table('audit')
+            .' WHERE action=? AND at>=? AND at<?',['ai.fallback',$since,$until])['n']??0);
+        $messages=$analysis['messages_analyzed'];
+        $document=[
+            'schema'=>self::SCHEMA,
+            'generated_at'=>$this->now(),
+            'period'=>['since'=>$since,'until'=>$until],
+            'sample'=>['messages'=>$messages,'csat_responses'=>$csat['responses'],'csat_average'=>$csat['average'],
+                'handoffs'=>$handoffs,'ai_fallbacks'=>$fallbacks],
+            'proposals'=>[],
+            'insufficient_data'=>$messages<$minMessages,
+            'auto_applied'=>false,
+            'requires_review'=>true,
+        ];
+        if($document['insufficient_data']){
+            $document['note']='Muestra insuficiente; no se proponen cambios.';
+            return $document;
+        }
+        $proposals=[];
+        $unknownRatio=$analysis['unknown']/$messages;
+        if($unknownRatio>=0.3){
+            $proposals[]=['id'=>'faq_gap','severity'=>$unknownRatio>=0.5?'high':'medium',
+                'evidence'=>['unknown'=>$analysis['unknown'],'messages'=>$messages],
+                'suggestion'=>'Revisar respuestas frecuentes para las intenciones no reconocidas.','action'=>'operator_review'];
+        }
+        $complaints=array_sum($analysis['complaints']);
+        if($complaints/$messages>=0.2){
+            arsort($analysis['complaints']);
+            $proposals[]=['id'=>'complaint_review','severity'=>'high',
+                'evidence'=>['complaints'=>$complaints,'top_category'=>(string)array_key_first($analysis['complaints'])],
+                'suggestion'=>'Revisar la causa de reclamos más frecuente y su escalamiento.','action'=>'operator_review'];
+        }
+        if($csat['responses']>=5&&$csat['average']!==null&&$csat['average']<3.5){
+            $proposals[]=['id'=>'csat_review','severity'=>'high',
+                'evidence'=>['responses'=>$csat['responses'],'average'=>$csat['average']],
+                'suggestion'=>'Revisar calidad de respuestas y tiempos de atención.','action'=>'operator_review'];
+        }
+        if($handoffs>0&&$handoffs/$messages>=0.1){
+            $proposals[]=['id'=>'handoff_review','severity'=>'medium',
+                'evidence'=>['handoffs'=>$handoffs,'messages'=>$messages],
+                'suggestion'=>'Revisar motivos de transferencia y carga del equipo humano.','action'=>'operator_review'];
+        }
+        if($fallbacks>0){
+            $proposals[]=['id'=>'ai_fallback_review','severity'=>'low',
+                'evidence'=>['ai_fallbacks'=>$fallbacks],
+                'suggestion'=>'Revisar disponibilidad, presupuesto y errores del proveedor de IA.','action'=>'operator_review'];
+        }
+        $document['proposals']=$proposals;
+        return $document;
+    }
+
+    public function publish(int $since,int $until,int $minMessages=20): array
+    {
+        $document=$this->build($since,$until,$minMessages);
+        if(function_exists('update_option'))update_option(self::OPTION,$document,false);
+        return $document;
+    }
+}
+
 /** Turns a classification into an explicit, auditable handoff decision. */
 final class EscalationPolicy
 {
