@@ -666,6 +666,7 @@ def main():
     parser.add_argument("--status", action="store_true", help="Read-only checkpoint/closure; never provisions or activates")
     parser.add_argument("--close-active", action="store_true", help="Close existing active window only; never execute its pages")
     parser.add_argument("--abandon-active", action="store_true", help="Abort a claim that failed before any provider request; budget stays charged")
+    parser.add_argument("--clear-retry-hold", metavar="APPROVAL_REF", help="Clear the retry hold with an explicit operator authorization reference")
     parser.add_argument("--reconcile-active", action="store_true", help="Read-only reconciliation of verified closure and publication")
     parser.add_argument("--seed-ledger", type=Path)
     parser.add_argument("--seed-windows", nargs="+", type=Path)
@@ -685,6 +686,10 @@ def main():
     elif args.abandon_active:
         from .catalog_census_coordinator import abandon_active
         result = abandon_active(args.root, now=int(time.time()))
+    elif args.clear_retry_hold:
+        from .catalog_census_coordinator import clear_retry_hold
+        result = clear_retry_hold(args.root, now=int(time.time()),
+                                  approval_ref=args.clear_retry_hold)
     elif args.seed_windows or args.seed_ledger:
         if not args.seed_windows or not args.seed_ledger:
             parser.error("Explicit ordered seed windows AND final ledger required")

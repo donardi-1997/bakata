@@ -341,6 +341,27 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(parked["tick_state"], "retry-parked")
         self.assertEqual(runtime.executions, 1)
 
+    def test_retry_hold_requires_explicit_clear(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        before = status(self.root, now=1795748600)
+        self.assertIsNotNone(before["retry_hold"])
+        with self.assertRaises(ValueError):
+            clear_retry_hold(self.root, now=1795748600, approval_ref="bad ref")
+        result = clear_retry_hold(self.root, now=1795748600,
+                                  approval_ref="owner-go-2026-12-10")
+        self.assertEqual(result["state"], "RETRY_HOLD_CLEARED")
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["retry_hold"])
+        self.assertEqual((after["budget_charged"], after["next_page"], after["unique_products"]),
+                         (before["budget_charged"], before["next_page"], before["unique_products"]))
+        with self.assertRaises(ValueError):
+            clear_retry_hold(self.root, now=1795748600, approval_ref="owner-go-2026-12-10")
+
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
         tick(self.root, policy_path=self.policy, now=1795748600,
