@@ -456,6 +456,44 @@
                   "Resource": {
                     "Ref": "GitHubAppSecretArn"
                   }
+                },
+                {
+                  "Sid": "BackupReceiptsReadOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:ListBucket"
+                  ],
+                  "Resource": "arn:aws:s3:::bakata-prod-candidate-backups-765761474007-us-east-1",
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:prefix": [
+                        "rehearsals/",
+                        "rehearsals/*"
+                      ],
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Sid": "BackupReceiptObjectsOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": [
+                    "arn:aws:s3:::bakata-prod-candidate-backups-765761474007-us-east-1/rehearsals/*/receipt.json",
+                    "arn:aws:s3:::bakata-prod-candidate-backups-765761474007-us-east-1/rehearsals/*/remote-receipt.json",
+                    "arn:aws:s3:::bakata-prod-candidate-backups-765761474007-us-east-1/rehearsals/*/restore-drill-receipt.json"
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      }
+                    }
+                  }
                 }
               ]
             }
