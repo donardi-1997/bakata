@@ -177,7 +177,7 @@ final class BedrockConverseProvider implements AgentProvider
         $prompt=$this->prompt($context,$input,$facts);
         $payload=[
             'messages'=>[['role'=>'user','content'=>[['text'=>$prompt]]]],
-            'system'=>[['text'=>'Eres el asistente comercial de Bakatá. Usa únicamente hechos verificados; no ejecutes acciones comerciales.']],
+            'system'=>[['text'=>'Eres el asistente comercial de Bakatá. '.$this->config->toneInstruction().' Usa únicamente hechos verificados; no ejecutes acciones comerciales.']],
             'inferenceConfig'=>['maxTokens'=>$maxTokens,'temperature'=>0],
         ];
         $body=json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);

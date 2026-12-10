@@ -352,6 +352,64 @@ final class ConversationAnalyzer
     }
 }
 
+/**
+ * Post-sale case classification from authorized order facts. It never
+ * promises a refund, replacement or amount, never changes the order and
+ * always routes legal/commercial decisions to a human.
+ */
+final class AfterSales
+{
+    public const RETRACT_WINDOW_DAYS=5; // calendar-day proxy, stricter than 5 business days
+
+    /** @return array{case:string,eligible:?bool,reason:string,handoff:bool,required_evidence:list<string>} */
+    public function classify(?array $order,int $deliveredAt,int $now,string $text): array
+    {
+        $fold=mb_strtolower(trim(strip_tags(mb_substr($text,0,4096))));
+        $case='unknown';
+        $rules=[
+            'warranty'=>['garantía','garantia','defecto','roto','no funciona','dañado','danado'],
+            'return'=>['devolución','devolucion','retracto'],
+            'refund'=>['reembolso','devolver el dinero','devolver dinero'],
+            'exchange'=>['cambio','cambiar'],
+            'delivery_issue'=>['no llegó','no llego','nunca llegó','nunca llego','demora','retraso'],
+        ];
+        foreach($rules as $candidate=>$phrases){
+            foreach($phrases as $phrase)if(str_contains($fold,$phrase)){$case=$candidate;break 2;}
+        }
+        $evidence=match($case){
+            'warranty'=>['foto o video del defecto','número de pedido','correo de la compra'],
+            'return','refund','exchange'=>['número de pedido','correo de la compra','motivo'],
+            'delivery_issue'=>['número de pedido','guía si existe'],
+            default=>[],
+        };
+        if($case==='unknown')return ['case'=>'unknown','eligible'=>null,'reason'=>'not_a_post_sale_request','handoff'=>false,'required_evidence'=>[]];
+        if($order===null)return ['case'=>$case,'eligible'=>null,'reason'=>'order_required','handoff'=>true,'required_evidence'=>$evidence];
+        if($case==='delivery_issue')return ['case'=>$case,'eligible'=>null,'reason'=>'logistics_review','handoff'=>true,'required_evidence'=>$evidence];
+        if($case==='warranty')return ['case'=>$case,'eligible'=>null,'reason'=>'warranty_requires_human_review','handoff'=>true,'required_evidence'=>$evidence];
+        if($deliveredAt<=0)return ['case'=>$case,'eligible'=>null,'reason'=>'missing_delivery_date','handoff'=>true,'required_evidence'=>$evidence];
+        if($deliveredAt>$now)return ['case'=>$case,'eligible'=>null,'reason'=>'delivery_date_in_future','handoff'=>true,'required_evidence'=>$evidence];
+        if(($order['paid']??false)!==true)return ['case'=>$case,'eligible'=>null,'reason'=>'refund_review_required','handoff'=>true,'required_evidence'=>$evidence];
+        $eligible=$now-$deliveredAt<=self::RETRACT_WINDOW_DAYS*86400;
+        return ['case'=>$case,'eligible'=>$eligible,'reason'=>$eligible?'within_retract_window':'outside_retract_window',
+            'handoff'=>true,'required_evidence'=>$evidence];
+    }
+
+    /** Operator-facing text with no promised amount, replacement or timeline. */
+    public function message(array $result): string
+    {
+        return match($result['reason']??'') {
+            'warranty_requires_human_review'=>'Puedo registrar tu caso de garantía. Un asesor revisará el defecto con las fotos o el video; no puedo confirmar reemplazo ni reembolso por anticipado.',
+            'within_retract_window'=>'Tu solicitud está dentro de la ventana técnica de retracto. Un asesor confirmará las condiciones antes de cualquier reembolso.',
+            'outside_retract_window'=>'La solicitud parece estar fuera de la ventana técnica de retracto. Un asesor revisará si aplica alguna excepción.',
+            'logistics_review'=>'Un asesor revisará la novedad de entrega con la transportadora y te dará seguimiento.',
+            'refund_review_required'=>'Un asesor debe revisar el pago y las condiciones antes de cualquier reembolso.',
+            'missing_delivery_date'=>'Necesito la fecha de entrega para revisar la ventana. Un asesor puede verificarla con tu pedido.',
+            'order_required'=>'Comparte tu número de pedido y verifica tu identidad para revisar el caso.',
+            default=>'¿Quieres gestionar una garantía, devolución o novedad de entrega de un pedido?',
+        };
+    }
+}
+
 /** Turns a classification into an explicit, auditable handoff decision. */
 final class EscalationPolicy
 {
