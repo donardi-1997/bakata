@@ -48,6 +48,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | WP/Woo/DB independent reproduction | done | `e2e run runtime-rehearsal`: isolated WP/MariaDB migration + recovery, PASS 28.9 s |
 | Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
+| Action Scheduler E2E | done | `e2e run scheduler`: action queued, callback executed (`result=ran`), queue empty afterwards |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
@@ -75,6 +76,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Local E2E `analytics` / `intelligence` / `customer-service` | 14.1 s / 3.2 s / 0.2 s (all pass) |
 | Local E2E `account` / `recovery` | 191.8 s / 86.0 s (both pass) |
 | Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
+| Local E2E `scheduler` | 26.6 s (pass) |
 | Adoption audit (3 filtered worktrees) | 12.7 s |
 
 ## Conventions
