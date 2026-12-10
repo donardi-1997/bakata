@@ -31,6 +31,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
 | BCS-P0-07 | Sin recorrido E2E único de extremo a extremo | `test-bcc-journey.php`: FAQ → borrador → outbox → envío simulado → recibo → identidad/pedido → reclamo/humano → pausa/reanudación → duplicado → borrado |
 | BCS-P0-08 | Configurar WhatsApp desde Bakatá no tenía flujo guiado | `MetaOnboarding`: 8 pasos con estado automático (credenciales, IDs, HTTPS) y manuales explícitos, sin valores secretos |
+| BCS-P0-09 | Sin observabilidad agregada de Action Scheduler | `bakata-action-scheduler-v1`: helper PHP fijo de solo lectura, desconocido≠cero, sin hooks/args/PII; coordinación A1 #474 y A3 #475 |
 
 ### P1
 
