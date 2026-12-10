@@ -356,6 +356,59 @@ class MetricsTest(BusTestCase):
         self.assertEqual(fresh["stale"]["agents"], [])
 
 
+class AggregateTest(BusTestCase):
+    AGENT_KEYS = {
+        "id", "registered", "session_id", "active_session", "responsibility",
+        "goal", "task", "blockers", "pending_messages", "checkpoint", "last_activity",
+    }
+
+    def test_contract_is_sanitized(self):
+        bab.update_state(self.root, "A1", goal="goal", task="task", blockers=["b"],
+                         worktree="C:/wt", responsibility="role")
+        self.send(sender="A3", recipient="A2", subject="CANARY-SUBJECT",
+                  content="CANARY-CONTENT")
+        payload = bab.aggregate(self.root)
+        self.assertEqual(payload["schema"], "bakata-bab-aggregate-v1")
+        self.assertEqual(payload["meta"]["protocol_version"], 1)
+        self.assertTrue(payload["meta"]["source_digest"].startswith("sha256:"))
+        self.assertEqual(payload["meta"]["counts"]["agents"], 5)
+        self.assertEqual(len(payload["agents"]), 5)
+        for row in payload["agents"]:
+            self.assertEqual(set(row), self.AGENT_KEYS)
+        serialized = json.dumps(payload)
+        self.assertNotIn("CANARY-SUBJECT", serialized)
+        self.assertNotIn("CANARY-CONTENT", serialized)
+        first = next(row for row in payload["agents"] if row["id"] == "A1")
+        self.assertTrue(first["registered"])
+        self.assertEqual(first["active_session"], "unknown")
+
+    def test_active_session_is_unknown_not_inactive(self):
+        payload = bab.aggregate(
+            self.root, active_sessions={"A1": {"session_id": "ses_x", "active": True}})
+        rows = {row["id"]: row for row in payload["agents"]}
+        self.assertTrue(rows["A1"]["active_session"])
+        self.assertEqual(rows["A1"]["session_id"], "ses_x")
+        self.assertEqual(rows["A2"]["active_session"], "unknown")
+        self.assertIsNone(rows["A2"]["session_id"])
+        invalid = bab.aggregate(self.root, active_sessions={"A1": "bad"})
+        self.assertTrue(any("A1" in error for error in invalid["meta"]["errors"]))
+        self.assertEqual(next(row for row in invalid["agents"]
+                              if row["id"] == "A1")["active_session"], "unknown")
+
+    def test_digest_is_stable_and_changes_with_bus_state(self):
+        first = bab.aggregate(self.root)["meta"]["source_digest"]
+        self.assertEqual(first, bab.aggregate(self.root)["meta"]["source_digest"])
+        self.send()
+        self.assertNotEqual(first, bab.aggregate(self.root)["meta"]["source_digest"])
+
+    def test_invalid_messages_are_counted_and_reported(self):
+        (self.root / "agents" / "A1" / "inbox" / "broken.json").write_text(
+            "{not-json", encoding="utf-8")
+        payload = bab.aggregate(self.root)
+        self.assertGreaterEqual(payload["meta"]["counts"]["invalid_messages"], 1)
+        self.assertTrue(any("A1" in error for error in payload["meta"]["errors"]))
+
+
 class CliTest(BusTestCase):
     def cli(self, *args, timeout=60):
         return subprocess.run(
