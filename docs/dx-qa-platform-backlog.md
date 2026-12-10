@@ -27,6 +27,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, global + per-agent budget (max 2), model allowlist, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
 | Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |
 | Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
+| Central coordination workspace | done | `bab workspace`: agents/sessions/worktrees, tasks with dependencies and cycle rejection, cooperative claims with TTL, checkpoints, sandboxes/ports, reactivation candidates and Control counts; 17 tests |
 
 ## P1 — CI/CD
 
