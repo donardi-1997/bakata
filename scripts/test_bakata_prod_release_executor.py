@@ -7,6 +7,8 @@ import os
 import tarfile
 import tempfile
 import unittest
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,49 @@ import bakata_prod_release_executor as ex
 
 NOW = dt.datetime(2026, 12, 9, 12, 30, tzinfo=dt.timezone.utc)
 SHA = "a" * 40
+
+
+class SmokeEndpointTests(unittest.TestCase):
+    def test_real_http_redirect_is_not_followed_and_bad_targets_fail(self):
+        requests = []
+        class Handler(BaseHTTPRequestHandler):
+            location = "http://127.0.0.1/"
+            status = 301
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(self.status)
+                if self.location:
+                    self.send_header("Location", self.location)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            # Exact PROD redirect: drops the port. Following it reaches a
+            # different service; the probe must make only one request.
+            with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                ex.default_smoke(url)
+            self.assertEqual(requests, ["/"])
+            Handler.location = url
+            with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                ex.default_smoke(url)
+            for location in ("http://example.invalid/", "http://127.0.0.1:9/",
+                             "http://user@127.0.0.1/", "/unexpected", ""):
+                Handler.location = location
+                with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                    ex.default_smoke(url)
+            Handler.status = 500
+            with self.assertRaisesRegex(ValueError, "smoke-http"):
+                ex.default_smoke(url)
+            Handler.status = 200
+            ex.default_smoke(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()
 
 
 def backup_fixture(root, stamp="20261209T120000Z"):
@@ -383,7 +428,7 @@ class CliTests(unittest.TestCase):
             ex.main(["--sha", SHA, "--correlation-id", "c" * 64],
                     runtime_apply=callback, migration_policy=policy)
         call.assert_called_once_with(sha=SHA, correlation_id="c" * 64, base=None,
-                                     runtime_apply=callback, migration_policy=policy)
+                                     runtime_apply=callback, migration_policy=policy, smoke=None)
 
 
 if __name__ == "__main__":
