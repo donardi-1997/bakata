@@ -15,9 +15,9 @@ FUTURE_TOLERANCE_SECONDS = 300
 MAX_COUNT = 10 ** 8
 RUNNER_STATES = ("active", "disabled", "unknown")
 FIELDS = frozenset({"schema", "generated_at", "total", "pending", "past_due", "failed",
-                    "runner", "policy_hold", "last_execution", "captured"})
+                    "runner", "policy_hold", "policy_hold_exact", "last_execution", "captured"})
 UNKNOWN = {"state": "unknown", "captured": None, "total": None, "pending": None,
-           "past_due": None, "failed": None, "runner": "unknown", "policy_hold": None,
+           "past_due": None, "failed": None, "runner": "unknown", "policy_hold": None, "policy_hold_exact": False,
            "last_execution": None, "alerts": []}
 
 
@@ -51,6 +51,9 @@ def aggregate(value, now=None):
         return dict(UNKNOWN)
     if value.get("runner") not in RUNNER_STATES:
         return dict(UNKNOWN)
+    exact = value.get("policy_hold_exact", False)
+    if type(exact) is not bool:
+        return dict(UNKNOWN)
     last = value.get("last_execution")
     if last is not None and (type(last) is not int or not 0 < last <= 10 ** 12):
         return dict(UNKNOWN)
@@ -80,7 +83,7 @@ def aggregate(value, now=None):
         alerts.append({"level": "unknown", "code": "action-scheduler-stale"})
     return {"state": state, "captured": value["generated_at"], "total": total,
             "pending": pending, "past_due": past_due, "failed": failed,
-            "runner": value["runner"], "policy_hold": held,
+            "runner": value["runner"], "policy_hold": held, "policy_hold_exact": exact,
             "last_execution": last, "alerts": alerts}
 
 
@@ -92,5 +95,6 @@ def indicators(view):
                 "freshness": "No disponible"}
     return {"pending": view["pending"], "past_due": view["past_due"], "failed": view["failed"],
             "runner": {"active": "Activo", "disabled": "Deshabilitado", "unknown": "Sin verificar"}[view["runner"]],
-            "policy_hold": view["policy_hold"],
+            "policy_hold": (str(view["policy_hold"]) if view.get("policy_hold_exact") is True
+                            else "≥" + str(view["policy_hold"])),
             "freshness": "Reciente" if view["state"] == "fresh" else "Vencida"}
