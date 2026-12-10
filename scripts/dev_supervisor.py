@@ -46,6 +46,8 @@ DEFAULT_CONFIG = {
     "budget_window_seconds": 3600,
     "max_concurrency": 1,
     "resume_timeout_seconds": 120,
+    "allowed_models": [],
+    "max_reactivations_per_agent": 2,
 }
 
 
@@ -93,6 +95,9 @@ def load_config(root):
     for key in DEFAULT_CONFIG:
         if isinstance(stored.get(key), (int, float)) and not isinstance(stored.get(key), bool):
             config[key] = stored[key]
+    models = stored.get("allowed_models")
+    if isinstance(models, list) and all(isinstance(item, str) and item for item in models):
+        config["allowed_models"] = models
     return config
 
 
@@ -243,6 +248,29 @@ def active_sessions(cli, runner=None):
     return payload if isinstance(payload, dict) else {}
 
 
+def session_info(cli, session_id, runner=None):
+    """Read-only session details: exact model and last outcome."""
+    payload = api_call(cli, "get", f"/api/session/{session_id}", runner=runner)
+    if not isinstance(payload, dict):
+        return {}
+    model = payload.get("model") if isinstance(payload.get("model"), dict) else {}
+    provider, identifier = model.get("providerID"), model.get("id")
+    location = payload.get("location") if isinstance(payload.get("location"), dict) else {}
+    return {
+        "model": f"{provider}/{identifier}" if provider and identifier else None,
+        "outcome": payload.get("outcome"),
+        "directory": location.get("directory"),
+    }
+
+
+def agent_reactivations(state, agent):
+    return sum(
+        int(item.get("reactivations") or 0)
+        for item in state.get("sessions", {}).values()
+        if item.get("agent") == agent
+    )
+
+
 def budget_remaining(state, config, now):
     budget = state.get("budget") or {}
     started = float(budget.get("window_started_at") or 0)
@@ -286,6 +314,13 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
         busy = (active.get(session_id) or {}).get("type") == "running"
         cooldown_until = float(session_state.get("next_allowed_at") or 0)
         duplicate = bool(pending_ids) and pending_ids == session_state.get("last_pending_ids")
+        info = {}
+        if not reasons:
+            try:
+                info = session_info(cli, session_id, runner)
+            except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+                reasons.append("session info unavailable: " + str(exc)[:120])
+        model = info.get("model")
         if stopped:
             reasons.append("global STOP is set")
         if not pending_ids:
@@ -296,6 +331,10 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
             reasons.append(f"cooldown until {int(cooldown_until)}")
         if remaining <= 0:
             reasons.append("reactivation budget exhausted")
+        if config["allowed_models"] and model not in config["allowed_models"]:
+            reasons.append(f"model not authorized: {model or 'unknown'}")
+        if agent_reactivations(state, entry["agent"]) >= config["max_reactivations_per_agent"]:
+            reasons.append("per-agent reactivation limit reached")
         if duplicate:
             reasons.append("same pending set was already reactivated")
         rows.append({
@@ -303,6 +342,7 @@ def evaluate(root, bus_root, cli, runner=None, now=None):
             "session_id": session_id,
             "worktree": entry["worktree"],
             "title": entry.get("title", ""),
+            "model": model,
             "pending": len(pending),
             "pending_ids": pending_ids,
             "busy": busy,
@@ -346,6 +386,8 @@ def reactivate(root, bus_root, cli, row, runner=None, now=None):
                 return {"session_id": row["session_id"], "status": "cooldown"}
             if budget_remaining(state, config, now) <= 0:
                 return {"session_id": row["session_id"], "status": "budget-exhausted"}
+            if agent_reactivations(state, row["agent"]) >= config["max_reactivations_per_agent"]:
+                return {"session_id": row["session_id"], "status": "agent-budget-exhausted"}
             instruction = FIXED_INSTRUCTION.format(agent=row["agent"], bus_root=bus_root)
             identifier = prompt_id(row["session_id"], row["pending_ids"])
             try:
@@ -370,6 +412,7 @@ def reactivate(root, bus_root, cli, row, runner=None, now=None):
                 return {"session_id": row["session_id"], "status": "failed",
                         "backoff_seconds": backoff, "error": str(exc)[:300]}
             session_state.update({
+                "agent": row["agent"],
                 "last_pending_ids": row["pending_ids"],
                 "last_reactivation_at": utc_now(),
                 "next_allowed_at": now + config["cooldown_seconds"],
