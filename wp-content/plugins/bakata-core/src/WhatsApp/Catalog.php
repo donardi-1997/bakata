@@ -289,10 +289,88 @@ final class IntelligenceCatalogSource
         $stock=$row['stock_reported']??null;
         if($sku===''||$title===''||$price<=0||!is_int($stock)||$stock<=0)return null;
         if(($row['commercial_authorized']??false)===true)return null;
-        return ['id'=>0,'sku'=>$sku,'name'=>$title,'price_minor'=>$price,
+        return ['id'=>0,'sku'=>$sku,'external_id'=>mb_substr((string)($row['external_id']??''),0,80),
+            'name'=>$title,'price_minor'=>$price,
             'currency'=>mb_substr((string)($row['currency']??''),0,8),'in_stock'=>true,
             'stock_quantity'=>$stock,'url'=>'','type'=>'observed','source'=>'intelligence',
             'observed'=>true,'commercial_authorized'=>false];
+    }
+}
+
+/**
+ * Explicit join of an A2-authorized recommendation (`product_ref`) with
+ * current catalog facts. It abstains on any missing, stale, expired or
+ * ambiguous evidence; it never joins by title and never reuses evidence from
+ * another recommendation.
+ */
+final class AuthorizedRecommendationJoin
+{
+    /** @var callable(array,?array,int):array|null full A2 policy evaluation */
+    private $evaluate;
+
+    public function __construct(?callable $evaluate=null) { $this->evaluate=$evaluate; }
+
+    /**
+     * @param list<array<string,mixed>> $recommendations authorized rows only
+     * @param list<array<string,mixed>> $facts observed catalog facts (external_id, sku, price, stock)
+     * @param array<string,mixed>|null $policy approved policy
+     * @return array{joined:list<array<string,mixed>>,abstained:list<array{product_ref:string,reason:string}>,policy_state:string}
+     */
+    public function join(array $recommendations,array $facts,?array $policy,int $now): array
+    {
+        $byExternal=[];
+        foreach($facts as $fact){
+            $external=mb_strtolower(trim((string)($fact['external_id']??'')));
+            if($external!=='')$byExternal[$external][]=$fact;
+        }
+        $joined=[];$abstained=[];
+        foreach($recommendations as $row){
+            $ref=mb_substr(trim((string)($row['product_ref']??'')),0,160);
+            $reason=$this->rejection($row,$policy,$now);
+            $fact=null;
+            if($reason===null){
+                $matches=[];
+                if(str_starts_with(mb_strtolower($ref),'dropi-')){
+                    foreach($byExternal as $external=>$candidates){
+                        if(str_ends_with(mb_strtolower($ref),'-'.$external))$matches=array_merge($matches,$candidates);
+                    }
+                }
+                if(count($matches)===0)$reason='no_catalog_match';
+                elseif(count($matches)>1)$reason='ambiguous_catalog_match';
+                else $fact=$matches[0];
+            }
+            if($reason===null){
+                $sku=mb_substr(trim((string)($fact['sku']??'')),0,80);
+                $expected=mb_substr(trim((string)($row['sku']??'')),0,80);
+                if($expected!==''&&$sku!==''&&strcasecmp($expected,$sku)!==0)$reason='sku_mismatch';
+                elseif((int)($fact['price_minor']??0)<=0||($fact['in_stock']??false)!==true)$reason='catalog_fact_unavailable';
+                else $joined[]=['product_ref'=>$ref,'sku'=>$sku,'name'=>mb_substr((string)($fact['name']??''),0,120),
+                    'price_minor'=>(int)$fact['price_minor'],'url'=>is_string($fact['url']??null)?$fact['url']:null,
+                    'action'=>mb_substr((string)($row['action']??''),0,32),
+                    'policy_ref'=>is_string($policy['approval_ref']??null)?$policy['approval_ref']:null];
+            }
+            if($reason!==null)$abstained[]=['product_ref'=>$ref,'reason'=>$reason];
+        }
+        return ['joined'=>$joined,'abstained'=>$abstained,
+            'policy_state'=>$policy===null?'policy-missing':(($policy['approved']??false)===true?'policy-approved':'policy-unapproved')];
+    }
+
+    /** @return string|null null means the row may be joined */
+    private function rejection(array $row,?array $policy,int $now): ?string
+    {
+        if($policy===null)return 'policy-missing';
+        if(($policy['approved']??false)!==true)return 'policy-unapproved';
+        if((int)($policy['valid_until']??0)<=$now)return 'policy-expired';
+        foreach(['published','commercially_authorized','price_verified','stock_verified','availability_verified'] as $flag){
+            if(($row[$flag]??false)!==true)return 'not_authorized_'.$flag;
+        }
+        if($this->evaluate!==null&&(($this->evaluate)($row,$policy,$now)['authorized']??false)!==true)return 'policy_rejected';
+        $evidence=(int)($row['evidence_as_of']??0);
+        if($evidence<=0)return 'evidence_missing';
+        if($evidence>$now+300)return 'evidence_future';
+        $maxAge=(int)($policy['max_age_seconds']??0);
+        if($maxAge>0&&$now-$evidence>$maxAge)return 'evidence_stale';
+        return null;
     }
 }
 
