@@ -23,10 +23,11 @@ import dev_common as common
 import dev_sandbox
 import dev_slot
 
-SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "release-recovery",
-             "runtime-rehearsal", "control-portal", "intelligence", "customer-service",
-             "provider-failures")
-SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery"})
+SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "scheduler",
+             "release-recovery", "runtime-rehearsal", "control-portal", "intelligence",
+             "customer-service", "provider-failures")
+SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery",
+                               "scheduler"})
 OFFLINE_SCENARIOS = frozenset({"release-recovery", "runtime-rehearsal", "control-portal",
                               "intelligence", "customer-service", "provider-failures"})
 
@@ -110,6 +111,11 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("HPOS migration, rollback and DB restore", "wp-script",
                  script="scripts/recovery-hpos-rollback.sh"),
+        ]
+    if name == "scheduler":
+        return [
+            Step("Action Scheduler execution probe", "wp-script",
+                 script="scripts/scheduler-action-probe.sh"),
         ]
     if name == "commerce":
         return [
