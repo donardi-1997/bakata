@@ -40,9 +40,29 @@ Desglose usado para proyectar (pasos medidos en corridas anteriores):
 
 | Opción | Cambio | Wall proyectado | Minutos de runner | Riesgo |
 |---|---|---:|---:|---|
-| A | Mantener V2 | ~177 s | base (~946 s de jobs) | nulo |
-| B | Dividir `browser_commerce` en `browser_commerce` (carrito+checkout) y `browser_funnel` (funnel+verify) | ~157 s (**−20 s, −12 %**) | +50 s (+5 %) | medio |
-| C | B + dividir `browser_product_account` (shop/producto vs cuenta) | ~130 s (**−47 s, −27 %**) | +81 s (+9 %) | alto |
+| A | Mantener V2 | ~177 s | base (~955 s de jobs) | nulo |
+| B | Dividir `browser_commerce` en `browser_commerce` (carrito+checkout) y `browser_funnel` (funnel+verify) | ~157 s (**−20 s**) | +75 s | medio |
+| C | B + dividir `browser_product_account` (shop/producto vs cuenta) | ~168 s (**−27 s**) | +174 s | alto |
+
+## Evaluación reproducible
+
+```powershell
+python scripts\bci.py topology-project --run 48426359215
+```
+
+Resultado medido (el harness particiona los pasos "Browser QA" reales y repite
+el overhead fijo de cada job nuevo, de forma conservadora):
+
+| Opción | Lanes | Crítico | Δ crítico | Total jobs | Δ total |
+|---|---:|---:|---:|---:|---:|
+| A | 9 | 168.0 s | 0.0 s | 955.0 s | 0.0 s |
+| B | 10 | 148.0 s | **−20.0 s** | 1030.0 s | +75.0 s |
+| C | 11 | 141.0 s | **−27.0 s** | 1129.0 s | +174.0 s |
+
+Corrección importante frente a la estimación manual inicial de C (−47 s): al
+dividir `browser_product_account`, `browser_admin` (141 s) pasa a ser la ruta
+crítica, así que la ganancia real es −27 s con +174 s de runner time. Esto
+refuerza la decisión temporal de mantener **V2**.
 
 Proyección B: commerce 111 s, funnel 107 s; el nuevo crítico pasa a ser
 product_account 148 s.
