@@ -352,6 +352,44 @@ final class ConversationAnalyzer
     }
 }
 
+/** Operator tags for contacts: bounded, normalized and never free text in SQL. */
+final class Tags
+{
+    public const MAX=10;
+    public const MAX_LENGTH=40;
+
+    /** @return list<string> */
+    public static function normalize(string $raw): array
+    {
+        $out=[];
+        foreach(explode(',',$raw) as $tag){
+            $tag=preg_replace('/[^a-z0-9_-]/','',mb_strtolower(trim($tag)))??'';
+            $tag=mb_substr($tag,0,self::MAX_LENGTH);
+            if($tag!==''&&!in_array($tag,$out,true))$out[]=$tag;
+            if(count($out)>=self::MAX)break;
+        }
+        return $out;
+    }
+
+    /** @param list<string> $tags @return list<string> */
+    public static function add(array $tags,string $tag): array
+    {
+        return self::normalize(implode(',',[...$tags,$tag]));
+    }
+
+    /** @param list<string> $tags @return list<string> */
+    public static function remove(array $tags,string $tag): array
+    {
+        return array_values(array_filter($tags,static fn(string $item):bool=>$item!==$tag));
+    }
+
+    public static function matches(string $stored,string $tag): bool
+    {
+        $tag=self::normalize($tag)[0]??'';
+        return $tag!==''&&in_array($tag,self::normalize($stored),true);
+    }
+}
+
 /**
  * Post-sale case classification from authorized order facts. It never
  * promises a refund, replacement or amount, never changes the order and

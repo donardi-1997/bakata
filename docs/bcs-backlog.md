@@ -61,6 +61,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
 | BCS-P2-07 | Tono, horarios y escalamiento no eran configurables | Tono validado (prompt de IA), ventana de atención configurable con valores Colombia por defecto y `faq_auto_handoff_after` editable en la bandeja |
 | BCS-P2-08 | Sin bucle de aprendizaje anonimizado | `LearningLoop`: propuestas agregadas (FAQ, reclamos, CSAT, handoffs, fallback IA) con `auto_applied=false`; nunca cambia políticas |
+| BCS-P2-09 | Bandeja sin etiquetas ni búsqueda avanzada | `Tags` normalizadas y acotadas, filtro por etiqueta, búsqueda por etiqueta/últimos 4/id exacta y gestión con nonce/capability |
 
 ## Decisiones arquitectónicas
 
