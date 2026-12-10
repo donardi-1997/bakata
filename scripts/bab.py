@@ -873,6 +873,7 @@ def protocol_payload(agents=None):
         "commands": {
             "init": "python scripts/bab.py init",
             "agents": "python scripts/bab.py agents list",
+            "workspace": "python scripts/bab.py workspace board",
             "send": "python scripts/bab.py send --from A1 --to A2 --type request --subject ... --content ...",
             "inbox": "python scripts/bab.py inbox --agent A2",
             "wait": "python scripts/bab.py wait --agent A2 --timeout 60",
@@ -1136,6 +1137,11 @@ def main(argv=None):
     agents_remove = agents_sub.add_parser("remove", help="remove an identity without history")
     agents_remove.add_argument("agent")
 
+    workspace_parser = subparsers.add_parser(
+        "workspace", parents=[root_parent],
+        help="tasks, claims, checkpoints and the central coordination view")
+    workspace_parser.add_argument("arguments", nargs=argparse.REMAINDER)
+
     broadcast_parser = subparsers.add_parser("broadcast", parents=[root_parent],
                                             help="send one message to every agent")
     broadcast_parser.add_argument("--from", dest="sender", required=True)
@@ -1156,6 +1162,9 @@ def main(argv=None):
             print("then run 'inbox' at the documented checkpoints.")
             return 0
         root = resolve_root(args.root)
+        if args.command == "workspace":
+            import bab_workspace
+            return bab_workspace.main(args.arguments, root=root)
         if args.command == "agents":
             if args.agents_command == "list":
                 print(json.dumps({"agents": list(load_agents(root)),

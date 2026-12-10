@@ -54,3 +54,20 @@ python scripts\dev_supervisor.py stop           # global manual stop
 - ACK before acting on a request; use `correlation_id` and `references` to keep chains traceable.
 - Waiting is bounded: `wait --timeout` uses backoff and exits 3 on timeout. Do not poll in a loop.
 - The bus lives outside git worktrees; `git status` must never show bus files.
+
+## Coordination workspace
+
+```powershell
+python scripts\bab.py workspace task add --title "..." --owner A4 --priority high --depends-on task-...
+python scripts\bab.py workspace task list --json
+python scripts\bab.py workspace claim file:scripts/bab.py --agent A4 --task task-... --ttl 3600
+python scripts\bab.py workspace release file:scripts/bab.py --agent A4
+python scripts\bab.py workspace claims --all --json
+python scripts\bab.py workspace checkpoint --agent A4 --note "..." --task task-...
+python scripts\bab.py workspace board --json
+```
+
+- Claim files, components, ports, containers or sandboxes before changing them; claims expire and can be recovered.
+- Task dependencies are checked for cycles; `ready` means every dependency is done.
+- `board` is the central view for Control metrics; unknown session state stays `unknown`.
+- Never force a claim owned by a live agent without coordinating first.
