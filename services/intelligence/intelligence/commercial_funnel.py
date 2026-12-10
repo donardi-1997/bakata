@@ -85,6 +85,32 @@ def evaluate(path, store, *, now, inputs=None, limit=60, offset=0):
     }
 
 
+SHORTLIST_SCHEMA = "bakata-commercial-shortlist-v1"
+
+
+def shortlist(path, store, *, now, inputs=None, limit=60, offset=0):
+    """Explainable readiness list; empty means abstention, not coverage."""
+    if type(now) is not int or not 0 < now < 4102444800:
+        raise ValueError("Explicit UTC epoch required")
+    results = from_bridge(path, store, now=now, inputs=inputs, limit=limit, offset=offset)
+    ready = [{"product_ref": result["product_ref"], "policy_band": result["band"],
+              "policy_total": result["total"],
+              "margin_bps": result["economics"].get("margin_bps"),
+              "max_cpa_minor": result["economics"].get("max_cpa_minor"),
+              "break_even_price_minor": result["economics"].get("break_even_price_minor"),
+              "sensitivity": result["sensitivity"], "blockers": result["blockers"]}
+             for result in results
+             if result["band"] in ("priority-candidate", "validation-candidate")]
+    ready.sort(key=lambda item: (-(item["policy_total"] or 0), item["product_ref"]))
+    return {"schema": SHORTLIST_SCHEMA, "as_of": now, "store_id": store,
+            "evaluated": len(results), "ready_count": len(ready),
+            "ready": ready[:MAX_CANDIDATES], "truncated": len(ready) > MAX_CANDIDATES,
+            "blocked_reasons": sorted({blocker for result in results
+                                       for blocker in result["blockers"]}),
+            "coverage_verified": False, "commercial_authorized": False,
+            "provider_queries": 0}
+
+
 def snapshot(view, *, now):
     """Revalidate the bounded published shape without recomputing stages."""
     if (not isinstance(view, dict) or set(view) != set(VIEW_FIELDS)
