@@ -3,12 +3,25 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import os
+import subprocess
 from unittest.mock import patch
 
 import refresh_control_runtime_manifest as builder
 
 
 class HostManifestTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "real deployed POSIX shell wrapper")
+    def test_wrapper_rejects_invalid_inputs_before_python(self):
+        root = Path(__file__).resolve().parents[1]
+        wrapper = root / "infra/ops-control/bakata-prod-release.sh"
+        for args in ([], ["invalid", "c" * 64], ["a" * 40, "invalid"],
+                     ["a" * 40, "c" * 64, "extra"]):
+            process = subprocess.run(["/bin/sh", str(wrapper), *args],
+                                     capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertNotIn("release_executor", process.stderr)
+
     def test_refresh_preserves_commercial_identity_and_rejects_dirty_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

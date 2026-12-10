@@ -11,7 +11,16 @@ def refresh(root):
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip()
     path = root / "infra/ops-control/control-runtime-package-v1.json"
     manifest = json.loads(path.read_bytes())
+    wrapper = {"source": "infra/ops-control/bakata-prod-release.sh",
+               "destination": "/usr/local/sbin/bakata-prod-release", "mode": "0755"}
+    if (root / wrapper["source"]).is_file():
+        existing = [row for row in manifest["files"] if row["destination"] == wrapper["destination"]]
+        if existing and (len(existing) != 1 or existing[0]["source"] != wrapper["source"]):
+            raise ValueError("ambiguous-wrapper-source")
+        if not existing:
+            manifest["files"].append(wrapper)
     for row in manifest["files"]:
+        row["mode"] = "0755" if row["source"] == wrapper["source"] else "0644"
         content = (root / row["source"]).read_bytes()
         committed = subprocess.check_output(["git", "show", source + ":" + row["source"]], cwd=root)
         if content != committed:
