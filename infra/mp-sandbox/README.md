@@ -72,8 +72,13 @@ python scripts/mp_sandbox.py verify-seller
 
 El comando consulta `/users/me` con el token de prueba y muestra solo `id`,
 `site_id`, `tags`, `test_user` y si coincide con
-`BAKATA_MP_EXPECTED_SELLER_ID`. Si el vendedor no tiene la etiqueta `test_user`,
-el checkout queda deshabilitado. No imprime tokens.
+`BAKATA_MP_EXPECTED_SELLER_ID`. El checkout permanece deshabilitado hasta
+obtener una respuesta HTTP 200 de un vendedor de prueba colombiano (`MCO`,
+`test_user`, ID válido y coincidencia con el ID esperado si está configurado).
+La prueba local dura 15 minutos, se invalida al cambiar token, aplicación o ID
+esperado, y se elimina al iniciar otra vinculación o repetir la verificación.
+Ejecuta `verify-seller` nuevamente antes de pagar o conciliar si caducó.
+No imprime tokens.
 
 ## Verificación de un pago sandbox
 
