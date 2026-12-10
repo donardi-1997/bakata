@@ -1,29 +1,36 @@
 # Action Scheduler observability — contrato `bakata-action-scheduler-v1`
 
-Estado: helper implementado en `bakata-core`; semántica propuesta a A1/A3
-pendiente de ACK. Solo lectura: no activa, ejecuta, cancela ni modifica Action
-Scheduler.
+Estado: helper implementado y alineado con el consumidor/esquema publicados por
+A1 en `main`. Semántica restante pendiente de ACK en #474 (A1) y #475 (A3).
+Solo lectura: no activa, ejecuta, cancela ni modifica Action Scheduler.
 
 ## Implementación
 
 - Lógica pura: `wp-content/plugins/bakata-core/src/Observability/ActionScheduler.php`
   (`ActionSchedulerSnapshot`, `ActionSchedulerReader`).
 - Entrada CLI fija: `wp-content/plugins/bakata-core/bin/action-scheduler-observability.php`
-  (sin argumentos, solo CLI, límite de STDIN 64 KiB).
-- Pruebas: `scripts/test-bcc-action-scheduler.php`.
+  (sin argumentos, solo CLI, STDIN máximo 64 KiB).
+- Esquema autoritativo del consumidor:
+  `services/contracts/action-scheduler/control-aggregate-v1.schema.json`
+  (`$id: bakata-action-scheduler-v1`), consumido por
+  `infra/ops-control/action_scheduler.py`.
+- Pruebas: `scripts/test-bcc-action-scheduler.php` (productor) y
+  `scripts/test_bcs_action_scheduler_contract.py` (contrato productor →
+  consumidor).
 
 ## Documento de salida
 
 ```json
 {
   "schema": "bakata-action-scheduler-v1",
-  "total": 0,
-  "pending": 0,
-  "past_due": 0,
-  "failed": 0,
-  "runner": "unknown",
-  "policy_hold": null,
-  "last_execution": null,
+  "generated_at": 1700000000,
+  "total": 6,
+  "pending": 2,
+  "past_due": 1,
+  "failed": 1,
+  "runner": "active",
+  "policy_hold": 0,
+  "last_execution": 1699995600,
   "captured": 1700000000
 }
 ```
@@ -31,18 +38,20 @@ Scheduler.
 | Campo | Tipo | Semántica |
 |---|---|---|
 | `schema` | string | Constante `bakata-action-scheduler-v1` |
-| `total` | int \| null | **Propuesta:** `pending + in-progress + failed` (estados no terminales). `past_due` es subconjunto de `pending` y no se suma. Un componente desconocido hace `total=null`. |
+| `generated_at` | int | Epoch UTC de la observación |
+| `total` | int \| null | **Todas** las filas observadas en la tabla de acciones (semántica publicada por A1); acota los demás conteos |
 | `pending` | int \| null | Acciones `status=pending` |
-| `past_due` | int \| null | `pending` con `scheduled_date_gmt <= captured` (UTC) |
-| `failed` | int \| null | Acciones `status=failed` |
-| `runner` | enum | `active`, `policy_hold`, `error`, `stale`, `unknown` |
-| `policy_hold` | bool \| null | `true` solo con decisión fresca `policy-hold`; `false` con otra decisión fresca conocida; `null` si no hay evidencia |
-| `last_execution` | string \| null | `MAX(last_attempt_gmt)` en ISO-8601 UTC; `null` si no hay intento |
-| `captured` | int | Epoch UTC de la observación |
+| `past_due` | int \| null | `pending` con `scheduled_date_gmt <= generated_at`; nunca mayor que `pending` |
+| `failed` | int \| null | Acciones `status=failed`; nunca mayor que `total` |
+| `runner` | enum | `active`, `disabled`, `unknown` |
+| `policy_hold` | int \| null | Hooks retenidos por política en un estado fresco del runner (desconocidos + en revisión); cota inferior documentada, nunca mayor que `total` |
+| `last_execution` | int \| null | Epoch UTC de `MAX(last_attempt_gmt)`; `null` si no hay intento |
+| `captured` | int | Igual a `generated_at` |
 
 **Desconocido ≠ cero:** si la tabla no existe, hay error de consulta o se excede
-el timeout, los conteos son `null` y el proceso sale con código `3`. Nunca se
-publican ceros ficticios.
+el timeout, los conteos son `null` y el proceso sale con código `3`. El
+consumidor de A1 mapea el documento inválido a `UNKNOWN` y Control muestra
+«Sin verificar», nunca `0`.
 
 ## Runner y `policy_hold`
 
@@ -51,20 +60,22 @@ Fuente: documento `bakata-scheduler-status-v1` producido por
 Puede recibirse por STDIN de dos formas:
 
 ```json
-{"schema":"bakata-scheduler-status-v1","decision":"policy-hold","generated_at":1700000000}
+{"schema":"bakata-scheduler-status-v1","decision":"policy-hold","unknown_hooks":2,"review_required_hooks":1}
 ```
 o envuelto con la antigüedad confiable del archivo:
 ```json
-{"status":{"schema":"bakata-scheduler-status-v1","decision":"policy-hold"},"observed_at":1700000000}
+{"status":{...},"observed_at":1700000000}
 ```
 
 Reglas:
-- Sin `generated_at`/`observed_at` entero → `runner=unknown`, `policy_hold=null`
-  (no se puede probar frescura; no se inventa).
-- Evidencia con más de 10 minutos, futura más de 5 minutos o esquema/decisión
-  desconocidos → `runner=stale` o `unknown`, `policy_hold=null`.
-- `policy-hold` fresco → `policy_hold=true`; `error` → `null`; `maintenance`,
-  `maintenance-ran` o `skipped-lock-busy` → `false`.
+- Sin `generated_at`/`observed_at` entero → `runner=unknown`, `policy_hold=null`.
+- Evidencia con más de 15 minutos, futura más de 5 minutos, esquema o decisión
+  desconocidos → `runner=unknown`, `policy_hold=null`.
+- `policy-hold` fresco → `runner=active` y `policy_hold = unknown_hooks + review_required_hooks`
+  (si es 0, `null`: no se inventa un hold).
+- `maintenance`, `maintenance-ran`, `skipped-lock-busy` → `runner=active`, `policy_hold=0`.
+- `error` → `runner=active`, `policy_hold=null` (no se afirma hold).
+- `disabled` **nunca** se emite: no hay evidencia de systemd desde el contenedor.
 - Un hold **no es éxito comercial**: es contención deliberada.
 
 ## Transporte (reutiliza SSM; sin endpoint público)
@@ -97,7 +108,7 @@ exec docker exec -i "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/a
 - Consultas `SELECT` agregadas con hint `MAX_EXECUTION_TIME` y deadline propio
   (8 s por defecto, 1-30 s).
 - STDIN máximo 64 KiB.
-- Sin `LIMIT` necesario: son agregados.
+- Solo agregados: sin `LIMIT` necesario.
 
 ## Estados del proceso
 
@@ -108,18 +119,21 @@ exec docker exec -i "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/a
 | 64 | Uso incorrecto (no CLI, argumentos, STDIN sobredimensionado) |
 | 69 | `wp-load.php` ausente |
 
-## Coordinación pendiente
+## Coordinación
 
-- **A1:** confirmar `total`, mapeo `policy_hold`, tolerancia de frescura y el
-  comando SSM propuesto; decidir si el runner debe publicar `generated_at`.
-- **A3:** confirmar los estados reales de Action Scheduler en WooCommerce
-  (`pending`, `in-progress`, `failed`, `canceled`, `complete`), si `failed`
-  histórico debe seguir contando y si `past_due` debe usar
-  `scheduled_date_gmt`.
+- **A1 (#474):** aceptado `total` = todas las filas observadas. Pendiente:
+  si `policy_hold` debe ser número exacto de acciones (hoy cota de hooks),
+  cómo representar `disabled`, y si el esquema admitirá `null` explícito en
+  lugar de mapear el documento completo a `UNKNOWN`.
+- **A3 (#475):** confirmar estados reales de AS en WooCommerce, si `failed`
+  histórico sigue contando y la definición de vencido.
 
-## Evidencia offline
+## Evidencia
 
-`test-bcc-action-scheduler.php` cubre cola vacía, vencimientos, fallos, última
-ejecución, indisponibilidad (tabla ausente → `null` + salida 3), datos
-inválidos, runner ausente/obsoleto/futuro/desconocido, hold fresco y ausencia de
-hooks/argumentos en la salida.
+`test-bcc-action-scheduler.php` cubre cola vacía, vencimientos, fallos,
+última ejecución, indisponibilidad (tabla ausente → `null` + salida 3), datos
+inválidos, runner ausente/obsoleto/futuro/desconocido, hold fresco, `disabled`
+nunca inventado y ausencia de hooks/argumentos en la salida.
+`test_bcs_action_scheduler_contract.py` demuestra que el documento del helper
+satisface el esquema publicado y es aceptado por el consumidor de Control,
+incluyendo rechazo de datos desconocidos o con PII.

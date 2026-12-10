@@ -7,32 +7,30 @@ use Bakata\Core\WhatsApp\Db;
 
 /**
  * Pure composition of the Action Scheduler observation contract
- * `bakata-action-scheduler-v1`.
+ * `bakata-action-scheduler-v1`, aligned with A1's consumer
+ * (infra/ops-control/action_scheduler.py) and its published schema.
  *
- * Semantics (proposed to A1/A3, pending ACK):
- * - total = pending + in-progress + failed (non-terminal actions). past_due is
- *   a subset of pending and is NOT added again. A null component makes total
- *   null: unknown is never reported as zero.
- * - runner/policy_hold are only reported when a fresh `bakata-scheduler-status-v1`
- *   document with a trusted timestamp is available. Otherwise they are
- *   `unknown`/null. `policy_hold` is true only for a fresh `policy-hold`
- *   decision, false for other fresh known decisions, null when unknown.
+ * Semantics:
+ * - total = all rows observed in the actions table (A1 schema). It bounds the
+ *   other counts; past_due is a subset of pending.
+ * - Unknown is never zero: unavailable counts are null and the consumer maps
+ *   the whole document to UNKNOWN.
+ * - runner is only "active" with fresh runner-status evidence; "disabled"
+ *   cannot be proven from inside the container and is never invented.
+ * - policy_hold is the count of held hooks (unknown + review-required) from a
+ *   fresh runner status: a documented lower bound, never a promise of exact
+ *   held actions. It is null when no evidence exists.
  */
 final class ActionSchedulerSnapshot
 {
     public const SCHEMA='bakata-action-scheduler-v1';
-    public const RUNNER_STATES=['active','policy_hold','error','stale','unknown'];
+    public const RUNNER_STATES=['active','disabled','unknown'];
     public const STATUS_SCHEMA='bakata-scheduler-status-v1';
-    public const MAX_AGE=600;
-
-    public static function total(?int $pending,?int $inProgress,?int $failed): ?int
-    {
-        return $pending===null||$inProgress===null||$failed===null?null:$pending+$inProgress+$failed;
-    }
+    public const MAX_AGE=900;
 
     /**
      * @param array<string,mixed>|null $input bare status document or {status,observed_at}
-     * @return array{runner:string,policy_hold:?bool}
+     * @return array{runner:string,policy_hold:?int}
      */
     public static function runner(?array $input,int $captured,int $maxAge=self::MAX_AGE): array
     {
@@ -45,37 +43,34 @@ final class ActionSchedulerSnapshot
         if(!is_string($decision)||!in_array($decision,$known,true))return ['runner'=>'unknown','policy_hold'=>null];
         $generated=$document['generated_at']??$observed;
         if(!is_int($generated)||$generated<=0)return ['runner'=>'unknown','policy_hold'=>null];
-        if($generated>$captured+300||$captured-$generated>max(60,$maxAge))return ['runner'=>'stale','policy_hold'=>null];
-        return match($decision){
-            'policy-hold'=>['runner'=>'policy_hold','policy_hold'=>true],
-            'error'=>['runner'=>'error','policy_hold'=>null],
-            default=>['runner'=>'active','policy_hold'=>false],
-        };
+        if($generated>$captured+300||$captured-$generated>max(60,$maxAge))return ['runner'=>'unknown','policy_hold'=>null];
+        if($decision==='error')return ['runner'=>'active','policy_hold'=>null];
+        if($decision==='policy-hold'){
+            $held=max(0,(int)($document['unknown_hooks']??0))+max(0,(int)($document['review_required_hooks']??0));
+            return ['runner'=>'active','policy_hold'=>$held>0?$held:null];
+        }
+        return ['runner'=>'active','policy_hold'=>0];
     }
 
     /**
-     * @param array{pending?:mixed,in_progress?:mixed,failed?:mixed,past_due?:mixed,last_execution?:mixed} $counts
+     * @param array{all?:mixed,pending?:mixed,failed?:mixed,past_due?:mixed,last_execution?:mixed} $counts
      * @param array<string,mixed>|null $runner
      * @return array<string,mixed>
      */
     public static function compose(array $counts,?array $runner,int $captured): array
     {
-        $pending=self::count($counts['pending']??null);
-        $inProgress=self::count($counts['in_progress']??null);
-        $failed=self::count($counts['failed']??null);
-        $pastDue=self::count($counts['past_due']??null);
-        $last=$counts['last_execution']??null;
         $state=self::runner($runner,$captured);
+        $last=$counts['last_execution']??null;
         return [
             'schema'=>self::SCHEMA,
-            'total'=>self::total($pending,$inProgress,$failed),
-            'pending'=>$pending,
-            'past_due'=>$pastDue,
-            'failed'=>$failed,
+            'generated_at'=>$captured,
+            'total'=>self::count($counts['all']??null),
+            'pending'=>self::count($counts['pending']??null),
+            'past_due'=>self::count($counts['past_due']??null),
+            'failed'=>self::count($counts['failed']??null),
             'runner'=>$state['runner'],
             'policy_hold'=>$state['policy_hold'],
-            'last_execution'=>is_string($last)
-                &&preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/',$last)===1?$last:null,
+            'last_execution'=>is_int($last)&&$last>0?$last:null,
             'captured'=>$captured,
         ];
     }
@@ -109,23 +104,23 @@ final class ActionSchedulerReader
             $decoded=json_decode(mb_substr($runnerJson,0,65536),true);
             if(is_array($decoded))$runner=$decoded;
         }
-        $counts=['pending'=>null,'in_progress'=>null,'failed'=>null,'past_due'=>null,'last_execution'=>null];
+        $counts=['all'=>null,'pending'=>null,'failed'=>null,'past_due'=>null,'last_execution'=>null];
         $exit=0;
         $this->deadline=microtime(true)+$this->timeoutSeconds;
         try{
             $table=$this->db->table('actionscheduler_actions');
             $hint='/*+ MAX_EXECUTION_TIME('.($this->timeoutSeconds*1000).') */ ';
             $now=gmdate('Y-m-d H:i:s',$captured);
+            $counts['all']=(int)($this->one($hint.'SELECT COUNT(*) n FROM '.$table,[])['n']??0);
             $counts['pending']=(int)($this->one($hint.'SELECT COUNT(*) n FROM '.$table.' WHERE status=?',['pending'])['n']??0);
-            $counts['in_progress']=(int)($this->one($hint.'SELECT COUNT(*) n FROM '.$table.' WHERE status=?',['in-progress'])['n']??0);
             $counts['failed']=(int)($this->one($hint.'SELECT COUNT(*) n FROM '.$table.' WHERE status=?',['failed'])['n']??0);
             $counts['past_due']=(int)($this->one($hint.'SELECT COUNT(*) n FROM '.$table.' WHERE status=? AND scheduled_date_gmt<=?',['pending',$now])['n']??0);
             $last=(string)($this->one($hint.'SELECT MAX(last_attempt_gmt) last FROM '.$table
                 .' WHERE last_attempt_gmt IS NOT NULL AND last_attempt_gmt>?',['0000-00-00 00:00:00'])['last']??'');
             $counts['last_execution']=preg_match('/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\z/',$last)===1
-                ?str_replace(' ','T',$last).'Z':null;
+                ?(int)strtotime($last.' UTC'):null;
         }catch(\Throwable){
-            $counts=['pending'=>null,'in_progress'=>null,'failed'=>null,'past_due'=>null,'last_execution'=>null];
+            $counts=['all'=>null,'pending'=>null,'failed'=>null,'past_due'=>null,'last_execution'=>null];
             $exit=3;
         }
         return ['exit'=>$exit,'document'=>ActionSchedulerSnapshot::compose($counts,$runner,$captured)];
