@@ -146,6 +146,50 @@ final class AiQuota
     public function consume(): void { $this->store->bump(self::KEY,86400); }
 }
 
+/** Short-lived cache for identical Converse requests; it refuses text that may contain PII. */
+final class AiCache
+{
+    private const PREFIX='ai:cache:';
+    private const MAX_TEXT=2000;
+
+    public function __construct(private Store $store,private Config $config) {}
+
+    public function ttl(): int { return max(0,min(86400,(int)$this->config->get('ai_cache_ttl'))); }
+
+    public function key(string $model,array $payload): string
+    {
+        return self::PREFIX.hash('sha256',$model."\n".json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES));
+    }
+
+    /** @return array{text:string,usage:array}|null */
+    public function get(string $key): ?array
+    {
+        if($this->ttl()===0)return null;
+        $data=Store::decode($this->store->meta($key));
+        if((int)($data['expires_at']??0)<=$this->store->clock->now())return null;
+        return is_string($data['text']??null)?['text'=>$data['text'],'usage'=>is_array($data['usage']??null)?$data['usage']:[]]:null;
+    }
+
+    public function put(string $key,string $text,array $usage): bool
+    {
+        if($this->ttl()===0||!self::safe($text))return false;
+        $this->store->meta($key,Store::json([
+            'text'=>mb_substr($text,0,self::MAX_TEXT),
+            'usage'=>['input_tokens'=>max(0,(int)($usage['input_tokens']??0)),
+                'output_tokens'=>max(0,(int)($usage['output_tokens']??0)),
+                'cost_micros_usd'=>max(0,(int)($usage['cost_micros_usd']??0))],
+            'expires_at'=>$this->store->clock->now()+$this->ttl(),
+        ]));
+        return true;
+    }
+
+    /** Never cache text that could contain an email or phone-like sequence. */
+    public static function safe(string $text): bool
+    {
+        return preg_match('/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\+\d[\d\s().-]{8,}\d|\b3\d{2}[\s.-]?\d{3}[\s.-]?\d{4}\b/u',$text)!==1;
+    }
+}
+
 /** Optional Amazon Bedrock Converse provider. Disabled unless every gate is open. */
 final class BedrockConverseProvider implements AgentProvider
 {
@@ -181,6 +225,13 @@ final class BedrockConverseProvider implements AgentProvider
             'inferenceConfig'=>['maxTokens'=>$maxTokens,'temperature'=>0],
         ];
         $body=json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+        // A cache hit costs nothing and consumes no quota; it never reaches the network.
+        $cache=$this->store!==null?new AiCache($this->store,$this->config):null;
+        $cacheKey=$cache?->key($model,$payload);
+        if($cache!==null&&$cacheKey!==null){
+            $hit=$cache->get($cacheKey);
+            if($hit!==null)return ['text'=>$hit['text'],'tool'=>null,'usage'=>$hit['usage'],'cached'=>true];
+        }
         $estimated=$this->estimate($prompt,$maxTokens);
         $budget=$this->store!==null?new AiBudget($this->store,$this->config):null;
         $breaker=$this->store!==null?new AiCircuitBreaker($this->store,$this->config):null;
@@ -217,7 +268,9 @@ final class BedrockConverseProvider implements AgentProvider
         $actual=(int)ceil($inputTokens*(int)$this->config->get('ai_input_price_micros_per_mtok')/1_000_000)
             +(int)ceil($outputTokens*(int)$this->config->get('ai_output_price_micros_per_mtok')/1_000_000);
         $budget?->settle($estimated,$actual);
+        if($cache!==null&&$cacheKey!==null)$cache->put($cacheKey,$text,
+            ['input_tokens'=>$inputTokens,'output_tokens'=>$outputTokens,'cost_micros_usd'=>$actual]);
         return ['text'=>mb_substr($text,0,2000),'tool'=>null,
-            'usage'=>['input_tokens'=>$inputTokens,'output_tokens'=>$outputTokens,'cost_micros_usd'=>$actual]];
+            'usage'=>['input_tokens'=>$inputTokens,'output_tokens'=>$outputTokens,'cost_micros_usd'=>$actual],'cached'=>false];
     }
 }
