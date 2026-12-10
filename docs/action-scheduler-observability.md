@@ -80,7 +80,9 @@ Reglas:
 
 ## Transporte (reutiliza SSM; sin endpoint público)
 
-Comando fijo propuesto para el colector existente:
+Implementado en el colector SSM existente: `infra/ops-control/collect_bcs.py`,
+función `read_scheduler` (pruebas: `scripts/test_bcs_action_scheduler_transport.py`).
+Comando fijo:
 
 ```sh
 set -eu
@@ -92,16 +94,20 @@ for container in $(docker ps -q --filter label=bakata.release); do
   fi
 done
 test -n "$wp"
-exec docker exec -i "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/action-scheduler-observability.php \
-  < /var/lib/bakata/production/scheduler-status.json
+if test -r /var/lib/bakata/production/scheduler-status.json; then
+  exec docker exec -i "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/action-scheduler-observability.php < /var/lib/bakata/production/scheduler-status.json
+fi
+exec docker exec -i "$wp" php /var/www/html/wp-content/plugins/bakata-core/bin/action-scheduler-observability.php < /dev/null
 ```
 
 - Mismo descubrimiento por `bakata.release` del runtime compuesto; sin etiquetas
-  históricas ni nombres físicos.
+  históricas ni nombres físicos, y coincidencia única o fallo.
 - Sin IAM, roles, credenciales ni listeners nuevos.
 - Sin acceso a logs de Action Scheduler, hooks ni argumentos.
-- Si el archivo de estado no existe, el comando debe omitir la redirección
-  (STDIN vacío) para no fallar la lectura de la base.
+- Si el archivo de estado no es legible, se usa STDIN vacío: la lectura de la
+  base continúa y `runner` queda `unknown`.
+- La salida se valida con el consumidor de Control; un documento `UNKNOWN` se
+  rechaza como `scheduler-aggregate-invalid` en lugar de mostrarse como cero.
 
 ## Límites y timeout
 
