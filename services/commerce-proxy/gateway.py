@@ -43,19 +43,21 @@ def install_guard():
     nft(f"""destroy table inet commerce
 table inet commerce {{
 set provider {{ type ipv4_addr; flags timeout; }}
-chain output {{ type filter hook output priority -200; policy drop;
+chain output {{ type filter hook output priority -150; policy drop;
 oifname "lo" accept
 ct state established,related accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} udp dport 53 accept
 meta skuid {dns_uid} ip daddr {{ 1.1.1.1, 1.0.0.1 }} tcp dport 53 accept
 meta skuid {squid_uid} ip daddr @provider tcp dport 443 accept
+counter drop
 }}
-chain input {{ type filter hook input priority -200; policy drop;
+chain input {{ type filter hook input priority -150; policy drop;
 iifname "lo" accept
 ct state established,related accept
 ip saddr 172.30.246.3 tcp dport 8443 accept
+counter drop
 }}
-chain forward {{ type filter hook forward priority -200; policy drop; }}
+chain forward {{ type filter hook forward priority -150; policy drop; }}
 }}""")
 
 
@@ -140,12 +142,12 @@ def main():
     install_guard()
     health(False)
     children = []
-    def stop(*_):
+    def stop(*_, exit_code=0):
         health(False)
         nft("flush set inet commerce provider\n")
         for child in children:
             child.terminate()
-        raise SystemExit(0)
+        raise SystemExit(exit_code)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     children.append(subprocess.Popen(["unbound", "-d", "-c", "/etc/commerce/unbound.conf"]))
@@ -154,7 +156,7 @@ def main():
     children.append(subprocess.Popen(["squid", "-N", "-f", "/etc/commerce/squid.conf"]))
     while all(child.poll() is None for child in children):
         time.sleep(1)
-    stop()
+    stop(exit_code=1)
     return 1
 
 

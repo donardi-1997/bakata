@@ -80,7 +80,7 @@ def main():
             if value.get("Labels", {}).get("com.docker.compose.project") != PROJECT:
                 raise ValueError("app network not owned by commerce project")
             continue
-        for config in value.get("IPAM", {}).get("Config", []):
+        for config in value.get("IPAM", {}).get("Config") or []:
             if config.get("Subnet") and ipaddress.ip_network(config["Subnet"]).version == 4 and ipaddress.ip_network(config["Subnet"]).overlaps(
                     ipaddress.ip_network("172.30.246.0/28")):
                 raise ValueError("commercial subnet overlaps existing network")
