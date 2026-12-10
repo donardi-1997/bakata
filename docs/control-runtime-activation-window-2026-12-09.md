@@ -484,6 +484,42 @@ presume ninguna respuesta: los comentarios de coordinación no son aprobación.
 Mantener `deploy_enabled=false` e Intelligence `activation=false`, TEST
 intacto.
 
+## 13. Corrección del entrypoint y del contrato de activación (2026-12-10)
+
+Esta sección prevalece sobre el orden B3/B5 anterior.
+
+- `infra/ops-control/release_executor.py` ya no usa `runpy`. Importa `main` del
+  ejecutor y lo invoca con `RuntimeAdapter().apply` y una política resuelta por
+  release. El wrapper existente conserva su interfaz de dos argumentos.
+- **Marcador automático:** si no existe `/etc/bakata/runtime-consumes-current`,
+  una transacción con `runtime_apply` puede partir de un `current` absoluto que
+  resuelve a una release verificable. No se exige el marcador antes de B3.
+  Se crea 0400 root-only **solo tras smoke exitoso**. Si B3 falla, no se crea:
+  es más estricto que crearlo tras B2 y retirarlo después. El modo pointer-only
+  conserva el gate antiguo y `runtime-adapter-required`.
+- **Política por release:** `/etc/bakata/migration-policy.json`, root-only,
+  schema `bakata-migration-policy-v1`, exige `release_digest` exacto igual al
+  SHA-256 del manifiesto compuesto, `policy` en
+  (`no-data-change`,`backward-compatible`) y `evidence` no vacío. No hay
+  constante arbitraria ni override por variable de entorno. Desconocida o no
+  ligada bloquea antes del switch.
+- Evidencia de migraciones para `ba9677ab…`: el backup tiene WP DB `61833` y
+  Woo DB `11.3.1`, iguales al runtime ya ejecutado; HPOS habilitado; las
+  migraciones Bakatá Core observadas son aditivas (`CREATE TABLE IF NOT
+  EXISTS`, `ALTER TABLE ... ADD`), sin `DROP`. Es soporte para
+  `backward-compatible`, no una prueba completa de semántica.
+- Manifiesto host regenerado: `ad379f7fbb4ace6c7890d5e6866f46c44a09b301a112bd28a6bd64d6b78d4282`,
+  fuente `3b17b9ad20d2de39ab5330e82c299053edc5b2c7`, 13 archivos, 135371 bytes.
+  **La release `ba9677ab…` no cambia**: no se alteró ningún byte de
+  `runtime-manifest.json`; el recibo de release anterior sigue siendo válido.
+  El paquete host y la release tienen aprobaciones/identidades separadas.
+- Pruebas: 23 casos del ejecutor (POSIX/Windows según plataforma), 3 del
+  entrypoint real (incluido subprocess bloqueado sin `current`), y
+  `42 pass, 3 skip, 0 fail` en Fast.
+- Aún pendiente antes de B: revisión independiente A1 de este cambio, archivo
+  de política instalado para `ba9677ab…`, preflight final y disponibilidad de
+  A1. La hora de preparación registrada es `2026-12-10T01:46:38Z`; la hora
+  efectiva de B se fija al pasar los gates.
 ## 11. Fase A completada y solicitud definitiva de autorización B
 
 Autorización A=SÍ del operador. No se instaló Control, no se creó `current`, no
