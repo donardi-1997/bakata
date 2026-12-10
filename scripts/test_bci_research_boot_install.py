@@ -53,6 +53,32 @@ class BootInstallTests(unittest.TestCase):
         self.assertTrue(transaction.journal.is_file())
         self.assertEqual(transaction.rollback()["state"], "ROLLED_BACK")
 
+    def test_install_runs_validate_once_before_receipt(self):
+        calls = []
+        transaction = self.transaction()
+        def validate():
+            self.assertFalse(transaction.receipt.exists())
+            calls.append("validate")
+        transaction.install(validate=validate)
+        self.assertEqual(calls, ["validate"])
+        self.assertTrue(transaction.receipt.is_file())
+
+    def test_failed_validate_leaves_no_receipt(self):
+        transaction = self.transaction()
+        def validate():
+            raise RuntimeError("host check failed")
+        with self.assertRaisesRegex(RuntimeError, "host check"):
+            transaction.install(validate=validate)
+        self.assertFalse(transaction.receipt.exists())
+        transaction.rollback()
+
+    def test_rollback_runs_finalize(self):
+        calls = []
+        transaction = self.transaction()
+        transaction.install()
+        transaction.rollback(finalize=lambda: calls.append("finalize"))
+        self.assertEqual(calls, ["finalize"])
+
     def test_faults_require_explicit_rollback(self):
         for phase in ("journal", "release", "unit", "links"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
