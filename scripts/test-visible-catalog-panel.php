@@ -85,6 +85,15 @@ ck($fact['commercial_authorized']===false && $fact['currency']===null && $fact['
 ck(in_array('stock-reported-zero',$fact['flags'],true));
 $rec=$reader::recommendations($now);
 ck($rec['state']==='awaiting-authorization-criterion' && $rec['rows']===[] && $rec['published']===false);
+$join=$reader::joinFact('dropi-1-96',$fact,'025216');
+ck($join['exact']===false && $join['external_id_match']===true && $join['store_match']===false
+   && $join['sku_match']===true && $join['reason']==='supplier-store-unbound');
+ck($reader::joinFact('dropi-1-97',$fact)['reason']==='external-id-mismatch');
+ck($reader::joinFact('bad',$fact)['reason']==='invalid-product-ref');
+$bound=$fact;$bound['supplier_store_id']='1';
+ck($reader::joinFact('dropi-1-96',$bound,'025216')['exact']===true);
+ck($reader::joinFact('dropi-1-96',$bound)['exact']===true);
+ck($reader::joinFact('dropi-1-96',$bound,'other')['reason']==='sku-mismatch');
 foreach ([0,-1] as $at) {
  try {$reader::project($r,$at);throw new RuntimeException('accepted invalid time');} catch(InvalidArgumentException) {}
 }
