@@ -665,6 +665,7 @@ def main():
     parser.add_argument("--publisher", type=Path, default=PUBLISHER)
     parser.add_argument("--status", action="store_true", help="Read-only checkpoint/closure; never provisions or activates")
     parser.add_argument("--close-active", action="store_true", help="Close existing active window only; never execute its pages")
+    parser.add_argument("--abandon-active", action="store_true", help="Abort a claim that failed before any provider request; budget stays charged")
     parser.add_argument("--reconcile-active", action="store_true", help="Read-only reconciliation of verified closure and publication")
     parser.add_argument("--seed-ledger", type=Path)
     parser.add_argument("--seed-windows", nargs="+", type=Path)
@@ -681,6 +682,9 @@ def main():
         from .research_local_autocensus import _lock
         with _lock(args.root):
             result = _close_active(args.root, args.config)
+    elif args.abandon_active:
+        from .catalog_census_coordinator import abandon_active
+        result = abandon_active(args.root, now=int(time.time()))
     elif args.seed_windows or args.seed_ledger:
         if not args.seed_windows or not args.seed_ledger:
             parser.error("Explicit ordered seed windows AND final ledger required")

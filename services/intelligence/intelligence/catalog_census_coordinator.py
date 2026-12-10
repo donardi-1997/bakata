@@ -604,6 +604,77 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
     r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
 
 
+def _verify_retained_stop(directory):
+    from .research_live_stop import EmergencyStop, load_intent
+    boundary = load_intent(Path(directory)/"live"/"egress")
+    if EmergencyStop(boundary).verify() is not True:
+        raise ValueError("Retained stop not verified")
+    return True
+
+
+def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
+    """Release a claim that failed before any provider request.
+
+    Preconditions are re-derived from disk, never trusted from a report. The
+    budget stays conservatively charged and the traversal does not advance.
+    """
+    root = private_root(root)
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        active = state["active"]
+        if active is None or active.get("kind") != "runtime":
+            raise ValueError("No active runtime claim")
+        directory = root/active["directory"]
+        if os.path.lexists(directory/"runtime-receipt.json"):
+            raise ValueError("Runtime receipt exists; reconcile instead")
+        if os.path.lexists(directory/"abandoned.json"):
+            raise ValueError("Claim already abandoned")
+        plan = json.loads(read_record(directory/"run.json", 8192))
+        if plan != active["plan"]:
+            raise ValueError("Claimed authorization changed")
+        archive = Path(state["archive"])
+        info = archive.lstat()
+        if (archive.is_symlink() or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+                or (info.st_dev, info.st_ino) != (state["archive_device"], state["archive_inode"])):
+            raise ValueError("Archive identity changed")
+        ledgers = list(directory.rglob("ledger.sqlite"))
+        if len(ledgers) != 1:
+            raise ValueError("Single pilot ledger required")
+        with closing(PilotLedger(ledgers[0])) as pilot:
+            pilot_state = pilot.status()
+            pages = pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+        if (pages != 0 or pilot_state["state"] != "ready"
+                or pilot_state["next_page"] != plan["first"]):
+            raise ValueError("Pilot advanced; never abandon captured evidence")
+        if state["budget_charged"] < active["reserved"]:
+            raise ValueError("Reservation was not charged")
+        if stop_verifier(directory) is not True:
+            raise ValueError("Retained stop not verified")
+        receipt = {"schema": "bakata-census-claim-abort-v1",
+                   "state": "aborted-before-provider", "run": plan["run"],
+                   "first": plan["first"], "last": plan["last"],
+                   "reserved": active["reserved"], "refunded_minor": 0,
+                   "budget_policy": "conservative",
+                   "budget_charged_before": state["budget_charged"],
+                   "budget_charged_after": state["budget_charged"],
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "preconditions": {"no_runtime_receipt": True, "no_pages": True,
+                                     "archive_identity_verified": True,
+                                     "reservation_charged": True,
+                                     "retained_stop_verified": True},
+                   "provider_calls": 0, "receipt_fabricated": False, "aborted_at": now}
+        durable(directory/"abandoned.json", encode(receipt).encode())
+        updated = dict(state, active=None,
+                       retry_hold={"reason": "aborted-before-provider", "at": now})
+        r._txn(r._put(KEY, state, updated))
+    return {"state": "ABANDONED_BEFORE_PROVIDER", "run": plan["run"],
+            "budget_charged": receipt["budget_charged_after"],
+            "checkpoint": receipt["checkpoint"], "retry_hold": True}
+
+
 def reconcile_active(root, *, adapter, now):
     """Explicit read-only recovery. Never executes the runtime or replays persist."""
     root = private_root(root)
@@ -624,6 +695,8 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         result = status(root, now=now)
         if result["active"] is not None:
             return {**result, "tick_state": "blocked-active-claim", "next_update": None}
+        if result.get("retry_hold") is not None:
+            return {**result, "tick_state": "retry-parked", "next_update": None}
         if not Path(policy_path).exists():
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         approved = read_policy(policy_path, now=now)

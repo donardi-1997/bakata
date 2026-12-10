@@ -1,3 +1,4 @@
+import datetime as dt
 import sys
 import unittest
 from pathlib import Path
@@ -96,3 +97,39 @@ class ExtendedAgentTests(unittest.TestCase):
             self.assertEqual(bab.aggregate(document([agent_row(active_session=bad)]), NOW)["state"], "unknown")
         self.assertEqual(bab.aggregate(document([agent_row(id="a1")]), NOW)["state"], "unknown")
 
+
+class RealBusContractTests(unittest.TestCase):
+    BUS_NOW = dt.datetime(2026, 12, 10, 17, 0, tzinfo=dt.timezone.utc)
+
+    def bus(self, rows=None, counts=None, **meta_over):
+        rows = rows if rows is not None else [
+            {"id": "A1", "registered": True, "active_session": "unknown", "responsibility": "Control",
+             "goal": "g", "task": None, "blockers": 0, "pending_messages": 2,
+             "checkpoint": None, "session_id": None, "last_activity": "2026-12-10T14:40:44Z"}]
+        base = {"agents": len(rows), "blockers": sum(r["blockers"] for r in rows), "cycles": 0,
+                "invalid_messages": 0, "open_dependencies": 0,
+                "pending_messages": sum(r["pending_messages"] for r in rows),
+                "registered": sum(1 for r in rows if r["registered"]), "stale": 0}
+        if counts:
+            base.update(counts)
+        meta = {"counts": base, "errors": [], "generated_at": "2026-12-10T16:54:22Z",
+                "protocol_version": 1, "source_digest": "sha256:" + "b" * 64}
+        meta.update(meta_over)
+        return {"schema": "bakata-bab-aggregate-v1", "agents": rows, "meta": meta}
+
+    def test_real_bus_document_is_accepted(self):
+        view = bab.aggregate(self.bus(), self.BUS_NOW)
+        self.assertEqual(view["state"], "fresh")
+        self.assertEqual(view["sessions"], {"active": 0, "unknown": 1})
+        labels = bab.indicators(view)
+        self.assertEqual((labels["registered"], labels["active"], labels["unknown"]), (1, 0, 1))
+
+    def test_real_bus_rejections(self):
+        for broken in (self.bus(counts={"agents": 9}), self.bus(counts={"registered": 2}),
+                       self.bus(rows=[dict(self.bus()["agents"][0], extra="x")]),
+                       self.bus(generated_at="yesterday")):
+            self.assertEqual(bab.aggregate(broken, self.BUS_NOW)["state"], "unknown", broken)
+
+    def test_active_true_counts(self):
+        rows = [dict(self.bus()["agents"][0], active_session=True)]
+        self.assertEqual(bab.aggregate(self.bus(rows), self.BUS_NOW)["sessions"]["active"], 1)
