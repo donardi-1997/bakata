@@ -193,6 +193,50 @@ final class CloudApi implements MediaSource
     }
 }
 
+/**
+ * Non-secret readiness report for the Meta sandbox. It lists requirement
+ * names and booleans only: secret values are never read into the output.
+ * `ready` means the automated prerequisites are configured, not that Meta
+ * accepted them; the test number and explicit authorization are manual.
+ */
+final class MetaSandboxReadiness
+{
+    public const REQUIRED_SECRETS=['ACCESS_TOKEN','APP_SECRET','VERIFY_TOKEN'];
+    public const REQUIRED_SETTINGS=['phone_number_id','waba_id'];
+    public const MANUAL=['webhook:subscribed','sandbox:test_number','sandbox:authorization'];
+
+    public function __construct(private Config $config,private string $publicBaseUrl='') {}
+
+    /** @return array{ready:bool,items:array<string,bool>,missing:list<string>,manual:list<string>} */
+    public function report(): array
+    {
+        $items=[];$missing=[];
+        foreach(self::REQUIRED_SECRETS as $name){
+            $items['secret:'.$name]=$this->config->hasSecret($name);
+            if(!$items['secret:'.$name])$missing[]='secret:'.$name;
+        }
+        foreach(self::REQUIRED_SETTINGS as $key){
+            $items['setting:'.$key]=(string)$this->config->get($key)!=='';
+            if(!$items['setting:'.$key])$missing[]='setting:'.$key;
+        }
+        $https=preg_match('#\Ahttps://[^\s/]+#',trim($this->publicBaseUrl))===1;
+        $items['webhook:public_https']=$https;
+        if(!$https)$missing[]='webhook:public_https';
+        foreach(self::MANUAL as $manual)$items[$manual]=false;
+        return ['ready'=>$missing===[]&&!$this->config->killSwitch(),'items'=>$items,
+            'missing'=>$missing,'manual'=>self::MANUAL];
+    }
+
+    /** Operator text: requirement names only. */
+    public function summary(): string
+    {
+        $report=$this->report();
+        return $report['ready']
+            ?'Prerrequisitos automáticos completos; falta número de prueba y autorización.'
+            :'Faltan '.count($report['missing']).': '.implode(', ',$report['missing']).'.';
+    }
+}
+
 /** Builds Cloud API message payloads; recipients are a phone number (`to`) or a BSUID (`recipient`). */
 final class MessageBuilder
 {
