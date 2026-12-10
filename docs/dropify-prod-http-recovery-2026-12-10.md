@@ -48,29 +48,47 @@ en una ventana de solo lectura.
 
 ## Corrección y regresión
 
-`ProviderHttpAccess::register()` añade además el filtro oficial
-`http_request_host_is_external` como fallback de mínimo privilegio cuando
-`WP_ACCESSIBLE_HOSTS` ya está definido por otro proveedor (por ejemplo Mercado
-Pago). Se conserva el guard `pre_http_request`.
+La revisión independiente señaló, y se verificó en el núcleo de WordPress fijado
+(`WP_Http::block_request()`), que `http_request_host_is_external` **no**
+interviene en el bloqueo: se usa en `wp_http_validate_url()` para protección
+SSRF. El fallback propuesto fue retirado.
 
-`scripts/test-provider-http-access.php` cubre: host exacto, conector permitido,
-otro llamante denegado, HTTP plano denegado, ruta fuera de `/integrations/`
-denegada, host ajeno intacto y ambos filtros registrados. El test se añadió al
-paso de Supplier foundation de `ci.yml` (paralelo y serial), por lo que ya es una
-regresión obligatoria de Full CI.
+`WP_Http::block_request()` solo consulta `WP_HTTP_BLOCK_EXTERNAL` y
+`WP_ACCESSIBLE_HOSTS` (lista separada por comas, host exacto o wildcard). La
+corrección es una configuración centralizada definida **antes** de la constante:
+`WP_ACCESSIBLE_HOSTS='api.dropi.co,api.mercadopago.com'` (más otros hosts
+comerciales autorizados si aplica), manteniendo `WP_HTTP_BLOCK_EXTERNAL=true`.
+
+`ProviderHttpAccess` conserva el guard `pre_http_request` y el alta condicional
+de la constante, y endurece las peticiones al proveedor: `sslverify=true`,
+`redirection=0` y métodos acotados (GET/HEAD/POST/PUT/PATCH/DELETE). El test
+unitario cubre guard, TLS, redirects, métodos y filtros registrados.
+
+Regresión real con WordPress en sandbox (`scripts/wp-http-block-probe.sh`,
+escenario `http-block`) ejecutando `WP_Http::block_request()`:
+
+| Allowlist | dropi categories | dropi products | MP payments | example.invalid |
+|---|---|---|---|---|
+| `api.mercadopago.com` | bloqueado | bloqueado | permitido | bloqueado |
+| `api.dropi.co,api.mercadopago.com` | permitido | permitido | permitido | bloqueado |
+| `api.dropi.co` | permitido | permitido | bloqueado | bloqueado |
+
+La primera fila reproduce el error original; la segunda lo resuelve sin
+desbloquear nada más. PASS 15.2 s (`WP_HTTP_BLOCK_PROBE_OK`).
 
 ## Plan de intervención productiva (requiere autorización específica)
 
 1. Integrar el PR solo con Full CI verde en el SHA exacto.
-2. A3 ejecuta la intervención productiva y verifica en el host el build
-   desplegado, `WP_HTTP_BLOCK_EXTERNAL` y `WP_ACCESSIBLE_HOSTS` efectivos.
-3. A1 confirma el procedimiento de despliegue y la identidad de la release.
-4. Verificación visual en Chrome: las categorías cargan y el catálogo muestra
-   productos con precio y stock. El incidente no se cierra solo porque
-   desaparezca el aviso.
+2. A3 verifica en el host, en solo lectura, el build desplegado y las
+   constantes efectivas (`WP_HTTP_BLOCK_EXTERNAL`, `WP_ACCESSIBLE_HOSTS`).
+3. A3 aplica la configuración centralizada en la ventana autorizada y A1
+   confirma el procedimiento de despliegue y la identidad de la release.
+4. Verificación visual en Chrome: categorías cargadas y catálogo con productos,
+   precio y stock. El incidente no se cierra solo porque desaparezca el aviso.
 
 ## Límites
 
 No se importaron productos, no se generaron pedidos, no se modificó TEST y no se
-consultó al proveedor fuera de la lectura ya autorizada. El diagnóstico del host
-y el despliegue quedan pendientes de coordinación con A3/A1.
+consultó al proveedor fuera de la lectura ya autorizada. El claim compartido
+`window-0004` del bus no se tocó. El diagnóstico del host y el despliegue quedan
+pendientes de coordinación con A3/A1.

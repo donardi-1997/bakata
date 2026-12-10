@@ -32,23 +32,18 @@ ck(Access::guard(false,[],'https://api.dropi.co/other',static fn():bool=>true) i
    'non-integration path denied');
 $prior=new WP_Error('prior');
 ck(Access::guard($prior,[],$url,static fn():bool=>true)===$prior,'prior response preserved');
-ck(Access::host_is_external(true,'api.dropi.co',$url,static fn():bool=>true)===false,
-   'connector host allowed by the external-host filter');
-ck(Access::host_is_external(true,'api.dropi.co',$url,static fn():bool=>false)===true,
-   'other caller still external');
-ck(Access::host_is_external(false,'api.dropi.co',$url,static fn():bool=>false)===false,
-   'prior false preserved');
-ck(Access::host_is_external(true,'api.dropi.co',"http://api.dropi.co/integrations/categories/",
-    static fn():bool=>true)===true,'plain http still external');
-ck(Access::host_is_external(true,'api.dropi.co','https://api.dropi.co/other',
-    static fn():bool=>true)===true,'non-integration path still external');
-ck(Access::host_is_external(true,'example.com',$url,static fn():bool=>true)===true,
-   'other host untouched');
+ck(Access::guard(false,['method'=>'POST'],$url,static fn():bool=>true)===false,'POST allowed');
+ck(Access::guard(false,['method'=>'TRACE'],$url,static fn():bool=>true) instanceof WP_Error,
+   'unexpected method denied');
+$hardened=Access::harden_args(['sslverify'=>false,'redirection'=>5,'method'=>'GET'],$url);
+ck($hardened['sslverify']===true && $hardened['redirection']===0,'TLS kept and redirects disabled');
+$other=Access::harden_args(['sslverify'=>false,'redirection'=>5],'https://example.com/');
+ck($other['sslverify']===false && $other['redirection']===5,'other hosts untouched');
 Access::register();
 ck(defined('WP_ACCESSIBLE_HOSTS') && WP_ACCESSIBLE_HOSTS==='api.dropi.co','exact host allowlist');
 ck(count($GLOBALS['filters'])===2,'two early guards registered');
 ck($GLOBALS['filters'][0][0]==='pre_http_request' && $GLOBALS['filters'][0][2]===1,
    'pre-request guard registered first');
-ck($GLOBALS['filters'][1][0]==='http_request_host_is_external' && $GLOBALS['filters'][1][2]===1,
-   'external-host guard registered');
+ck($GLOBALS['filters'][1][0]==='http_request_args' && $GLOBALS['filters'][1][2]===1
+   && $GLOBALS['filters'][1][3]===2,'request-args hardening registered');
 echo "Provider HTTP access guard PASS\n";

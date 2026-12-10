@@ -24,10 +24,11 @@ import dev_sandbox
 import dev_slot
 
 SCENARIOS = ("catalog", "analytics", "commerce", "account", "recovery", "scheduler",
-             "release-recovery", "runtime-rehearsal", "control-portal", "intelligence",
-             "customer-service", "provider-failures", "commercial-contracts")
+             "http-block", "release-recovery", "runtime-rehearsal", "control-portal",
+             "intelligence", "customer-service", "provider-failures",
+             "commercial-contracts")
 SANDBOX_SCENARIOS = frozenset({"catalog", "analytics", "commerce", "account", "recovery",
-                               "scheduler"})
+                               "scheduler", "http-block"})
 OFFLINE_SCENARIOS = frozenset({"release-recovery", "runtime-rehearsal", "control-portal",
                               "intelligence", "customer-service", "provider-failures",
                               "commercial-contracts"})
@@ -138,6 +139,11 @@ def plan_scenario(name, sandbox=None, root=None):
         return [
             Step("Action Scheduler execution probe", "wp-script",
                  script="scripts/scheduler-action-probe.sh"),
+        ]
+    if name == "http-block":
+        return [
+            Step("Real WordPress block_request probe", "wp-script",
+                 script="scripts/wp-http-block-probe.sh"),
         ]
     if name == "commerce":
         return [
