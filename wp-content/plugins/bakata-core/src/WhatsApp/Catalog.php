@@ -170,9 +170,10 @@ final class SecureOrderLookup
             return ['text'=>$text,'verified'=>false,'reason'=>$reason];
         }
         $order=$result['order'];
-        $lines=['Pedido #'.(int)$order['id'].' · estado: '.$order['status']];
-        if($order['tracking']!==null)$lines[]='Guía de envío: '.$order['tracking'];
-        $lines[]='Total: '.self::money((int)$order['total_minor'],(string)$order['currency']);
+        $lines=['Pedido #'.(int)$order['id'].' · estado del pedido: '.PostSaleStatus::orderLabel($order['status'])];
+        if($order['tracking']!==null)$lines[]='Guía registrada: '.$order['tracking'].' (no confirma despacho ni entrega).';
+        $lines[]='Total del pedido: '.self::money((int)$order['total_minor'],(string)$order['currency']);
+        $lines[]=PostSaleStatus::paymentNotice($order['payment_method']);
         return ['text'=>implode("\n",$lines),'verified'=>true,'reason'=>'verified'];
     }
 
