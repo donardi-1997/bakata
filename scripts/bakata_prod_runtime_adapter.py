@@ -497,6 +497,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 try:
                     self._validate(canonical, release)
                 except RuntimeAdapterError:
+                    self._validate(canonical, Path(str(self.release_of(canonical))))
                     self.stop(self.container)
                     self._clean_next(release)
                     self.rename(self.container, self.next)
@@ -530,6 +531,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             self._free_staging_address()
         canonical = self.inspect(self.container)
         _require(canonical is not None, "previous-container-lost")
+        self._validate(canonical, Path(previous_release))
         self._free_staging_address()
         networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
         if self.network not in networks:
