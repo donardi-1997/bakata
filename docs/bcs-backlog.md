@@ -42,6 +42,7 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-06 | FAQ solo existía en código y no estaba conectado al webhook ni a administración | `FaqCatalog` durable y saneado, `FaqAgent` con fallback, sección en la bandeja con nonce y capability, cableado en el procesador de entrada |
 | BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
 | BCS-P1-08 | No se consumían hechos ni autorizaciones de Intelligence | `IntelligenceCatalogSource` mapea hechos observados etiquetados y solo expone el estado de autorización; `CompositeCatalogGateway` prefiere WooCommerce |
+| BCS-P1-09 | Sin diagnóstico de credenciales ni runbook de sandbox Meta | `MetaSandboxReadiness` (solo nombres/booleanos), estado en bandeja y `docs/bcs-meta-sandbox.md` con secretos, webhook, plantillas y activación gradual |
 
 ### P2
 
