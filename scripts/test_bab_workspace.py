@@ -188,6 +188,19 @@ class WorkspaceViewTest(WorkspaceCase):
         self.assertEqual(payload["claims"]["active"], 0)
         self.assertEqual(payload["sandboxes"], [])
 
+    def test_informational_mail_does_not_create_a_candidate(self):
+        bab.send_message(self.root, "A2", "A1", "ack", "just ack", "x")
+        payload = workspace.workspace(
+            self.root, supervisor_root=self.base / "empty-supervisor",
+            sandbox_root=self.base / "no-sandboxes")
+        row = next(item for item in payload["agents"] if item["id"] == "A1")
+        self.assertEqual(row["pending_triage"],
+                         {"action": 0, "resolved": 0, "informational": 1})
+        self.assertFalse(any(item["agent"] == "A1"
+                             for item in payload["reactivation_candidates"]))
+        self.assertEqual(payload["control"]["pending_action"], 0)
+        self.assertEqual(payload["control"]["pending_informational"], 1)
+
     def test_invalid_supervisor_registry_is_rejected(self):
         supervisor_root = self.base / "bad-supervisor"
         supervisor_root.mkdir()

@@ -28,6 +28,10 @@ AGENTS_SCHEMA = "bakata-agent-bus-agents-v1"
 MAX_AGENTS = 32
 TYPES = ("request", "response", "ack", "blocker", "handoff", "broadcast")
 PRIORITIES = ("low", "normal", "high", "urgent")
+ACTIONABLE_TYPES = frozenset({"request", "blocker", "handoff"})
+INFORMATIONAL_TYPES = frozenset({"ack", "broadcast"})
+CATEGORY_ORDER = {"action": 0, "resolved": 1, "informational": 2}
+PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 MESSAGE_SCHEMA = "bakata-agent-bus-message-v1"
 STATE_SCHEMA = "bakata-agent-bus-state-v1"
 ACKS_SCHEMA = "bakata-agent-bus-acks-v1"
@@ -542,6 +546,42 @@ def find_message(root, agent, message_id):
     return None
 
 
+def response_references(root):
+    """Message ids already answered by a response, across every mailbox."""
+    messages, _invalid = _all_messages(root)
+    return {
+        reference
+        for message in messages.values() if message["type"] == "response"
+        for reference in message["references"]
+    }
+
+
+def triage(messages, resolved_ids):
+    """Classify and order pending mail: action, resolved dependency, informational."""
+    rows = []
+    for message in messages:
+        if message["type"] in ACTIONABLE_TYPES:
+            category = "resolved" if message["id"] in resolved_ids else "action"
+        elif message["type"] == "response":
+            category = "resolved"
+        else:
+            category = "informational"
+        rows.append({**message, "category": category})
+    return sorted(rows, key=lambda row: (
+        CATEGORY_ORDER[row["category"]],
+        PRIORITY_ORDER.get(row["priority"], 9),
+        row["timestamp"],
+        row["id"],
+    ))
+
+
+def triage_summary(rows):
+    summary = {category: 0 for category in CATEGORY_ORDER}
+    for row in rows:
+        summary[row["category"]] += 1
+    return summary
+
+
 def read_state(root, agent):
     path = state_path(root, agent)
     if not path.exists():
@@ -622,11 +662,14 @@ def ack_message(root, agent, message_id, note=""):
     return {"status": "acked", "id": message_id, **record}
 
 
-def wait_for_messages(root, agent, timeout=0.0, poll=0.5, maximum=5.0):
+def wait_for_messages(root, agent, timeout=0.0, poll=0.5, maximum=5.0, actionable=False):
     started = time.monotonic()
     delay = poll
     while True:
         messages, invalid = read_inbox(root, agent)
+        if actionable and messages:
+            rows = triage(messages, response_references(root))
+            messages = [row for row in rows if row["category"] != "informational"]
         elapsed = time.monotonic() - started
         if messages or timeout <= 0 or elapsed >= timeout:
             return messages, invalid, not messages and timeout > 0 and elapsed >= timeout
@@ -708,6 +751,7 @@ def metrics(root, stale_seconds=STALE_STATE_SECONDS, now=None):
             "open": len(open_requests),
             "acked_unanswered": len(acked_unanswered),
             "responses": by_type["response"],
+            "resolved": len(requests) - len(open_requests),
             "open_ids": sorted(open_requests)[:20],
             "cycles": find_cycles(message_graph(messages)),
         },
@@ -1046,11 +1090,14 @@ def _content(args):
 
 def _print_inbox(messages, invalid, as_json):
     if as_json:
-        print(json.dumps({"messages": messages, "invalid": invalid},
+        print(json.dumps({"messages": messages, "invalid": invalid,
+                          "summary": triage_summary(messages) if messages and "category" in messages[0]
+                          else None},
                          indent=2, sort_keys=True, ensure_ascii=False))
         return
     for message in messages:
-        print(f"[{message['priority']:<6}] {message['timestamp']} "
+        prefix = f"[{message['category']:<13}] " if "category" in message else ""
+        print(f"{prefix}[{message['priority']:<6}] {message['timestamp']} "
               f"{message['sender']}->{message['recipient']} {message['type']:<8} "
               f"{message['id'][:8]} {message['subject']}")
     if not messages:
@@ -1087,18 +1134,24 @@ def main(argv=None):
     inbox_parser.add_argument("--agent", required=True)
     inbox_parser.add_argument("--all", action="store_true", help="include acknowledged messages")
     inbox_parser.add_argument("--limit", type=int)
+    inbox_parser.add_argument("--triage", action="store_true",
+                              help="classify action/resolved/informational and prioritize")
     inbox_parser.add_argument("--json", action="store_true")
 
     wait_parser = subparsers.add_parser("wait", parents=[root_parent],
                                        help="bounded wait for the next message")
     wait_parser.add_argument("--agent", required=True)
     wait_parser.add_argument("--timeout", type=float, default=60)
+    wait_parser.add_argument("--actionable", action="store_true",
+                             help="ignore pure ACK/broadcast messages")
     wait_parser.add_argument("--json", action="store_true")
 
     ack_parser = subparsers.add_parser("ack", parents=[root_parent],
                                       help="acknowledge a message (idempotent)")
     ack_parser.add_argument("--agent", required=True)
-    ack_parser.add_argument("message_id")
+    ack_parser.add_argument("message_id", nargs="?")
+    ack_parser.add_argument("--informational", action="store_true",
+                            help="ACK every unread ack/broadcast message")
     ack_parser.add_argument("--note", default="")
 
     status_parser = subparsers.add_parser("status", parents=[root_parent],
@@ -1203,15 +1256,29 @@ def main(argv=None):
             return 0
         if args.command == "inbox":
             messages, invalid = read_inbox(root, args.agent, include_acked=args.all)
+            if args.triage:
+                messages = triage(messages, response_references(root))
             if args.limit is not None:
                 messages = messages[:max(0, args.limit)]
             _print_inbox(messages, invalid, args.json)
             return 0
         if args.command == "wait":
-            messages, invalid, timed_out = wait_for_messages(root, args.agent, args.timeout)
+            messages, invalid, timed_out = wait_for_messages(
+                root, args.agent, args.timeout, actionable=args.actionable)
             _print_inbox(messages, invalid, args.json)
             return 3 if timed_out else 0
         if args.command == "ack":
+            if args.informational:
+                messages, _invalid = read_inbox(root, args.agent)
+                targets = [message for message in messages
+                           if message["type"] in INFORMATIONAL_TYPES]
+                results = [ack_message(root, args.agent, message["id"], args.note)
+                           for message in targets]
+                print(json.dumps({"acked": [row["id"] for row in results],
+                                  "count": len(results)}, indent=2, sort_keys=True))
+                return 0
+            if not args.message_id:
+                parser.error("ack requires a message id or --informational")
             result = ack_message(root, args.agent, args.message_id, args.note)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0

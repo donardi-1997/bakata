@@ -347,10 +347,12 @@ def workspace(root, supervisor_root=None, sandbox_root=None, active_sessions=Non
     tasks = list_tasks(root)
     claims = claims_view(root, include_expired=True)
     sandboxes = sandbox_inventory(sandbox_root)
+    resolved = bab.response_references(root)
     agents = []
     for agent in bab.load_agents(root):
         state = bab.read_state(root, agent)
         unread, invalid = bab.read_inbox(root, agent)
+        pending_triage = bab.triage_summary(bab.triage(unread, resolved))
         session = sessions.get(agent, {})
         session_id = session.get("session_id")
         active_value = "unknown"
@@ -370,6 +372,7 @@ def workspace(root, supervisor_root=None, sandbox_root=None, active_sessions=Non
             "checkpoint": state["checkpoint"] or None,
             "last_activity": state["last_activity"],
             "pending_messages": len(unread),
+            "pending_triage": pending_triage,
             "invalid_messages": len(invalid),
             "session_id": session_id,
             "session_consent": bool(session.get("consent")),
@@ -384,7 +387,8 @@ def workspace(root, supervisor_root=None, sandbox_root=None, active_sessions=Non
     candidates = []
     for row in agents:
         owned_ready = [task for task in ready if task["owner"] == row["id"]]
-        if not row["pending_messages"] and not owned_ready:
+        action_count = row["pending_triage"]["action"]
+        if not action_count and not owned_ready:
             continue
         if row["session_active"] is True:
             reason = "session busy"
@@ -396,6 +400,7 @@ def workspace(root, supervisor_root=None, sandbox_root=None, active_sessions=Non
             "agent": row["id"],
             "session_id": row["session_id"],
             "pending_messages": row["pending_messages"],
+            "pending_action": action_count,
             "ready_tasks": len(owned_ready),
             "session_active": row["session_active"],
             "reason": reason,
@@ -422,6 +427,10 @@ def workspace(root, supervisor_root=None, sandbox_root=None, active_sessions=Non
             "agents": len(agents),
             "registered": len([row for row in agents if row["registered"]]),
             "pending_messages": sum(row["pending_messages"] for row in agents),
+            "pending_action": sum(row["pending_triage"]["action"] for row in agents),
+            "pending_resolved": sum(row["pending_triage"]["resolved"] for row in agents),
+            "pending_informational": sum(
+                row["pending_triage"]["informational"] for row in agents),
             "tasks": len(tasks),
             "ready_tasks": len(ready),
             "claims": len([row for row in claims if not row["expired"]]),

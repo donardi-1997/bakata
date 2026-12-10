@@ -22,7 +22,9 @@ python scripts\bab.py init
 python scripts\bab.py status --agent A1 --goal "..." --task "..." --worktree "C:/path" --responsibility "..."
 python scripts\bab.py send --from A1 --to A2 --type request --subject "Review" --content "Please review PR #123" --priority high
 python scripts\bab.py inbox --agent A2
-python scripts\bab.py wait --agent A2 --timeout 60
+python scripts\bab.py inbox --agent A2 --triage
+python scripts\bab.py ack --agent A2 --informational
+python scripts\bab.py wait --agent A2 --timeout 60 --actionable
 python scripts\bab.py ack --agent A2 <message-id>
 python scripts\bab.py broadcast --from A1 --subject "All hands" --content "..."
 python scripts\bab.py board

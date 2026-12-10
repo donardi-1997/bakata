@@ -219,6 +219,36 @@ class SendInboxAckTest(BusTestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600 if os.name != "nt" else path.stat().st_mode & 0o777)
 
 
+class TriageTest(BusTestCase):
+    def test_open_request_is_action_and_answered_request_is_resolved(self):
+        request, _path = bab.send_message(self.root, "A3", "A1", "request", "needs work", "x")
+        rows = bab.triage(bab.read_inbox(self.root, "A1")[0],
+                          bab.response_references(self.root))
+        self.assertEqual(rows[0]["category"], "action")
+        bab.send_message(self.root, "A2", "A1", "response", "answer", "y",
+                         references=[request["id"]])
+        rows = bab.triage(bab.read_inbox(self.root, "A1")[0],
+                          bab.response_references(self.root))
+        categories = {row["id"]: row["category"] for row in rows}
+        self.assertEqual(categories[request["id"]], "resolved")
+        snapshot = bab.metrics(self.root)
+        self.assertEqual(snapshot["dependencies"]["resolved"], 1)
+        self.assertEqual(snapshot["dependencies"]["open"], 0)
+
+    def test_ordering_by_category_then_priority(self):
+        bab.send_message(self.root, "A2", "A1", "ack", "ack", "x", priority="urgent")
+        bab.send_message(self.root, "A2", "A1", "ack", "second ack", "y", priority="low")
+        bab.send_message(self.root, "A3", "A1", "request", "action", "z", priority="normal")
+        bab.send_message(self.root, "A2", "A1", "response", "answer", "w", priority="high")
+        rows = bab.triage(bab.read_inbox(self.root, "A1")[0],
+                          bab.response_references(self.root))
+        self.assertEqual([row["category"] for row in rows],
+                         ["action", "resolved", "informational", "informational"])
+        self.assertEqual([row["priority"] for row in rows[2:]], ["urgent", "low"])
+        self.assertEqual(bab.triage_summary(rows),
+                         {"action": 1, "resolved": 1, "informational": 2})
+
+
 class AgentRegistryTest(BusTestCase):
     def test_defaults_and_extension_preserve_existing_state(self):
         self.assertEqual(bab.load_agents(self.root), bab.DEFAULT_AGENTS)
@@ -527,6 +557,35 @@ class CliTest(BusTestCase):
         listed = json.loads(self.cli("agents", "--root", self.root, "list").stdout)
         self.assertIn("A6", listed["agents"])
         self.assertEqual(listed["names"]["A6"], "Payments & Checkout")
+
+    def test_inbox_triage_and_bulk_informational_ack(self):
+        request, _path = bab.send_message(self.root, "A3", "A1", "request", "action needed", "x")
+        bab.send_message(self.root, "A2", "A1", "ack", "informational", "y")
+        triaged = json.loads(self.cli("inbox", "--root", self.root, "--agent", "A1",
+                                     "--triage", "--json").stdout)
+        self.assertEqual(triaged["summary"], {"action": 1, "resolved": 0, "informational": 1})
+        self.assertEqual(triaged["messages"][0]["category"], "action")
+        acked = json.loads(self.cli("ack", "--root", self.root, "--agent", "A1",
+                                   "--informational").stdout)
+        self.assertEqual(acked["count"], 1)
+        remaining = json.loads(self.cli("inbox", "--root", self.root, "--agent", "A1",
+                                       "--json").stdout)["messages"]
+        self.assertEqual([message["id"] for message in remaining], [request["id"]])
+
+    def test_wait_actionable_ignores_informational_messages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "bus"
+            bab.init_bus(root)
+            bab.send_message(root, "A2", "A1", "ack", "ack only", "x")
+            timed = self.cli("wait", "--root", root, "--agent", "A1", "--timeout", "0.3",
+                             "--actionable", "--json", timeout=30)
+            self.assertEqual(timed.returncode, 3)
+            request, _path = bab.send_message(root, "A3", "A1", "request", "real work", "y")
+            got = self.cli("wait", "--root", root, "--agent", "A1", "--timeout", "10",
+                           "--actionable", "--json", timeout=30)
+            self.assertEqual(got.returncode, 0)
+            self.assertEqual([message["id"] for message in json.loads(got.stdout)["messages"]],
+                             [request["id"]])
 
     def test_wait_times_out_with_exit_code_three(self):
         with tempfile.TemporaryDirectory() as temporary:
