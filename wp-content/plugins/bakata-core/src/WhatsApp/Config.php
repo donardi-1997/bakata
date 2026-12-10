@@ -56,6 +56,7 @@ final class Config
         'ai_max_output_tokens' => 400,
         'ai_timeout_seconds' => 15,
         'ai_budget_micros_usd' => 0,
+        'ai_daily_call_cap' => 200,
         'ai_input_price_micros_per_mtok' => 60000,
         'ai_output_price_micros_per_mtok' => 240000,
         'monthly_budget_minor' => 0,
@@ -152,6 +153,7 @@ final class Config
         $out['ai_max_output_tokens'] = max(64, min(4096, (int) $out['ai_max_output_tokens']));
         $out['ai_timeout_seconds'] = max(3, min(30, (int) $out['ai_timeout_seconds']));
         $out['ai_budget_micros_usd'] = max(0, min(1_000_000_000_000, (int) $out['ai_budget_micros_usd']));
+        $out['ai_daily_call_cap'] = max(0, min(100000, (int) $out['ai_daily_call_cap']));
         $out['ai_input_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_input_price_micros_per_mtok']));
         $out['ai_output_price_micros_per_mtok'] = max(0, min(1_000_000_000, (int) $out['ai_output_price_micros_per_mtok']));
         foreach (['policy_shipping', 'policy_returns', 'policy_payment'] as $text) {

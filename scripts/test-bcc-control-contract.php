@@ -4,6 +4,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Automation.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Bedrock.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Control.php';
 use Bakata\Core\WhatsApp\{AiBudget,Config,ContractValidator,ControlProjection,FixedClock,IdentityVerifier,Migrator,PdoDb,Store};
@@ -52,6 +53,12 @@ co($p['quality']['injection_blocked']===1&&$p['quality']['ai_fallbacks']===1,'qu
 co($p['ai']['spent_micros_usd']===120,'AI spend aggregate');
 co($p['health']['identity_locked']===1,'identity lock aggregate');
 co($p['commerce']['recovered_revenue_minor']===125000&&$p['commerce']['profitability_minor']===null,'commerce aggregates with explicit unknown profitability');
+co(($p['quality']['satisfaction']['responses']??null)===0,'satisfaction aggregate starts empty');
+$csat=new \Bakata\Core\WhatsApp\Satisfaction($store,$clock);
+$csat->request(1);$csat->record(1,'5');
+$p=$control->build(0,$clock->now()+1);
+co(($p['quality']['satisfaction']['responses']??0)===1&&($p['quality']['satisfaction']['average']??null)===5.0,'satisfaction aggregate published to Control');
+co(ContractValidator::validate($p,$schema)===[],'projection with satisfaction validates');
 
 // The projection never contains the seeded identity or message body.
 $json=json_encode($p,JSON_UNESCAPED_UNICODE);
@@ -96,6 +103,7 @@ co(ControlProjection::cliPayload($p,1)===ControlProjection::cliPayload($p,1024),
 $invalid=$p;$invalid['transport_note']="\xB1\x31";
 co(ControlProjection::cliPayload($invalid)['error']==='projection-encoding-invalid','CLI rejects invalid UTF-8');
 $ok=ControlProjection::cliPayload($p);
-co($ok['exit']===0&&json_decode((string)$ok['json'],true)===$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
+// JSON does not preserve int vs float (5.0 becomes 5): compare values, not PHP types.
+co($ok['exit']===0&&json_decode((string)$ok['json'],true)==$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
 
 echo "BCC control contract: OK\n";

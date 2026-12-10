@@ -145,6 +145,7 @@ final class ControlProjection
                     .' WHERE direction=? AND type=? AND created_at>=? AND created_at<?',['in','unsupported',$since,$until]),
                 'injection_blocked'=>$this->auditCount('ai.injection_blocked',$since,$until),
                 'ai_fallbacks'=>$this->auditCount('ai.fallback',$since,$until),
+                'satisfaction'=>(new Satisfaction($this->store))->aggregate($since,$until),
             ],
             'commerce'=>[
                 'conversions'=>(int)($metrics['conversions']??0),
