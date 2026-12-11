@@ -1,5 +1,6 @@
 """Pure topology contracts. No production paths are written; no Docker calls."""
-import copy
+import contextlib
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch, Mock
@@ -7,6 +8,7 @@ from unittest.mock import patch, Mock
 import bakata_prod_upstream as up
 import bakata_prod_boot as boot
 import bakata_prod_runtime_adapter as adapter
+import bakata_prod_release_executor as executor
 
 REL = Path("/srv/bakata/releases/" + "a"*40 + "-" + "b"*64)
 W, D, G, N, C = ("1"*64, "2"*64, "3"*64, "4"*64, "5"*64)
@@ -123,6 +125,30 @@ class TopologyContracts(unittest.TestCase):
         data = fixture(active=True)
         data[1]["networks"][up.C1_APP]["IPAMConfig"]["IPv4Address"] = "172.30.246.4"
         self.deny_both(data)
+
+    def test_preflight_refuses_before_any_release_mutation(self):
+        runtime = adapter.RuntimeAdapter()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker, journal, current = (root / x for x in ("marker", "journal", "current"))
+            events = []
+            @contextlib.contextmanager
+            def lock():
+                events.append("locked")
+                yield
+            def check():
+                self.assertEqual(events, ["locked"])
+                runtime.release_preflight()
+            with patch.object(up, "commerce_policy_present", return_value=True), \
+                 patch.object(executor, "_point") as point, patch.object(executor, "write_journal") as write:
+                with self.assertRaisesRegex(ValueError, "commerce-runtime-swap-not-supported"):
+                    executor.install(release=REL, backup=root, current=current,
+                                     journal=journal, marker=marker, lock_factory=lock,
+                                     smoke=Mock(), runtime_apply=runtime.apply,
+                                     runtime_preflight=check, migration_policy="no-data-change")
+                point.assert_not_called()
+                write.assert_not_called()
+                self.assertFalse(marker.exists())
 
     def test_adapter_blocks_before_reconcile_or_release_read(self):
         runtime = adapter.RuntimeAdapter()

@@ -235,7 +235,7 @@ def read_journal(path):
 
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
-            migration_policy="unknown", activation=None):
+            migration_policy="unknown", activation=None, runtime_preflight=None):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
@@ -245,6 +245,8 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                "migration_policy": migration_policy,
                "verification_scope": "runtime-callback" if runtime_apply else "pointer-only"}
     with lock_factory():
+        if runtime_preflight is not None:
+            runtime_preflight()
         if runtime_apply is not None and migration_policy not in ("no-data-change", "backward-compatible"):
             raise ValueError("migration-compatibility-unverified")
         if journal_block(journal):
@@ -342,11 +344,13 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
 
 
 def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
-            lock_factory=None, marker=None):
+            lock_factory=None, marker=None, runtime_preflight=None):
     """Reconcile an interrupted transaction; never promotes on ambiguity."""
     if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
         raise ValueError("runtime-recovery-lock-smoke-marker-required")
     with (lock_factory or contextlib.nullcontext)():
+        if runtime_preflight is not None:
+            runtime_preflight()
         return _recover(current=current, journal=journal, smoke=smoke,
                         runtime_apply=runtime_apply, marker=marker)
 
@@ -469,7 +473,7 @@ def _append_ledger(path, row):
 
 
 def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime_apply=None,
-                migration_policy="unknown"):
+                migration_policy="unknown", runtime_preflight=None):
     """One fixed-path transaction; refuses until the runtime activation contract exists."""
     if not isinstance(sha, str) or not SHA_TEXT.fullmatch(sha):
         raise ValueError("invalid-sha")
@@ -526,7 +530,7 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
                          lock_factory=(lambda: operations_lock(root / "ops.lock")) if root else operations_lock,
                          migration_policy=policy,
                          activation=activation if runtime_apply is not None else None,
-                         runtime_apply=runtime_apply)
+                         runtime_apply=runtime_apply, runtime_preflight=runtime_preflight)
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise
@@ -539,7 +543,8 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
     return row
 
 
-def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=None):
+def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=None,
+         runtime_preflight=None):
     import argparse
     parser = argparse.ArgumentParser(description="Fixed production release executor; no arbitrary commands.")
     parser.add_argument("--sha", required=True)
@@ -549,7 +554,7 @@ def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=Non
     try:
         row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base,
                           runtime_apply=runtime_apply, migration_policy=migration_policy,
-                          smoke=smoke)
+                          smoke=smoke, runtime_preflight=runtime_preflight)
     except (ValueError, OSError) as exc:
         reason = str(exc)[:60] if isinstance(exc, ValueError) else "io-error"
         print(json.dumps({"schema": CLI_SCHEMA, "state": "blocked", "reason": reason}, sort_keys=True))

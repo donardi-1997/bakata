@@ -547,6 +547,13 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         self.verify(self.container, previous_release)
         self._free_staging_address()
 
+    def release_preflight(self):
+        # Called under the release executor lock before pointer/journal changes.
+        try:
+            self.require_commerce_inactive()
+        except RuntimeAdapterError as exc:
+            raise ValueError("commerce-runtime-swap-not-supported") from exc
+
     def require_commerce_inactive(self):
         # Until a reviewed multi-network swap transaction exists, refuse before
         # reconciling, removing or recreating the canonical production consumer.
@@ -618,6 +625,6 @@ def install_runtime_apply(*, sha, correlation_id, **kwargs):
     """Wire the reviewed adapter into the existing fixed-path executor."""
     from bakata_prod_release_executor import cli_install
     adapter = RuntimeAdapter(**kwargs)
-    adapter.require_commerce_inactive()
     return cli_install(sha=sha, correlation_id=correlation_id,
-                       runtime_apply=adapter.apply, migration_policy="no-data-change")
+                       runtime_apply=adapter.apply, runtime_preflight=adapter.release_preflight,
+                       migration_policy="no-data-change")

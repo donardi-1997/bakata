@@ -24,7 +24,7 @@ directory and its two files must match the PKI custody permissions.
 
 Until a separate transaction safely recreates and reattaches the pinned C1
 client with rollback and identity policy update, the production release adapter
-refuses runtime swaps while the C1 policy exists. This is a deliberate
+refuses runtime swaps while the C1 policy exists. The fixed release executor checks this under its operations lock before changing the pointer, marker or journal. This is a deliberate
 temporary release block, not a complete activation/release implementation.
 A later transaction must coordinate the existing release executor lock,
 policy transition, WordPress bind mount, network attachment, config enablement,
