@@ -178,6 +178,48 @@ final class DropifyDraftImport
             && (int)$stored->get_stock_quantity('edit')===0;
     }
 
+    /** Only fixed, reviewed messages may reach the administrator. */
+    private static function rejectionReason(\Throwable $e): string
+    {
+        if (get_class($e)!==\RuntimeException::class) {
+            return 'Error interno de importación (D00).';
+        }
+        return [
+            'Invalid source text'=>'Datos de texto del proveedor inválidos (D01).',
+            'Invalid source ID'=>'Identificador de producto o variante inválido (D02).',
+            'Import receipt pending or invalid'=>'Existe una importación pendiente o inválida (D03).',
+            'Previous product lookup failed'=>'No se pudo comprobar el producto anterior (D04).',
+            'Existing product or identity mismatch'=>'El producto anterior existe o no coincide (D05).',
+            'Cannot archive prior receipt'=>'No se pudo archivar el registro anterior (D06).',
+            'Cannot retire prior receipt'=>'No se pudo liberar el registro anterior (D07).',
+            'Active source exists or cannot be verified'=>'El producto ya existe o no se pudo comprobar (D08).',
+            'Use authenticated single NEW import; no sync or bulk import.'=>'Selecciona Crear nuevo producto y verifica la sesión (D09).',
+            'Existing variation mapping denied'=>'No se admite vincular variantes existentes en esta importación (D10).',
+            'Store mismatch'=>'La tienda seleccionada no coincide (D11).',
+            'Import already running'=>'Ya hay una importación en curso (D12).',
+            'Local draft containment not ready'=>'La preparación de borradores no está disponible (D13).',
+            'Provider detail unavailable'=>'No se pudo consultar el detalle del proveedor (D14).',
+            'Parent SKU missing or invalid'=>'El SKU del producto padre falta o es inválido (D15).',
+            'Unsupported product type'=>'Tipo de producto no compatible (D16).',
+            'Parent SKU already exists locally'=>'El SKU del producto padre ya existe en WooCommerce (D17).',
+            'Invalid description'=>'Descripción del proveedor inválida (D18).',
+            'Select 1–100 variants'=>'Selecciona entre 1 y 100 variantes (D19).',
+            'Duplicate selection'=>'Hay variantes seleccionadas más de una vez (D20).',
+            'Duplicate provider variant'=>'Identificador de variante duplicado en Dropi (D21).',
+            'Variation SKU missing or invalid'=>'Una variante tiene SKU vacío o inválido en Dropi (D22).',
+            'Variation SKU equals parent'=>'Una variante comparte el SKU del producto padre (D23).',
+            'Duplicate provider variation SKU'=>'Dos variantes comparten un mismo SKU en Dropi (D24).',
+            'Variation SKU already exists locally'=>'El SKU de una variante ya existe en WooCommerce (D25).',
+            'Ambiguous variation attributes'=>'Los atributos de una variante son ambiguos (D26).',
+            'Missing variation attributes'=>'Una variante no tiene atributos (D27).',
+            'Duplicate variation attributes'=>'Dos variantes tienen atributos idénticos (D28).',
+            'Unknown selected variation'=>'Una variante seleccionada no aparece en el detalle de Dropi (D29).',
+            'Incomplete variation attributes'=>'Una variante tiene atributos incompletos (D30).',
+            'Simple product has no variants'=>'El producto simple no admite variantes (D31).',
+            'Cannot reserve import'=>'No se pudo reservar la importación (D32).',
+        ][$e->getMessage()]??'Error interno de importación (D00).';
+    }
+
     public static function create($model,$product,$store,$action,$selected,$existing,$chosen,$saveImages=false): array
     {
         $lock = null;
@@ -219,11 +261,11 @@ final class DropifyDraftImport
             $source=$model->getProduct($id,$store[0]->token);
             if (!is_object($source) || self::id($source->id ?? '')!==$id) { throw new \RuntimeException('Provider detail unavailable'); }
             $name=self::text($source->name ?? '');
-            $sku=self::text($source->sku ?? '',100);
+            try { $sku=self::text($source->sku ?? '',100); }
+            catch (\RuntimeException $e) { throw new \RuntimeException('Parent SKU missing or invalid'); }
             $type=$source->type ?? '';
-            if (!in_array($type,['SIMPLE','VARIABLE'],true) || wc_get_product_id_by_sku($sku)) {
-                throw new \RuntimeException('Unsupported product type or existing SKU');
-            }
+            if (!in_array($type,['SIMPLE','VARIABLE'],true)) { throw new \RuntimeException('Unsupported product type'); }
+            if (wc_get_product_id_by_sku($sku)) { throw new \RuntimeException('Parent SKU already exists locally'); }
             $description=$source->description ?? '';
             if (!is_string($description) || strlen($description)>200000) { throw new \RuntimeException('Invalid description'); }
             $categories=[];
@@ -240,11 +282,12 @@ final class DropifyDraftImport
                     $vid=self::id($variant->id ?? '');
                     if (!in_array($vid,$wanted,true)) { continue; }
                     if (isset($rows[$vid])) { throw new \RuntimeException('Duplicate provider variant'); }
-                    $vsku=self::text($variant->sku ?? '',100);
+                    try { $vsku=self::text($variant->sku ?? '',100); }
+                    catch (\RuntimeException $e) { throw new \RuntimeException('Variation SKU missing or invalid'); }
                     $key=strtolower($vsku);
-                    if ($key===strtolower($sku) || isset($seen[$key]) || wc_get_product_id_by_sku($vsku)) {
-                        throw new \RuntimeException('Variation SKU conflict');
-                    }
+                    if ($key===strtolower($sku)) { throw new \RuntimeException('Variation SKU equals parent'); }
+                    if (isset($seen[$key])) { throw new \RuntimeException('Duplicate provider variation SKU'); }
+                    if (wc_get_product_id_by_sku($vsku)) { throw new \RuntimeException('Variation SKU already exists locally'); }
                     $seen[$key]=true; $values=[];
                     foreach ((array)($variant->attribute_values ?? []) as $attr) {
                         $label=self::text($attr->attribute_name ?? '',100);
@@ -344,7 +387,7 @@ final class DropifyDraftImport
             return ['success'=>true,'message'=>$message.' No se notificó a Dropi.'];
         } catch (\Throwable $e) {
             // No raw provider payloads or transport exceptions in logs/responses.
-            return ['success'=>false,'message'=>$reserved?'Importación reservada; revisar borrador y no repetir. ID: '.$created:'Importación rechazada: verificar permisos, selección NEW, SKU, datos y contención.'];
+            return ['success'=>false,'message'=>$reserved?'Importación reservada; revisar borrador y no repetir. ID: '.$created:'Importación rechazada: '.self::rejectionReason($e)];
         } finally {
             if ($lock!==null) { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
         }
