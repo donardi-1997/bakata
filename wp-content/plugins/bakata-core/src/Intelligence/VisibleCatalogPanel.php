@@ -820,17 +820,24 @@ final class VisibleCatalogPanel
         $rl=['not_requested'=>'Sin solicitud','pending'=>'Solicitud registrada, no enviada','reserved'=>'Intento reservado','completed'=>'Búsqueda finalizada, por revisar','uncertain'=>'Resultado incierto','unavailable'=>'Estado no disponible'];
         $bars=[];foreach ($research['counts'] as $k=>$count) $bars[]=['label'=>$rl[$k],'value'=>$count];
         echo AdminCharts::bars('Estado de investigación de los finalistas',$bars,'Solo las observaciones exactas de esta lista. No prueba equivalencia ni autorización de ejecución.');
+        require_once __DIR__.'/TrendRadarPublishedView.php';
+        $now=time();$trend=TrendRadarPublishedView::join($r['shortlist'],TrendRadarPublishedView::read($now),$now);
+        $bars=[];$tl=TrendRadarPublishedView::labels();
+        foreach ($trend['counts'] as $k=>$count) $bars[]=['label'=>$tl[$k]??'Estado no disponible','value'=>$count];
+        echo AdminCharts::bars('Trend Radar · señales internacionales',$bars,'Solo finalistas actuales con evidencia local revisada; no ventas, margen ni saturación verificados.');
 
-        echo '<table class="widefat striped"><thead><tr><th>Producto</th><th>Mostrado</th><th>Sugerido</th><th>Diferencia</th><th>Stock</th><th>Investigación</th><th>Expediente</th></tr></thead><tbody>';
+
+        echo '<table class="widefat striped"><thead><tr><th>Producto</th><th>Mostrado</th><th>Sugerido</th><th>Diferencia</th><th>Stock</th><th>Investigación</th><th>Trend Radar</th><th>Expediente</th></tr></thead><tbody>';
         foreach ($r['shortlist'] as $v) {
             echo '<tr><td>'.esc_html($v['external_id'].' · '.$v['title']).'</td>';
             foreach (['price','suggested','spread','stock'] as $k) echo '<td>'.esc_html(self::number($v[$k])).'</td>';
             $rs=$research['rows'][$v['identity']];
             $presentation=FunnelPanel::researchPresentation($rs['request'],$rs['attempt'],$rs['state']!=='unavailable');
             echo '<td>'.AdminCharts::badge($presentation['label'],$presentation['tone']).'</td>';
+            echo '<td>'.TrendRadarPublishedView::cell($trend['rows'][$v['identity']]).'</td>';
             echo '<td><a href="'.esc_url(ObservedMarketEvidence::url($v['identity'])).'">Investigar</a> · <a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_simulation'=>$v['identity']],admin_url('admin.php'))).'">Simular rentabilidad</a></td></tr>';
         }
-        if (!$r['shortlist']) echo '<tr><td colspan="7">Sin candidatos que cumplan estos filtros.</td></tr>';
+        if (!$r['shortlist']) echo '<tr><td colspan="8">Sin candidatos que cumplan estos filtros.</td></tr>';
         echo '</tbody></table></section>';
     }
 

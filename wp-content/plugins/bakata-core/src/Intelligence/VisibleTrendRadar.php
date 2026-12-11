@@ -147,6 +147,10 @@ final class VisibleTrendRadar
             echo '<h3>Paquete preparado · pendiente de evaluación</h3><p>Copia el JSON a un archivo privado. No se guarda ni se envía automáticamente. Desde el checkout revisado, ejecuta <code>PYTHONPATH=services/intelligence python3 -m intelligence.international_ad_packet &lt; evidencia.json</code>. No pegues credenciales ni datos personales en las referencias.</p>';
             echo '<textarea readonly class="large-text" rows="10">'.esc_textarea(json_encode($packet,JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE)).'</textarea>';
         }
-        echo '<p>Preparar evidencia no confirma demanda, ventas, saturación ni autoriza publicidad. La evaluación se realiza fuera de WordPress; todavía no se importa su resultado al dashboard.</p></section>';
+        require_once __DIR__.'/TrendRadarPublishedView.php';
+        $now=time();
+        $view=TrendRadarPublishedView::join([$row],TrendRadarPublishedView::read($now),$now);
+        echo '<h3>Resultado de la última publicación local</h3><p>'.TrendRadarPublishedView::cell($view['rows'][$id]).'</p>';
+        echo '<p>Preparar evidencia no confirma demanda, ventas, saturación ni autoriza publicidad. La evaluación y publicación siguen siendo pasos locales del operador.</p></section>';
     }
 }
