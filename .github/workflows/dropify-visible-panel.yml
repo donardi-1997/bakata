@@ -14,6 +14,12 @@ on:
       - 'services/intelligence/intelligence/local_onnx_e5.py'
       - 'services/intelligence/tests/test_catalog_export_input.py'
       - 'services/intelligence/tests/test_semantic_vector_cache.py'
+      - 'services/intelligence/intelligence/semantic_relevance_review.py'
+      - 'services/intelligence/intelligence/semantic_review_ui.py'
+      - 'services/intelligence/tests/test_semantic_relevance_review.py'
+      - 'services/intelligence/tests/test_semantic_review_ui.py'
+      - 'services/intelligence/examples/semantic-review-exploratory-queries.json'
+      - 'qa/semantic-review-ui.mjs'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketReturn.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketFixtureReceipt.php'
@@ -325,3 +331,21 @@ jobs:
         if: always()
         run: |
           if [[ -f .env ]]; then docker compose down -v; fi
+  semantic-review-browser:
+    # Standalone HTML fixture; no WordPress, database or provider calls.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bci-qa-dependencies
+      - name: Validate blind projection and offline browser review
+        env:
+          PYTHONPATH: services/intelligence
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s services/intelligence/tests -p test_semantic_review_ui.py -v
+          node --check qa/semantic-review-ui.mjs
+          node qa/semantic-review-ui.mjs
