@@ -34,7 +34,7 @@ final class AdminNavigation
         'bakata-bcc-inbox'=>['nav_group'=>'Comercio','nav_label'=>'WhatsApp','workspace'=>'Comercio',
             'title'=>'BCC WhatsApp','description'=>'Conversaciones y atención al cliente.','reader'=>null,'direct'=>true],
         'bakata-analytics'=>['nav_group'=>'Analítica','nav_label'=>'Medición y atribución','workspace'=>'Analítica',
-            'title'=>'Analítica avanzada','description'=>'Consentimiento, medición y atribución.','reader'=>null,'direct'=>true],
+            'title'=>'Analítica avanzada','description'=>'Eventos observados, atribución, rentabilidad y privacidad; sin estimaciones globales.','reader'=>null,'direct'=>true],
         'bakata-dropi-connection'=>['nav_group'=>'Configuración','nav_label'=>'Integraciones','workspace'=>null],
     ];
 

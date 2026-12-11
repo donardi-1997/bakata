@@ -32,6 +32,28 @@ final class AnalyticsStore
         return $this->db->insert($table, $data, ['%s','%s','%s','%s','%d','%s','%s']) === 1;
     }
 
+    /** Aggregate only the local event ledger; distinguish read failure from zero rows.
+     * No attributes, transaction references, customer data or monetary totals are read.
+     */
+    public function observedCounts(int $since, int $until): ?array
+    {
+        if ($since <= 0 || $until <= $since || !method_exists($this->db,'prepare') || !method_exists($this->db,'get_results')) return null;
+        $sql=$this->db->prepare("SELECT event_name, COUNT(*) AS total FROM {$this->table('events')} WHERE occurred_at >= %d AND occurred_at < %d GROUP BY event_name",$since,$until);
+        if (!is_string($sql) || $sql==='') return null;
+        $rows=$this->db->get_results($sql,ARRAY_A);
+        if (!is_array($rows) || !empty($this->db->last_error)) return null;
+        $counts=array_fill_keys(array_map(static fn(EventName $name):string=>$name->value,EventName::cases()),0);
+        $seen=[];
+        foreach ($rows as $row) {
+            $name=$row['event_name']??null;$total=$row['total']??null;
+            if (!is_string($name)||!array_key_exists($name,$counts)||isset($seen[$name])
+                || (!is_int($total)&&!(is_string($total)&&ctype_digit($total)))
+                || (int)$total<0) return null;
+            $seen[$name]=true;$counts[$name]=(int)$total;
+        }
+        return $counts;
+    }
+
     public function summary(int $since = 0): array
     {
         $empty = ['events'=>0,'page_views'=>0,'orders'=>0,'purchases'=>0,'refunds'=>0,'value_minor'=>0];
