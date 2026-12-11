@@ -1,5 +1,6 @@
 """Offline integration tests for the first guarded release handoff."""
 import contextlib
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import Mock,patch
@@ -71,7 +72,13 @@ class HandoffTests(unittest.TestCase):
         self.session.archive.read.return_value=None
         self.session.review=({"backup":{"name":"fixture","manifest_sha256":ident(91),
                          "receipt_sha256":ident(92)}},{},ident(90))
-        self.session.backend.current=Path("/synthetic/current")
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        previous=root/self.row["old_release"]
+        previous.mkdir()
+        self.session.backend.current=root/"current"
+        self.session.backend.current.symlink_to(previous,target_is_directory=True)
         self.migration=Mock(return_value="no-data-change")
         self.smoke=Mock()
         self.receipt={"state":"switching","c1_transaction":self.tx,
