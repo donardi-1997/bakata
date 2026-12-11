@@ -79,5 +79,51 @@ class IdentityTests(unittest.TestCase):
                     identity.validate(tmp)
 
 
+
+    def test_reviewed_execution_proposal(self):
+        root = Path(__file__).resolve().parents[1]
+        row = identity.validate_execution(root)
+        self.assertIsNone(row["trust_policy"])
+        self.assertIsNone(row["dispatcher_actor_id"])
+        self.assertFalse(row["activation"])
+        self.assertFalse(row["execution_authority"])
+        statement = row["inline_policy"]["Statement"][0]
+        self.assertEqual(statement["Action"], "ssm:SendCommand")
+        self.assertEqual(len(statement["Resource"]), 2)
+        self.assertNotIn("*", "".join(statement["Resource"]))
+
+    def test_execution_proposal_rejects_scope_drift(self):
+        for mutation in ("wildcard", "qa", "shell", "read-output", "trust",
+                         "actor", "active", "document-version", "receipt"):
+            row = identity.expected_execution_contract()
+            st = row["inline_policy"]["Statement"][0]
+            if mutation == "wildcard":
+                st["Resource"].append("*")
+            elif mutation == "qa":
+                st["Resource"][1] = st["Resource"][1].replace(
+                    "mi-071156ed6317fad48", "mi-0a10430256ad6f22d")
+            elif mutation == "shell":
+                st["Resource"][0] = st["Resource"][0].replace(
+                    "Bakata-Prod-Deploy", "AWS-RunShellScript")
+            elif mutation == "read-output":
+                st["Action"] = ["ssm:SendCommand", "ssm:GetCommandInvocation"]
+            elif mutation == "trust":
+                row["trust_policy"] = {"Statement": []}
+            elif mutation == "actor":
+                row["dispatcher_actor_id"] = "306037785"
+            elif mutation == "active":
+                row["activation"] = True
+            elif mutation == "document-version":
+                row["document"]["version"] = "$LATEST"
+            else:
+                row["receipt_channel"] = "verified"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / identity.EXECUTION_PATH
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(row), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "scope-drift"):
+                    identity.validate_execution(tmp)
+
+
 if __name__ == "__main__":
     unittest.main()

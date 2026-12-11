@@ -200,6 +200,20 @@ add_action('admin_enqueue_scripts', static function (): void {
     ]);
 });
 
+// Product list styling: preserve WooCommerce and extension columns without modifying vendor code.
+add_action('admin_enqueue_scripts', static function (string $hook): void {
+    if ($hook !== 'edit.php') {
+        return;
+    }
+    $screen = get_current_screen();
+    if (!$screen || $screen->id !== 'edit-product' || $screen->post_type !== 'product') {
+        return;
+    }
+    $css = __DIR__ . '/assets/product-list-admin.css';
+    wp_enqueue_style('bakata-product-list-admin', plugins_url('assets/product-list-admin.css', __FILE__), [],
+        (string) (filemtime($css) ?: '1'));
+}, 100);
+
 // Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';

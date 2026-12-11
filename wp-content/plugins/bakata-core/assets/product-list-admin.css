@@ -1,0 +1,41 @@
+/* Desktop product list: let extension columns participate in the table layout.
+ * Below the WordPress breakpoint, keep its native expandable list behavior. */
+@media screen and (min-width: 783px) {
+  body.edit-php.post-type-product #posts-filter {
+    overflow-x: auto;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts {
+    table-layout: auto !important;
+    width: 100%;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
+    > :is(thead, tbody, tfoot) > tr > :is(th, td)[class*="column-"]:not(.column-thumb, .column-featured) {
+    width: auto !important;
+    min-width: 76px;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: anywhere;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
+    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-name {
+    min-width: 220px;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
+    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-date {
+    min-width: 132px;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
+    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-thumb {
+    width: 52px !important;
+  }
+
+  body.edit-php.post-type-product #posts-filter > table.wp-list-table.posts
+    > :is(thead, tbody, tfoot) > tr > :is(th, td).column-featured {
+    width: 28px !important;
+  }
+}

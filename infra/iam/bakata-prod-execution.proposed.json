@@ -1,0 +1,40 @@
+{
+  "schema": "bakata-bco-prod-execution-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionExecution",
+  "trust_policy": null,
+  "required_oidc_claims": {
+    "aud": "sts.amazonaws.com",
+    "sub": "repo:donardi-1997@306037785/bakata@1472601840:environment:production",
+    "repository_id": "1472601840",
+    "repository_owner_id": "306037785",
+    "ref": "refs/heads/main",
+    "environment": "production",
+    "workflow": "Bakatá Control deploy"
+  },
+  "dispatcher_actor_id": null,
+  "dispatcher_identity_verified": false,
+  "document": {
+    "name": "Bakata-Prod-Deploy",
+    "version": "1",
+    "hash_type": "Sha256",
+    "hash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949"
+  },
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "SendOnlyReviewedProductionDocumentToRegisteredNode",
+        "Effect": "Allow",
+        "Action": "ssm:SendCommand",
+        "Resource": [
+          "arn:aws:ssm:us-east-1:765761474007:document/Bakata-Prod-Deploy",
+          "arn:aws:ssm:us-east-1:765761474007:managed-instance/mi-071156ed6317fad48"
+        ]
+      }
+    ]
+  },
+  "receipt_channel": "not-configured",
+  "execution_authority": false
+}
