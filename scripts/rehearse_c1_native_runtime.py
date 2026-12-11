@@ -17,12 +17,13 @@ import rehearse_c1_prod_topology as f
 from bakata_c1_runtime_profile import CommerceRuntime
 from bakata_c1_release_callbacks import ReleaseCallbacks
 from bakata_c1_descriptor import PreparedStore, require_boot_clear
+from bakata_c1_stopped_recovery import recover_pending
 from test_bakata_prod_release_executor import backup_fixture, NOW
 from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "204e4703df1455efce2cf23175df9028c1ed7a96"
+f.TOPOLOGY = "bcb2b048182feb6b4d913f7a54176657e06ad07e"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 BOOT_LOCK = Path("/run/lock/bakata-c1-native-boot-proof.lock")
@@ -73,6 +74,33 @@ class NativeBackend(f.RealFixtureBackend):
         for name, nid in ((up.NETWORK, record["base_network_id"]),
                           (up.C1_APP, record["old_policy"]["app_network_id"])):
             assert f.one("network", name)["Id"] == nid
+
+    def prepare_recovery(self, record, database_id, start_wordpress_id):
+        # This fixture covers stable canonical slots after daemon restart.
+        # The reviewed boot validator checks exact images, immutable mounts,
+        # DB volume, gateway profile and stopped endpoints before any start.
+        policy = up.read_commerce_policy()
+        canonical = f.row(up.WP)
+        db = f.row(up.DB)
+        assert db["id"] == database_id
+        assert not canonical["running"] and not db["running"]
+        assert canonical["id"] == policy["wordpress_id"]
+        assert canonical["id"] in (record["old_policy"]["wordpress_id"], record["candidate_id"])
+        release = up.RELEASES / record["new_release" if canonical["id"] == record["candidate_id"] else "old_release"]
+        assert f.boot.validate_pinned(f.one("network",up.NETWORK),canonical,db,release,
+                                      commerce=up.commerce_context()) == (False,False)
+        self.profile(f.one("container",canonical["id"]),record,
+                     "candidate" if canonical["id"] == record["candidate_id"] else "original")
+        if start_wordpress_id is not None:
+            assert start_wordpress_id == canonical["id"]
+        f.docker("start", database_id)
+        retry(lambda: f.docker("exec", database_id, "healthcheck.sh", "--connect", "--innodb_initialized",
+                               check=False).returncode == 0)
+        if start_wordpress_id is not None:
+            f.docker("start", start_wordpress_id)
+            retry(lambda: f.docker("exec",start_wordpress_id,"php","-r",
+                                  'if(!@fsockopen("127.0.0.1",80))exit(1);',
+                                  check=False).returncode == 0)
 
     def verify_original(self, record):
         identity = record["old_policy"]["wordpress_id"]
@@ -238,9 +266,9 @@ def trial(fixture, old, new, phase):
     mark("SIGKILL_"+phase+"_PASS")
 
 
-def integrated_trial(fixture, old, new, phase):
+def integrated_trial(fixture, old, new, phase, cold=False):
     """Drive actual install/recover and durable receipts; no synthetic outer transitions."""
-    root = fixture/("integrated-"+phase)
+    root = fixture/("cold-"+phase if cold else "integrated-"+phase)
     root.mkdir(mode=0o700)
     policy = up.read_commerce_policy()
     record = {"schema": journal.SCHEMA, "transaction": secrets.token_hex(32),
@@ -303,7 +331,21 @@ def integrated_trial(fixture, old, new, phase):
         assert marker.exists()
         decision = outer.read_journal(root/"outer.json")
         assert decision["state"] == ("succeeded" if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared") else "verifying")
-        result = outer.recover(**arguments())
+        if cold:
+            f.docker("stop", up.WP, up.DB)
+            before = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+            f.run("systemctl","restart","docker.service",timeout=120)
+            after = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+            assert before and after and before != after
+            assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
+            result = recover_pending(ledger=journal.Journal(root/"transaction.json"),
+                                     outer_path=root/"outer.json", marker=marker,
+                                     current=root/"current",
+                                     lock_factory=lambda: outer.operations_lock(BOOT_LOCK),
+                                     backend_factory=lambda prepared: NativeBackend(root,prepared),
+                                     smoke=arguments()["smoke"])
+        else:
+            result = outer.recover(**arguments())
         assert result["state"] == ("succeeded" if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared") else "rolled-back")
     assert not marker.exists()
     expected = new if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared", "success") else old
@@ -322,7 +364,7 @@ def integrated_trial(fixture, old, new, phase):
     assert f.one("container", policy["gateway_id"])["Id"] == policy["gateway_id"]
     verify_marker(f.row(up.WP)["id"], expected)
     f.validate(expected, active=True)
-    mark("INTEGRATED_"+phase+"_PASS")
+    mark(("COLD_" if cold else "INTEGRATED_")+phase+"_PASS")
     return expected
 
 
@@ -448,6 +490,15 @@ def main():
         mark("native_runtime_data_preserved")
         mark("real_release_executor_callbacks_PASS")
         prove_systemd_boot(fixture, old)
+        f.docker("start", up.DB)
+        retry(lambda: f.docker("exec", up.DB, "healthcheck.sh", "--connect", "--innodb_initialized", check=False).returncode == 0)
+        f.docker("start", up.WP)
+        retry(lambda: f.docker("exec", up.WP, "php", "-r", 'if(!@fsockopen("127.0.0.1",80))exit(1);',check=False).returncode == 0)
+        for phase in ("before-inner-journal", "verified", "outer-terminal", "archive-cleared"):
+            active = integrated_trial(fixture, old, new, phase, cold=True)
+            if active == new:
+                old, new = new, old
+        mark("pending_daemon_restart_recovery_PASS")
 
 
 if __name__ == "__main__":
