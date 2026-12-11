@@ -2,7 +2,8 @@ import copy
 from datetime import datetime, timedelta, timezone
 import json
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import ecr_solo_publish as p
 import ecr_solo_preflight as pre
@@ -98,6 +99,24 @@ class SoloPublishTests(unittest.TestCase):
                              ("imageScanningConfiguration", {}), ("repositoryName", "other")):
             with self.assertRaises(ValueError):
                 p.verify_repositories({"repositories": [dict(row, **{field: value})]}, target)
+
+    def test_any_local_scan_failure_prevents_role_assumption(self):
+        r = receipt()
+        for target in pre.TARGETS:
+            r["images"][target] = {"artifact": target, "archive_sha256": H, "image_id": "sha256:" + H}
+        a = p.approval_for(r, H, IDENTITY, OPERATOR, AT, NONCE)
+        for index in (0, 6, 12):
+            tools = Mock()
+            tools.scan.side_effect = [None] * index + [ValueError("strict scan failed")]
+            with patch.object(p, "now", return_value=AT), patch.object(p, "read", return_value={"tag": "candidate"}), \
+                    patch.object(p, "sha256", return_value=H), patch.object(p, "refresh") as refresh, \
+                    patch.object(p, "aws_command") as aws:
+                with self.assertRaisesRegex(ValueError, "strict scan failed"):
+                    p.scan_then_assume(tools, Path("root"), Path("out"), r, H, a, Path("approval"),
+                                       H, "profile", OPERATOR)
+                self.assertEqual(tools.scan.call_count, index + 1)
+                refresh.assert_not_called()
+                aws.assert_not_called()
 
     def test_ambient_credentials_are_not_used(self):
         with patch.dict(p.os.environ, {"AWS_ACCESS_KEY_ID": "ambient", "AWS_SESSION_TOKEN": "ambient",

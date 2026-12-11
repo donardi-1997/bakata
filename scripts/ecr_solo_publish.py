@@ -91,6 +91,9 @@ def approval_for(receipt, receipt_hash, identity, operator_role, at, nonce):
             and receipt.get("publisher_role_arn") == pre.ROLE_ARN
             and receipt.get("source_ref") == pre.REF and receipt.get("workflow") == pre.WORKFLOW
             and receipt.get("repository") == pre.REPOSITORY
+            and type(receipt.get("source_commit")) is str and pre.SHA.fullmatch(receipt["source_commit"])
+            and type(receipt.get("run_id")) is str and pre.NUMBER.fullmatch(receipt["run_id"])
+            and type(receipt.get("run_attempt")) is str and pre.NUMBER.fullmatch(receipt["run_attempt"])
             and set(receipt["images"]) == pre.TARGETS
             and HASH.fullmatch(receipt.get("release_index_sha256", "")), "invalid preflight receipt")
     at = at.replace(microsecond=0)
@@ -267,6 +270,7 @@ class LocalTools:
 def approve(work, profile, operator_role, receipt_hash, output):
     require_local()
     require_outside_checkout(work)
+    require_outside_checkout(output)
     with tempfile.TemporaryDirectory(prefix="bakata-ecr-approval-") as temp:
         root = Path(temp)
         receipt, actual_hash = reverify(work, root)
@@ -281,6 +285,27 @@ def approve(work, profile, operator_role, receipt_hash, output):
         row = approval_for(receipt, actual_hash, identity, operator_role, now(), secrets.token_hex(16))
         pre.write_new(output, row)
     return sha256(output)
+
+
+def scan_then_assume(tools, root, out, receipt, receipt_hash, approval, approval_path,
+                     approval_hash, profile, operator_role):
+    require(set(receipt["images"]) == pre.TARGETS, "incomplete local scan set")
+    for target, row in sorted(receipt["images"].items()):
+        require(now() < parse_time(approval["expires_at"]), "publication approval expired")
+        bundle = root / "bundles" / row["artifact"]
+        m = read(bundle / "manifest.json")
+        require(sha256(bundle / "image.tar.gz") == row["archive_sha256"], "archive changed")
+        tools.docker("load", "-i", str(bundle / "image.tar.gz"))
+        tools.identity(m["tag"], row["image_id"])
+        tools.scan(row["image_id"], "docker", out / target / "local", row["image_id"])
+    refresh(receipt)
+    require(sha256(approval_path) == approval_hash, "approval changed during scan")
+    identity = aws_command(("sts", "get-caller-identity"), source_env(), root, profile)
+    validate_approval(approval, receipt, receipt_hash, identity, operator_role, now())
+    session_name = "bakata-ecr-" + approval["nonce"]
+    response = aws_command(("sts", "assume-role", "--role-arn", pre.ROLE_ARN, "--role-session-name",
+                            session_name, "--duration-seconds", str(ROLE_SECONDS)), source_env(), root, profile)
+    return session_env(response, approval, now())
 
 
 def execute(work, profile, operator_role, approval_path, approval_hash):
@@ -303,22 +328,8 @@ def execute(work, profile, operator_role, approval_path, approval_hash):
         tools = LocalTools(root)
         # All thirteen archives must pass a fresh local scan BEFORE obtaining
         # publication credentials or pushing any image.
-        for target, row in sorted(receipt["images"].items()):
-            bundle = root / "bundles" / row["artifact"]
-            m = read(bundle / "manifest.json")
-            require(sha256(bundle / "image.tar.gz") == row["archive_sha256"], "archive changed")
-            tools.docker("load", "-i", str(bundle / "image.tar.gz"))
-            tools.identity(m["tag"], row["image_id"])
-            tools.scan(row["image_id"], "docker", out / target / "local", row["image_id"])
-        refresh(receipt)
-        require(sha256(approval_path) == approval_hash, "approval changed during scan")
-        identity = aws_command(("sts", "get-caller-identity"), source_env(), root, profile)
-        validate_approval(approval, receipt, receipt_hash, identity, operator_role, now())
-        session_name = "bakata-ecr-" + approval["nonce"]
-        response = aws_command(("sts", "assume-role", "--role-arn", pre.ROLE_ARN, "--role-session-name",
-                                session_name, "--duration-seconds", str(ROLE_SECONDS)), source_env(), root, profile)
-        env, arn, expires = session_env(response, approval, now())
-        del response
+        env, arn, expires = scan_then_assume(tools, root, out, receipt, receipt_hash,
+                                              approval, approval_path, approval_hash, profile, operator_role)
 
         def aws(*args, raw=False):
             require(now() < min(expires, parse_time(approval["expires_at"])), "publication authorization expired")
