@@ -285,6 +285,8 @@ echo "Observed funnel batch research states and stale request separation PASS\n"
 /* Local bulk registration: exact binding, partial rejection, replay and whole-selection validation. */
 $token=static fn(array $r):string=>$r['identity'].'|'.$r['observed_at'].'|'.$r['digest'];
 $bulkRows=$panel::observedSearch(['bk_q'=>'Prueba paginada','bk_status'=>'review'],1,$now+9)['rows'];
+$bulkRows=array_values(array_filter($bulkRows,static fn(array $row):bool=>$request::current($row['identity'],$row['observed_at'],$row['digest'])===null));
+$ck(count($bulkRows)>=3);
 $bulkTokens=[$token($bulkRows[0]),$token($bulkRows[1])];
 $ck($request::current($bulkRows[0]['identity'],$bulkRows[0]['observed_at'],$bulkRows[0]['digest'])===null);
 foreach ( [[],[$bulkTokens[0],$bulkTokens[0]],array_fill(0,21,$bulkTokens[0]),[$bulkTokens[0],'bad'],['key'=>$bulkTokens[0]]] as $invalidSelection) {
