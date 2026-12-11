@@ -24,6 +24,7 @@ LOCK = Path("/run/lock/bakata-candidate-ops.lock")
 FENCE = Path("/var/lib/bakata-c1-swap/access-fence")
 INSTALL_MARKER = Path("/var/lib/bakata/production/installation-in-progress")
 INNER_JOURNAL = Path("/var/lib/bakata-c1-swap/transaction.json")
+INITIAL_JOURNAL = Path("/var/lib/bakata-c1-swap/initial-activation.json")
 STATUS = Path("/var/lib/bakata/production/scheduler-status.json")
 DOCKER = "/usr/bin/docker"
 SCHEMA = "bakata-scheduler-status-v1"
@@ -160,7 +161,7 @@ def run_locked(base):
         # The same nonblocking release lock is held before any WP/DB
         # inventory. A persistent latch also survives an interrupted owner.
         if any(path.exists() or path.is_symlink()
-               for path in (FENCE, INSTALL_MARKER, INNER_JOURNAL)):
+               for path in (FENCE, INSTALL_MARKER, INNER_JOURNAL, INITIAL_JOURNAL)):
             publish({**base, "decision": "policy-hold",
                      "error_code": "release-fenced",
                      "unknown_hooks": 0, "review_required_hooks": 0})

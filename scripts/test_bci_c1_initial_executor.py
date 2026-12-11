@@ -1,5 +1,6 @@
 """Exercise real durable journal with synthetic backend, never live Docker."""
 import contextlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -115,7 +116,8 @@ class InitialExecutorTests(unittest.TestCase):
         def executor(check=None):
             return InitialExecutor(ledger,backend,lock_factory=contextlib.nullcontext,
                 preflight=lambda row:None,verify_containment=lambda row:None,
-                fence_factory=Fence,checkpoint=check)
+                fence_factory=Fence,checkpoint=check,
+                outer_path=root/"outer.json",outer_marker=root/"installation-in-progress")
         return row,ledger,backend,executor(checkpoint),executor()
 
     def test_success_archives_before_reopen(self):
@@ -219,6 +221,34 @@ class InitialExecutorTests(unittest.TestCase):
         row,ledger,b,x,recover=self.fixture()
         with self.assertRaisesRegex(ValueError,"defer-requires-cold"):
             recover.recover(row["transaction"],defer_reopen=True)
+
+    def test_initial_refuses_other_pending_transactions(self):
+        for name in ("transaction.json","installation-in-progress","outer.json"):
+            with self.subTest(name=name):
+                row,ledger,b,x,recover=self.fixture()
+                path=ledger.path.parent/name
+                if name=="outer.json":
+                    path.write_text(json.dumps({"schema":"bakata-prod-release-receipt-v1",
+                                                "state":"verifying"}))
+                    path.chmod(0o600)
+                else:
+                    path.symlink_to(ledger.path.parent/"missing")
+                with self.assertRaisesRegex(ValueError,"c1-initial-.*-pending"):
+                    x.activate(row)
+                self.assertIsNone(ledger.read())
+                self.assertEqual(b.events,[])
+                self.assertFalse(x.fence.path.exists())
+
+    def test_recovery_refuses_concurrent_swap_before_mutation(self):
+        row,ledger,b,x,recover=self.fixture("verified")
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        (ledger.path.parent/"transaction.json").touch()
+        events=list(b.events)
+        with self.assertRaisesRegex(ValueError,"swap-pending"):
+            recover.recover(row["transaction"])
+        self.assertEqual(b.events,events)
+        self.assertTrue(recover.fence.bound(row["transaction"]))
 
     def test_unknown_transaction_refused(self):
         row,ledger,b,x,recover=self.fixture("prepared")

@@ -4,6 +4,7 @@ After=docker.service bakata-prod-runtime.service
 Requires=docker.service
 ConditionPathExists=/run/lock/bakata-candidate-ops.lock
 ConditionPathExists=!/var/lib/bakata-c1-swap/access-fence
+ConditionPathExists=!/var/lib/bakata-c1-swap/initial-activation.json
 ConditionPathExists=!/var/lib/bakata/production/installation-in-progress
 ConditionPathExists=!/var/lib/bakata-c1-swap/transaction.json
 

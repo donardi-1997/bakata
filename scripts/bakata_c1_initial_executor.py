@@ -12,16 +12,19 @@ import bakata_c1_initial_activation as a
 import bakata_c1_swap_journal as j
 from bakata_c1_access_fence import AccessFence
 from bakata_c1_boot_handoff import require_runtime_unit_ready
+from bakata_c1_descriptor import OUTER, MARKER, read_outer
 
 
 class InitialExecutor:
     def __init__(self, ledger, backend, *, lock_factory, preflight,
-                 verify_containment, fence_factory=AccessFence, checkpoint=None):
+                 verify_containment, fence_factory=AccessFence, checkpoint=None,
+                 outer_path=OUTER, outer_marker=MARKER):
         j.require(all(callable(x) for x in (lock_factory,preflight,verify_containment)),
                   "c1-initial-verifiers-required")
         self.ledger,self.backend=ledger,backend
         self.lock_factory,self.preflight=lock_factory,preflight
         self.containment=verify_containment
+        self.outer_path,self.outer_marker=Path(outer_path),Path(outer_marker)
         self.fence=fence_factory(ledger)
         self.checkpoint=checkpoint or (lambda phase:None)
 
@@ -40,7 +43,20 @@ class InitialExecutor:
                   plan.get("reason","c1-initial-reconciliation-required"))
         return data,plan["state"]
 
+    def require_exclusive_initial(self):
+        # The lock is shared by release and initial activation writers.
+        # Never infer absence from a dangling symlink or a nonterminal receipt.
+        sibling=self.ledger.path.parent/j.JOURNAL.name
+        j.require(not sibling.exists() and not sibling.is_symlink(),
+                  "c1-initial-swap-pending")
+        j.require(not self.outer_marker.exists() and not self.outer_marker.is_symlink(),
+                  "c1-initial-outer-marker-pending")
+        receipt=read_outer(self.outer_path)
+        j.require(receipt is None or receipt.get("state") in ("succeeded","rolled-back"),
+                  "c1-initial-outer-receipt-pending")
+
     def guard(self,row):
+        self.require_exclusive_initial()
         self.fence.verify_closed(row["transaction"])
         self.containment(row)
 
@@ -54,6 +70,7 @@ class InitialExecutor:
         j.require(prepared["phase"]=="prepared","c1-initial-not-prepared")
         with self.lock_factory():
             self.ledger.custody()
+            self.require_exclusive_initial()
             tx=prepared["transaction"]
             j.require(self.ledger.read() is None and self.archive(tx).read() is None,
                       "c1-initial-transaction-exists")
@@ -97,6 +114,7 @@ class InitialExecutor:
         j.require(not defer_reopen or cold,"c1-initial-defer-requires-cold")
         with self.lock_factory():
             self.ledger.custody()
+            self.require_exclusive_initial()
             row=self.ledger.read()
             archived=self.archive(transaction).read()
             j.require(row is not None or archived is not None,"c1-initial-recovery-unbound")
@@ -126,6 +144,7 @@ class InitialExecutor:
         """Post-boot only: no Docker mutation, no replay, no latch recreation."""
         with self.lock_factory():
             self.ledger.custody()
+            self.require_exclusive_initial()
             require_runtime_unit_ready(self.fence)
             self.fence.verify_closed(transaction)
             row=self.archive(transaction).read()

@@ -59,10 +59,12 @@ class ReleaseFenceTests(unittest.TestCase):
         self.fence = self.root / "access-fence"
         self.marker = self.root / "install-marker"
         self.inner = self.root / "transaction"
+        self.initial = self.root / "initial-activation.json"
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         for key, value in (("LOCK",self.lock),("FENCE",self.fence),
-                           ("INSTALL_MARKER",self.marker),("INNER_JOURNAL",self.inner)):
+                           ("INSTALL_MARKER",self.marker),("INNER_JOURNAL",self.inner),
+                           ("INITIAL_JOURNAL",self.initial)):
             stack.enter_context(patch.object(runner,key,value))
         # Root custody remains a live requirement; emulate host owner on nonroot CI.
         real_fstat = os.fstat
@@ -82,7 +84,7 @@ class ReleaseFenceTests(unittest.TestCase):
         self.assertEqual(self.publish.call_args.args[0]["decision"],"policy-hold")
 
     def test_each_durable_marker_blocks_before_inventory(self):
-        for path in (self.fence,self.marker,self.inner):
+        for path in (self.fence,self.marker,self.inner,self.initial):
             with self.subTest(path=path.name):
                 path.touch()
                 self.assert_held()
