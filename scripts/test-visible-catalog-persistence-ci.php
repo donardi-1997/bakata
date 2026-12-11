@@ -331,3 +331,48 @@ $ck($request::pilotPlan(1,$now+86410)['pending']===[]);
 $ck($attempt::pilotQuota()===$quota);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Read-only pilot plan and exhausted quota PASS\n";
+
+/* Read-only fixture market return: a dedicated domain/key, never a production import. */
+require_once WP_PLUGIN_DIR.'/bakata-core/src/Intelligence/ObservedMarketReturn.php';
+$return=\Bakata\Core\Intelligence\ObservedMarketReturn::class;
+$packet=$request::snapshot($bulkRows[0]['identity'],$now+10);
+$binding=array_intersect_key($packet,array_flip(['identity','request_id','observed_at','observation_digest','requested_at']));
+$key=str_repeat('k',32);
+$body=['schema'=>'bakata-fixture-market-return-v1','batch_id'=>str_repeat('b',64),'binding'=>$binding,
+    'closed_at'=>$now+10,'issued_at'=>$now+10,'fixture_only'=>true,'transport_verified'=>false,'coverage_verified'=>false,
+    'commercial_authorized'=>false,'dispatch_authorized'=>false,'spend_authorized'=>false,'persistence_authorized'=>false,
+    'slots'=>[['source'=>'easy','state'=>'ok','journal_receipt_sha256'=>str_repeat('a',64),'response_sha256'=>str_repeat('c',64),
+        'returned'=>1,'references'=>[['external_id'=>'fixture-1','title'=>'Termo acero 500 ml','url'=>'https://www.easy.com.co/termo/p',
+            'price_minor'=>3990000,'currency'=>'COP','available'=>true,'equivalence'=>'unreviewed']]]]];
+$sign=static function(array $value,string $domain="bakata-fixture-market-return-v1\0") use ($key):string {
+    $raw=json_encode($value,JSON_THROW_ON_ERROR);
+    return json_encode(['payload'=>$raw,'mac'=>hash_hmac('sha256',$domain.$raw,$key)],JSON_THROW_ON_ERROR);
+};
+$rejectMarket=static function(callable $fn):void {
+    try {$fn();} catch(InvalidArgumentException) {return;}
+    throw new LogicException('Invalid market return accepted');
+};
+$envelope=$sign($body);
+wp_set_current_user(0);
+$rejectMarket(static fn()=>$return::verify($envelope,$key,$now+10));
+wp_set_current_user(1);
+$verified=$return::verify($envelope,$key,$now+10);
+$ck($verified['binding']===$binding&&$verified['slots'][0]['references'][0]['price_minor']===3990000);
+$ck(!$verified['persistence_authorized']&&!$verified['commercial_authorized']);
+$ck($verified===$return::verify($envelope,$key,$now+10));
+$rejectMarket(static fn()=>$return::verify($envelope,str_repeat('x',32),$now+10));
+$rejectMarket(static fn()=>$return::verify($sign($body,"bakata-cost-return-v1\0"),$key,$now+10));
+$rejectMarket(static fn()=>$return::verify($envelope,$key,$now+71));
+foreach (['fixture_only'=>false,'commercial_authorized'=>true,'persistence_authorized'=>true] as $field=>$value) {
+    $bad=$body;$bad[$field]=$value;
+    $rejectMarket(static fn()=>$return::verify($sign($bad),$key,$now+10));
+}
+$bad=$body;$bad['binding']['observation_digest']=str_repeat('0',64);
+$rejectMarket(static fn()=>$return::verify($sign($bad),$key,$now+10));
+$bad=$body;$bad['slots'][0]['references'][0]['url']='https://example.com/product';
+$rejectMarket(static fn()=>$return::verify($sign($bad),$key,$now+10));
+$bad=$body;$bad['slots'][0]['state']='unconfirmed';
+$rejectMarket(static fn()=>$return::verify($sign($bad),$key,$now+10));
+$ck($attempt::pilotQuota()===$quota);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Authenticated fixture market return read-only verification PASS\n";

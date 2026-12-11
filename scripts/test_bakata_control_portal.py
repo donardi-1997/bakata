@@ -185,6 +185,31 @@ class PortalTests(unittest.TestCase):
                 self.assertEqual(request.get_method(), "GET")
         self.assertEqual(FILES["bci_topology.py"], "scripts/bci_topology.py")
 
+    def test_exact_main_compare_transport_is_authenticated_and_read_only(self):
+        sha = "a" * 40
+        path = f"compare/{sha}...main"
+        with patch("urllib.request.urlopen") as opener:
+            for bad in ("compare/../main", f"compare/{sha}..main",
+                        f"compare/{sha}...other", path + "?extra=true",
+                        path + "/../secret", "actions/../secret",
+                        f"compare/{sha[:-1]}...main", f"compare/{sha.upper()}...main"):
+                with self.assertRaises(ValueError):
+                    portal.github_fetch(bad, authorization="fixture-token")
+            for options in ({}, {"method":"POST","authorization":"fixture-token"},
+                            {"body":{},"authorization":"fixture-token"}):
+                with self.assertRaises(ValueError):
+                    portal.github_fetch(path, **options)
+            opener.assert_not_called()
+            response = Mock()
+            response.__enter__ = Mock(return_value=Mock(read=Mock(return_value=b'{"status":"identical"}')))
+            response.__exit__ = Mock(return_value=False)
+            opener.return_value = response
+            self.assertEqual(portal.github_fetch(path, authorization="fixture-token"),{"status":"identical"})
+            req=opener.call_args.args[0]
+            self.assertEqual(req.full_url,"https://api.github.com/repos/donardi-1997/bakata/"+path)
+            self.assertEqual(req.get_method(),"GET")
+            self.assertEqual(req.get_header("Authorization"),"Bearer fixture-token")
+
     def test_pagination_bounded(self):
         client=Mock()
         client.get_instances.return_value={"instances":[],"nextPageToken":"repeat"}
@@ -804,6 +829,61 @@ class ReleaseRequestApiTests(unittest.TestCase):
             ci.return_value={"verified":False}
             with self.assertRaises(a.Conflict):
                 a.prepare(self.github,"a"*40,self.clock)
+
+    def test_prepare_full_contract_through_real_github_transport(self):
+        from test_bci_topology import EIGHT, V2, fixture_source
+        from test_bakata_ops_release_center import ci_run
+        a=self.api
+        sha=self.pins["sha"]
+        run=ci_run(rid=self.pins["ci_run"],attempt=self.pins["ci_attempt"],sha=sha)
+        jobs=[{"run_id":run["id"],"run_attempt":run["run_attempt"],
+               "name":name,"status":"completed","conclusion":"success"}
+              for name in (*EIGHT,"checks")]
+        publisher={"id":self.pins["publisher_run"],"run_attempt":self.pins["publisher_attempt"],
+                   "head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success",
+                   "path":".github/workflows/bpr-release-artifact.yml",
+                   "display_title":f"BPR release artifact {sha}","repository":{"full_name":a.center.REPO}}
+        artifact={"id":self.pins["artifact_id"],"name":f"bpr-release-{sha}-7-2",
+                  "expired":False,"digest":self.pins["github_digest"]}
+        endpoints=[]
+        def open_fixture(req,timeout):
+            self.assertEqual(req.get_method(),"GET")
+            self.assertEqual(req.get_header("Authorization"),"Bearer fixture-token")
+            root="https://api.github.com/repos/donardi-1997/bakata/"
+            self.assertTrue(req.full_url.startswith(root))
+            path=req.full_url[len(root):]
+            endpoints.append(path)
+            if path==f"compare/{sha}...main":
+                payload={"status":"identical"}
+            elif path==f"actions/workflows/ci.yml/runs?head_sha={sha}&per_page=20":
+                payload={"workflow_runs":[run]}
+            elif path.startswith("contents/"):
+                payload=fixture_source(path,sha,EIGHT,V2)
+            elif path=="actions/runs/5/attempts/1/jobs?per_page=100":
+                payload={"total_count":len(jobs),"jobs":jobs}
+            elif path=="actions/workflows/bpr-release-artifact.yml/runs?branch=main&event=workflow_dispatch&per_page=30":
+                payload={"workflow_runs":[publisher]}
+            elif path=="actions/runs/7/artifacts?per_page=100":
+                payload={"total_count":1,"artifacts":[artifact]}
+            else:
+                raise AssertionError(path)
+            response=Mock()
+            response.__enter__=Mock(return_value=Mock(read=Mock(return_value=json.dumps(payload).encode())))
+            response.__exit__=Mock(return_value=False)
+            return response
+        def github(path):
+            return portal.github_fetch(path,authorization="fixture-token")
+        e=self.request(a.PREPARE,{"sha":sha,"target":"production"})
+        with patch("urllib.request.urlopen",side_effect=open_fixture):
+            result=a.handle(e,github=github,storage=self.store,issuer="issuer",client_id="client",
+                            owner_sub=self.sub,now=self.clock)
+        self.assertEqual(result["statusCode"],200,result)
+        self.assertEqual(json.loads(result["body"]),dict(self.pins,deployment_authorized=False,
+                         artifact_bytes_verified=False,execution_enabled=False))
+        self.assertEqual(endpoints.count(f"compare/{sha}...main"),2)
+        self.assertEqual(len(endpoints),8)
+        self.store.create.assert_not_called()
+        self.store.get.assert_not_called()
 
     def test_read_owner_and_body_limits(self):
         row=self.api.reservation(self.pins,self.sub,self.clock)

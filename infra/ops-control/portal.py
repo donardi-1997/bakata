@@ -508,9 +508,19 @@ def read_p2(client,bucket,now):
 def github_fetch(path, method="GET", body=None, authorization=None):
     """Fixed api.github.com origin, bounded response, backend-only credential."""
     import urllib.request
-    if not isinstance(path, str) or not path or any(x in path for x in ("://", "..", "\n", "\r")):
+    if not isinstance(path, str) or not path or any(x in path for x in ("://", "\n", "\r")):
         raise ValueError("invalid-github-path")
-    if path.startswith("contents/"):
+    # The GitHub compare API intentionally uses three dots. Admit only the
+    # exact immutable-SHA-to-main comparison, never arbitrary traversal.
+    comparison = re.fullmatch(r"compare/[0-9a-f]{40}\.\.\.main", path)
+    if (".." in path or path.startswith("compare/")) and not comparison:
+        raise ValueError("invalid-github-path")
+    if comparison:
+        if method != "GET" or body is not None:
+            raise ValueError("invalid-github-method")
+        if not isinstance(authorization, str) or not authorization:
+            raise ValueError("github-source-auth-required")
+    elif path.startswith("contents/"):
         # Only the two CI source files, at a full immutable SHA. No generic
         # file browser, caller-selected repository, anonymous fallback or write.
         if not re.fullmatch(
@@ -521,7 +531,7 @@ def github_fetch(path, method="GET", body=None, authorization=None):
             raise ValueError("invalid-github-method")
         if not isinstance(authorization, str) or not authorization:
             raise ValueError("github-source-auth-required")
-    elif not path.startswith(("commits?", "actions/", "deployments", "compare/", "app/installations/")):
+    elif not path.startswith(("commits?", "actions/", "deployments", "app/installations/")):
         raise ValueError("invalid-github-path")
     if method not in ("GET", "POST"):
         raise ValueError("invalid-github-method")

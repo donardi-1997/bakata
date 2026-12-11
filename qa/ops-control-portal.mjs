@@ -16,7 +16,7 @@ const browser=await chromium.launch({headless:true});
 const errors=[];
 try{
   const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
-  let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[],requestCapability=false,requestPosts=0,requestReads=0,prepareCalls=0,requestFault=false,storedRequest=null;
+  let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[],requestCapability=false,requestPosts=0,requestReads=0,prepareCalls=0,prepareFault=false,requestFault=false,storedRequest=null;
   const data={
     captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
@@ -80,6 +80,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
       const pins={sha:"b".repeat(40),target:"production",ci_run:42,ci_attempt:1,publisher_run:55,publisher_attempt:2,artifact_id:56,github_digest:"sha256:"+"e".repeat(64)};
       if(u.pathname==="/api/releases/prepare"&&req.method()==="POST"){
         prepareCalls++;assert.deepEqual(req.postDataJSON(),{sha:pins.sha,target:"production"});
+        if(prepareFault)return json(route,{error:"full-ci-not-verified"},409);
         return json(route,{...pins,deployment_authorized:false,artifact_bytes_verified:false,execution_enabled:false});
       }
       if(u.pathname==="/api/releases/requests"&&req.method()==="POST"){
@@ -378,6 +379,12 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   requestCapability=true;requestFault=true;
   await page.reload();await waitStatus("Acceso requerido.");await signIn();
   const intake=releases.locator("#release-request-intake");
+  prepareFault=true;
+  await intake.getByRole("button",{name:"Revalidar solicitud"}).click();
+  await intake.getByText("No se pudo verificar el Full CI exacto. (HTTP 409).",{exact:true}).waitFor();
+  assert.equal(await intake.getByLabel("Confirmación de solicitud").count(),0);
+  assert.equal(requestPosts,0);
+  prepareFault=false;
   await intake.getByRole("button",{name:"Revalidar solicitud"}).click();
   const confirm=intake.getByLabel("Confirmación de solicitud");await confirm.waitFor();
   const register=intake.getByRole("button",{name:"Registrar solicitud (sin desplegar)"});
@@ -385,7 +392,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   await confirm.fill("incorrecta");assert.equal(await register.isDisabled(),true);
   await confirm.fill("AUTORIZO DESPLEGAR EN PRODUCCION");await register.click();
   await intake.getByText("Registro sin confirmar.",{exact:false}).waitFor();
-  assert.equal(requestPosts,1);assert.equal(prepareCalls,1);
+  assert.equal(requestPosts,1);assert.equal(prepareCalls,2);
   assert.equal(await intake.getByRole("button",{name:"Revalidar solicitud"}).isDisabled(),true);
   assert.equal(await register.count(),0);
   await intake.getByRole("button",{name:"Consultar solicitud"}).click();
