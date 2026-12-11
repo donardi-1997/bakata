@@ -16,6 +16,10 @@ import json
 import re
 from pathlib import Path
 
+from bakata_ops_release_identity import validate_execution
+from bakata_ops_targets import DESTINATIONS, ACCOUNT, REGION
+from bakata_ops_direct_release import digest, target_digest
+
 SHA = re.compile(r"[a-f0-9]{40}")
 SCHEMA = "bakata-control-deploy-request-v1"
 PLAN_SCHEMA = "bakata-control-release-plan-v1"
@@ -148,13 +152,124 @@ def transition(request, state):
     return dict(request, state=state)
 
 
+SSM_REHEARSAL_SCHEMA = "bakata-bco-ssm-rehearsal-v1"
+COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def rehearsal(plan, request, *, root):
+    """Build a fixed SSM payload from the authenticated preparation output.
+
+    Offline only. The result is diagnostic data, not an execution permit.
+    Never copy parameters or target information from an operator's raw input.
+    """
+    identity = validate_execution(root)
+    if (type(plan) is not dict or type(request) is not dict
+            or plan.get("target") != "production" or plan.get("component") != "store"
+            or plan.get("decision") != "NO-GO"
+            or request.get("state") != "blocked"
+            or request.get("deployment_authorized") is not False):
+        raise ValueError("production-rehearsal-only")
+    binding = plan.get("preparation_binding")
+    receipt = plan.get("artifact_receipt")
+    if type(binding) is not dict or type(receipt) is not dict:
+        raise ValueError("rehearsal-binding-required")
+    core = {key: val for key, val in binding.items() if key != "binding_sha256"}
+    if (binding.get("binding_sha256") != digest(core)
+            or binding.get("target_ref_sha256") != target_digest("production")
+            or binding.get("receipt_sha256") != digest(receipt)
+            or binding.get("deployment_authorized") is not False):
+        raise ValueError("rehearsal-binding-drift")
+    if (receipt.get("deployment_authorized") is not False
+            or receipt.get("deployment_performed") is not False
+            or any(type(receipt.get(key)) is not type(binding.get(other))
+                   or receipt.get(key) != binding.get(other)
+                   for key, other in (("source_commit", "source_commit"),
+                                      ("ci_run_id", "ci_run_id"),
+                                      ("ci_run_attempt", "ci_run_attempt"),
+                                      ("github_artifact_id", "github_artifact_id")))):
+        raise ValueError("rehearsal-receipt-drift")
+    pin = plan.get("selected_artifact_pin")
+    if (type(pin) is not dict or type(pin.get("github_artifact_id")) is not int
+            or pin.get("github_artifact_id") != binding.get("github_artifact_id")
+            or pin.get("github_artifact_sha256") != "sha256:" + str(receipt.get("github_artifact_sha256"))
+            or receipt.get("github_artifact_sha256") != binding.get("github_artifact_sha256")):
+        raise ValueError("rehearsal-artifact-drift")
+    checks = plan.get("checks")
+    if type(checks) is not list or not all(type(row) is dict for row in checks):
+        raise ValueError("rehearsal-checks-required")
+    for name in ("main-ancestry", "exact-main-foundation", "immutable-artifact-and-provenance"):
+        matched = [row for row in checks if row.get("name") == name]
+        if len(matched) != 1 or matched[0].get("state") != "verified":
+            raise ValueError("rehearsal-checks-required")
+    try:
+        stamp = dt.datetime.fromisoformat(request["created"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("invalid-rehearsal-request") from None
+    if stamp.tzinfo is None:
+        raise ValueError("invalid-rehearsal-request")
+    rebuilt = build(plan, AUTHORIZATION["production"], now=stamp)
+    if request != rebuilt or not all(_positive(request.get(k)) for k in
+            ("ci_run", "ci_attempt", "publisher_run", "publisher_attempt", "artifact_id")):
+        raise ValueError("rehearsal-request-drift")
+    node = DESTINATIONS["production"].managed_instance
+    doc = identity["document"]
+    # Delivery timeout is not the document's execution timeout (1800s).
+    payload = {"DocumentName": doc["name"], "DocumentVersion": doc["version"],
+               "DocumentHash": doc["hash"], "DocumentHashType": doc["hash_type"],
+               "InstanceIds": [node], "Parameters": {"Sha": [request["sha"]],
+               "CorrelationId": [request["correlation_id"]]}, "TimeoutSeconds": 120,
+               "MaxConcurrency": "1", "MaxErrors": "0"}
+    return {"schema": SSM_REHEARSAL_SCHEMA, "mode": "offline-rehearsal",
+            "state": "blocked", "target": "production", "account": ACCOUNT,
+            "region": REGION, "sha": request["sha"],
+            "correlation_id": request["correlation_id"],
+            "request_sha256": digest(request), "ssm_payload": payload,
+            "oidc_verified": False, "live_preflight_verified": False,
+            "deployment_authorized": False, "deployment_performed": False}
+
+
+def classify_ssm_invocation(observation, *, command_id):
+    """Pure observation mapping, never polling or authenticating AWS.
+
+    An accepted exact command ID must come from a durable trusted dispatch
+    record. Missing, ambiguous or unrecognized status requires reconciliation.
+    """
+    node = DESTINATIONS["production"].managed_instance
+    if (not isinstance(command_id, str) or not COMMAND_ID.fullmatch(command_id)
+            or type(observation) is not dict
+            or observation.get("CommandId") != command_id
+            or observation.get("InstanceId") != node
+            or observation.get("DocumentName") != ADAPTERS["production"]["document"]
+            or observation.get("DocumentVersion") != "1"
+            or observation.get("PluginName") != "installProdRelease"):
+        return {"state": "reconciliation-required", "deployment_verified": False}
+    status = observation.get("Status")
+    code = observation.get("ResponseCode")
+    if status in ("Pending", "InProgress", "Delayed", "Cancelling"):
+        state = "running"
+    elif status == "Success" and type(code) is int and code == 0:
+        state = "verifying"
+    else:
+        # A failed, timed-out or cancelled command may have changed the host.
+        state = "reconciliation-required"
+    return {"state": state, "deployment_verified": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--authorization", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--ssm-rehearsal-output", type=Path)
     args = parser.parse_args(argv)
-    request = build(json.loads(args.plan.read_text(encoding="utf-8")), args.authorization)
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    request = build(plan, args.authorization)
+    if args.ssm_rehearsal_output is not None:
+        if args.ssm_rehearsal_output.resolve() in (args.output.resolve(), args.plan.resolve()):
+            raise ValueError("rehearsal-output-conflict")
+        row = rehearsal(plan, request, root=Path(__file__).resolve().parents[1])
+        with args.ssm_rehearsal_output.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, sort_keys=True, indent=2) + "\n")
     args.output.write_text(json.dumps(request, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"state": request["state"], "target": request["target"],
                       "correlation_id": request["correlation_id"],

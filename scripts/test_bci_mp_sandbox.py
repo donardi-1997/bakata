@@ -117,7 +117,7 @@ class MpSandboxTest(unittest.TestCase):
             ["php", str(SANDBOX / "tools" / "verify-order.php"), "--self-test"],
             capture_output=True, text=True, timeout=30, check=True,
         )
-        self.assertEqual(json.loads(result.stdout), {"self_test": "ok", "cases": 39})
+        self.assertEqual(json.loads(result.stdout), {"self_test": "ok", "cases": 58})
 
     def test_sandbox_env_is_gitignored(self):
         ignore = (SANDBOX / ".gitignore").read_text(encoding="utf-8").splitlines()

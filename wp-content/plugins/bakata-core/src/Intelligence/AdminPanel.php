@@ -12,6 +12,9 @@ final class AdminPanel
     public static function register(): void
     {
         add_action('admin_menu', [self::class, 'menu']);
+        // After WP has resolved page hooks and access, compact only the rendered menu.
+        add_action('admin_head', [self::class, 'compactMenu'], 100);
+        add_filter('submenu_file', [self::class, 'activeSubmenu'], 10, 2);
         add_action('admin_post_bakata_intelligence_preview', [self::class, 'upload']);
         add_action('admin_post_bakata_intelligence_clear', [self::class, 'clear']);
     }
@@ -20,6 +23,26 @@ final class AdminPanel
     {
         add_menu_page('Bakatá Intelligence', 'Bakatá Intelligence', self::CAPABILITY, self::SLUG,
             [self::class, 'render'], 'dashicons-chart-area', 58);
+    }
+
+    public static function compactMenu(): void
+    {
+        global $submenu;
+        // Preserve the existing WooCommerce-only operator menu.
+        if (!current_user_can(self::CAPABILITY) || !isset($submenu[self::SLUG])) return;
+        $submenu[self::SLUG]=AdminNavigation::compactEntries($submenu[self::SLUG]);
+    }
+
+    public static function activeSubmenu($selected, $parent)
+    {
+        global $plugin_page,$submenu;
+        if ($parent!==self::SLUG || !current_user_can(self::CAPABILITY) || !is_string($plugin_page)) return $selected;
+        $group=AdminNavigation::group($plugin_page);
+        if ($group===null) return $selected;
+        foreach ($submenu[self::SLUG]??[] as $entry) {
+            if (isset($entry[2]) && is_string($entry[2]) && AdminNavigation::group($entry[2])===$group) return $entry[2];
+        }
+        return $selected;
     }
 
     private static function guard(): void
@@ -134,7 +157,7 @@ final class AdminPanel
     /** Group existing routes by commercial task; keep all legacy page slugs and status readers. */
     private static function overview(): void
     {
-        $groups=AdminNavigation::workspaces();
+        $groups=AdminNavigation::workspaces(static fn(string $cap):bool=>current_user_can($cap));
         $badges=['fresh'=>['Publicación al día','success'],'stale'=>['Publicación vencida','warning'],
             'missing'=>['Sin publicación','muted'],'invalid'=>['Publicación inválida','error']];
         echo '<section id="bk-commercial-workspaces"><h2>Espacios de trabajo</h2><p class="bk-muted">Las rutas existentes se agrupan por tarea. El estado de una publicación no acredita una decisión comercial.</p><div class="bk-modules">';

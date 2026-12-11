@@ -16,6 +16,9 @@ from bci_topology import resolve_source
 REPO = "donardi-1997/bakata"
 MAIN = "main"
 SHA = re.compile(r"[a-f0-9]{40}")
+GITHUB_DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+PROD_AUTHORIZATION = "AUTORIZO DESPLEGAR EN PRODUCCION"
+QA_AUTHORIZATION = "DEPLOY APPROVED SHA TO BQI QA"
 TARGETS = ("production", "qa")
 TARGET_LABELS = {"production": "Producción", "qa": "Pruebas"}
 MAX_PAGE_SIZE = 100
@@ -274,8 +277,10 @@ def store_artifact(github, sha):
         if len(found) != 1 or type(found[0].get("id")) is not int:
             continue
         if found[0].get("expired") is False:
+            digest = found[0].get("digest")
             return {"state": "listed", "artifact_id": found[0]["id"], "run_id": run["id"],
-                    "attempt": run["run_attempt"], "name": expected}
+                    "attempt": run["run_attempt"], "name": expected,
+                    "github_digest": digest if isinstance(digest, str) and GITHUB_DIGEST.fullmatch(digest) else None}
         return {"state": "expired", "artifact_id": None, "run_id": run["id"],
                 "attempt": run["run_attempt"], "name": expected}
     return {"state": "missing", "artifact_id": None, "run_id": None, "attempt": None, "name": None}
@@ -396,9 +401,17 @@ def plan(sha, target, ci, artifact, now=None):
         raise ValueError("artifact-not-listed")
     if not isinstance(sha, str) or not SHA.fullmatch(sha) or target not in TARGETS:
         raise ValueError("invalid-release-request")
+    if not all(type(value) is int and value > 0 for value in
+               (ci["run_id"], ci.get("attempt"), artifact["artifact_id"])):
+        raise ValueError("invalid-release-reference")
+    if target == "production":
+        _production_artifact(artifact.get("run_id"), artifact.get("attempt"),
+                             artifact["artifact_id"], artifact.get("github_digest"))
     return {"schema": SCHEMA, "state": "requested", "sha": sha, "target": target,
             "ci_run": ci["run_id"], "ci_attempt": ci.get("attempt"),
             "artifact_id": artifact["artifact_id"],
+            "publisher_run": artifact.get("run_id"), "publisher_attempt": artifact.get("attempt"),
+            "github_digest": artifact.get("github_digest"),
             "correlation_id": correlation_id(sha, target, ci["run_id"], ci.get("attempt"), artifact["artifact_id"]),
             "created": now.astimezone(dt.timezone.utc).isoformat(), "immutable": True,
             "deployment_authorized": False}
@@ -406,7 +419,8 @@ def plan(sha, target, ci, artifact, now=None):
 
 def same_request(left, right):
     """Idempotency key: same SHA, target, CI run and artifact means one request."""
-    keys = ("sha", "target", "ci_run", "ci_attempt", "artifact_id")
+    keys = ("sha", "target", "ci_run", "ci_attempt", "artifact_id",
+            "publisher_run", "publisher_attempt", "github_digest")
     return type(left) is dict and type(right) is dict and all(left.get(k) == right.get(k) for k in keys)
 
 
@@ -420,7 +434,38 @@ def transition(request, state):
     return dict(request, state=state)
 
 
-def dispatch(github, request):
+def _production_artifact(run, attempt, artifact_id, digest):
+    if (not all(type(value) is int and 0 < value < 10**16
+                for value in (run, attempt, artifact_id))
+            or not isinstance(digest, str) or not GITHUB_DIGEST.fullmatch(digest)):
+        raise ValueError("production-artifact-pin-required")
+
+
+def workflow_inputs(request, authorization):
+    """Pure payload construction; not an authorization or a dispatch."""
+    if type(request) is not dict or request.get("schema") != SCHEMA:
+        raise ValueError("invalid-request")
+    sha = _sha(request.get("sha"))
+    target = request.get("target")
+    if target == "production":
+        if authorization != PROD_AUTHORIZATION:
+            raise ValueError("authorization-required")
+        _production_artifact(request.get("publisher_run"), request.get("publisher_attempt"),
+                             request.get("artifact_id"), request.get("github_digest"))
+        return {"source": sha, "target": target,
+                "publisher_run": str(request["publisher_run"]),
+                "publisher_attempt": str(request["publisher_attempt"]),
+                "expected_artifact_id": str(request["artifact_id"]),
+                "expected_github_digest": request["github_digest"],
+                "authorization": authorization}
+    if target == "qa":
+        if authorization != QA_AUTHORIZATION:
+            raise ValueError("authorization-required")
+        return {"sha": sha, "authorization": authorization}
+    raise ValueError("unsupported-target")
+
+
+def dispatch(github, request, *, authorization=None):
     """Dispatch only the reviewed adapter with exact, pre-validated inputs."""
     if type(request) is not dict or request.get("schema") != SCHEMA or request.get("state") not in ("queued", "requested"):
         return {"dispatched": False, "reason": "invalid-request"}
@@ -437,9 +482,17 @@ def dispatch(github, request):
     sha = request.get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         return {"dispatched": False, "reason": "invalid-sha"}
-    inputs = {"sha": sha}
-    if target == "qa":
-        inputs["authorization"] = "DEPLOY APPROVED SHA TO BQI QA"
+    if request["state"] != "queued":
+        return {"dispatched": False, "reason": "request-not-queued"}
+    if (not all(type(request.get(key)) is int and request[key] > 0
+                for key in ("ci_run", "ci_attempt", "artifact_id"))
+            or request.get("correlation_id") != correlation_id(
+                sha, target, request["ci_run"], request["ci_attempt"], request["artifact_id"])):
+        return {"dispatched": False, "reason": "invalid-correlation"}
+    try:
+        inputs = workflow_inputs(request, authorization)
+    except ValueError as exc:
+        return {"dispatched": False, "reason": str(exc)}
     github(f"actions/workflows/{adapter['workflow']}/dispatches",
            method="POST", body={"ref": MAIN, "inputs": inputs})
     return {"dispatched": True, "workflow": adapter["workflow"], "correlation_id": request.get("correlation_id")}
@@ -453,6 +506,10 @@ def track(github, run_id):
     if type(run) is not dict or run.get("id") != run_id:
         raise ValueError("invalid-run")
     state = RUN_STATES.get((run.get("status"), run.get("conclusion")), "unknown")
+    # A green workflow is not evidence of an installed release. The workflow
+    # head SHA is not the candidate input; a separate host receipt must verify it.
+    if state == "succeeded":
+        state = "verifying"
     return {"run_id": run_id, "state": state, "sha": run.get("head_sha") if
             isinstance(run.get("head_sha"), str) and SHA.fullmatch(run["head_sha"]) else None,
             "attempt": run.get("run_attempt") if type(run.get("run_attempt")) is int else None}

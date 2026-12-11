@@ -158,11 +158,13 @@ class ReleaseCenterTests(unittest.TestCase):
                "path": ".github/workflows/bpr-release-artifact.yml",
                "display_title": f"BPR release artifact {SHA}",
                "repository": {"full_name": rc.REPO}, "created_at": "2026-12-09T00:00:00Z"}
-        artifact = {"id": 11, "name": f"bpr-release-{SHA}-7-2", "expired": False}
+        artifact = {"id": 11, "name": f"bpr-release-{SHA}-7-2", "expired": False,
+                    "digest": "sha256:" + "a" * 64}
         github = Mock(side_effect=[{"workflow_runs": [run]},
                                    {"total_count": 1, "artifacts": [artifact]}])
         result = rc.store_artifact(github, SHA)
         self.assertEqual((result["state"], result["artifact_id"]), ("listed", 11))
+        self.assertEqual(result["github_digest"], artifact["digest"])
         github = Mock(side_effect=[{"workflow_runs": [run]},
                                    {"total_count": 1, "artifacts": [dict(artifact, expired=True)]}])
         self.assertEqual(rc.store_artifact(github, SHA)["state"], "expired")
@@ -192,7 +194,8 @@ class ReleaseCenterTests(unittest.TestCase):
 
     def test_plan_is_immutable_and_gated(self):
         ci = {"verified": True, "run_id": 5, "attempt": 2, "state": "success"}
-        artifact = {"state": "listed", "artifact_id": 9}
+        artifact = {"state": "listed", "artifact_id": 9, "run_id": 7, "attempt": 2,
+                    "github_digest": "sha256:" + "a" * 64}
         request = rc.plan(SHA, "production", ci, artifact, now=__import__("datetime").datetime(2026, 12, 9, tzinfo=__import__("datetime").timezone.utc))
         self.assertEqual(request["sha"], SHA)
         self.assertTrue(request["immutable"])
@@ -206,6 +209,32 @@ class ReleaseCenterTests(unittest.TestCase):
             rc.plan(SHA, "production", ci, {"state": "expired"})
         with self.assertRaises(ValueError):
             rc.plan("nope", "production", ci, artifact)
+
+    def test_production_payload_exact_and_not_authorizing(self):
+        ci = {"verified": True, "run_id": 5, "attempt": 2}
+        artifact = {"state": "listed", "artifact_id": 9, "run_id": 7, "attempt": 2,
+                    "github_digest": "sha256:" + "a" * 64}
+        request = rc.plan(SHA, "production", ci, artifact)
+        inputs = rc.workflow_inputs(request, rc.PROD_AUTHORIZATION)
+        self.assertEqual(inputs, {
+            "source": SHA, "target": "production", "publisher_run": "7",
+            "publisher_attempt": "2", "expected_artifact_id": "9",
+            "expected_github_digest": artifact["github_digest"],
+            "authorization": rc.PROD_AUTHORIZATION,
+        })
+        self.assertFalse(request["deployment_authorized"])
+        for invalid in (None, "wrong", rc.QA_AUTHORIZATION):
+            with self.assertRaisesRegex(ValueError, "authorization-required"):
+                rc.workflow_inputs(request, invalid)
+        for key, value in (("run_id", None), ("attempt", True),
+                           ("github_digest", "a" * 64)):
+            with self.assertRaisesRegex(ValueError, "production-artifact-pin-required"):
+                rc.plan(SHA, "production", ci, dict(artifact, **{key: value}))
+        with self.assertRaisesRegex(ValueError, "production-artifact-pin-required"):
+            rc.workflow_inputs(dict(request, publisher_run=0), rc.PROD_AUTHORIZATION)
+        self.assertFalse(rc.same_request(request, dict(request, github_digest="sha256:" + "b" * 64)))
+        self.assertEqual(rc.workflow_inputs(dict(request, target="qa"), rc.QA_AUTHORIZATION),
+                         {"sha": SHA, "authorization": rc.QA_AUTHORIZATION})
 
     def test_idempotency_key(self):
         base = {"sha": SHA, "target": "qa", "ci_run": 5, "ci_attempt": 2, "artifact_id": 9}
@@ -238,6 +267,7 @@ class ReleaseCenterTests(unittest.TestCase):
     def test_track_maps_exact_run(self):
         run = {"id": 3, "status": "completed", "conclusion": "failure", "head_sha": SHA, "run_attempt": 1}
         self.assertEqual(rc.track(Mock(return_value=run), 3)["state"], "failed")
+        self.assertEqual(rc.track(Mock(return_value=dict(run, conclusion="success")), 3)["state"], "verifying")
         self.assertEqual(rc.track(Mock(return_value=dict(run, conclusion=None, status="in_progress")), 3)["state"], "running")
         with self.assertRaises(ValueError):
             rc.track(Mock(return_value=dict(run, id=4)), 3)

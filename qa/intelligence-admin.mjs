@@ -95,28 +95,70 @@ try {
   await page.goto(url);
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
-  const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
-  assert.equal(await workspace.getByRole('link').count(),13);
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  const modules=[
+    ['Resumen',['bakata-intelligence']],
+    ['Productos',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel']],
+    ['Mercado',['bakata-market','bakata-alert-dashboard']],
+    ['Marketing',['bakata-marketing-center','bakata-marketing-portfolio']],
+    ['Comercio',['bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox']],
+    ['Analítica',['bakata-analytics']],
+    ['Configuración',['bakata-dropi-connection']]
+  ];
+  const workspace=page.getByRole('navigation',{name:'Módulos de Intelligence'});
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const allRoutes=modules.flatMap(([,routes])=>routes);
+  const moduleRoutes=modules.map(([,routes])=>routes[0]);
+  assert.equal(new Set(allRoutes).size,14);
+  assert.deepEqual(await workspace.getByRole('link').allTextContents(),modules.map(([name])=>name));
+  assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
   assert.equal(await priorities.getByRole('link').count(),2);
   assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
-  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
-  assert.equal(await workspaces.getByRole('link').count(),11);
-  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  const navPages=await destinations(workspace.getByRole('link'));
-  const homePages=await destinations(workspaces.getByRole('link'));
-  assert.equal(new Set(navPages).size,13);
-  assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Productos','Mercado','Marketing','Comercio','Analítica']);
+  assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
-  const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  for(const slug of navPages) assert(registeredPages.includes(slug),'WordPress admin route registered: '+slug);
+  const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
+  const checkSidebar=async expected=>{
+    const known=(await destinations(sidebar)).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(known,moduleRoutes,'only seven known module entries in the WordPress sidebar');
+    const selected=(await destinations(page.locator('#toplevel_page_bakata-intelligence .wp-submenu li.current a'))).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(selected,[expected],'active WordPress module');
+  };
+  // Visit each original slug directly: hidden submenu pages must still resolve
+  // to their real callback and show exactly one current section.
+  for(const [name,routes] of modules){
+    for(const slug of routes){
+      const response=await page.goto(base+'/wp-admin/admin.php?page='+slug);
+      assert.equal(response?.status(),200,'registered deep link: '+slug);
+      assert.equal(new URL(page.url()).searchParams.get('page'),slug);
+      await workspace.waitFor();
+      assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+      assert.equal(await workspace.locator('.bk-module-active').innerText(),name);
+      const tabs=page.getByRole('navigation',{name:'Secciones de '+name,exact:true});
+      if(routes.length>1){
+        assert.deepEqual(await destinations(tabs.getByRole('link')),routes);
+        assert.equal(new URL(await tabs.locator('[aria-current="page"]').getAttribute('href')).searchParams.get('page'),slug);
+      }else{
+        assert.equal(await tabs.count(),0);
+        assert.equal(await workspace.locator('[aria-current="page"]').innerText(),name);
+      }
+      await checkSidebar(routes[0]);
+    }
+  }
+  // Exercise real module and section links, not just direct URLs.
+  await workspace.getByRole('link',{name:'Productos',exact:true}).click();
+  await page.getByRole('navigation',{name:'Secciones de Productos'}).getByRole('link',{name:'Captura',exact:true}).click();
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await workspace.getByRole('link',{name:'Resumen',exact:true}).click();
+  await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
   assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
   await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
@@ -186,6 +228,18 @@ try {
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert.equal(await page.locator('table.widefat tbody script').count(),0);
   await page.getByText('Fixture <script>unsafe</script>',{exact:true}).first().waitFor();
+  assert.equal(await page.locator('.bk-market-filters .bk-filters').count(),1);
+  const alertLinks=page.locator('.bk-market-search-links').first();
+  const catalogSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar en catálogo'}).getAttribute('href'));
+  const marketSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar comparables'}).getAttribute('href'));
+  assert.equal(catalogSearch.searchParams.get('page'),'bakata-visible-catalog');
+  assert.equal(marketSearch.searchParams.get('page'),'bakata-market');
+  assert(catalogSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.get('bk_q'),marketSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.has('bk_research'),false);
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.locator('.bk-market-filters').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'market alert filters fit mobile');
+  await page.setViewportSize({width:1440,height:900});
   const alertQueues=page.getByRole('navigation',{name:'Colas de alertas'});
   assert.equal(await alertQueues.getByRole('link').count(),4);
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='open'&&u.searchParams.get('bk_priority')==='review-first'),alertQueues.getByRole('link',{name:/Abiertas prioritarias/}).click()]);
@@ -257,6 +311,9 @@ try {
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
   const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
+  assert.equal(new URL(catalogDossier).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(new URL(await page.getByRole('link',{name:'Ver candidatos en el embudo'}).getAttribute('href')).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(await page.locator('.bk-product-filters .bk-filters').count(),1);
   assert(/^[a-f0-9]{64}$/.test(new URL(catalogDossier).searchParams.get('bk_research')));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards' && u.searchParams.get('bk_q')==='UX-CI-961',{waitUntil:'domcontentloaded'}),page.getByRole('navigation',{name:'Vista del catálogo'}).getByRole('link',{name:'Tarjetas'}).click()]);
   await page.getByRole('heading',{name:'UX fixture candidato'}).waitFor();
@@ -266,12 +323,17 @@ try {
   assert(await page.locator('.bk-product-grid').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'catalog cards fit mobile');
   await page.screenshot({path:new URL('intelligence-catalog-mobile.png',reports).pathname,fullPage:true});
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
   assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
   assert.equal(new URL(page.url()).searchParams.get('bk_view'),'cards');
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.goto(funnelUrl+'&bk_q=UX-CI-961&bk_status=review');
+  const filteredCatalog=new URL(await page.getByRole('link',{name:'Abrir catálogo y filtros'}).getAttribute('href'));
+  assert.equal(filteredCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(filteredCatalog.searchParams.has('bk_status'),false);
   await page.getByRole('link',{name:'Abrir expediente'}).waitFor();
   assert.equal(await page.locator('.bk-funnel-research-summary').count(),1);
   assert((await page.locator('.bk-funnel-research-summary').innerText()).includes('Solicitud registrada'));
@@ -279,8 +341,32 @@ try {
   await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await page.getByRole('heading',{name:'Investigación con IA · Solicitud'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
+  const dossierCatalog=new URL(await page.locator('#bk-dossier-actions').getByRole('link',{name:'Volver al catálogo'}).getAttribute('href'));
+  assert.equal(dossierCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  const detailNav=page.getByRole('navigation',{name:'Secciones del expediente'});
+  for(const anchor of await detailNav.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href')))) assert.equal(await page.locator(anchor).count(),1);
+  const provenance=page.locator('#bk-product-provenance');
+  assert.equal(await provenance.evaluate(el=>el.open),false);
+  await provenance.locator('summary').click();
+  assert.equal(await provenance.evaluate(el=>el.open),true);
+  assert.equal(await provenance.getByRole('link',{name:'Historial del producto'}).count(),1);
+  await provenance.locator('summary').click();
+  const editor=page.locator('#bk-product-reference-editor');
+  assert.equal(await editor.evaluate(el=>el.open),false);
+  await detailNav.getByRole('link',{name:'Registrar referencia',exact:true}).click();
+  await editor.locator('summary').click();
+  assert.equal(await editor.evaluate(el=>el.open),true);
+  assert.equal(await editor.getByRole('button',{name:'Guardar referencia de mercado'}).count(),1);
+  await editor.locator('summary').click();
+  assert.equal(await editor.evaluate(el=>el.open),false);
+  const researchTrace=page.locator('#bk-research-trace');
+  assert.equal(await researchTrace.evaluate(el=>el.open),false);
+  await researchTrace.locator('summary').click();
+  assert.equal(await researchTrace.evaluate(el=>el.open),true);
+  await researchTrace.locator('summary').click();
   const progress=page.locator('#bk-product-progress');
-  assert.equal(await progress.locator('li').count(),6);
+  assert.equal(await progress.locator('.bk-dossier-status-grid li').count(),6);
+  assert(await progress.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'dossier status fits mobile');
   assert.match(await progress.innerText(),/Solicitud registrada · no enviada/);
   assert.match(await progress.innerText(),/Consultar revisión y cálculo/);
   assert.equal(await progress.getByRole('link',{name:'Evaluación económica'}).getAttribute('href'),'#bk-cost-review');

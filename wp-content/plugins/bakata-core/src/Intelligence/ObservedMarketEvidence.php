@@ -212,9 +212,9 @@ final class ObservedMarketEvidence
 
     private static function progressMarkup(array $row,array $candidate,array $entries,?array $research,bool $costPanel): string
     {
-        $h='<section class="bk-card" id="bk-product-progress"><h3>Estado del expediente</h3><p class="bk-muted">Estados de esta observación exacta, no etapas aprobadas ni avance porcentual.</p><ul>';
+        $h='<section class="bk-card" id="bk-product-progress"><h3>Estado del expediente</h3><p class="bk-muted">Estados de esta observación exacta, no etapas aprobadas ni avance porcentual.</p><ul class="bk-dossier-status-grid">';
         foreach (self::dossierProgress($row,$candidate,$entries,$research,$costPanel) as $stage)
-            $h.='<li><a href="#'.esc_attr($stage['anchor']).'">'.esc_html($stage['label']).'</a> · '.AdminCharts::badge($stage['value'],$stage['tone']).'</li>';
+            $h.='<li><a href="#'.esc_attr($stage['anchor']).'">'.esc_html($stage['label']).'</a>'.AdminCharts::badge($stage['value'],$stage['tone']).'</li>';
         return $h.'</ul></section>';
     }
 
@@ -235,11 +235,12 @@ final class ObservedMarketEvidence
             ['label'=>'Stock reportado','value'=>$number($c['stock']),'hint'=>'No garantiza disponibilidad','tone'=>$c['stock']===null?'muted':($c['stock']===0?'warning':'primary')],
             ['label'=>'Referencias actuales','value'=>(string)$references['current'],'hint'=>'Sin equivalencia confirmada'],
         ]);
-        $h.='<dl class="bk-detail-facts">';
+        $h.='<details id="bk-product-provenance" class="bk-dossier-disclosure"><summary>Origen e historial de la observación</summary><dl class="bk-detail-facts">';
         foreach (['Tienda'=>$c['store'],'Categoría'=>$c['category'],'Bodega'=>$c['warehouse'],'Captura Colombia'=>$local] as $label=>$value) {
             $h.='<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value!==''?$value:'Sin dato').'</dd></div>';
         }
-        $h.='</dl><div class="bk-product__actions"><a class="button" href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$c['identity']],admin_url('admin.php'))).'">Historial del producto</a></div></section>';
+        $h.='</dl><div class="bk-product__actions"><a class="button" href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$c['identity']],admin_url('admin.php'))).'">Historial del producto</a></div></details></section>';
+        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-origin">Origen</a><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#'.($costPanel?'bk-cost-review':'bk-product-economics').'">Evaluación económica</a><a href="#bk-product-decision">Decisión</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
         $h.=self::progressMarkup($row,$c,$entries,$research,$costPanel);
         $h.='<div class="bk-grid"><section class="bk-card" id="bk-product-decision"><h3>Preparación comercial</h3>'.AdminCharts::badge('Sin autorización comercial','warning')
             .'<p>'.($held?'Actualiza o revisa la observación antes de solicitar investigación.':'Completa y valida evidencia antes de decidir una prueba.').'</p>'
@@ -247,12 +248,11 @@ final class ObservedMarketEvidence
         foreach ($c['flags'] as $flag) {
             $h.='<li><span class="bk-evidence-checklist__mark" aria-hidden="true">!</span><span>'.esc_html($labels[$flag]??$flag).'</span></li>';
         }
-        $h.='</ul></section><section class="bk-card" id="bk-product-economics"><h3>Rentabilidad y demanda</h3><dl class="bk-detail-facts">';
+        $h.='</ul></section><section class="bk-card" id="bk-product-economics"><h3>Rentabilidad y demanda</h3>'.AdminCharts::badge('Sin verificación comercial','warning').'<details class="bk-dossier-disclosure"><summary>Datos pendientes de verificación</summary><dl class="bk-detail-facts">';
         foreach (['Costo de adquisición','Costo de envío','Margen / contribución','CPA de equilibrio','Demanda validada'] as $label) {
             $h.='<div><dt>'.esc_html($label).'</dt><dd>Sin verificar</dd></div>';
         }
-        $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada. Los expedientes económicos archivados requieren un vínculo de procedencia verificado; no se enlazan por nombre o SKU.</p></section></div>';
-        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
+        $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada. Los expedientes económicos archivados requieren un vínculo de procedencia verificado; no se enlazan por nombre o SKU.</p></details></section></div>';
         return $h.self::qualityMarkup($row,$entries);
     }
 
@@ -260,7 +260,7 @@ final class ObservedMarketEvidence
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         $id=isset($_GET['bk_research'])&&is_string($_GET['bk_research'])?wp_unslash($_GET['bk_research']):'';
-        echo '<p><a class="button" href="'.esc_url(FunnelPanel::returnUrl()).'">Volver al embudo</a></p>';
+        echo '<div class="bk-product__actions" id="bk-dossier-actions"><a class="button" href="'.esc_url(FunnelPanel::returnUrl()).'">Volver al embudo</a> <a class="button" href="'.esc_url(add_query_arg(array_merge(VisibleCatalogPanel::sharedFilters(FunnelPanel::observedFilters()),['page'=>VisibleCatalogPanel::SLUG]),admin_url('admin.php'))).'">Volver al catálogo</a></div>';
         $prior=$wpdb->suppress_errors(true);
         try {
             $row=VisibleCatalogPanel::observedLatest($id);
@@ -271,10 +271,11 @@ final class ObservedMarketEvidence
             echo self::productOverview($row,$c,$entries,$research,true);
             ObservedResearchRequest::render($row,$c,$research);
             ObservedCostReviewPanel::render($row,$c,time());
-            echo '<section class="bk-card" id="bk-product-add-reference"><h2>Fase 2 · Investigar '.esc_html($c['title']).'</h2><p>ID '.esc_html($c['external_id']).' · SKU '.esc_html($c['sku']).' · Stock '.esc_html($c['stock']===null?'Desconocido':(string)$c['stock']).'</p><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p><p>Referencias manuales de mercado, sin equivalencia confirmada. No se consulta ninguna URL desde el servidor. No se calculan márgenes ni demanda.</p>';
+            echo '<section class="bk-card" id="bk-product-add-reference"><h2>Registrar referencia de mercado</h2><p>Referencias manuales sin equivalencia confirmada. No se consulta ninguna URL desde el servidor ni se calculan márgenes o demanda.</p>';
             $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];
             $result=isset($_GET['bk_result'])&&is_string($_GET['bk_result'])?$_GET['bk_result']:'';
             if(isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
+            echo '<details class="bk-dossier-disclosure" id="bk-product-reference-editor"'.(isset($messages[$result])?' open':'').'><summary>Agregar referencia a esta observación</summary><p>Observación UTC: '.esc_html($c['observed_at']).' · '.($c['status']==='review'?'Por investigar':'Retener para revisión').'</p>';
             echo '<form class="bk-reference-form" method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
             foreach (['action'=>self::ACTION,'identity'=>$id,'observed_at'=>$row['observed_at'],'digest'=>$row['digest']] as $k=>$value)
                 echo '<input type="hidden" name="'.esc_attr($k).'" value="'.esc_attr($value).'">';
@@ -282,7 +283,7 @@ final class ObservedMarketEvidence
             echo '<p><label>Fuente / tienda <input required name="source" maxlength="100"></label></p><p><label>Nombre del anuncio <input required name="title" maxlength="300" class="regular-text"></label></p><p><label>URL pública HTTPS, sin parámetros <input required type="url" name="url" maxlength="1000" class="regular-text"></label></p><p><label>Precio observado COP (opcional, entero sin separadores) <input type="number" min="1" max="1000000000" name="price"></label></p><p><label>Disponibilidad informada <select name="availability"><option value="unknown">Desconocida</option><option value="available">Disponible</option><option value="unavailable">Agotado</option></select></label></p><p><label>Notas de comparación, tamaño, modelo o variante<br><textarea name="notes" maxlength="1000" rows="3" class="large-text"></textarea></label></p>';
             submit_button('Guardar referencia de mercado');
             $summary=self::referenceSummary($row,$entries);
-            echo '</form></section><section class="bk-card" id="bk-product-references"><h2>Referencias registradas ('.esc_html((string)count($entries)).')</h2><p>La fecha es la del registro manual, no una certificación de la consulta externa.</p>'
+            echo '</form></details></section><section class="bk-card" id="bk-product-references"><h2>Referencias registradas ('.esc_html((string)count($entries)).')</h2><p>La fecha es la del registro manual, no una certificación de la consulta externa.</p>'
                 .AdminCharts::kpis([['label'=>'Vinculadas a captura actual','value'=>(string)$summary['current'],'hint'=>'Sin equivalencia confirmada'],['label'=>'Históricas','value'=>(string)$summary['historical'],'hint'=>'Corresponden a otras observaciones','tone'=>'muted']])
                 .'<div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Fuente / anuncio</th><th>Precio COP</th><th>Disponibilidad</th><th>Observación vinculada</th><th>Equivalencia y notas</th></tr></thead><tbody>';
             foreach ($entries as $entry) {
