@@ -101,6 +101,41 @@ class DescriptorTests(unittest.TestCase):
             self.invoke()
         self.backend.verify_original.assert_not_called()
 
+class LiveRecordTests(unittest.TestCase):
+    def setUp(self):
+        self.r=record()
+        self.backend=Mock()
+        self.backend.inventory.return_value={
+            "slots":{"canonical":self.r["old_policy"]["wordpress_id"],"previous":None,"next":None},
+            "policy":self.r["old_policy"],"pointer_release":self.r["old_release"],
+            "database_id":self.r["database_id"]}
+
+    def test_original_identity_bound_to_old_release(self):
+        with patch.object(e.live,"collect") as collect:
+            e.verify_live_record(self.backend,self.r)
+            collect.assert_called_once_with(transaction=self.r["transaction"],
+                identity=self.r["old_policy"]["wordpress_id"],database_id=self.r["database_id"],
+                release=self.r["old_release"],releases=(self.r["old_release"],self.r["new_release"]))
+
+    def test_candidate_identity_bound_to_new_release(self):
+        candidate=ident(20)
+        row=dict(self.r,phase="verified",candidate_id=candidate)
+        data=self.backend.inventory.return_value
+        data.update(pointer_release=row["new_release"],policy=dict(row["old_policy"],wordpress_id=candidate),
+                    slots={"canonical":candidate,"previous":row["old_policy"]["wordpress_id"],"next":None})
+        with patch.object(e.live,"collect") as collect:
+            e.verify_live_record(self.backend,row)
+            self.assertEqual(collect.call_args.kwargs["identity"],candidate)
+            self.assertEqual(collect.call_args.kwargs["release"],row["new_release"])
+
+    def test_pointer_changed_but_old_runtime_refused(self):
+        self.backend.inventory.return_value["pointer_release"]=self.r["new_release"]
+        with patch.object(e.live,"collect") as collect:
+            with self.assertRaisesRegex(ValueError,"identity-drift"):
+                e.verify_live_record(self.backend,self.r)
+            collect.assert_not_called()
+
+
 
 if __name__=="__main__":
     unittest.main()
