@@ -374,6 +374,30 @@ class DispatchLatchTests(unittest.TestCase):
             self.store.inspect()
         self.client.put_object.assert_not_called()
 
+    def test_dispatcher_provisioning_has_no_assumable_trust(self):
+        proposed=json.loads((ROOT/"infra/iam/bakata-prod-dispatcher.proposed.json").read_text())
+        template=json.loads((ROOT/"infra/iam/bakata-prod-dispatcher-template.json").read_text())
+        self.assertEqual(set(template["Resources"]),{"DispatcherRole"})
+        self.assertNotIn("Parameters",template)
+        role=template["Resources"]["DispatcherRole"]
+        self.assertEqual(role["Type"],"AWS::IAM::Role")
+        props=role["Properties"]
+        self.assertEqual(set(props),{"RoleName","Path","MaxSessionDuration",
+                                     "AssumeRolePolicyDocument","Policies","Tags"})
+        self.assertEqual(props["RoleName"],"BakataControlProductionDispatcher")
+        self.assertEqual(props["Path"],"/")
+        self.assertEqual(props["MaxSessionDuration"],3600)
+        self.assertEqual(props["Policies"],[{"PolicyName":"DispatcherCustodyOnly",
+                                             "PolicyDocument":proposed["inline_policy"]}])
+        self.assertEqual(props["AssumeRolePolicyDocument"],{
+            "Version":"2012-10-17","Statement":[{
+                "Sid":"DenyAccountAssumptionUntilSeparateActivation",
+                "Effect":"Deny","Principal":{"AWS":"arn:aws:iam::"+self.requests.ACCOUNT+":root"},
+                "Action":"sts:AssumeRole"}]})
+        self.assertIn({"Key":"Activation","Value":"blocked"},props["Tags"])
+        self.assertFalse(proposed["activation"])
+        self.assertIsNone(proposed["trust_policy"])
+
     def test_dispatcher_proposed_policy_isolated(self):
         proposed=json.loads((ROOT/"infra/iam/bakata-prod-dispatcher.proposed.json").read_text())
         self.assertIsNone(proposed["trust_policy"])
