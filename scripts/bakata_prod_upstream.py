@@ -178,11 +178,9 @@ def commerce_mounts(name, mounts, expected, commerce):
         expected.add(C1_CLIENT_TARGET)
 
 
-def validate_commerce(wp, commerce):
-    if commerce is None:
-        return
+def validate_commerce_gateway(commerce, allowed_wordpress_ids):
+    """Validate gateway/network custody independently of a parked WP slot."""
     policy, net, gateway, outbound = commerce
-    require(wp["id"] == policy["wordpress_id"], "commerce-wordpress-identity-drift")
     require(net["Id"] == policy["app_network_id"] and net["Name"] == C1_APP
             and net["Internal"] is True and net["Driver"] == "bridge"
             and net.get("EnableIPv6") is False
@@ -230,23 +228,34 @@ def validate_commerce(wp, commerce):
                 and ipaddress.ip_interface(live["IPv4Address"]).ip
                 == ipaddress.ip_address(binding["IPAddress"]), "commerce-outbound-live-drift")
     endpoints = net.get("Containers") or {}
-    require(set(endpoints) <= {wp["id"], gateway["Id"]}, "foreign-commerce-endpoint")
-    # Docker retains configured IPAM on stop but may clear live endpoint
-    # addresses. Never require the gateway to be healthy for storefront boot.
-    for ident, binding, running, address in (
-        (wp["id"], wp["networks"][C1_APP], wp["running"], "172.30.246.3"),
-        (gateway["Id"], gnets[C1_APP], gateway["State"]["Running"], "172.30.246.2"),
-    ):
-        require(binding.get("NetworkID") == net["Id"]
-                and (binding.get("IPAMConfig") or {}).get("IPv4Address") == address
-                and not binding.get("GlobalIPv6Address"), "commerce-endpoint-config-drift")
-        if running:
-            require(binding.get("IPAddress") == address and ident in endpoints
-                    and ipaddress.ip_interface(endpoints[ident]["IPv4Address"]).ip
-                    == ipaddress.ip_address(address), "commerce-endpoint-live-drift")
-        else:
-            require(binding.get("IPAddress") in ("", None, address),
-                    "commerce-stopped-endpoint-drift")
+    require(set(endpoints) <= set(allowed_wordpress_ids) | {gateway["Id"]},
+            "foreign-commerce-endpoint")
+    validate_commerce_endpoint(gateway["Id"], gnets[C1_APP], gateway["State"]["Running"],
+                               "172.30.246.2", net)
+
+
+def validate_commerce_endpoint(ident, binding, running, address, net):
+    endpoints = net.get("Containers") or {}
+    require(binding.get("NetworkID") == net["Id"]
+            and (binding.get("IPAMConfig") or {}).get("IPv4Address") == address
+            and not binding.get("GlobalIPv6Address"), "commerce-endpoint-config-drift")
+    if running:
+        require(binding.get("IPAddress") == address and ident in endpoints
+                and ipaddress.ip_interface(endpoints[ident]["IPv4Address"]).ip
+                == ipaddress.ip_address(address), "commerce-endpoint-live-drift")
+    else:
+        require(binding.get("IPAddress") in ("", None, address),
+                "commerce-stopped-endpoint-drift")
+
+
+def validate_commerce(wp, commerce):
+    if commerce is None:
+        return
+    policy, net, _, _ = commerce
+    require(wp["id"] == policy["wordpress_id"], "commerce-wordpress-identity-drift")
+    validate_commerce_gateway(commerce, {wp["id"]})
+    validate_commerce_endpoint(wp["id"], wp["networks"][C1_APP], wp["running"],
+                               "172.30.246.3", net)
 
 
 def resolve(net, wp, db, release, commerce=None):
