@@ -965,6 +965,43 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
             client.get_bucket_policy.return_value={"Policy":json.dumps(broken)}
             self.assertFalse(api.verify_storage_guards(client))
 
+    def test_dispatch_storage_guards_are_deny_only_and_isolated(self):
+        import release_request_api as api
+        storage=json.loads((ROOT/"infra/ops-control/storage-template.json").read_text())
+        statements=storage["Resources"]["PackagePolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        prefix="arn:aws:s3:::"+api.BUCKET+"/observability/releases/production/"
+        history=prefix+"dispatch-history/*"
+        latch=prefix+"dispatch-latch.json"
+        both=[history,latch]
+        role="arn:aws:iam::"+api.ACCOUNT+":role/BakataControlProductionDispatcher"
+        expected=[
+            ("DenyForeignDispatchWriter","s3:PutObject",both,{"ArnNotEquals":{"aws:PrincipalArn":role}}),
+            ("DenyNonConditionalDispatchHistoryWrite","s3:PutObject",history,{"StringNotEqualsIfExists":{"s3:if-none-match":"*"}}),
+            ("DenyUnconditionalDispatchLatchWrite","s3:PutObject",latch,{"Null":{"s3:if-match":"true","s3:if-none-match":"true"}}),
+            ("DenyInvalidDispatchLatchCreate","s3:PutObject",latch,{"Null":{"s3:if-none-match":"false"},"StringNotEquals":{"s3:if-none-match":"*"}}),
+            ("DenyWildcardDispatchLatchMatch","s3:PutObject",latch,{"StringEquals":{"s3:if-match":"*"}}),
+            ("DenyDualDispatchLatchConditions","s3:PutObject",latch,{"Null":{"s3:if-match":"false","s3:if-none-match":"false"}}),
+            ("DenyUnencryptedDispatchWrite","s3:PutObject",both,{"StringNotEqualsIfExists":{"s3:x-amz-server-side-encryption":"AES256"}}),
+            ("DenyDispatchDeletion",["s3:DeleteObject","s3:DeleteObjectVersion"],both,None),
+        ]
+        guards=[]
+        for sid,action,resource,condition in expected:
+            row=dict(Sid=sid,Effect="Deny",Principal="*",Action=action,Resource=resource)
+            if condition is not None:
+                row["Condition"]=condition
+            guards.append(row)
+        self.assertEqual(statements[4:],guards)
+        self.assertEqual(statements[1:4],api.required_storage_guards())
+        self.assertTrue(all(s["Effect"]=="Deny" for s in statements))
+        bucket=storage["Resources"]["PackageBucket"]["Properties"]
+        self.assertEqual(bucket["VersioningConfiguration"],{"Status":"Enabled"})
+        rules=bucket["LifecycleConfiguration"]["Fn::If"][1]["Rules"]
+        for rule in rules:
+            self.assertFalse(any(key.startswith(rule["Prefix"]) for key in
+                     ("observability/releases/production/dispatch-latch.json",
+                      "observability/releases/production/dispatch-history/"+("a"*64)+".json")))
+        self.assertEqual(set(storage["Resources"]),{"PackageBucket","PackagePolicy"})
+
     def test_dual_membership_owner_and_disabled_handler(self):
         import release_request_api as api
         owner="12345678-1234-1234-1234-123456789abc"
