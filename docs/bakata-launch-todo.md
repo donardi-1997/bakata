@@ -75,3 +75,6 @@ Revisadas identidades y temporizadores existentes: C1 requiere sesión administr
 
 ## Bloqueo real de sincronización — 11 diciembre
 El cron nativo de Dropify de cuatro horas está desactivado por un retorno inmediato; su ruta histórica depende de metadatos nativos de productos publicados que no usamos. Se confirma en SSM 16a1acff-2643-4b60-b109-b5a610eb5d6f, solo lectura. No sirve habilitarlo. Dropi documenta tokens de integración pero no se verificó alcance exclusivamente lector ni autorización/tasa del piloto. Ver [investigación y decisión](dropify-refresh-pilot.md). Pendiente confirmación del proveedor/operador; no más componentes auxiliares hasta resolverlo. Continuar con actualización manual, P0 multimedia y cotizaciones. No se cambió PROD; progreso 7/27.
+
+## Repriorización del operador — catálogo para investigación
+Fase 1: [captura masiva autenticada desde WordPress](dropify-session-catalog.md), objetivo 10.000 productos únicos, no importación masiva WooCommerce. Fase 2: cron sin sesión, diferido. Reutilizar VisibleCatalogPanel y proxy existente. Paginación y exposición de respuestas crudas requieren corrección previa a escala; total 9.999 no confirmado. No se activa captura masiva ni se modifican permisos/producción por este documento. Checklist comercial sigue vigente.

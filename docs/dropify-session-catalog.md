@@ -1,0 +1,24 @@
+# Catálogo Dropi desde sesión WordPress — prioridad comercial
+
+Decisión del operador 2026-12-11: Fase 1 captura/actualización masiva del catálogo desde su sesión autenticada de WordPress para investigación comercial (objetivo 10.000 productos únicos); Fase 2 cron sin sesión. Reprioriza el piloto de actualización periódica de dos borradores. No autoriza publicar productos, generar pedidos, cobrar, usar identidades de Intelligence fuera de alcance ni retirar controles de acceso. No afirma autorización o tasa del proveedor para 10.000 registros.
+
+## Reutilización
+- Dropify instalado, conexión C1 y consulta manual autenticada ya operativas. No añadir otro scraper externo ni duplicar credenciales.
+- VisibleCatalogPanel::decode/persist y tabla bakata_visible_catalog: observaciones históricas, filtros y comparación de precios/stock; admite 100 filas/256 KiB por captura y 100.000 observaciones totales. Confirmar cantidad existente desde sesión autorizada; el intento de summary() sin sesión (SSM e7315d9e-ad6a-4654-8388-dbda6b09e1da) fue rechazado por su control de acceso y no se repetirá por otra vía.
+- Capturar registros de investigación, no 10.000 productos WooCommerce. El lector de Intelligence anterior tiene un alcance distinto; no ampliar su autorización.
+- Exportador de página visible existente sigue siendo alternativa inmediata manual; no confundir con captura completa automática.
+
+## Definición de Fase 1
+1. Un único control "Actualizar catálogo Dropi" en el panel administrativo existente, selección de integración/tienda, iniciar, pausar y reanudar; autenticación real, permisos y nonce por petición. La pestaña impulsa las solicitudes secuenciales, sin cron ni sesión simulada. No mantener credenciales en navegador, almacenamiento local o logs.
+2. Corregir/validar paginación nativa antes de masificar. Código instalado (SSM e7315d9e-ad6a-4654-8388-dbda6b09e1da, parte de lectura): página 1 offset 0; página 2 offset 20 con tamaño 10; para offset convencional debe ser 10. El lector aislado previo usa (página-1)*10. Confirmar orden ID asc, continuidad y tamaño aceptado para integración comercial actual; 9999 es constante de interfaz, no total verificado.
+3. Eliminar logging de respuestas crudas y cualquier proyección de secretos antes de ampliar volumen; el modelo instalado registra final_response y adjunta objeto tienda (SSM f795d4bc-0a54-4269-840f-78c9dcc52bba). No activar un recorrido que multiplique esa exposición. Mantener TLS y reglas C1, no ampliar rutas a escritura. No copiar data-item, token, cookies, payload bruto o información personal.
+4. Reusar persistencia de observaciones, con identidad estable de tienda/producto y checkpoint duradero por corrida. Mantener significado del precio mostrado (sale_price ajustado por plan) separado del precio base informado; stock agregado/variable desconocido cuando no verificable. No mezclar campos de precio con semánticas diferentes. Guardar ID, SKU, nombre, categoría, bodega, precio mostrado, sugerido, stock y fecha. Enriquecimiento selectivo de finalistas con descripción, variantes, fotos y costo base explícito; sin descarga masiva de imágenes.
+5. Piloto autenticado: 3 páginas consecutivas de 10, luego ampliar a 100 registros después de comprobar continuidad, duplicados, guardado y límites; confirmar política de uso y tasa con Dropi antes de ampliar progresivamente hasta 10.000 únicos o fin real. No usar 9999 como condición terminal. 10 filas/petición implican ~1.000 consultas para 10.000; 100 implicarían ~100 si el proveedor lo admite (no confirmado). Una petición activa, espera respetuosa, detener ante 429/401/403, error, página repetida o pérdida de sesión; sin reintentos automáticos inciertos. Reanudar desde última página confirmada sin duplicar observaciones. Sin certificación de snapshot completo en catálogo mutable con offset.
+6. Mostrar únicos capturados, páginas guardadas, duplicados, última actualización, errores y motivo de cierre. Validar capacidad y retención de histórico antes de ciclos completos repetidos. Mantener histórico necesario para comparar cambios; no borrar sin autorización.
+7. Tras captura, ranking por señales locales (margen preliminar, stock, categoría, estabilidad); investigación de demanda y competencia de finalistas; no afirmar ventas o rentabilidad solo con catálogo.
+
+## Fase 2 diferida
+Cron con identidad de servicio autorizada, scope de lectura, presupuesto, auditoría y runner revisado. Conservar el código ya preparado, no activarlo ahora.
+
+## Estado
+Alcance actualizado y auditoría del código instalado; captura masiva aún no implementada ni desplegada. No se hicieron nuevas consultas a Dropi ni mutaciones de producción. Primero resolver paginación y proyección segura, integrar y probar la captura en sesión real. P0 visualización de imágenes, envíos y pagos permanecen pendientes en checklist comercial.
