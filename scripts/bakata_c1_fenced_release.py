@@ -89,7 +89,8 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
 
 
 def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
-                   verify_containment, smoke, cold, fence_factory=AccessFence):
+                   verify_containment, smoke, cold, fence_factory=AccessFence,
+                   defer_reopen=False):
     """Resume a transaction-bound fence without replaying a confirmed release.
 
     This opt-in coordinator is not a systemd entrypoint. The caller must
@@ -99,7 +100,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
     """
     marker = Path(marker)
     current, journal = backend.current, backend.outer_path
-    j.require(type(cold) is bool and callable(verify_containment)
+    j.require(type(cold) is bool and type(defer_reopen) is bool and callable(verify_containment)
               and callable(smoke) and callable(lock_factory),
               "c1-fenced-recovery-invalid-contract")
     with lock_factory():
@@ -190,5 +191,11 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
             verify_containment()
             smoke()
 
+        if defer_reopen:
+            # Runtime boot must return before a synchronous socket start.
+            # Preserve durable latch across the boundary; no lock handoff
+            # token or in-memory success can authorize a subsequent open.
+            guarded(terminal)
+            return dict(result, access="closed")
         fence.reopen(tx, validate_terminal=terminal)
-        return result
+        return dict(result, access="open")

@@ -44,7 +44,7 @@ class FencedRecoveryTests(unittest.TestCase):
         self.containment = Mock()
         self.smoke = Mock()
 
-    def invoke(self,cold=False):
+    def invoke(self,cold=False,defer_reopen=False):
         with contextlib.ExitStack() as stack:
             for target, kwargs in (
                 ("j.up.RELEASES",{"new":self.releases}),
@@ -68,7 +68,13 @@ class FencedRecoveryTests(unittest.TestCase):
             return mod.fenced_recover(ledger=Mock(),backend=self.backend,
                 marker=self.marker,activation=self.activation,lock_factory=contextlib.nullcontext,
                 verify_containment=self.containment,smoke=self.smoke,cold=cold,
-                fence_factory=lambda ledger:self.fence)
+                fence_factory=lambda ledger:self.fence,defer_reopen=defer_reopen)
+
+    def test_deferred_cold_recovery_leaves_latch_closed(self):
+        result=self.invoke(cold=True,defer_reopen=True)
+        self.assertEqual(result["access"],"closed")
+        self.fence.reopen.assert_not_called()
+        self.callbacks._archived.assert_called_once()
 
     def test_archived_live_reopens_without_replay(self):
         self.assertEqual(self.invoke()["state"],"succeeded")

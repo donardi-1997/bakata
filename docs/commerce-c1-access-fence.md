@@ -28,3 +28,11 @@ transaction validates its archive, pointer and canonical slot, and never
 replays installation. A missing receipt remains intentionally latched for
 manual reconciliation. Real boot unit ordering, writer containment, and the
 combined fence/transaction crash proof are still required.
+
+Boot handoff is now explicitly split: recover_runtime_for_boot completes
+runtime recovery and terminal verification while retaining the latch, then
+returns and releases the lock. reopen_after_boot requires the fixed runtime
+oneshot active/exited, Result=success, ExecMainStatus=0, and no pending job;
+under a fresh lock it revalidates the archive and containment before opening.
+The live boot script/unit is deliberately unchanged until the host-specific
+containment verifier and actual systemd dependency rehearsal are available.
