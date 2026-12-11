@@ -34,9 +34,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach e5459f3e14709aac6f1d3dedd78e5875fdb6c5a2
-          test "$(git rev-parse HEAD)" = e5459f3e14709aac6f1d3dedd78e5875fdb6c5a2
-          python3 -m unittest discover -s scripts -p test_bci_c1_swap_journal.py -v
+          git checkout --detach 925d32ac9ed5072d8b49a5ccd545d811f50d661b
+          test "$(git rev-parse HEAD)" = 925d32ac9ed5072d8b49a5ccd545d811f50d661b
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
           from pathlib import Path
