@@ -1,0 +1,114 @@
+"""Durable prepared descriptors and read-only boot eligibility.
+
+All descriptor writers must hold the existing outer operations lock. This
+module does not start, stop or recover Docker. A pending transaction blocks
+normal startup until the reviewed recovery executor can reconcile it.
+"""
+import json
+import os
+from pathlib import Path
+import stat
+
+import bakata_c1_swap_journal as j
+from bakata_c1_terminal_archive import TerminalArchive, digest
+
+OUTER = Path("/var/lib/bakata/production/release-journal.json")
+MARKER = Path("/var/lib/bakata/production/installation-in-progress")
+
+
+class PreparedStore:
+    def __init__(self, ledger):
+        self.ledger = ledger
+
+    def descriptor(self, transaction):
+        j.require(j.is_id(transaction), "c1-descriptor-invalid-transaction")
+        owner = self.ledger
+        path = owner.path.parent / ("prepared-" + transaction + ".json")
+
+        class Descriptor(j.Journal):
+            def custody(self):
+                owner.custody()
+
+        return Descriptor(path)
+
+    def save(self, prepared):
+        j.validate(prepared)
+        j.require(prepared["phase"] == "prepared", "c1-descriptor-not-prepared")
+        descriptor = self.descriptor(prepared["transaction"])
+        existing = descriptor.read()
+        if existing is not None:
+            j.require(existing == prepared, "c1-descriptor-conflict")
+            return existing
+        return descriptor.begin(prepared)
+
+    def read(self, transaction):
+        row = self.descriptor(transaction).read()
+        j.require(row is not None and row["transaction"] == transaction
+                  and row["phase"] == "prepared", "c1-descriptor-missing-or-invalid")
+        return row
+
+
+def read_outer(path):
+    """Do not follow symlinks, accept duplicate keys or trust writable custody."""
+    path = Path(path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    for parent in path.parents:
+        row = parent.lstat()
+        j.require(stat.S_ISDIR(row.st_mode), "c1-outer-parent-unsafe")
+        if path == OUTER:
+            j.require(row.st_uid == 0 and not row.st_mode & 0o022, "c1-outer-parent-unsafe")
+    j.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+              and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+              and 0 < info.st_size <= j.MAX_BYTES, "c1-outer-receipt-unsafe")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        actual = os.fstat(stream.fileno())
+        j.require((actual.st_dev, actual.st_ino, actual.st_size) ==
+                  (info.st_dev, info.st_ino, info.st_size), "c1-outer-receipt-changed")
+        raw = stream.read(j.MAX_BYTES + 1)
+    j.require(len(raw) <= j.MAX_BYTES, "c1-outer-receipt-too-large")
+    value = json.loads(raw, object_pairs_hook=j.unique)
+    j.require(type(value) is dict and value.get("schema") == "bakata-prod-release-receipt-v1",
+              "c1-outer-receipt-invalid")
+    return value
+
+
+def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
+                       policy_present=None, current=None):
+    """Fail closed on pending C1; never mutate state from a boot check.
+
+    Caller must still verify actual topology and serialize startup against
+    release operations. The production path is not yet wired to systemd.
+    """
+    ledger = ledger or j.Journal()
+    outer_path, marker = Path(outer_path), Path(marker)
+    active = j.up.commerce_policy_present() if policy_present is None else policy_present
+    state_exists = ledger.path.parent.exists() or ledger.path.parent.is_symlink()
+    # An inactive installation with no C1 state is the legacy path.
+    if not active and not state_exists:
+        return "legacy"
+    j.require(state_exists, "c1-boot-state-directory-missing")
+    ledger.custody()
+    j.require(not marker.exists() and not marker.is_symlink(), "c1-boot-installation-pending")
+    j.require(ledger.read() is None, "c1-boot-inner-transaction-pending")
+    receipt = read_outer(outer_path)
+    if receipt is None:
+        return "clear"
+    j.require(receipt.get("state") in ("succeeded", "rolled-back"),
+              "c1-boot-outer-transaction-pending")
+    transaction = receipt.get("c1_transaction")
+    if transaction is None:
+        return "clear"
+    prepared = PreparedStore(ledger).read(transaction)
+    evidence = TerminalArchive(ledger, prepared).read()
+    j.require(evidence is not None and evidence["outer_sha256"] == digest(receipt),
+              "c1-boot-terminal-evidence-missing-or-drifted")
+    release = j.up.resolve_release() if current is None else Path(current)
+    expected = prepared["new_release"] if receipt["state"] == "succeeded" else prepared["old_release"]
+    j.require(release == j.up.RELEASES / expected and
+              evidence["state"] == ("committed" if receipt["state"] == "succeeded" else "rolled-back"),
+              "c1-boot-terminal-release-drift")
+    return "clear"

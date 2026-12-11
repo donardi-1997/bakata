@@ -91,7 +91,7 @@ def retry(check, seconds=60):
 
 
 def database_ready():
-    command(DOCKER, "exec", DB_ID, "healthcheck.sh", "--connect", "--innodb_initialized",
+    command(DOCKER, "exec", upstream.DB, "healthcheck.sh", "--connect", "--innodb_initialized",
             timeout=8)
     return True
 
