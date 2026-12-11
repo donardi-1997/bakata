@@ -17,14 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, candidate]
+        variant: [baseline, candidate, derived]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Select only the observed clean CLI candidate in disposable checkout
-        if: matrix.variant == 'candidate'
+        if: matrix.variant != 'baseline'
         shell: bash
         run: |
           set -euo pipefail
@@ -53,6 +53,40 @@ jobs:
           test "$(git diff --name-only)" = compose.yaml
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+      - uses: ./.github/actions/ci-mirror-trivy
+        if: matrix.variant == 'derived'
+      - name: Rehearse exact previous WP-CLI on clean Alpine base
+        if: matrix.variant == 'derived'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/cli-derived.XXXXXXXX")"
+          old=wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
+          base=wordpress@sha256:94c0df535acc573d91b4bc80e5ddfe44caac52f80de691cf315299a84bc58794
+          python3 scripts/bci_image_pull.py "$old"
+          expected="$(docker run --rm --network none --entrypoint sha256sum "$old" /usr/local/bin/wp | cut -d' ' -f1)"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          cat > "$root/Dockerfile" <<'DOCKERFILE'
+          FROM wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029 AS legacy
+          FROM wordpress@sha256:94c0df535acc573d91b4bc80e5ddfe44caac52f80de691cf315299a84bc58794
+          COPY --from=legacy /usr/local/bin/wp /usr/local/bin/wp
+          DOCKERFILE
+          tag="bakata-ci-diagnostic-wordpress-cli:$GITHUB_RUN_ID"
+          docker build --network none --platform linux/amd64 --tag "$tag" "$root"
+          actual="$(docker run --rm --network none --entrypoint sha256sum "$tag" /usr/local/bin/wp | cut -d' ' -f1)"
+          test "$expected" = "$actual"
+          docker run --rm --network none --user 33:33 --entrypoint wp "$tag" --version | grep -Fx 'WP-CLI 2.12.0'
+          python3 scripts/ecr_ci_mirror_derived_scan.py --image "$tag" --out "$RUNNER_TEMP/cli-derived-scan" --trivy "$(command -v trivy)"
+          # Only after scan PASS substitute a local tag, never push it or alter tracked pins.
+          python3 - "$tag" <<'PY'
+          import sys
+          from pathlib import Path
+          path = Path("compose.yaml")
+          text = path.read_text()
+          old = "image: wordpress@sha256:94c0df535acc573d91b4bc80e5ddfe44caac52f80de691cf315299a84bc58794"
+          assert text.count(old) == 1
+          path.write_text(text.replace(old, "image: " + sys.argv[1] + "\n    pull_policy: never"))
+          PY
       - name: Record CLI version before activation
         shell: bash
         run: |
@@ -97,6 +131,13 @@ jobs:
             docker compose run --rm -T --no-deps cli wp --skip-plugins --skip-themes plugin list --fields=name,status,version --format=json
             docker compose run --rm -T --no-deps cli wp --skip-plugins --skip-themes db query "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'wp_woocommerce_attribute_taxonomies'" --skip-column-names
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.variant == 'derived'
+        with:
+          name: ci-mirror-cli-derived-scan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cli-derived-scan/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Clean disposable store
         if: always()
         run: |

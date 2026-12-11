@@ -136,3 +136,21 @@ missing wp_woocommerce_attribute_taxonomies and unexpected output. Compare
 old and new CLI in separate fresh stores, capture versions and table/plugin
 state on failure; no suppression, activation workaround or production changes.
 Existing publication lock and active dependencies remain unchanged.
+
+## Derived-image diagnostics
+
+Run 48881243802: PHP Alpine lint and ten offline contracts passed. Python
+Alpine ran 1238 tests, 25 skipped, one setUpClass error because the openssl
+executable was absent in test_research_proxy_auth.AuthTests. Add openssl only
+in the disposable Intelligence Dockerfile, scan the exact local fixture ID,
+then repeat the complete fixture/scheduler checks. APK package selection is
+experimental, not a reproducible approved base build.
+Run 48881243599: baseline WP-CLI 2.12.0 passed, candidate WP-CLI 3.0.1 failed
+WooCommerce activation. A third disposable variant copies only the exact
+old WP-CLI executable from the immutable baseline onto the zero-finding new
+Alpine leaf, verifies its hash and version, strictly scans the resulting
+local image, then uses the unchanged bootstrap and existing tests. No
+activation suppression. Derived images are experiments; they are not upstream
+mirror leaves, and require separate reviewed build provenance and publication
+policy before any future use. Trivy PASS is not proof of all application-level
+vulnerability coverage. No active pins or deployment changes.
