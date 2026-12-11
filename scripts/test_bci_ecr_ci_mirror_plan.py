@@ -1,5 +1,6 @@
 """Synthetic offline checks for mirror manifest planning."""
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
@@ -67,3 +68,53 @@ class MirrorPlanTests(unittest.TestCase):
     def test_fixed_pins_and_namespaces(self):
         self.assertEqual(len(p.INPUTS), 5)
         self.assertEqual(p.REGISTRY.split("/")[-1], "ci-mirror")
+
+
+class MirrorAccessTests(unittest.TestCase):
+    def test_exact_role_and_repository_scope(self):
+        root = Path(__file__).resolve().parents[1]
+        template = json.loads((root / "infra/ecr/ci-mirror-publisher-access.json").read_text())
+        self.assertEqual(set(template["Resources"]), {"CiMirrorPublisher"})
+        resource = template["Resources"]["CiMirrorPublisher"]
+        self.assertEqual(resource["Type"], "AWS::IAM::Role")
+        role = resource["Properties"]
+        self.assertEqual(role["RoleName"], "BakataEcrCiMirrorPublisher")
+        trust = role["AssumeRolePolicyDocument"]["Statement"]
+        self.assertEqual(len(trust), 1)
+        self.assertEqual(trust[0]["Principal"], {"AWS": {"Ref": "TrustedOperatorRoleArn"}})
+        self.assertEqual(trust[0]["Action"], "sts:AssumeRole")
+        self.assertEqual(trust[0]["Condition"]["StringEquals"]["aws:userid"],
+                         {"Ref": "TrustedOperatorUserId"})
+        self.assertTrue(all("Default" not in v for v in template["Parameters"].values()))
+        self.assertEqual(len(role["Policies"]), 1)
+        stmts = {s["Sid"]: s for s in role["Policies"][0]["PolicyDocument"]["Statement"]}
+        expected = {"arn:aws:ecr:us-east-1:765761474007:repository/bakata/ci-mirror/" + x
+                    for x in ("wordpress", "mariadb", "php", "python", "buildkit")}
+        allow = stmts["CiMirrorRepositories"]
+        self.assertEqual(set(allow["Resource"]), expected)
+        self.assertEqual(allow["Effect"], "Allow")
+        self.assertEqual(set(allow["Action"]), {
+            "ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage",
+            "ecr:GetDownloadUrlForLayer", "ecr:DescribeImages",
+            "ecr:DescribeRepositories", "ecr:InitiateLayerUpload",
+            "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"})
+        deny = stmts["DenyOtherRepositories"]
+        self.assertEqual(deny["Effect"], "Deny")
+        self.assertEqual(set(deny["NotResource"]), expected)
+        self.assertEqual(set(deny["Action"]), set(allow["Action"]))
+        unrelated = stmts["DenyUnrelatedActions"]
+        self.assertEqual(unrelated["Effect"], "Deny")
+        self.assertEqual(set(unrelated["NotAction"]),
+                         set(allow["Action"]) | {"ecr:GetAuthorizationToken", "sts:GetCallerIdentity"})
+        self.assertEqual(stmts["DenyOtherEcrRegions"]["Condition"],
+                         {"StringNotEquals": {"aws:RequestedRegion": "us-east-1"}})
+
+    def test_inspection_uses_anonymous_tls_and_exact_reference(self):
+        from unittest.mock import patch
+        source = "docker.io/library/php@sha256:" + "a" * 64
+        with patch.object(p.subprocess, "check_output", return_value=b"raw") as command:
+            self.assertEqual(p.inspect(source, config=True), b"raw")
+            command.assert_called_once_with(
+                ["skopeo", "--override-os", "linux", "--override-arch", "amd64",
+                 "inspect", "--tls-verify=true", "--no-creds", "--raw", "--config",
+                 "docker://" + source], timeout=120)

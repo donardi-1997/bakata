@@ -58,7 +58,7 @@ def descriptor(value):
 
 def inspect(source, config=False):
     args = ["skopeo", "--override-os", "linux", "--override-arch", "amd64",
-            "inspect", "--tls-verify=true", "--raw"]
+            "inspect", "--tls-verify=true", "--no-creds", "--raw"]
     if config:
         args.append("--config")
     return subprocess.check_output(args + ["docker://" + source], timeout=120)
