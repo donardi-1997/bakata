@@ -20,7 +20,7 @@ from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "afc2b99686ea9033ecd05b818f84c1199e43e055"
+f.TOPOLOGY = "a6523c95208cd33d2847febe84c513bcde7dc2ee"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 
@@ -305,16 +305,18 @@ def integrated_trial(fixture, old, new, phase):
         assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, phase
         assert marker.exists()
         decision = outer.read_journal(root/"outer.json")
-        assert decision["state"] == ("succeeded" if phase in ("outer-terminal", "committed") else "verifying")
+        assert decision["state"] == ("succeeded" if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared") else "verifying")
         result = outer.recover(**arguments())
-        assert result["state"] == ("succeeded" if phase in ("outer-terminal", "committed") else "rolled-back")
+        assert result["state"] == ("succeeded" if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared") else "rolled-back")
     assert not marker.exists()
-    expected = new if phase in ("outer-terminal", "committed", "success") else old
+    expected = new if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared", "success") else old
     expected_state = "succeeded" if expected == new else "rolled-back"
     assert outer.read_journal(root/"outer.json")["state"] == expected_state
     assert (root/"current").resolve() == expected
     assert outer.recover(**arguments())["state"] == expected_state
     assert not marker.exists()
+    assert not (root/"transaction.json").exists()
+    assert (root/("terminal-"+record["transaction"]+".json")).is_file()
     assert f.row(up.DB)["id"] == record["database_id"]
     assert f.row(up.WP)["networks"][up.NETWORK]["IPAddress"] == record["base_ip"]
     assert f.one("container", policy["gateway_id"])["Id"] == policy["gateway_id"]
@@ -353,7 +355,7 @@ def main():
         verify_marker(identity, old)
         mark("wordpress_mariadb_initialized")
         for phase in ("before-inner-journal", "verified", "smoke-failure", "outer-terminal",
-                      "committed", "success"):
+                      "committed", "archive-sealed", "archive-cleared", "success"):
             active = integrated_trial(fixture, old, new, phase)
             if active == new:
                 old, new = new, old
