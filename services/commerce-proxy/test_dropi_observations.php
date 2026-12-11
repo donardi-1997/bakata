@@ -35,3 +35,18 @@ $allowed=false;ck(bakata_dropi_observation_product(26)===null,'denied');
 $allowed=true;$receipt['state']='pending';ck(bakata_dropi_observation_product(26)===null,'pending');
 $receipt['state']='succeeded';$receipt['store_id']=3;ck(bakata_dropi_observation_product(26)===null,'mismatch');
 echo "DROPI_OBSERVATIONS_PASS 9\n";
+$now=(new DateTimeImmutable('2026-12-11T15:00:00+00:00'))->getTimestamp();
+$cases=[
+ ['2026-12-11T15:00:00+00:00','Consulta reciente (menos de 30 min)'],
+ ['2026-12-11T14:30:01+00:00','Consulta reciente (menos de 30 min)'],
+ ['2026-12-11T14:30:00+00:00','Desactualizado (30 min o más)'],
+ ['2026-12-10T15:00:00+00:00','Desactualizado (30 min o más)'],
+ ['2026-12-11T15:00:01+00:00','Fecha inválida'],
+ ['2026-02-30T15:00:00+00:00','Fecha desconocida'],
+ ['Sin dato','Fecha desconocida'],
+ ['','Fecha desconocida'],
+ ['2026-12-11T15:00:00-05:00','Fecha desconocida'],
+];
+foreach($cases as [$at,$expected])ck(bakata_dropi_observation_freshness($at,$now)===$expected,'freshness '.$at);
+ck(str_contains($html,'Antigüedad')&&str_contains($html,'Fecha desconocida'),'freshness rendered');
+echo "DROPI_FRESHNESS_PASS ".(count($cases)+1).PHP_EOL;

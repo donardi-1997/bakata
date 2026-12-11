@@ -56,19 +56,34 @@ function bakata_dropi_observation_snapshot_row($p,?array $snapshot): ?array {
     return $row;
 }
 
+/** Informational freshness only: no commercial availability decision. */
+function bakata_dropi_observation_freshness(string $at,int $now): string {
+    if (!preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+00:00\z/D',$at)) {
+        return 'Fecha desconocida';
+    }
+    $date=DateTimeImmutable::createFromFormat(DATE_ATOM,$at);
+    if (!$date || $date->format(DATE_ATOM)!==$at) { return 'Fecha desconocida'; }
+    $age=$now-$date->getTimestamp();
+    if ($age<0) { return 'Fecha inválida'; }
+    return $age>=1800?'Desactualizado (30 min o más)':'Consulta reciente (menos de 30 min)';
+}
+
 function bakata_dropi_render_observations($post): void {
     $p=bakata_dropi_observation_product((int)$post->ID);
     if (!$p) { return; }
     $snapshot=bakata_dropi_observation_snapshot($p);
-    $headers=['Precio proveedor informado','Precio sugerido','Stock observado','Origen del stock','Fecha UTC'];
+    $headers=['Precio proveedor informado','Precio sugerido','Stock observado','Origen del stock','Fecha UTC','Antigüedad'];
+    $now=time();
     echo '<p>Datos de la última observación guardada, no cotización actual, reserva de inventario ni precio de venta activo. Los importes no incluyen necesariamente flete, comisión o impuestos.</p>';
     echo '<p><strong>Producto Dropi:</strong> '.esc_html(bakata_dropi_observation_value($p,'source_id')).'</p>';
     echo '<table class="widefat striped"><thead><tr><th>Producto / SKU</th>';
     foreach ($headers as $label) echo '<th>'.esc_html($label).'</th>';
     echo '</tr></thead><tbody>';
-    $render=static function($item,string $label) use($snapshot): void {
+    $render=static function($item,string $label) use($snapshot,$now): void {
         echo '<tr><td>'.esc_html($label).'</td>';
-        foreach (bakata_dropi_observation_row($item,bakata_dropi_observation_snapshot_row($item,$snapshot)) as $value) echo '<td>'.esc_html($value).'</td>';
+        $values=bakata_dropi_observation_row($item,bakata_dropi_observation_snapshot_row($item,$snapshot));
+        foreach ($values as $value) echo '<td>'.esc_html($value).'</td>';
+        echo '<td>'.esc_html(bakata_dropi_observation_freshness($values[4],$now)).'</td>';
         echo '</tr>';
     };
     $render($p,'Padre — '.$p->get_sku());
@@ -81,7 +96,7 @@ function bakata_dropi_render_observations($post): void {
             $render($v,implode(' / ',array_map('strval',$v->get_attributes())).' — '.$v->get_sku());
         }
     }
-    echo '</tbody></table><p>Para cotizar transporte y calcular el margen, confirmar costo individual, medidas del paquete, origen, destino y condiciones de Dropi. No se sustituye un dato desconocido por cero. Guardar borrador solicita una nueva observación; verifica que la fecha UTC cambie. Si no cambia, no se confirmó la actualización.</p>';
+    echo '</tbody></table><p>Para cotizar transporte y calcular el margen, confirmar costo individual, medidas del paquete, origen, destino y condiciones de Dropi. No se sustituye un dato desconocido por cero. Guardar borrador solicita una nueva observación; verifica que la fecha UTC cambie. Si no cambia, no se confirmó la actualización. La marca de 30 minutos solo indica antigüedad; una consulta reciente no garantiza disponibilidad. No hay actualización periódica activa.</p>';
 }
 
 add_action('add_meta_boxes_product',static function($post): void {
