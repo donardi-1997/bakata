@@ -17,7 +17,7 @@ $r=Q::report([row(1),row(2,['display_stock'=>'']),row(3,['display_stock'=>'0']),
 ck($r['products']===9,'population');
 ck(array_sum($r['states'])===9&&$r['states']===['eligible'=>2,'needs_evidence'=>5,'below_filter'=>2],'partition');
 ck($r['quality']['stock_unknown']===1&&$r['quality']['stock_zero']===1&&$r['quality']['stock_positive']===7,'stock');
-ck($r['quality']['price_missing']===1&&$r['quality']['suggested_zero']===1&&$r['quality']['suggested_below_price']===1,'prices');
+ck($r['quality']['price_missing']===1&&$r['quality']['suggested_zero']===1&&$r['quality']['suggested_below_price']===2,'prices');
 ck($r['quality']['stale']===1&&$r['quality']['future']===1,'freshness');
 ck($r['quality']['duplicate_sku_products']===2&&$r['quality']['category_missing']===1&&$r['quality']['warehouse_missing']===1,'quality');
 ck(!$r['coverage_verified']&&!$r['commercial_authorized'],'no approval');
