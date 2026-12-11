@@ -149,3 +149,20 @@ jobs:
           cp scripts/rehearse_c1_access_fence.py "$RUNNER_TEMP/"
           git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_access_fence.py" "$GITHUB_WORKSPACE"
+
+  woo-scheduler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Real WooCommerce Action Scheduler async gate
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_woo_scheduler.sh "$RUNNER_TEMP/"
+          git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$RUNNER_TEMP/woocommerce.zip"
+          sha256sum "$RUNNER_TEMP/woocommerce.zip"
+          bash "$RUNNER_TEMP/rehearse_c1_woo_scheduler.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/woocommerce.zip"
