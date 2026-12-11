@@ -7,12 +7,58 @@ import os
 import tarfile
 import tempfile
 import unittest
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import bakata_prod_release_executor as ex
 
 NOW = dt.datetime(2026, 12, 9, 12, 30, tzinfo=dt.timezone.utc)
 SHA = "a" * 40
+
+
+class SmokeEndpointTests(unittest.TestCase):
+    def test_real_http_redirect_is_not_followed_and_bad_targets_fail(self):
+        requests = []
+        class Handler(BaseHTTPRequestHandler):
+            location = "http://127.0.0.1/"
+            status = 301
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(self.status)
+                if self.location:
+                    self.send_header("Location", self.location)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            # Exact PROD redirect: drops the port. Following it reaches a
+            # different service; the probe must make only one request.
+            with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                ex.default_smoke(url)
+            self.assertEqual(requests, ["/"])
+            Handler.location = url
+            with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                ex.default_smoke(url)
+            for location in ("http://example.invalid/", "http://127.0.0.1:9/",
+                             "http://user@127.0.0.1/", "/unexpected", ""):
+                Handler.location = location
+                with self.assertRaisesRegex(ValueError, "smoke-redirect"):
+                    ex.default_smoke(url)
+            Handler.status = 500
+            with self.assertRaisesRegex(ValueError, "smoke-http"):
+                ex.default_smoke(url)
+            Handler.status = 200
+            ex.default_smoke(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()
 
 
 def backup_fixture(root, stamp="20261209T120000Z"):
@@ -276,6 +322,114 @@ class CliTests(unittest.TestCase):
             for sha, cid in (("short", "c" * 64), (SHA, "short")):
                 with self.assertRaises(ValueError):
                     ex.cli_install(sha=sha, correlation_id=cid, base=root, smoke=lambda: None, now=NOW)
+
+    def test_runtime_callback_creates_marker_only_after_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            calls = []
+            receipt = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                     smoke=lambda: None, runtime_apply=lambda value: calls.append(value),
+                                     migration_policy="backward-compatible", now=NOW)
+            self.assertEqual(receipt["state"], "succeeded")
+            self.assertTrue(receipt["marker_created"])
+            self.assertEqual(calls, [release])
+            marker = root / "runtime-consumes-current"
+            self.assertTrue(marker.is_file())
+            if os.name == "posix":
+                self.assertEqual(marker.stat().st_mode & 0o777, 0o400)
+
+    def test_runtime_callback_failure_leaves_no_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            previous = release_fixture(root / "releases", "b" * 40 + "-digest")
+            target = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", previous)
+            def runtime(release):
+                if release == target:
+                    raise RuntimeError("injected")
+            with self.assertRaisesRegex(ValueError, "smoke-failed-rolled-back"):
+                ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root, smoke=lambda: None,
+                               runtime_apply=runtime, migration_policy="backward-compatible",
+                               now=NOW)
+            self.assertFalse((root / "runtime-consumes-current").exists())
+
+    def test_interruption_after_runtime_before_marker_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            calls = []
+            def runtime(value):
+                calls.append(value)
+            def smoke():
+                raise KeyboardInterrupt()
+            with self.assertRaises(KeyboardInterrupt):
+                ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root, smoke=smoke,
+                               runtime_apply=runtime, migration_policy="backward-compatible",
+                               now=NOW)
+            marker = root / "runtime-consumes-current"
+            self.assertFalse(marker.exists())
+            result = ex.recover(current=root / "current", journal=root / "journal.json",
+                                marker=root / "installation-in-progress",
+                                lock_factory=lambda: ex.operations_lock(root / "ops.lock"),
+                                runtime_apply=runtime, smoke=lambda: None)
+            self.assertEqual(result["state"], "rolled-back")
+            self.assertFalse(marker.exists())
+            self.assertFalse((root / "installation-in-progress").exists())
+            self.assertEqual(len(calls), 2)
+
+    def test_marker_failure_latches_after_runtime_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            with patch.object(ex, "_create_activation", side_effect=OSError("injected")):
+                with self.assertRaisesRegex(ValueError, "activation-record-failed"):
+                    ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                   smoke=lambda: None, runtime_apply=lambda value: None,
+                                   migration_policy="backward-compatible", now=NOW)
+            self.assertFalse((root / "runtime-consumes-current").exists())
+            self.assertEqual(ex.read_journal(root / "journal.json")["state"],
+                             "reconciliation-required")
+
+    def test_unverified_current_blocks_before_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            result = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                    smoke=lambda: None, runtime_apply=lambda value: None,
+                                    migration_policy="backward-compatible", now=NOW)
+            self.assertEqual(result["reason"], "runtime-current-unverified")
+
+    def test_callable_policy_must_bind_selected_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = release_fixture(root / "releases", SHA + "-digest")
+            backup_fixture(root / "backups")
+            ex._point(root / "current", release)
+            def policy(value):
+                raise ValueError("unbound")
+            result = ex.cli_install(sha=SHA, correlation_id="c" * 64, base=root,
+                                    smoke=lambda: None, runtime_apply=lambda value: None,
+                                    migration_policy=policy, now=NOW)
+            self.assertEqual(result["reason"], "migration-policy-unverified")
+
+    def test_main_passes_runtime_hook_and_policy(self):
+        callback = lambda release: None
+        policy = lambda release: "backward-compatible"
+        with patch.object(ex, "cli_install", return_value={"state": "succeeded"}) as call:
+            ex.main(["--sha", SHA, "--correlation-id", "c" * 64],
+                    runtime_apply=callback, migration_policy=policy)
+        call.assert_called_once_with(sha=SHA, correlation_id="c" * 64, base=None,
+                                     runtime_apply=callback, migration_policy=policy, smoke=None)
+
 
 if __name__ == "__main__":
     unittest.main()

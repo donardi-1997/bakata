@@ -117,6 +117,9 @@ final class ControlProjection
         if($responses>0)$responseSeconds=(int)round($seconds/$responses);
         $messages=$this->messageCounts($since,$until);
         $conversations=$this->conversationCounts($since,$until);
+        $satisfaction=(new Satisfaction($this->store))->aggregate($since,$until);
+        $total=$conversations['total'];
+        $closed=$conversations['closed'];
         return [
             'schema'=>self::SCHEMA,
             'generated_at'=>$now,
@@ -145,6 +148,7 @@ final class ControlProjection
                     .' WHERE direction=? AND type=? AND created_at>=? AND created_at<?',['in','unsupported',$since,$until]),
                 'injection_blocked'=>$this->auditCount('ai.injection_blocked',$since,$until),
                 'ai_fallbacks'=>$this->auditCount('ai.fallback',$since,$until),
+                'satisfaction'=>$satisfaction,
             ],
             'commerce'=>[
                 'conversions'=>(int)($metrics['conversions']??0),
@@ -153,6 +157,13 @@ final class ControlProjection
                 'cost_minor'=>(int)($metrics['cost_minor']??0),
                 'contribution_minor'=>(int)($metrics['contribution_minor']??0),
                 'profitability_minor'=>null,
+            ],
+            'metrics'=>[
+                'resolution_rate'=>$total>0?round($closed/$total,4):null,
+                'first_response_seconds'=>$responseSeconds,
+                'csat_average'=>$satisfaction['average'],
+                'cost_per_resolution_minor'=>$closed>0?(int)round(((int)($metrics['cost_minor']??0))/$closed):null,
+                'messages_per_conversation'=>$total>0?round(((int)($messages['recorded']??0))/$total,2):null,
             ],
             'ai'=>[
                 'provider'=>(string)$this->config->get('ai_provider'),
@@ -165,8 +176,8 @@ final class ControlProjection
         ];
     }
 
-    /** Validate against the versioned schema when available, then persist. */
-    public function publish(int $since,int $until): array
+    /** Validate against the versioned schema when available. */
+    private function validated(int $since,int $until): array
     {
         $projection=$this->build($since,$until);
         $schema=$this->schema();
@@ -175,8 +186,46 @@ final class ControlProjection
             $findings=ContractValidator::piiFindings($projection);
             if($errors!==[]||$findings!==[])throw new \DomainException('Control projection violates its contract: '.implode('; ',array_merge($errors,$findings)));
         }
+        return $projection;
+    }
+
+    public function publish(int $since,int $until): array
+    {
+        $projection=$this->validated($since,$until);
         if(function_exists('update_option'))update_option(self::OPTION,$projection,false);
         return $projection;
+    }
+
+    /**
+     * Atomic private export for Control's read_export transport: no wp-cli,
+     * no public endpoint, no database access by the consumer.
+     * @return array{ok:bool,reason:string,bytes:int,path:string}
+     */
+    public function exportTo(int $since,int $until,string $directory): array
+    {
+        $directory=rtrim($directory,'/\\');
+        if($directory===''||!is_dir($directory)||is_link($directory))
+            return ['ok'=>false,'reason'=>'export_dir_unavailable','bytes'=>0,'path'=>''];
+        $projection=$this->validated($since,$until);
+        $json=json_encode($projection,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+        if(strlen($json)>self::MAX_TRANSPORT_BYTES)
+            return ['ok'=>false,'reason'=>'too_large','bytes'=>strlen($json),'path'=>''];
+        $path=$directory.DIRECTORY_SEPARATOR.'control-projection.json';
+        if(is_link($path))return ['ok'=>false,'reason'=>'target_is_symlink','bytes'=>0,'path'=>$path];
+        $temp=tempnam($directory,'.bcs-');
+        if($temp===false||dirname($temp)!==realpath($directory)){
+            if(is_string($temp))@unlink($temp);
+            return ['ok'=>false,'reason'=>'export_write_failed','bytes'=>0,'path'=>$path];
+        }
+        try{
+            if(file_put_contents($temp,$json,LOCK_EX)!==strlen($json))throw new \RuntimeException('write');
+            @chmod($temp,0640);
+            if(!rename($temp,$path))throw new \RuntimeException('rename');
+        }catch(\Throwable){
+            @unlink($temp);
+            return ['ok'=>false,'reason'=>'export_write_failed','bytes'=>0,'path'=>$path];
+        }
+        return ['ok'=>true,'reason'=>'exported','bytes'=>strlen($json),'path'=>$path];
     }
 
     public function export(int $since,int $until): string

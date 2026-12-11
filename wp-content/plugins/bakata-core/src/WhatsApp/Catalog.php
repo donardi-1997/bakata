@@ -87,11 +87,12 @@ final class CatalogResponder
     public function __construct(private CatalogGateway $catalog,private GroundedRecommender $recommender) {}
 
     /** @return array{ok:bool,text:string,products:list<array<string,mixed>>} */
-    public function search(string $query,array $purchasedSkus=[]): array
+    public function search(string $query,array $purchasedSkus=[],?int $maxPriceMinor=null): array
     {
         $products=$this->catalog->search($query,5);
         if($products===[])return ['ok'=>false,'text'=>'No encontré productos publicados que coincidan. ¿Quieres que un asesor te ayude?','products'=>[]];
-        $recommended=$this->recommender->recommend($products,$purchasedSkus,3);
+        $recommended=$this->recommender->recommend($products,$purchasedSkus,3,$maxPriceMinor);
+        if($recommended===[]&&$maxPriceMinor!==null)return ['ok'=>false,'text'=>'No encontré productos publicados dentro de ese presupuesto. ¿Quieres que un asesor te ayude?','products'=>[]];
         if($recommended===[])return ['ok'=>false,'text'=>'Encontré productos, pero no tienen precio y disponibilidad confirmados para recomendarlos.','products'=>[]];
         $lines=[];$observed=false;
         foreach($recommended as $product){
@@ -186,16 +187,25 @@ final class SecureOrderLookup
 final class CommerceAgent implements AgentProvider
 {
     public function __construct(private IntentEngine $intents,private CatalogResponder $catalog,
-        private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null) {}
+        private FaqResponder $faq,private AgentProvider $fallback,private ?SecureOrderLookup $orders=null,
+        private ?SalesContext $sales=null,private ?CheckoutLinks $links=null) {}
+
+    private function withCheckout(string $text,array $sales): string
+    {
+        $link=$this->links?->checkout();
+        return $sales['stage']==='ready'&&$link!==null?$text."\nPuedes finalizar tu compra aquí: ".$link:$text;
+    }
 
     public function answer(array $context,string $input,array $facts): array
     {
         $faq=$this->faq->answer($input);
         if($faq!==null)return ['text'=>$faq['text'],'tool'=>null,'faq_id'=>$faq['id']];
         $classification=$this->intents->classify($input);
+        $sales=$this->sales?->analyze($input)??['stage'=>'unknown','budget_minor'=>null,'objections'=>[]];
         if(in_array($classification['intent'],['catalog','price','stock'],true)){
-            $result=$this->catalog->search($input);
-            return ['text'=>$result['text'],'tool'=>$classification['intent'],'grounded'=>$result['ok']];
+            $result=$this->catalog->search($input,[],$sales['budget_minor']);
+            return ['text'=>$this->withCheckout($result['text'],$sales),'tool'=>$classification['intent'],
+                'grounded'=>$result['ok'],'stage'=>$sales['stage'],'budget_minor'=>$sales['budget_minor']];
         }
         if($classification['intent']==='order_status'&&$this->orders!==null){
             $orderRef=$classification['order_ref'];
@@ -204,6 +214,11 @@ final class CommerceAgent implements AgentProvider
             if(!is_array($contact))return ['text'=>'No puedo verificar tu identidad en este canal. Un asesor puede ayudarte.','tool'=>'order','verified'=>false];
             $result=$this->orders->answer((int)$orderRef,$contact,$input);
             return ['text'=>$result['text'],'tool'=>'order','verified'=>$result['verified']];
+        }
+        if($sales['stage']==='objection'){
+            $result=$this->catalog->search($input);
+            return ['text'=>$result['text']."\nSolo puedo darte precios y disponibilidad publicados; no aplico descuentos ni beneficios que no estén publicados. Para condiciones especiales, un asesor puede revisar tu caso.",
+                'tool'=>'catalog','grounded'=>$result['ok'],'stage'=>'objection','objections'=>$sales['objections']];
         }
         return $this->fallback->answer($context,$input,$facts);
     }
@@ -272,12 +287,100 @@ final class IntelligenceCatalogSource
         $title=mb_substr(trim(strip_tags((string)($row['title']??''))),0,120);
         $price=(int)($row['display_price_minor']??0);
         $stock=$row['stock_reported']??null;
+        $store=$row['supplier_store_id']??null;
+        if($store!==null&&(!is_string($store)||preg_match('/\A[1-9][0-9]{0,9}\z/',$store)!==1))return null;
         if($sku===''||$title===''||$price<=0||!is_int($stock)||$stock<=0)return null;
         if(($row['commercial_authorized']??false)===true)return null;
-        return ['id'=>0,'sku'=>$sku,'name'=>$title,'price_minor'=>$price,
+        return ['id'=>0,'sku'=>$sku,'external_id'=>mb_substr((string)($row['external_id']??''),0,80),
+            'supplier_store_id'=>$store,'name'=>$title,'price_minor'=>$price,
             'currency'=>mb_substr((string)($row['currency']??''),0,8),'in_stock'=>true,
             'stock_quantity'=>$stock,'url'=>'','type'=>'observed','source'=>'intelligence',
             'observed'=>true,'commercial_authorized'=>false];
+    }
+}
+
+/**
+ * Explicit join of an A2-authorized recommendation (`product_ref`) with
+ * current catalog facts. It abstains on any missing, stale, expired or
+ * ambiguous evidence; it never joins by title and never reuses evidence from
+ * another recommendation.
+ */
+final class AuthorizedRecommendationJoin
+{
+    /** @var callable(string,array,?string):array A2's joinFact is the single identity validator */
+    private $joinFact;
+    /** @var callable(array,?array,int):array|null full A2 policy evaluation */
+    private $evaluate;
+
+    public function __construct(?callable $joinFact=null,?callable $evaluate=null)
+    {
+        $this->joinFact=$joinFact??static function(string $productRef,array $fact,?string $sku):array{
+            $class='\\Bakata\\Core\\Intelligence\\CustomerServiceCatalogReader';
+            return class_exists($class)?$class::joinFact($productRef,$fact,$sku)
+                :['exact'=>false,'external_id_match'=>false,'store_match'=>false,'sku_match'=>false,'reason'=>'intelligence-unavailable'];
+        };
+        $this->evaluate=$evaluate;
+    }
+
+    /**
+     * @param list<array<string,mixed>> $recommendations authorized rows only
+     * @param list<array<string,mixed>> $facts observed catalog facts (external_id, sku, price, stock)
+     * @param array<string,mixed>|null $policy approved policy
+     * @return array{joined:list<array<string,mixed>>,abstained:list<array{product_ref:string,reason:string}>,policy_state:string}
+     */
+    public function join(array $recommendations,array $facts,?array $policy,int $now): array
+    {
+        $joined=[];$abstained=[];
+        foreach($recommendations as $row){
+            $ref=mb_substr(trim((string)($row['product_ref']??'')),0,160);
+            $reason=$this->rejection($row,$policy,$now);
+            $fact=null;$assessment=null;
+            if($reason===null){
+                $expected=mb_substr(trim((string)($row['sku']??'')),0,80);
+                $matches=[];$firstReason=null;
+                foreach($facts as $candidate){
+                    if(!is_array($candidate))continue;
+                    $result=($this->joinFact)($ref,$candidate,$expected!==''?$expected:null);
+                    if(!is_array($result)){$firstReason??='join-unavailable';continue;}
+                    if(($result['external_id_match']??false)===true)$matches[]=['fact'=>$candidate,'assessment'=>$result];
+                    elseif($firstReason===null&&is_string($result['reason']??null))$firstReason=$result['reason'];
+                }
+                if(count($matches)===0)$reason=$firstReason??'no_catalog_match';
+                elseif(count($matches)>1)$reason='ambiguous_catalog_match';
+                else{$fact=$matches[0]['fact'];$assessment=$matches[0]['assessment'];}
+            }
+            if($reason===null){
+                if(($assessment['exact']??false)!==true)$reason=(string)($assessment['reason']??'not_exact');
+                elseif((int)($fact['price_minor']??0)<=0||($fact['in_stock']??false)!==true)$reason='catalog_fact_unavailable';
+                else $joined[]=['product_ref'=>$ref,'sku'=>mb_substr(trim((string)($fact['sku']??'')),0,80),
+                    'name'=>mb_substr((string)($fact['name']??''),0,120),
+                    'price_minor'=>(int)$fact['price_minor'],'url'=>is_string($fact['url']??null)?$fact['url']:null,
+                    'action'=>mb_substr((string)($row['action']??''),0,32),
+                    'policy_ref'=>is_string($policy['approval_ref']??null)?$policy['approval_ref']:null,
+                    'exact'=>true];
+            }
+            if($reason!==null)$abstained[]=['product_ref'=>$ref,'reason'=>$reason];
+        }
+        return ['joined'=>$joined,'abstained'=>$abstained,
+            'policy_state'=>$policy===null?'policy-missing':(($policy['approved']??false)===true?'policy-approved':'policy-unapproved')];
+    }
+
+    /** @return string|null null means the row may be joined */
+    private function rejection(array $row,?array $policy,int $now): ?string
+    {
+        if($policy===null)return 'policy-missing';
+        if(($policy['approved']??false)!==true)return 'policy-unapproved';
+        if((int)($policy['valid_until']??0)<=$now)return 'policy-expired';
+        foreach(['published','commercially_authorized','price_verified','stock_verified','availability_verified'] as $flag){
+            if(($row[$flag]??false)!==true)return 'not_authorized_'.$flag;
+        }
+        if($this->evaluate!==null&&(($this->evaluate)($row,$policy,$now)['authorized']??false)!==true)return 'policy_rejected';
+        $evidence=(int)($row['evidence_as_of']??0);
+        if($evidence<=0)return 'evidence_missing';
+        if($evidence>$now+300)return 'evidence_future';
+        $maxAge=(int)($policy['max_age_seconds']??0);
+        if($maxAge>0&&$now-$evidence>$maxAge)return 'evidence_stale';
+        return null;
     }
 }
 

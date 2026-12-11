@@ -231,7 +231,7 @@ final class AuthorizedLogisticsGateway implements LogisticsGateway
 final class LogisticsNotifications
 {
     private const TEMPLATES=['dispatched'=>'bcc_order_dispatched','incident'=>'bcc_delivery_incident','delivered'=>'bcc_order_delivered','assistance'=>'bcc_delivery_assistance'];
-    public function __construct(private LogisticsGateway $logistics,private Store $store,private ?Config $config=null){}
+    public function __construct(private LogisticsGateway $logistics,private Store $store,private ?Config $config=null,private ?TemplateAllowlist $allowlist=null){}
     /** Convert an authorized state into one deduplicated utility-template intent. */
     public function enqueue(int $orderId,int $contactId,string $event,array $facts=[],?string $eventId=null): array
     {
@@ -239,6 +239,7 @@ final class LogisticsNotifications
         if($event!=='assistance'&&($authorized['status']??'unknown')!==$event)return ['created'=>false,'reason'=>'state_not_authorized','authorized_state'=>$authorized['status']??'unknown'];
         $contact=$this->store->contactById($contactId);if(!$contact)return ['created'=>false,'reason'=>'contact_not_found'];
         $template=self::TEMPLATES[$event];$approved=$this->store->db->one('SELECT id FROM '.$this->store->db->table('templates').' WHERE name=? AND language=? AND status=?',[$template,'es_CO','APPROVED']);if(!$approved)return ['created'=>false,'reason'=>'template_not_approved'];
+        if($this->allowlist!==null&&!$this->allowlist->allowed($template,'es_CO'))return ['created'=>false,'reason'=>'template_not_allowed'];
         $safe=['order_id'=>$orderId,'event'=>$event,'tracking'=>$authorized['tracking']??null];foreach(['carrier','eta','incident_code','support_reference'] as $key)if(isset($facts[$key])&&is_scalar($facts[$key]))$safe[$key]=mb_substr((string)$facts[$key],0,100);
         $dedupe='logistics:'.$orderId.':'.$event.':'.($eventId!==null?hash('sha256',$eventId):'state');if(!$this->store->orderEvent($dedupe,$orderId,'logistics_'.$event,$contactId,$safe))return ['created'=>false,'duplicate'=>true];
         $payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$template,'language'=>['code'=>'es_CO'],'components'=>[['type'=>'body','parameters'=>[['type'=>'text','text'=>(string)$orderId]]]]],'biz_opaque_callback_data'=>$dedupe];

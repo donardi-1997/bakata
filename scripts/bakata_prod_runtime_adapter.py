@@ -14,6 +14,7 @@ unverifiable restoration raises, leaving the executor's durable latch in
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -22,6 +23,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 import bakata_prod_upstream as upstream
 
@@ -31,11 +33,13 @@ CURRENT = upstream.CURRENT
 CONTAINER = upstream.WP
 VOLUME = "bakata-recovery-wp-data-v3-20261208"
 NETWORK = upstream.NETWORK
-STATE = Path("/run/bakata-prod-runtime-adapter")
+STATE = Path("/var/lib/bakata-prod-runtime-adapter")
+LEGACY_STATE = Path("/run/bakata-prod-runtime-adapter")
 DOCKER = "/usr/bin/docker"
 MOUNT_ROOT = "/var/www/html"
 CODE_MOUNTS = (*upstream.CODE_MOUNTS, *upstream.OPTIONAL_MOUNTS)
 MAX_ENV = 1024 * 1024
+STATE_SCHEMA = "bakata-runtime-swap-v1"
 
 
 class RuntimeAdapterError(RuntimeError):
@@ -192,10 +196,11 @@ foreach($rows as $name=>$meta)hash_update($ctx,$name."\0".$meta."\n");
 echo hash_final($ctx);
 """
 
-    def php(self, name, code):
-        return self.run("exec", name, "php", "-r", code, timeout=60).decode("ascii")
+    def php(self, name, code, *, timeout=60):
+        return self.run("exec", name, "php", "-r", code, timeout=timeout).decode("ascii")
 
     def verify(self, name, release):
+        release = Path(release)
         info = self.inspect(name)
         _require(info is not None and info.get("State", {}).get("Running") is True,
                  "runtime-not-running")
@@ -205,22 +210,56 @@ echo hash_final($ctx);
                  if (release / relative).is_dir()]
         actual = self.php(name, self.PHP_TREE % json.dumps(roots))
         _require(actual == self.expected_tree(manifest), "effective-inventory-mismatch")
-        web = self.php(name, r"""$c=@fsockopen('127.0.0.1',80,$e,$s,5);
-if(!$c)exit(1);fwrite($c,"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
-$line=fgets($c);echo preg_match('#^HTTP/\S+\s+([0-9]{3})#',$line,$m)?$m[1]:0;""")
-        _require(web in ("200", "301", "302"), "web-server-unavailable")
-        db = self.php(name, r"""mysqli_report(MYSQLI_REPORT_OFF);
+        self._retry_php(name, r"""$c=@fsockopen('127.0.0.1',80,$e,$s,5);
+if(!$c){echo 'retry';exit(0);}stream_set_timeout($c,3);
+fwrite($c,"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
+$line=fgets($c);echo preg_match('#^HTTP/\S+\s+([0-9]{3})#',$line,$m)?$m[1]:0;""",
+                       {"200", "301", "302"}, "web-server-unavailable")
+        self._retry_php(name, r"""mysqli_report(MYSQLI_REPORT_OFF);
 $host=getenv('WORDPRESS_DB_HOST');$port=3306;
 if(str_contains($host,':'))[$host,$port]=explode(':',$host,2);
-$m=@new mysqli($host,getenv('WORDPRESS_DB_USER'),getenv('WORDPRESS_DB_PASSWORD'),
+$m=mysqli_init();$m->options(MYSQLI_OPT_CONNECT_TIMEOUT,3);
+@$m->real_connect($host,getenv('WORDPRESS_DB_USER'),getenv('WORDPRESS_DB_PASSWORD'),
  getenv('WORDPRESS_DB_NAME'),(int)$port);
 if($m->connect_errno){echo 'err'.$m->connect_errno;exit(0);}$r=$m->query('SELECT 1');
-echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
-        _require(db == "ok", "database-unavailable")
+if($r===false){echo 'err'.$m->errno;exit(0);}
+echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
+                       {"ok"}, "database-unavailable")
         return info["Id"]
 
+    def _retry_php(self, name, code, accepted, reason, budget=60):
+        """Deadline covers calls and capped backoff; diagnostics contain no output."""
+        deadline = time.monotonic() + budget
+        delay, attempts, last = 0.25, 0, "not-started"
+        transient = {"retry", "0", "500", "502", "503", "504",
+                     "err2002", "err2003", "err2006", "err2013"}
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            attempts += 1
+            try:
+                value = self.php(name, code, timeout=min(5, remaining))
+            except subprocess.TimeoutExpired:
+                value = "retry"
+            # Docker exec/configuration failures are not evidence of a transient
+            # application condition. Preserve them instead of hiding them.
+            if value in accepted:
+                if time.monotonic() <= deadline:
+                    return value
+                break
+            if value not in transient:
+                raise RuntimeAdapterError(reason + "-permanent")
+            last = "probe-timeout-or-unavailable"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 2)
+        raise RuntimeAdapterError(f"{reason}-deadline:attempts={attempts}:last={last}")
+
     # -- preserve identity/config without printing or retaining secrets --
-    def create(self, name, template, release):
+    def create(self, name, template, release, address=None):
         config, host = self._validate(template, self.release_of(template))
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         _require(not self.state.is_symlink()
@@ -237,6 +276,13 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
                 stream.flush()
                 os.fsync(stream.fileno())
             args = ["create", "--name", name, "--network", self.network]
+            if address is not None:
+                try:
+                    parsed_address = ipaddress.IPv4Address(address)
+                except (ipaddress.AddressValueError, ValueError):
+                    raise RuntimeAdapterError("invalid-container-address")
+                _require(parsed_address.is_private, "invalid-container-address")
+                args += ["--ip", address]
             own = {self.container, name, template.get("Id", "")[:12]}
             aliases = ((template.get("NetworkSettings") or {}).get("Networks", {})
                        .get(self.network, {}).get("Aliases") or [])
@@ -296,19 +342,152 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
         self.run("rename", old, new)
 
     def _clean_next(self, release):
-        stale = self.inspect(self.next)
-        if stale is not None:
+        self._free_staging_address()
+
+    def _state_path(self):
+        return self.state / "swap.json"
+
+    def _write_state(self, value):
+        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = self.state.lstat()
+        _require(not self.state.is_symlink()
+                 and info.st_uid == getattr(os, "geteuid", lambda: 0)()
+                 and stat.S_IMODE(info.st_mode) == 0o700, "unsafe-adapter-state")
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+        _require(len(raw) <= 4096, "swap-state-too-large")
+        staging = self.state / ".swap.tmp"
+        _require(not staging.exists() and not staging.is_symlink(), "stale-swap-state")
+        descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staging, self._state_path())
+        if os.name == "posix":
+            directory = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                self._validate(stale, release)
-            except RuntimeAdapterError:
-                mounts = {m["Destination"] for m in stale.get("Mounts") or []}
-                _require((stale.get("Config", {}).get("Labels") or {}).get("bakata.purpose")
-                         == upstream.PURPOSE and MOUNT_ROOT in mounts,
-                         "foreign-staging-container")
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+    def _read_state(self):
+        durable = self._read_state_file(self._state_path())
+        if self.state != STATE:
+            return durable
+        legacy_path = LEGACY_STATE / "swap.json"
+        legacy = self._read_state_file(legacy_path)
+        _require(durable is None or legacy is None or durable == legacy,
+                 "conflicting-swap-state")
+        if legacy is not None:
+            if durable is None:
+                self._write_state(legacy)
+            legacy_path.unlink()
+            directory = os.open(LEGACY_STATE, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return durable or legacy
+
+    def _read_state_file(self, path):
+        if not path.exists():
+            _require(not path.is_symlink(), "unsafe-swap-state")
+            return None
+        parent = path.parent.lstat()
+        _require(not path.parent.is_symlink() and stat.S_ISDIR(parent.st_mode)
+                 and (os.name != "posix" or (parent.st_uid == os.geteuid()
+                                            and stat.S_IMODE(parent.st_mode) == 0o700)),
+                 "unsafe-adapter-state")
+        info = path.lstat()
+        _require(not path.is_symlink() and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and 0 < info.st_size <= 4096
+                 and (os.name != "posix" or (info.st_uid == os.geteuid()
+                                            and stat.S_IMODE(info.st_mode) == 0o600)),
+                 "unsafe-swap-state")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(descriptor, "rb") as stream:
+            current = os.fstat(stream.fileno())
+            _require((current.st_ino, current.st_dev, current.st_size)
+                     == (info.st_ino, info.st_dev, info.st_size), "swap-state-changed")
+            raw = stream.read(4097)
+        data = json.loads(raw)
+        _require(type(data) is dict
+                 and set(data) == {"schema", "container", "release", "ip"}
+                 and data["schema"] == STATE_SCHEMA and data["container"] == self.container
+                 and isinstance(data["release"], str)
+                 and upstream.RELEASE_NAME.fullmatch(data["release"]) is not None
+                 and isinstance(data["ip"], str), "invalid-swap-state")
+        try:
+            address = ipaddress.IPv4Address(data["ip"])
+        except (ipaddress.AddressValueError, ValueError):
+            raise RuntimeAdapterError("invalid-swap-state")
+        _require(address.is_private, "invalid-swap-state")
+        return data
+
+    def _clear_state(self):
+        path = self._state_path()
+        if path.exists():
+            path.unlink()
+            if os.name == "posix":
+                directory = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+
+    def _matches(self, info, release):
+        try:
+            self._validate(info, release)
+            return True
+        except RuntimeAdapterError:
+            return False
+
+    def _free_staging_address(self):
+        staging = self.inspect(self.next)
+        if staging is not None:
+            release = self.release_of(staging)
+            _require(release.parent == PurePosixPath(str(self.releases)),
+                     "foreign-staging-release")
+            self._validate(staging, Path(str(release)))
             self.remove(self.next)
 
     def reconcile(self, release):
         """Recover only states produced by an interrupted adapter swap."""
+        state = self._read_state()
+        if state is not None:
+            recorded = self.releases / state["release"]
+            _require(recorded.parent == self.releases
+                     and upstream.RELEASE_NAME.fullmatch(recorded.name) is not None,
+                     "unexpected-previous-release")
+            canonical, previous = self.inspect(self.container), self.inspect(self.previous)
+            if canonical is None and previous is not None:
+                self.rename(self.previous, self.container)
+                canonical = self.inspect(self.container)
+            if canonical is not None and not self._matches(canonical, recorded):
+                _require(previous is not None and self._matches(previous, recorded),
+                         "ambiguous-interrupted-runtime")
+                self._validate(canonical, Path(str(self.release_of(canonical))))
+                self.stop(self.container)
+                self._free_staging_address()
+                self.rename(self.container, self.next)
+                # Free the reused address before reconnecting the old consumer.
+                self._free_staging_address()
+                self.rename(self.previous, self.container)
+                canonical = self.inspect(self.container)
+            _require(canonical is not None, "missing-interrupted-runtime")
+            self._free_staging_address()
+            networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
+            if self.network not in networks:
+                self.run("network", "connect", "--ip", state["ip"], self.network, self.container)
+            else:
+                _require(networks[self.network].get("IPAddress") == state["ip"],
+                         "restored-address-mismatch")
+            self.start(self.container)
+            self.verify(self.container, recorded)
+            self._free_staging_address()
+            self.remove(self.previous)
+            self._clear_state()
         previous, canonical = self.inspect(self.previous), self.inspect(self.container)
         if previous is not None:
             self._validate(previous, release)
@@ -318,28 +497,52 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
                 try:
                     self._validate(canonical, release)
                 except RuntimeAdapterError:
+                    self._validate(canonical, Path(str(self.release_of(canonical))))
                     self.stop(self.container)
                     self._clean_next(release)
                     self.rename(self.container, self.next)
                     self.rename(self.previous, self.container)
             self.start(self.container)
             self.verify(self.container, release)
-            self.remove(self.next)
+            self._free_staging_address()
             self.remove(self.previous)
         else:
+            _require(canonical is not None
+                     and self.network in ((canonical.get("NetworkSettings") or {}).get("Networks") or {}),
+                     "ambiguous-disconnected-runtime")
             self._clean_next(release)
         _require(self.inspect(self.container) is not None, "missing-canonical-container")
 
-    def _restore(self, previous_release):
-        if self.inspect(self.previous) is not None:
-            if self.inspect(self.container) is not None:
+    def _restore(self, previous_release, address=None):
+        state = None if address is not None else self._read_state()
+        address = address or (state or {}).get("ip")
+        previous = self.inspect(self.previous)
+        if previous is not None:
+            self._validate(previous, Path(previous_release))
+            canonical = self.inspect(self.container)
+            if canonical is not None:
+                self._validate(canonical, Path(str(self.release_of(canonical))))
                 self.stop(self.container)
-                self.remove(self.next)
+                self._free_staging_address()
                 self.rename(self.container, self.next)
             self.rename(self.previous, self.container)
+        else:
+            # A failed pre-rename swap may still hold the reused address.
+            self._free_staging_address()
+        canonical = self.inspect(self.container)
+        _require(canonical is not None, "previous-container-lost")
+        self._validate(canonical, Path(previous_release))
+        self._free_staging_address()
+        networks = (canonical.get("NetworkSettings") or {}).get("Networks") or {}
+        if self.network not in networks:
+            _require(address is not None, "missing-reconnect-address")
+            self.run("network", "connect", "--ip", address, self.network, self.container)
+        elif address is not None:
+            _require(networks[self.network].get("IPAddress") == address,
+                     "restored-address-mismatch")
         self.start(self.container)
         self.verify(self.container, previous_release)
-        self.remove(self.next)
+        self._free_staging_address()
 
     def apply(self, release):
         """Idempotent, lock-held callback: exact release or explicit failure."""
@@ -353,13 +556,26 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
         except RuntimeAdapterError:
             previous_release = self.release_of(canonical)
             _require(previous_release.parent == PurePosixPath(str(self.releases))
-                     and upstream.RELEASE_NAME.fullmatch(previous_release.name),
+                     and upstream.RELEASE_NAME.fullmatch(previous_release.name) is not None,
                      "unexpected-previous-release")
-            self.create(self.next, canonical, release)
+            address = ((canonical.get("NetworkSettings") or {}).get("Networks", {})
+                       .get(self.network, {}).get("IPAddress"))
+            _require(isinstance(address, str), "missing-previous-address")
+            try:
+                parsed = ipaddress.IPv4Address(address)
+            except (ipaddress.AddressValueError, ValueError):
+                raise RuntimeAdapterError("invalid-previous-address")
+            _require(parsed.is_private, "invalid-previous-address")
+            # The upstream proxy keeps this address; the replacement must reuse
+            # it so B4 smoke validates the new runtime, not a lost endpoint.
+            self._write_state({"schema": STATE_SCHEMA, "container": self.container,
+                               "release": previous_release.name, "ip": address})
             try:
                 self.stop(self.container)
+                self.run("network", "disconnect", self.network, self.container)
+                self.create(self.next, canonical, release, address=address)
                 if self.fault:
-                    self.fault("after-stop")
+                    self.fault("after-disconnect")
                 self.start(self.next)
                 self.verify(self.next, release)
                 self.stop(self.next)
@@ -368,6 +584,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
                 self.start(self.container)
                 identity = self.verify(self.container, release)
                 self.remove(self.previous)
+                self._clear_state()
                 return identity
             except BaseException as exc:
                 if not isinstance(exc, Exception):
@@ -375,9 +592,10 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""")
                     # state for `recover`; never claim a completed rollback.
                     raise
                 try:
-                    self._restore(previous_release)
+                    self._restore(previous_release, address)
                 except BaseException as recovery:
                     raise RuntimeAdapterError("runtime-rollback-unverified") from recovery
+                self._clear_state()
                 if isinstance(exc, RuntimeAdapterError):
                     raise RuntimeAdapterError("runtime-swap-failed-rolled-back") from exc
                 raise

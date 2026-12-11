@@ -120,6 +120,42 @@ final class FunnelPanel
     }
 
     /** Read-only observed ranking publication; never a coverage or sale claim. */
+    /** Observed commercial funnel publication; candidates only, never a sale. */
+    private static function renderCommercialFunnel(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-commercial-funnel"><h3>Embudo comercial observado</h3>';
+        if (!CommercialFunnelPublishedView::enabled()) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+            return;
+        }
+        try { $read=CommercialFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
+        $status=$read['status']??'invalid';
+        if ($status!=='fresh') {
+            echo '<p role="status">Sin publicación fresca del embudo ('.esc_html($status).').</p></section>';
+            return;
+        }
+        $data=$read['data'];
+        echo '<p class="bk-muted">Captura: '.esc_html(gmdate('Y-m-d H:i:s',$data['as_of'])).' UTC · Candidatos comerciales, no productos aprobados.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Identidades','value'=>number_format($data['quality']['identities'],0,',','.'),'hint'=>'Catálogo observado','tone'=>'primary'],
+            ['label'=>'Listos para selección','value'=>number_format($data['selection_ready'],0,',','.'),'hint'=>'Bandas prioritarias o de validación','tone'=>'accent'],
+            ['label'=>'Bloqueados','value'=>number_format($data['policy']['counts']['states']['blocked'],0,',','.'),'hint'=>'Requisito excluyente','tone'=>'error'],
+            ['label'=>'Prioritarios','value'=>number_format($data['policy']['counts']['bands']['priority-candidate'],0,',','.'),'hint'=>'Banda 85-100','tone'=>'success'],
+        ]);
+        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto</th><th>Estado</th><th>Banda</th><th>Total</th><th>Margen bps</th><th>CPA máx</th><th>Equilibrio</th><th>Bloqueos</th></tr></thead><tbody>';
+        foreach ($data['candidates'] as $candidate) {
+            echo '<tr><td>'.esc_html($candidate['title']).'<br><span class="bk-muted">'.esc_html($candidate['product_ref']).'</span></td>'
+                .'<td>'.esc_html($candidate['policy_state']).'</td>'
+                .'<td>'.esc_html($candidate['policy_band']??'Sin clasificar').'</td>'
+                .'<td>'.esc_html($candidate['policy_total']===null?'-':(string)$candidate['policy_total']).'</td>'
+                .'<td>'.esc_html($candidate['margin_bps']===null?'-':(string)$candidate['margin_bps']).'</td>'
+                .'<td>'.esc_html($candidate['max_cpa_minor']===null?'-':self::money($candidate['max_cpa_minor'])).'</td>'
+                .'<td>'.esc_html($candidate['break_even_price_minor']===null?'-':self::money($candidate['break_even_price_minor'])).'</td>'
+                .'<td>'.esc_html(implode(', ',array_slice($candidate['blockers'],0,3))).'</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
     private static function renderRecommendationPolicy(int $now): void
     {
         echo '<section class="bk-card" id="bk-recommendation-policy"><h3>Política de recomendación comercial</h3>';
@@ -195,6 +231,7 @@ final class FunnelPanel
             self::renderObservedOverview($now);
             self::renderObservedRanking($now);
             self::renderRecommendationPolicy($now);
+            self::renderCommercialFunnel($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
             $rows=[];

@@ -14,6 +14,7 @@ from intelligence.catalog_census_coordinator import (
 from intelligence.dropify_bridge import BridgeArchive
 from intelligence.dropify_capture import policy
 from intelligence.research_live_pilot import PilotLedger, run
+from intelligence.storage import encode
 from test_research_live_pilot import LivePilotTests
 
 
@@ -79,6 +80,29 @@ class OfflineRuntime:
             for ident, at, payload in db.execute("SELECT id,at,payload FROM observations"):
                 self.published[ident] = (at, json.loads(payload))
         return self.publish(directory, hashes)
+
+
+class FailingRuntime(OfflineRuntime):
+    """Fails before writing runtime-receipt.json, as a disabled identity does."""
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        directory = Path(root)/claim["directory"]
+        directory.mkdir(mode=0o700, exist_ok=True)
+        manifest = directory/"run.json"
+        manifest.write_bytes(encode(claim["plan"]).encode())
+        manifest.chmod(0o600)
+        with closing(PilotLedger(claim["predecessor_ledger"])) as predecessor:
+            ledger = PilotLedger.initialize(directory/"ledger.sqlite", claim["plan"],
+                                            now=self.now, predecessor=predecessor)
+        ledger.close()
+        raise RuntimeError("controller identity unavailable")
+
+
+class PreDirectoryRuntime(OfflineRuntime):
+    """Fails before creating the window directory, as an early admission does."""
+    def execute(self, *, root, claim, archive, policy_path):
+        self.executions += 1
+        raise RuntimeError("controller identity unavailable")
 
 
 class RuntimeIntegrationTests(unittest.TestCase):
@@ -246,6 +270,188 @@ class RuntimeIntegrationTests(unittest.TestCase):
                          root/"infra/research-worker/catalog-census-publication.php")
         self.assertTrue(runtime.PUBLISHER.is_file())
 
+    def test_pre_receipt_failure_retains_claim_and_never_reissues(self):
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual(claim["errors"], before["errors"]+1)
+        self.assertEqual(claim["budget_charged"],
+                         before["budget_charged"]+claim["active"]["reserved"])
+        self.assertEqual((claim["next_page"], claim["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        self.assertEqual(claim["windows"], before["windows"])
+        again = tick(self.root, policy_path=self.policy, now=1795748600,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        # No receipt exists, so reconciliation must fail closed without
+        # releasing budget or changing the claim.
+        with self.assertRaises(ValueError):
+            reconcile_active(self.root, adapter=runtime, now=1795748600)
+        final = status(self.root, now=1795748600)
+        self.assertEqual((final["active"], final["budget_charged"]),
+                         (claim["active"], claim["budget_charged"]))
+
+    def test_pre_receipt_failure_retains_claim_and_never_reissues(self):
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertEqual(claim["errors"], before["errors"]+1)
+        self.assertEqual(claim["budget_charged"],
+                         before["budget_charged"]+claim["active"]["reserved"])
+        self.assertEqual((claim["next_page"], claim["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        again = tick(self.root, policy_path=self.policy, now=1795748600,
+                     adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(again["tick_state"], "blocked-active-claim")
+        self.assertEqual(runtime.executions, 1)
+        with self.assertRaises(ValueError):
+            reconcile_active(self.root, adapter=runtime, now=1795748600)
+        final = status(self.root, now=1795748600)
+        self.assertEqual((final["active"], final["budget_charged"]),
+                         (claim["active"], claim["budget_charged"]))
+
+    def test_pre_receipt_failure_can_be_abandoned_conservatively(self):
+        from intelligence.catalog_census_coordinator import abandon_active
+        before = status(self.root, now=1795748600)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        result = abandon_active(self.root, now=1795748600,
+                                stop_verifier=lambda directory: True)
+        self.assertEqual(result["state"], "ABANDONED_BEFORE_PROVIDER")
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["active"])
+        self.assertEqual(after["budget_charged"], claim["budget_charged"])
+        self.assertEqual((after["next_page"], after["unique_products"]),
+                         (before["next_page"], before["unique_products"]))
+        self.assertIsNotNone(after["retry_hold"])
+        self.assertTrue(result["evidence_directory"].startswith("abandoned-"))
+        self.assertFalse(result["evidence_directory"].startswith("window-"))
+        receipt = json.loads((self.root/result["evidence_directory"]/"abandoned.json").read_text())
+        self.assertFalse(receipt["receipt_fabricated"])
+        self.assertEqual((receipt["budget_policy"], receipt["refunded_minor"]),
+                         ("conservative", 0))
+        self.assertEqual(receipt["provider_calls"], 0)
+        with self.assertRaises(ValueError):
+            abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        parked = tick(self.root, policy_path=self.policy, now=1795748600,
+                      adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(parked["tick_state"], "retry-parked")
+        self.assertEqual(runtime.executions, 1)
+        from intelligence.catalog_census_coordinator import ledger, window_key
+        with ledger(self.root) as r:
+            record = r._read(window_key(2))
+        self.assertEqual((record["state"], record["run"], record["pages"]),
+                         ("abandoned", claim["active"]["plan"]["run"], 0))
+
+    def test_abandon_without_window_directory(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = PreDirectoryRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)
+        self.assertIsNotNone(claim["active"])
+        self.assertFalse((self.root/claim["active"]["directory"]).exists())
+        result = abandon_active(self.root, now=1795748600,
+                                stop_verifier=lambda directory: True)
+        self.assertIsNone(result["evidence_directory"])
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["active"])
+        self.assertEqual(after["budget_charged"], claim["budget_charged"])
+        self.assertEqual((after["next_page"], after["unique_products"]),
+                         (claim["next_page"], claim["unique_products"]))
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=successor.now,
+            adapter=successor, clock=lambda: successor.now)["tick_state"], "window-reconciled")
+
+    def test_abandoned_window_allows_next_reservation(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        result = tick(self.root, policy_path=self.policy, now=successor.now,
+                      adapter=successor, clock=lambda: successor.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(result["windows"], 2)
+        self.assertIsNone(result["active"])
+
+    def test_legacy_abandoned_receipt_is_repaired(self):
+        from intelligence.catalog_census_coordinator import (KEY, clear_retry_hold,
+            ledger, repair_abandoned_window, window_key)
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        claim = status(self.root, now=1795748600)["active"]
+        directory = self.root/claim["directory"]
+        with ledger(self.root) as r:
+            state = r._read(KEY)
+            r._txn(r._put(KEY, state, dict(state, active=None,
+                retry_hold={"reason": "aborted-before-provider", "at": 1795748600})))
+        receipt = {"schema": "bakata-census-claim-abort-v1",
+                   "state": "aborted-before-provider", "run": claim["plan"]["run"],
+                   "first": claim["plan"]["first"], "last": claim["plan"]["last"],
+                   "reserved": claim["reserved"], "refunded_minor": 0,
+                   "budget_policy": "conservative", "budget_charged_before": 23,
+                   "budget_charged_after": 23, "checkpoint": {}, "preconditions": {},
+                   "provider_calls": 0, "receipt_fabricated": False, "aborted_at": 1795748600}
+        (directory/"abandoned.json").write_bytes(encode(receipt).encode())
+        with self.assertRaises(ValueError):
+            repair_abandoned_window(self.root, number=2, now=1795748600, approval_ref="bad ref")
+        result = repair_abandoned_window(self.root, number=2, now=1795748600,
+                                         approval_ref="owner-repair-20261210")
+        self.assertEqual(result["state"], "ABANDONED_WINDOW_REPAIRED")
+        self.assertFalse(directory.exists())
+        self.assertTrue((self.root/result["evidence_directory"]/"abandoned-repair.json").is_file())
+        with ledger(self.root) as r:
+            self.assertEqual(r._read(window_key(2))["state"], "abandoned")
+        clear_retry_hold(self.root, now=1795748600, approval_ref="owner-retry-20261210")
+        successor = OfflineRuntime()
+        successor.now = runtime.now+300
+        self.assertEqual(tick(self.root, policy_path=self.policy, now=successor.now,
+            adapter=successor, clock=lambda: successor.now)["tick_state"], "window-reconciled")
+
+    def test_retry_hold_requires_explicit_clear(self):
+        from intelligence.catalog_census_coordinator import abandon_active, clear_retry_hold
+        runtime = FailingRuntime()
+        with self.assertRaisesRegex(RuntimeError, "controller identity"):
+            tick(self.root, policy_path=self.policy, now=1795748600,
+                 adapter=runtime, clock=lambda: runtime.now)
+        abandon_active(self.root, now=1795748600, stop_verifier=lambda directory: True)
+        before = status(self.root, now=1795748600)
+        self.assertIsNotNone(before["retry_hold"])
+        with self.assertRaises(ValueError):
+            clear_retry_hold(self.root, now=1795748600, approval_ref="bad ref")
+        result = clear_retry_hold(self.root, now=1795748600,
+                                  approval_ref="owner-go-2026-12-10")
+        self.assertEqual(result["state"], "RETRY_HOLD_CLEARED")
+        self.assertTrue((self.root/"retry-hold-cleared-1795748600.json").is_file())
+        after = status(self.root, now=1795748600)
+        self.assertIsNone(after["retry_hold"])
+        self.assertEqual((after["budget_charged"], after["next_page"], after["unique_products"]),
+                         (before["budget_charged"], before["next_page"], before["unique_products"]))
+        with self.assertRaises(ValueError):
+            clear_retry_hold(self.root, now=1795748600, approval_ref="owner-go-2026-12-10")
+
     def test_snapshot_reports_durable_progress_without_inventing_totals(self):
         runtime = OfflineRuntime()
         tick(self.root, policy_path=self.policy, now=1795748600,
@@ -317,6 +523,57 @@ class AdminRequestTests(unittest.TestCase):
         with patch("intelligence.catalog_census_runtime.subprocess.run") as process:
             self.assertTrue(require_admin_request({"mode":"maintenance"},1795748600))
             process.assert_not_called()
+
+
+class WordpressDiscoveryTests(unittest.TestCase):
+    ROOT = Path("/srv/bakata/releases/3899853-ba9677ab")
+
+    def mounts(self, ident, *, source=None, rw=False, kind="bind",
+               destination="/var/www/html/wp-content/plugins/bakata-core"):
+        return {ident: [{"Type": kind,
+                         "Source": source or str(self.ROOT/"wp-content/plugins/bakata-core"),
+                         "Destination": destination, "RW": rw}]}
+
+    def test_unique_read_only_runtime_mount_selected(self):
+        from intelligence.catalog_census_runtime import select_wordpress_container
+        expected = "a"*64
+        inventory = {**self.mounts("other",
+                        source="/var/www/html/wp-content/plugins/commercial"),
+                     **self.mounts(expected)}
+        self.assertEqual(select_wordpress_container(inventory, self.ROOT), expected)
+
+    def test_ambiguous_or_wrong_mounts_rejected(self):
+        from intelligence.catalog_census_runtime import select_wordpress_container
+        for inventory in ({}, self.mounts("a", rw=True),
+                          self.mounts("a", destination="/var/www/html/wp-content/themes/bakata"),
+                          self.mounts("a", kind="volume"),
+                          self.mounts("a", source="/srv/bakata/releases/other/wp-content/plugins/bakata-core"),
+                          {**self.mounts("a"), **self.mounts("b")}):
+            with self.subTest(inventory=inventory), self.assertRaises(ValueError):
+                select_wordpress_container(inventory, self.ROOT)
+        with self.assertRaises(ValueError):
+            select_wordpress_container(self.mounts("a"), Path("relative"))
+
+    def test_wordpress_container_uses_docker_inventory(self):
+        from types import SimpleNamespace
+        from intelligence import catalog_census_runtime as runtime
+        release = str(self.ROOT)
+        manifest = release + "/runtime-manifest.json"
+        def fake(command, **kwargs):
+            if "ps" in command:
+                return SimpleNamespace(stdout=b"aaa\nbbb\n", returncode=0)
+            if "inspect" in command:
+                ident = command[-1]
+                mounts = ([{"Type": "bind",
+                            "Source": release + "/wp-content/plugins/bakata-core",
+                            "Destination": "/var/www/html/wp-content/plugins/bakata-core",
+                            "RW": False}] if ident == "aaa" else [])
+                return SimpleNamespace(stdout=json.dumps(mounts).encode(), returncode=0)
+            raise AssertionError(command)
+        with patch.object(runtime.subprocess, "run", side_effect=fake), \
+             patch("intelligence.reader_admission.read",
+                   return_value={"composite_runtime": {"manifest": manifest}}):
+            self.assertEqual(runtime.wordpress_container(), "aaa")
 
 
 if __name__ == "__main__":

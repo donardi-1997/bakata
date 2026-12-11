@@ -75,8 +75,11 @@ uv pip install --python .cache/bakata/pyenv/Scripts/python.exe "moto[server]" du
 | `python scripts/bci.py sandbox …` / `slots …` | atajos a Dev Sandbox / Dev Slot |
 | `python scripts/bci.py inventory [--json]` | inventario read-only de worktrees, ramas, sandboxes, locks y espacio recuperable |
 | `python scripts/bci.py ci-audit <run> [--compare <run>]` | duraciones por job, ruta crítica y delta entre corridas de GitHub Actions |
+| `python scripts/bci.py ci-status [--refresh]` | snapshot cacheado 60 s de las últimas corridas (menos consultas `gh`) |
+| `python scripts/bci.py topology-project --run <run>` | proyección reproducible de V2/B/C desde los datos medidos de ci-audit |
 | `python scripts/bci.py e2e run catalog --sandbox control` | escenario E2E local aislado (también `commerce`, `account`, `analytics`, `recovery`, `intelligence`, `customer-service`) |
 | `python scripts/bci.py adoption --path Bakata-WA` | auditoría read-only de adopción del toolkit por worktree |
+| `python scripts/bci.py bab <comando>` | Bakatá Agent Bus: `init`, `send`, `inbox`, `wait`, `ack`, `status`, `board`, `broadcast` |
 
 `bci_local_tests.py` ejecuta los tests BCI por módulo: en Windows marca como
 `SKIP` únicamente los contratos que requieren `fcntl`, `O_NOFOLLOW` o privilegio
@@ -259,6 +262,7 @@ python scripts\bci.py e2e run customer-service
 | `intelligence` | no | adquisición determinista y export visible de Dropify |
 | `customer-service` | no | contrato WhatsApp de Customer Service |
 | `provider-failures` | no | mutaciones condicionales Dynamo contra Moto (fallos de proveedor) |
+| `commercial-contracts` | no | matriz PHP fijada en Docker: inventario, webhooks, pagos/preview, pedidos, logística, posventa y journey de Customer Service |
 
 Cada escenario limpia productos y términos sintéticos antes de correr, aprovisiona
 las fuentes locales del tema si faltan, adquiere un cupo de Dev Slot y escribe
@@ -319,6 +323,7 @@ Tiempos medidos en este equipo con sandbox caliente (2026-12-09, todos PASS):
 | `control-portal` | 5.4 s (1/1) |
 | `intelligence` | 3.2 s (2/2) |
 | `customer-service` | 0.2 s (1/1) |
+| `commercial-contracts` | 9.0 s (12/12) |
 | `provider-failures` | 105.6 s (1/1) |
 
 ## Cachés centralizadas

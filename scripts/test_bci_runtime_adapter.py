@@ -3,6 +3,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import bakata_prod_runtime_adapter as adapter
 import bakata_prod_upstream as upstream
@@ -89,6 +90,75 @@ class AdapterValidationTests(unittest.TestCase):
         ]))
         with self.assertRaises(adapter.RuntimeAdapterError):
             self.adapter.expected_tree({"files": []})
+
+
+class AdapterReadinessTests(unittest.TestCase):
+    def test_retries_bounded_until_ready(self):
+        adapter_ = adapter.RuntimeAdapter()
+        for accepted, results in [({"200"}, ["0", "503", "200"]),
+                                  ({"ok"}, ["err2002", "ok"])]:
+            values = iter(results)
+            adapter_.php = lambda name, code, **kw: next(values)
+            with patch.object(adapter.time, "sleep") as sleep:
+                self.assertIn(adapter_._retry_php("x", "code", accepted, "probe"), accepted)
+                self.assertEqual(sleep.call_args_list[0].args, (0.25,))
+
+    def test_exhaustion_and_exec_failures_are_explicit(self):
+        adapter_ = adapter.RuntimeAdapter()
+        clock = [0.0]
+        timeouts = []
+        def unavailable(name, code, *, timeout):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise adapter.subprocess.TimeoutExpired("sanitized", timeout)
+        adapter_.php = unavailable
+        with patch.object(adapter.time, "monotonic", lambda: clock[0]), \
+                patch.object(adapter.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay)):
+            with self.assertRaisesRegex(adapter.RuntimeAdapterError, "web-deadline"):
+                adapter_._retry_php("x", "code", {"200"}, "web", budget=6)
+        self.assertEqual(clock[0], 6)
+        self.assertTrue(all(0 < value <= 5 for value in timeouts))
+        calls = []
+        def failing(name, code, **kw):
+            calls.append(name)
+            raise adapter.RuntimeAdapterError("exec-failed")
+        adapter_.php = failing
+        with patch.object(adapter.time, "sleep") as sleep:
+            with self.assertRaisesRegex(adapter.RuntimeAdapterError, "exec-failed"):
+                adapter_._retry_php("x", "code", {"ok"}, "db")
+            sleep.assert_not_called()
+        self.assertEqual(calls, ["x"])
+
+    def test_permanent_http_and_database_errors_fail_immediately(self):
+        for value in ("403", "404", "err1045", "err1049", "bad"):
+            adapter_ = adapter.RuntimeAdapter()
+            adapter_.php = lambda *args, **kw: value
+            with patch.object(adapter.time, "sleep") as sleep:
+                with self.assertRaisesRegex(adapter.RuntimeAdapterError, "permanent"):
+                    adapter_._retry_php("x", "code", {"ok"}, "probe")
+                sleep.assert_not_called()
+
+    def test_backoff_is_capped_and_late_success_is_not_go(self):
+        clock, delays = [0.0], []
+        def sleep(delay):
+            delays.append(delay)
+            clock[0] += delay
+        adapter_ = adapter.RuntimeAdapter()
+        adapter_.php = lambda *args, **kw: "503"
+        with patch.object(adapter.time, "monotonic", lambda: clock[0]), \
+                patch.object(adapter.time, "sleep", sleep):
+            with self.assertRaisesRegex(adapter.RuntimeAdapterError, "deadline"):
+                adapter_._retry_php("x", "code", {"200"}, "web", budget=7)
+        self.assertEqual(clock[0], 7)
+        self.assertEqual(delays[:4], [0.25, 0.5, 1.0, 2])
+        self.assertTrue(all(delay <= 2 for delay in delays))
+        def late(*args, **kw):
+            clock[0] += 2
+            return "200"
+        adapter_.php = late
+        with patch.object(adapter.time, "monotonic", lambda: clock[0]):
+            with self.assertRaisesRegex(adapter.RuntimeAdapterError, "deadline"):
+                adapter_._retry_php("x", "code", {"200"}, "web", budget=1)
 
 
 @unittest.skipUnless(os.name == "posix", "0600 env custody requires POSIX")

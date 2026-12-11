@@ -21,7 +21,8 @@ EVIDENCE=Path("/var/lib/bakata-boot-install-rehearsal")
 RELEASE_BASE=Path(ROOT)
 LINKS={name:UNITS/("docker.service.requires" if i<2 else "multi-user.target.wants")/name
        for i,name in enumerate(NAMES)}
-LEGACY=NAMES[-1]
+# Prior-host service kept independent from the packaged boot units.
+LEGACY="bakata-live-pilot-recovery.service"
 LEGACY_BYTES=b"[Unit]\nDescription=Disposable prior recovery fixture\n[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n[Install]\nWantedBy=multi-user.target\n"
 
 
@@ -30,6 +31,10 @@ def cmd(*args):
 
 
 def ctl(*args):return cmd("/usr/bin/systemctl",*args)
+def state(*args):
+    p=subprocess.run(("/usr/bin/systemctl",*args),stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT,timeout=40)
+    return p.stdout.decode().strip()
 
 
 def require(ok,message):
@@ -129,6 +134,18 @@ def transaction(files,commit,journal,identity,fail_after=None):
     ctl("start",*NAMES[:2])
     require(docker_identity()==identity,"Docker restarted during install")
     require(ctl("is-active",LEGACY)=="active","Prior active service lost")
+    # Recovery can be restarted and stopped safely; the stop units cannot,
+    # because docker.service Requires them and stopping them stops Docker.
+    ctl("restart",NAMES[2])
+    require(state("is-active",NAMES[2])!="activating","Recovery unit did not settle")
+    ctl("stop",NAMES[2])
+    require(docker_identity()==identity,"Docker restarted during recovery lifecycle")
+    for name in NAMES[:2]:
+        require(name in ctl("show","docker.service","-p","Requires","--value").split(),
+                "Docker does not require the boot stop")
+        require(name in ctl("show","docker.service","-p","After","--value").split(),
+                "Boot stop is not ordered before Docker")
+    print("REAL_SYSTEMD_GUARD_RECOVERY_TOPOLOGY_PASS",flush=True)
     print("REAL_SYSTEMD_INSTALL_PASS",flush=True)
 
 
@@ -182,8 +199,9 @@ def main():
     atomic(UNITS/LEGACY,LEGACY_BYTES,0o640)
     ctl("enable",LEGACY)
     ctl("start",LEGACY)
+    legacy_original=unit_snapshot(UNITS/LEGACY)
     original=read_inventory()
-    for fault in (1,2,3,4,None):
+    for fault in (*range(1,len(NAMES)+1),None):
         journal=EVIDENCE/("success.json" if fault is None else "fault-"+str(fault)+".json")
         try:transaction(files,args.commit,journal,identity,fault)
         except InjectedFault:
@@ -206,7 +224,7 @@ def main():
     # can run on the same runner. Retain versioned release and journals.
     ctl("stop",LEGACY)
     ctl("disable",LEGACY)
-    require(unit_snapshot(UNITS/LEGACY)==original[LEGACY]["unit"],"Fixture drift")
+    require(unit_snapshot(UNITS/LEGACY)==legacy_original,"Fixture drift")
     (UNITS/LEGACY).unlink()
     syncdir(UNITS)
     ctl("daemon-reload")

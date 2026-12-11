@@ -29,6 +29,11 @@ php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
 - **Permisos:** reutiliza la sesión SSM autenticada (`AWS-RunShellScript`) y el
   usuario del contenedor WordPress. No crea IAM, roles, credenciales, listeners
   de red ni endpoints públicos; no consulta MariaDB directamente.
+- **Descubrimiento en el runtime compuesto:** se seleccionan contenedores con
+  la etiqueta `bakata.release` y mount `/var/www/html`; debe existir
+  **exactamente uno** o la lectura falla (`exit 3`). No se usa la etiqueta
+  histórica `bakata.purpose=isolated-wp-recovery` ni el nombre físico del
+  contenedor.
 - **Entrada fija:** el script no acepta argumentos y solo corre bajo `PHP_SAPI
   === 'cli'`; no hay entrada de llamador que llegue a un shell.
 - **Lectura:** `get_option('bakata_bcs_control_projection')` mediante
@@ -45,6 +50,13 @@ php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php
 - **Estados del colector:** `host-read-failed`, `host-output-invalid`,
   `projection-invalid`, `projection-size`, `projection-encoding`. Control
   muestra "no disponible", nunca ceros ficticios.
+- **Escritor del export privado:** `ControlProjection::exportTo()` valida el
+  documento, escribe atómicamente `control-projection.json` (temporal + rename,
+  modo 0640) en un directorio existente que no sea symlink y se niega si el
+  destino es symlink. `Runtime` agenda el hook horario solo cuando
+  `BAKATA_BCS_EXPORT_DIR` está definido; sin esa variable no hace nada.
+- **Lector del export:** `collect_bcs.read_export` exige archivo regular (no
+  symlink), owner 33/0, modo 640/600 y tamaño máximo 65.536 bytes.
 
 Evidencia en sandbox aislado (instancia `9d72cd`, WordPress + WooCommerce +
 Bakatá Core reales): opción válida → salida 0 y roundtrip de 1.041 bytes;
@@ -82,6 +94,7 @@ opción no cambió tras las lecturas. Pruebas offline:
 | `messages` | Registrados, entrada/salida y estados de entrega |
 | `quality` | Latencia media de respuesta, tipos no soportados, inyecciones bloqueadas, fallbacks de IA |
 | `commerce` | Conversiones, ingresos, recuperación, costo, contribución y rentabilidad explícitamente desconocida |
+| `metrics` (opcional) | Agregados del periodo: tasa de resolución, latencia de primera respuesta, CSAT promedio, costo por resolución y mensajes por conversación; `null` cuando no hay datos, nunca cero ficticio |
 | `ai` | Proveedor, presupuesto y gasto en micro-USD |
 | `unknown_inputs` | Entradas económicas faltantes |
 | `privacy` | Constantes de minimización |

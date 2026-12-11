@@ -27,10 +27,15 @@ final class CustomerServiceCatalogReader
     {
         self::time($now);
         $candidate=FunnelPanel::observedCandidate($row,$now);
+        $payload=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
+        $supplierStore=$payload['supplier_store_id']??null;
+        if ($supplierStore!==null && preg_match('/\A[1-9][0-9]{0,9}\z/D',$supplierStore)!==1)
+            throw new \InvalidArgumentException('Supplier store');
         return [
             'schema'=>self::FACT_SCHEMA,
             'identity'=>$candidate['identity'],
             'external_id'=>$candidate['external_id'],
+            'supplier_store_id'=>$supplierStore,
             'sku'=>$candidate['sku'],
             'title'=>$candidate['title'],
             'category'=>$candidate['category'],
@@ -95,7 +100,30 @@ final class CustomerServiceCatalogReader
                 :($rows?'authorized-for-read':'no-authorized-recommendations'),
             'policy_ref'=>$approved?$policy['approval_ref']:null,
             'rows'=>$rows,'rejected'=>$rejected,
-            'reason'=>$approved?null:'No existe todavía un criterio aprobado que haga autorizada una recomendación para el cliente.',
+            'reason'=>$approved?null:'La política de recomendación no está aprobada; ante datos insuficientes no se recomienda.',
             'commercial_authorized'=>$rows!==[],'published'=>$rows!==[]];
+    }
+
+    /**
+     * Check an authorized product_ref against one catalog fact.
+     *
+     * Exact equality requires the supplier store id. The v1 visible fact does
+     * not carry it, so the result is never exact today; callers must not
+     * present an external-id match as an exact product identity.
+     */
+    public static function joinFact(string $productRef,array $fact,?string $sku=null): array
+    {
+        $parsed=preg_match('/\Adropi-([1-9][0-9]{0,9})-([1-9][0-9]{0,29})\z/D',$productRef,$parts)===1;
+        $external=$parsed && isset($fact['external_id']) && $fact['external_id']===$parts[2];
+        $store=$parsed && isset($fact['supplier_store_id']) && $fact['supplier_store_id']===$parts[1];
+        $skuMatch=$sku===null || ($fact['sku']??null)===$sku;
+        $reason=$parsed
+            ? (!$external?'external-id-mismatch'
+                : (!$store?'supplier-store-unbound'
+                    : (!$skuMatch?'sku-mismatch':null)))
+            : 'invalid-product-ref';
+        return ['exact'=>$parsed && $external && $store && $skuMatch,
+            'external_id_match'=>$external,'store_match'=>$store,
+            'sku_match'=>$skuMatch,'reason'=>$reason];
     }
 }

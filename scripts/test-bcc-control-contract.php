@@ -4,6 +4,7 @@ require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Config.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Meta.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Store.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Commerce.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Automation.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Bedrock.php';
 require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/Control.php';
 use Bakata\Core\WhatsApp\{AiBudget,Config,ContractValidator,ControlProjection,FixedClock,IdentityVerifier,Migrator,PdoDb,Store};
@@ -31,6 +32,8 @@ co($p['privacy']===['aggregate_only'=>true,'contains_pii'=>false],'privacy invar
 foreach(['live_send','campaigns','order_writes','ai_external','kill_switch'] as $flag)co($p['activation'][$flag]===false,'activation false: '.$flag);
 co($p['activation']['ai_provider']==='rules'&&$p['health']['ok']===true,'safe defaults and healthy empty state');
 co($p['messages']['recorded']===0&&$p['conversations']['total']===0,'zeroed counters');
+foreach(['resolution_rate','first_response_seconds','csat_average','cost_per_resolution_minor','messages_per_conversation'] as $key)
+    co($p['metrics'][$key]===null,'empty metric is unknown: '.$key);
 
 // Populate operational data through the public store API only.
 $contact=$store->contact('CO.control','573001112233','Ana');
@@ -52,6 +55,25 @@ co($p['quality']['injection_blocked']===1&&$p['quality']['ai_fallbacks']===1,'qu
 co($p['ai']['spent_micros_usd']===120,'AI spend aggregate');
 co($p['health']['identity_locked']===1,'identity lock aggregate');
 co($p['commerce']['recovered_revenue_minor']===125000&&$p['commerce']['profitability_minor']===null,'commerce aggregates with explicit unknown profitability');
+co(($p['quality']['satisfaction']['responses']??null)===0,'satisfaction aggregate starts empty');
+$csat=new \Bakata\Core\WhatsApp\Satisfaction($store,$clock);
+$csat->request(1);$csat->record(1,'5');
+$p=$control->build(0,$clock->now()+1);
+co(($p['quality']['satisfaction']['responses']??0)===1&&($p['quality']['satisfaction']['average']??null)===5.0,'satisfaction aggregate published to Control');
+co(ContractValidator::validate($p,$schema)===[],'projection with satisfaction validates');
+
+// Consolidated resolution and latency metrics are derived, never invented.
+$second=$store->contact('CO.second','573002223333','Luis');
+$secondConversation=$store->conversation((int)$second['id']);
+$store->closeConversation((int)$secondConversation['id'],'test');
+$p=$control->build(0,$clock->now()+1);
+co(($p['metrics']['resolution_rate']??null)===0.5,'resolution rate is closed over total');
+co(($p['metrics']['first_response_seconds']??null)===0,'first response latency');
+co(($p['metrics']['csat_average']??null)===5.0,'CSAT average metric');
+co(($p['metrics']['cost_per_resolution_minor']??null)===0,'cost per resolution');
+co(($p['metrics']['messages_per_conversation']??null)===1.0,'messages per conversation');
+co(ContractValidator::validate($p,$schema)===[],'projection with metrics validates');
+co(ContractValidator::piiFindings($p)===[],'metrics contain no PII');
 
 // The projection never contains the seeded identity or message body.
 $json=json_encode($p,JSON_UNESCAPED_UNICODE);
@@ -96,6 +118,40 @@ co(ControlProjection::cliPayload($p,1)===ControlProjection::cliPayload($p,1024),
 $invalid=$p;$invalid['transport_note']="\xB1\x31";
 co(ControlProjection::cliPayload($invalid)['error']==='projection-encoding-invalid','CLI rejects invalid UTF-8');
 $ok=ControlProjection::cliPayload($p);
-co($ok['exit']===0&&json_decode((string)$ok['json'],true)===$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
+// JSON does not preserve int vs float (5.0 becomes 5): compare values, not PHP types.
+co($ok['exit']===0&&json_decode((string)$ok['json'],true)==$p&&strlen((string)$ok['json'])<=ControlProjection::MAX_TRANSPORT_BYTES,'CLI payload roundtrips');
+
+// Private atomic export for Control's read_export transport (no wp-cli).
+$tmp=sys_get_temp_dir().'/bcs-export-'.bin2hex(random_bytes(6));
+$cleanup=static function(string $dir):void{
+    if(!is_dir($dir)&&!is_link($dir))return;
+    if(is_link($dir)){@unlink($dir);return;}
+    foreach(scandir($dir)?:[] as $entry){
+        if($entry==='.'||$entry==='..')continue;
+        $path=$dir.'/'.$entry;
+        if(is_link($path)||is_file($path))@unlink($path);
+    }
+    @rmdir($dir);
+};
+mkdir($tmp,0700);
+$linkDir=$tmp.'-link';$targetDir=$tmp.'-target';
+try{
+    $export=$control->exportTo(0,$clock->now()+1,$tmp);
+    co($export['ok']===true&&$export['reason']==='exported'&&$export['bytes']>0,'atomic export succeeds');
+    $path=$tmp.'/control-projection.json';
+    co(is_file($path)&&!is_link($path),'export is a regular file');
+    $decoded=json_decode((string)file_get_contents($path),true);
+    co(is_array($decoded)&&ContractValidator::validate($decoded,$schema)===[]&&ContractValidator::piiFindings($decoded)===[],'exported document validates and has no PII');
+    co(($decoded['schema']??'')==='bakata-bcs-control-v1','exported schema');
+    $missing=$control->exportTo(0,$clock->now()+1,$tmp.'-missing');
+    co($missing['ok']===false&&$missing['reason']==='export_dir_unavailable','missing directory fails closed');
+    symlink($tmp,$linkDir);
+    co($control->exportTo(0,$clock->now()+1,$linkDir)['reason']==='export_dir_unavailable','symlink directory rejected');
+    mkdir($targetDir,0700);
+    symlink($targetDir.'/elsewhere.json',$targetDir.'/control-projection.json');
+    co($control->exportTo(0,$clock->now()+1,$targetDir)['reason']==='target_is_symlink','symlink target rejected');
+} finally {
+    $cleanup($targetDir);$cleanup($linkDir);$cleanup($tmp);
+}
 
 echo "BCC control contract: OK\n";

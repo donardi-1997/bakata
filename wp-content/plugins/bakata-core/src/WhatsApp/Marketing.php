@@ -6,7 +6,7 @@ namespace Bakata\Core\WhatsApp;
 final class Marketing
 {
     private const SEGMENT_KEYS=['contact_ids','tags_any','tags_all','has_wp_user','last_inbound_after','last_inbound_before'];
-    public function __construct(private Store $store,private Policy $policy,private Config $config,private ?Clock $clock=null){}
+    public function __construct(private Store $store,private Policy $policy,private Config $config,private ?Clock $clock=null,private ?TemplateAllowlist $allowlist=null){}
     private function now():int{return $this->clock?->now()??time();}
     public function createCampaign(string $name,string $template,string $language,array $segment,int $actor,?int $scheduledAt=null): int
     {
@@ -29,7 +29,10 @@ final class Marketing
     /** Persist due plans as idempotent outbox intents. No network call occurs here. */
     public function expand(int $campaignId): array
     {
-        if(!$this->config->get('campaigns'))return ['created'=>0,'blocked'=>'campaigns_disabled'];$created=0;$planned=0;foreach($this->plan($campaignId) as $row){$planned++;$key='campaign:'.$campaignId.':contact:'.$row['contact_id'];$payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$row['template'],'language'=>['code'=>$row['language']]],'biz_opaque_callback_data'=>$key];$intent=$this->store->enqueue($key,$row['contact_id'],'marketing','template',$payload,'campaign');if($intent['created'])$created++;}
+        if(!$this->config->get('campaigns'))return ['created'=>0,'blocked'=>'campaigns_disabled'];
+        $plan=$this->plan($campaignId);
+        if($this->allowlist!==null&&$plan!==[]&&!$this->allowlist->allowed($plan[0]['template'],$plan[0]['language']))return ['planned'=>0,'created'=>0,'blocked'=>'template_not_allowed'];
+        $created=0;$planned=0;foreach($plan as $row){$planned++;$key='campaign:'.$campaignId.':contact:'.$row['contact_id'];$payload=['messaging_product'=>'whatsapp','recipient_type'=>'individual','type'=>'template','template'=>['name'=>$row['template'],'language'=>['code'=>$row['language']]],'biz_opaque_callback_data'=>$key];$intent=$this->store->enqueue($key,$row['contact_id'],'marketing','template',$payload,'campaign');if($intent['created'])$created++;}
         if($planned>0)$this->store->db->update('campaigns',['status'=>'planned','stats'=>Store::json(['planned'=>$planned,'created'=>$created]),'updated_at'=>$this->now()],['id'=>$campaignId]);return ['planned'=>$planned,'created'=>$created];
     }
     private function sanitizeSegment(array $segment):array

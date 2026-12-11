@@ -117,7 +117,7 @@ jobs:
       - name: Mercado Pago signed inbox and worker - offline payment/refund contracts
         run: docker run --rm --network none -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-mp-webhook-runtime.php
       - name: Supplier foundation — isolated contract and preview tests
-        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php
+        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php && docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-provider-http-access.php
       - name: Analytics foundation — offline event and privacy gate tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-analytics-foundation.php
       - name: Analytics runtime - consent attribution and recommendation tests
@@ -310,6 +310,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Installed runtime wrapper — native isolated transaction and rollback
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 scripts/test_runtime_installed_github.py
       - name: Prepare isolated store configuration
         run: cp .env.example .env
       - name: Prepare ephemeral snapshot lock
@@ -1055,7 +1063,7 @@ jobs:
       - name: Mercado Pago signed inbox and worker - offline payment/refund contracts
         run: docker run --rm --network none -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-mp-webhook-runtime.php
       - name: Supplier foundation — isolated contract and preview tests
-        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php
+        run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-supplier-foundation.php && docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-provider-http-access.php
       - name: Analytics foundation — offline event and privacy gate tests
         run: docker run --rm -v "$PWD:/src:ro" php@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a php /src/scripts/test-analytics-foundation.php
       - name: Analytics runtime - consent attribution and recommendation tests
@@ -1250,6 +1258,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Installed runtime wrapper — native isolated transaction and rollback
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 scripts/test_runtime_installed_github.py
       - name: Prepare isolated store configuration
         run: cp .env.example .env
       - name: Prepare ephemeral snapshot lock

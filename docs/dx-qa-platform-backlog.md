@@ -19,6 +19,17 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Reclaimable-space inventory | done | Docker `system df` + cache stats; ~11.4 GB reclaimable observed |
 | Cleanup dry-run by default | done | `dev_inventory --clean-cache` plans; `--apply --yes` required |
 | Adoption contract for agents 1/2/3/5 | in-progress | `adoption` audit delivered; Bakata-DX is 136 commits behind main and Bakata-WA is 20 behind with an older toolkit |
+| Bakatá Agent Bus (BAB) | in-progress | `scripts/bab.py`, `docs/agent-bus.md`, OpenCode skill; mailboxes A1-A5, immutable JSON, ACK/dedup, state/board, bounded wait |
+| Five-agent bus concurrency | done | 25 simultaneous sends, concurrent ACK (1 acked + 4 already), 5 CLI processes, stale-temp repair, worktree isolation; 27 tests on Windows and WSL |
+| Agent registration visibility | done | `board` reports `registered: X/5` from worktree/responsibility; shared README documents adoption for A1-A5 |
+| A6 Payments & Checkout support | done | Configurable `agents.json` registry; `bab agents add A6 --name "Payments & Checkout"` left A1-A5 state hashes and mailbox counts unchanged |
+| Five-agent registration | done | Board observed **5/5**: A1 gentle-river, A2 crisp-cactus, A3 commercial-preflight-readback, A4 jolly-moon, A5 Bakata-WA |
+| OpenCode session supervisor | done | `dev_supervisor.py`: verified agent→session→worktree registry, per-session lock, dedupe, cooldown/backoff, global + per-agent budget (max 2), model allowlist, concurrency and STOP; official session/active/prompt API. Real bounded reactivation on a temporary SubQ Free test session (1 of 3): pending request → fixed prompt → inbox read → response → ACK, `open` 1→0; second cycle deduplicated; STOP verified. No productive session reactivated |
+| Supervisor dependency demonstration | done | Real test session resolved an A3→A1 dependency without human intervention; isolated fake-runner tests keep the same flow reproducible |
+| Agent observability metrics | done | `bab metrics --json` (types, open/acked-unanswered, cycles, stale, blockers, handoffs) and `bab aggregate` (`bakata-bab-aggregate-v1`) + collector S3 dry-run for Control; no Control portal implementation |
+| Central coordination workspace | done | `bab workspace`: agents/sessions/worktrees, tasks with dependencies and cycle rejection, cooperative claims with TTL, checkpoints, sandboxes/ports, reactivation candidates and Control counts; 17 tests |
+| Message triage and accumulation control | done | `inbox --triage` (action/resolved/informational, priority order), `ack --informational`, `wait --actionable`, workspace `pending_triage`; an ACK never resolves a request |
+| Dropify PROD HTTP block | in-progress | Browser evidence on the Dropify admin page; root cause is the global HTTP block without a centralized `WP_ACCESSIBLE_HOSTS` (Dropify + Mercado Pago). Wrong `http_request_host_is_external` fallback withdrawn after review; real-WordPress `block_request()` probe now reproduces and resolves the block. Deployment needs A3/A1 authorization |
 
 ## P1 — CI/CD
 
@@ -28,6 +39,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Foundation checks optimization | done | actionlint binary cache: `offline_contracts` 69 s -> 59 s (-10 s) |
 | Full CI optimization | done | Playwright shell cache: browser setup 48 s -> 34 s (-29 %); critical-path headroom is now ~20 s |
 | Topology V3 decision | done (deferred) | 2026-12-09 decision: keep V2 (A) until Control activation; re-evaluate C with a coordinated migration and benchmarks |
+| V3 option C reproducible evaluation | done | `topology-project` harness from ci-audit: A 168 s, B 148 s (−20), C 141 s (−27); C costs +174 s of runner time |
 | Dropify catalog validation | deferred | Audited: critical path is real install/activate coverage; pre-baking or sharing the store would reduce what is validated |
 | Playwright runtime reuse | done | Shell-only CI cache: restore 14.5 s -> 8.0 s (-45 %), browser setup 48 s -> 34 s (-29 %) |
 | Smart test selection without coverage loss | in-progress | Local `quick --domain auto`; Full CI coverage unchanged |
@@ -49,6 +61,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Production runtime adapter proof | blocked | Requires uid-0 release custody + MP official/candidate ZIPs (hashes documented in `docs/developer-toolkit.md`); WSL has no passwordless sudo, so it correctly stops at `untrusted-release-custody`. Run on a host with that custody |
 | Provider failure fixtures | done | `e2e run provider-failures`: Moto Dynamo conditional-write mutations (14/14 detected) |
 | Action Scheduler E2E | done | `e2e run scheduler`: action queued, callback executed (`result=ran`), queue empty afterwards |
+| Commercial contracts E2E | done | `e2e run commercial-contracts`: 12/12 PHP checks (inventory, webhooks, payments, orders, logistics, post-sale, privacy, BCC journey) in the pinned PHP image, 9.0 s. Synthetic fixtures, not production evidence |
 | Reusable fixtures + independent sandboxes | done | `dev_sandbox`, per-instance project isolation |
 | Security/performance/contract/UX regression | in-progress | `domain security`, analytics E2E, performance-seo, design system checks |
 
@@ -60,6 +73,7 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | CPU/Docker disk optimization | in-progress | Inventory reports shared reclaimable space; guarded per-project cleanup (`--docker-apply`, dry-run default) delivered; pruning shared images/build cache still needs operator authorization |
 | Tool evaluation | done | Composer, WP-CLI, Mailpit, Moto, DuckDB, Playwright, Trivy, zizmor, actionlint |
 | Reduce manual diagnosis | done | `dev_doctor` 3.4 s, `preflight` 3.7 s |
+| Reduce repeated CI queries | done | `ci-status` caches `gh run list` for 60 s: 1.46 s fresh -> 0.32 s cached (-78 %) |
 | Operational documentation | in-progress | `docs/developer-toolkit.md` kept with measurements |
 
 ## Current measurements (2026-12-09)
@@ -78,6 +92,10 @@ Legend: `done`, `in-progress`, `next`, `blocked`, `deferred`.
 | Local E2E `control-portal` / `provider-failures` | 5.4 s / 105.6 s (both pass) |
 | Local E2E `scheduler` | 26.6 s (pass) |
 | Adoption audit (3 filtered worktrees) | 12.7 s |
+| BAB test suite | 33 tests OK on Windows and WSL |
+| BAB collector tests | 8 tests OK |
+| Supervisor tests | 21 tests OK |
+| Supervisor live test | 1 reactivation (max 3), SubQ Free test session, 115 s, `open` 1→0, no productive session touched |
 
 ## Conventions
 

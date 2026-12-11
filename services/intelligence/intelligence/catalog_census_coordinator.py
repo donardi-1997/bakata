@@ -604,6 +604,189 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
     r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
 
 
+def _verify_retained_stop(directory):
+    from .research_live_stop import EmergencyStop, load_intent
+    boundary = load_intent(Path(directory)/"live"/"egress")
+    if EmergencyStop(boundary).verify() is not True:
+        raise ValueError("Retained stop not verified")
+    return True
+
+
+def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
+    """Release a claim that failed before any provider request.
+
+    Preconditions are re-derived from disk, never trusted from a report. The
+    budget stays conservatively charged and the traversal does not advance.
+    """
+    root = private_root(root)
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        active = state["active"]
+        if active is None or active.get("kind") != "runtime":
+            raise ValueError("No active runtime claim")
+        directory = root/active["directory"]
+        number = state["windows"]+1
+        materialized = os.path.lexists(directory)
+        if materialized:
+            if os.path.lexists(directory/"runtime-receipt.json"):
+                raise ValueError("Runtime receipt exists; reconcile instead")
+            if os.path.lexists(directory/"abandoned.json"):
+                raise ValueError("Claim already abandoned")
+            plan = json.loads(read_record(directory/"run.json", 8192))
+        else:
+            plan = active["plan"]
+        if plan != active["plan"]:
+            raise ValueError("Claimed authorization changed")
+        archive = Path(state["archive"])
+        info = archive.lstat()
+        if (archive.is_symlink() or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+                or (info.st_dev, info.st_ino) != (state["archive_device"], state["archive_inode"])):
+            raise ValueError("Archive identity changed")
+        if materialized:
+            ledgers = list(directory.rglob("ledger.sqlite"))
+            if len(ledgers) != 1:
+                raise ValueError("Single pilot ledger required")
+            with closing(PilotLedger(ledgers[0])) as pilot:
+                pilot_state = pilot.status()
+                pages = pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+            if (pages != 0 or pilot_state["state"] != "ready"
+                    or pilot_state["next_page"] != plan["first"]):
+                raise ValueError("Pilot advanced; never abandon captured evidence")
+        if state["budget_charged"] < active["reserved"]:
+            raise ValueError("Reservation was not charged")
+        if materialized and stop_verifier(directory) is not True:
+            raise ValueError("Retained stop not verified")
+        receipt = {"schema": "bakata-census-claim-abort-v1",
+                   "state": "aborted-before-provider", "run": plan["run"],
+                   "first": plan["first"], "last": plan["last"],
+                   "reserved": active["reserved"], "refunded_minor": 0,
+                   "budget_policy": "conservative",
+                   "budget_charged_before": state["budget_charged"],
+                   "budget_charged_after": state["budget_charged"],
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "preconditions": {"no_runtime_receipt": True, "no_pages": True,
+                                     "archive_identity_verified": True,
+                                     "reservation_charged": True,
+                                     "retained_stop_verified": materialized,
+                                     "window_directory_absent": not materialized},
+                   "provider_calls": 0, "receipt_fabricated": False, "aborted_at": now}
+        preserved = None
+        if materialized:
+            durable(directory/"abandoned.json", encode(receipt).encode())
+            preserved = root/f"abandoned-{number:04d}-{now}"
+            if os.path.lexists(preserved):
+                raise ValueError("Abandoned evidence path exists")
+            os.rename(directory, preserved)
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": plan["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": now, "reason": "aborted-before-provider"}
+        updated = dict(state, active=None,
+                       retry_hold={"reason": "aborted-before-provider", "at": now})
+        try:
+            r._txn(r._put(window_key(number), active, record), r._put(KEY, state, updated))
+        except BaseException:
+            if preserved is not None:
+                os.rename(preserved, directory)
+            raise
+    return {"state": "ABANDONED_BEFORE_PROVIDER", "run": plan["run"],
+            "budget_charged": receipt["budget_charged_after"],
+            "checkpoint": receipt["checkpoint"], "retry_hold": True,
+            "evidence_directory": preserved.name if preserved is not None else None}
+
+
+def clear_retry_hold(root, *, now, approval_ref):
+    """Remove the retry hold after an explicit operator authorization.
+
+    Only the hold is cleared: budget, checkpoint and captured evidence keep
+    their exact values, and an active claim blocks the operation.
+    """
+    root = private_root(root)
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        hold = state.get("retry_hold")
+        if hold is None:
+            raise ValueError("No retry hold to clear")
+        receipt = {"schema": "bakata-retry-hold-clear-v1", "cleared_at": now,
+                   "approval_ref": approval_ref, "hold": hold,
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "budget_charged": state["budget_charged"]}
+        path = root/f"retry-hold-cleared-{now}.json"
+        if os.path.lexists(path):
+            raise ValueError("Retry hold already cleared")
+        durable(path, encode(receipt).encode())
+        r._txn(r._put(KEY, state, dict(state, retry_hold=None)))
+    return {"state": "RETRY_HOLD_CLEARED", "approval_ref": approval_ref,
+            "checkpoint": receipt["checkpoint"],
+            "budget_charged": receipt["budget_charged"]}
+
+
+def repair_abandoned_window(root, *, number, now, approval_ref):
+    """Rebind an already-abandoned window receipt without deleting evidence.
+
+    For windows abandoned before the receipt CAS existed: requires the
+    recorded abandoned.json, the matching superseded receipt and an explicit
+    approval reference. Budget and checkpoint numbers never change.
+    """
+    root = private_root(root)
+    if type(number) is not int or not 1 <= number <= 2000:
+        raise ValueError("Exact window number required")
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        directory = root/f"window-{number:04d}"
+        abandoned_path = directory/"abandoned.json"
+        evidence_path = directory/"abandoned-repair.json"
+        abandoned = json.loads(read_record(abandoned_path, 8192))
+        if (not isinstance(abandoned, dict) or abandoned.get("state") != "aborted-before-provider"
+                or abandoned.get("receipt_fabricated") is not False):
+            raise ValueError("Not an abandoned-before-provider window")
+        current = r._read(window_key(number))
+        if (not isinstance(current, dict) or current.get("state") == "adopted"
+                or (current.get("plan") or {}).get("run") != abandoned.get("run")
+                or current.get("directory") != directory.name):
+            raise ValueError("Window receipt does not match the abandoned claim")
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": abandoned["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": abandoned.get("aborted_at", now),
+                  "reason": "aborted-before-provider"}
+        evidence = {"schema": "bakata-abandoned-window-repair-v1", "repaired_at": now,
+                    "approval_ref": approval_ref, "window": number,
+                    "previous_sha256": hashlib.sha256(encode(current).encode()).hexdigest(),
+                    "replacement_sha256": hashlib.sha256(encode(record).encode()).hexdigest()}
+        if os.path.lexists(evidence_path):
+            prior = json.loads(read_record(evidence_path, 8192))
+            if (prior.get("previous_sha256") != evidence["previous_sha256"]
+                    or prior.get("replacement_sha256") != evidence["replacement_sha256"]):
+                raise ValueError("Existing repair evidence differs")
+        else:
+            durable(evidence_path, encode(evidence).encode())
+        preserved = root/f"abandoned-{number:04d}-{now}"
+        if os.path.lexists(preserved):
+            raise ValueError("Abandoned evidence path exists")
+        os.rename(directory, preserved)
+        try:
+            r._txn(r._put(window_key(number), current, record))
+        except BaseException:
+            os.rename(preserved, directory)
+            raise
+    return {"state": "ABANDONED_WINDOW_REPAIRED", "window": number,
+            "approval_ref": approval_ref, "evidence_directory": preserved.name}
+
+
 def reconcile_active(root, *, adapter, now):
     """Explicit read-only recovery. Never executes the runtime or replays persist."""
     root = private_root(root)
@@ -624,6 +807,8 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         result = status(root, now=now)
         if result["active"] is not None:
             return {**result, "tick_state": "blocked-active-claim", "next_update": None}
+        if result.get("retry_hold") is not None:
+            return {**result, "tick_state": "retry-parked", "next_update": None}
         if not Path(policy_path).exists():
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         approved = read_policy(policy_path, now=now)
@@ -689,7 +874,14 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
                      authorized_total=approved["total_request_budget"],
                      authorized_max_page=approved["max_catalog_page"],
                      authorized_goal=goal)
-        r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
+        target_key = window_key(state["windows"]+1)
+        target = r._read(target_key)
+        if target is not None and not (
+                isinstance(target, dict) and target.get("state") == "abandoned"
+                and target.get("reason") == "aborted-before-provider"
+                and target.get("pages") == 0 and target.get("page_hashes") == []):
+            raise ValueError("Existing window receipt requires reconciliation")
+        r._txn(r._put(target_key, target, active), r._put(KEY, state, claim))
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
             _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))

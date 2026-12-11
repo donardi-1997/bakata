@@ -20,14 +20,22 @@ Fecha: 2026-12-09. Estado: cableado preparado; **no activado**. `activation=fals
    Escribe `recommendation-report.json` (0640). Sin entradas revisadas los
    candidatos quedan bloqueados; nunca se rellenan valores.
 
-3. `compose.observed-funnel.yaml` monta ambos directorios en solo lectura en
-   WordPress y habilita los flags `BAKATA_OBSERVED_FUNNEL_AUTO=1` y
-   `BAKATA_RECOMMENDATION_VIEW_AUTO=1`.
+3. El embudo comercial completo (calidad + screening + política + ranking):
 
-4. `ObservedFunnelPublishedView` y `RecommendationPolicyPublishedView` leen los
-   archivos con límites de tamaño y antigüedad; `FunnelPanel` muestra las
-   secciones con KPIs y tablas, o el estado desconocido si no hay publicación
-   fresca.
+       python -m intelligence.commercial_funnel --bridge <bridge.sqlite> --store 1 \
+           --inputs <entradas-revisadas.json> --directory /var/lib/bakata-commercial-funnel-view
+
+   Escribe `commercial-funnel.json` (0640) con candidatos, razones, margen, CPA
+   máximo y precio de equilibrio.
+
+4. `compose.observed-funnel.yaml` monta los tres directorios en solo lectura en
+   WordPress y habilita `BAKATA_OBSERVED_FUNNEL_AUTO=1`,
+   `BAKATA_RECOMMENDATION_VIEW_AUTO=1` y `BAKATA_COMMERCIAL_FUNNEL_AUTO=1`.
+
+5. `ObservedFunnelPublishedView`, `RecommendationPolicyPublishedView` y
+   `CommercialFunnelPublishedView` leen los archivos con límites de tamaño y
+   antigüedad; `FunnelPanel` muestra las secciones con KPIs y tablas, o el
+   estado desconocido si no hay publicación fresca.
 
 ## Activación (pendiente de autorización)
 

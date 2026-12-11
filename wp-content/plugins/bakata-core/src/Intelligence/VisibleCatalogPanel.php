@@ -15,6 +15,7 @@ final class VisibleCatalogPanel
     private const ACTION='bakata_visible_catalog_save';
     private const MAX_ROWS=100000;
     private const FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
+    private const V2_FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store','supplier_store_id'];
     public static function register(): void
     {
         add_action('admin_menu',[self::class,'menu'],20);
@@ -38,23 +39,28 @@ final class VisibleCatalogPanel
     {
         if ($raw==='' || strlen($raw)>262144) throw new \InvalidArgumentException('Size');
         $data=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
-        if (!is_array($data) || count($data)!==3 || ($data['schema']??null)!=='bakata-dropify-visible-v1'
+        $schema=is_array($data)?($data['schema']??null):null;
+        $v2=$schema==='bakata-dropify-visible-v2';
+        if (!is_array($data) || count($data)!==3
+            || !in_array($schema,['bakata-dropify-visible-v1','bakata-dropify-visible-v2'],true)
             || !is_string($data['captured_at']??null) || !is_array($data['rows']??null)
             || !array_is_list($data['rows']) || count($data['rows'])<1 || count($data['rows'])>100) throw new \InvalidArgumentException('Schema');
+        $fields=$v2?self::V2_FIELDS:self::FIELDS;
         $at=$data['captured_at'];
         if (!preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/D',$at)) throw new \InvalidArgumentException('Time');
         $dt=\DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.v\Z',$at,new \DateTimeZone('UTC'));
         if (!$dt || $dt->format('Y-m-d\TH:i:s.v\Z')!==$at || $dt->getTimestamp()>$now+300) throw new \InvalidArgumentException('Time');
         $seen=[];$out=[];
         foreach ($data['rows'] as $item) {
-            if (!is_array($item) || count($item)!==count(self::FIELDS)) throw new \InvalidArgumentException('Fields');
+            if (!is_array($item) || count($item)!==count($fields)) throw new \InvalidArgumentException('Fields');
             $row=[];
-            foreach (self::FIELDS as $f) {
+            foreach ($fields as $f) {
                 $v=$item[$f]??null;
                 if (!is_string($v) || strlen($v)>2048 || preg_match('/[\x00-\x1f\x7f]/u',$v)!==0 || preg_match('/\A.{0,512}\z/usD',$v)!==1) throw new \InvalidArgumentException('Field');
                 $row[$f]=$v;
             }
             if (!preg_match('/\A[1-9][0-9]{0,29}\z/D',$row['external_id']) || trim($row['title'])==='' || trim($row['store'])==='') throw new \InvalidArgumentException('Identity');
+            if ($v2 && preg_match('/\A[1-9][0-9]{0,9}\z/D',$row['supplier_store_id'])!==1) throw new \InvalidArgumentException('Supplier store');
             $key=hash('sha256',json_encode([$row['store'],$row['external_id']],JSON_THROW_ON_ERROR));
             if (isset($seen[$key])) throw new \InvalidArgumentException('Duplicate');
             $seen[$key]=true;

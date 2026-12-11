@@ -36,6 +36,28 @@ requiere una llamada a Meta, que no se hace sin autorización.
 - `secretStatus()` y `MetaSandboxReadiness` son los únicos resúmenes permitidos.
 - Un secreto ausente nunca se registra con su valor; solo su nombre.
 
+### 2b. Canal seguro: el operador nunca entrega secretos por chat, GitHub ni BAB
+
+Los valores **no** deben pasar por esta conversación, un issue/PR, BAB, correo
+ni capturas. A5 no recibe secretos y no los necesita para operar.
+
+1. El operador abre una sesión autorizada en el host (SSM/terminal aprobado).
+2. Edita `wp-config.php` del release (o el entorno del contenedor aprobado) con
+   los valores reales; no los pega en ningún canal compartido.
+3. Verifica solo por booleanos, desde el host autorizado:
+
+   ```powershell
+   docker exec <contenedor-wp> php /var/www/html/wp-content/plugins/bakata-core/bin/meta-readiness.php
+   # JSON con items booleanos; exit 0 solo si los prerrequisitos están completos
+   ```
+
+   La bandeja muestra el mismo resumen («Sandbox Meta: Prerrequisitos
+   completos / Configuración incompleta») sin valores.
+4. Al terminar el sandbox: revoca el token en Meta, rota `APP_SECRET` si aplica y
+   vuelve a verificar que el diagnóstico refleje la ausencia.
+5. Si un valor se filtró: revócalo en Meta de inmediato; no se intenta “limpiar”
+   el historial de chat, Git o BAB.
+
 ## 3. Webhook
 
 1. URL pública HTTPS (por ejemplo `https://<dominio>/wp-json/bakata-bcc/v1/webhook`).
@@ -67,6 +89,75 @@ requiere una llamada a Meta, que no se hace sin autorización.
 7. Ejecutar `test-bcc-meta`, `test-bcc-inbound`, `test-bcc-autoreply`,
    `test-bcc-identity`, `test-bcc-faq`, `test-bcc-order-lookup` y
    `test-bcc-control-contract`.
+
+## 5b. Guía exacta del operador
+
+Valores entre `<>` son marcadores: nunca escribir secretos reales en Git,
+issues, logs ni capturas.
+
+### A. En Meta (sandbox, sin clientes reales)
+
+1. `developers.facebook.com` → crear app tipo Business.
+2. Añadir el producto WhatsApp y usar el número de prueba.
+3. Copiar `Phone number ID` y `WhatsApp Business Account ID`.
+4. Generar un token de sistema (o usar el temporal del sandbox) con el permiso
+   `whatsapp_business_messaging`.
+5. Copiar `App secret` desde Configuración → Básica.
+6. Elegir un verify token propio, aleatorio y largo (32+ caracteres).
+
+### B. Guardar secretos (host, nunca base de datos ni Git)
+
+En el `wp-config.php` del release o como variables del contenedor aprobado:
+
+```php
+define('BAKATA_BCC_ACCESS_TOKEN', '<access-token>');
+define('BAKATA_BCC_APP_SECRET', '<app-secret>');
+define('BAKATA_BCC_VERIFY_TOKEN', '<verify-token>');
+```
+
+Verificar en la bandeja: «Secretos configurados: 3 de 8» (los demás son de IA y
+hash) y que ningún valor se muestre.
+
+### C. Configuración no secreta
+
+Admin → **BCC WhatsApp** → Configuración segura: guardar `Phone number ID` y
+`WABA ID` (solo dígitos). El diagnóstico «Sandbox Meta» debe pasar a
+**Prerrequisitos completos** cuando el webhook HTTPS esté definido.
+
+### D. Webhook HTTPS
+
+La URL es `https://<dominio>/wp-json/bakata-bcc/v1/webhook`.
+
+```powershell
+$verify = $env:BAKATA_BCC_VERIFY_TOKEN
+curl.exe -sS "https://<dominio>/wp-json/bakata-bcc/v1/webhook?hub.mode=subscribe&hub.verify_token=$verify&hub.challenge=12345"
+# Salida esperada: 12345
+```
+
+Luego en Meta App → WhatsApp → Configuration → Webhook: URL + verify token →
+«Verify and save», y suscribir el campo `messages`. Un token incorrecto debe
+responder 403.
+
+### E. Validación con fixtures (sin envío real)
+
+1. Enviar un mensaje desde el número de prueba al número del sandbox.
+2. Comprobar en la bandeja: conversación abierta, mensaje recibido, borrador
+   `suggested`, sin ningún envío de vuelta.
+3. Repetir el mismo evento: no debe duplicarse.
+4. Probar firma inválida (403) y válida con las suites `test-bcc-meta` y
+   `test-bcc-inbound`.
+5. Mantener `auto_reply=false`, `live_send=false`, `campaigns=false`,
+   `order_writes=false`, `ai_external=false`.
+
+### F. Criterios de aceptación
+
+- [ ] Tres secretos configurados sin exponer valores.
+- [ ] `Phone number ID` y `WABA ID` guardados y validados.
+- [ ] Handshake 200 con challenge correcto; 403 con token incorrecto.
+- [ ] POST con firma válida aceptado; firma inválida 403.
+- [ ] Evento duplicado rechazado.
+- [ ] Bandeja sin teléfono completo ni cuerpos en auditoría.
+- [ ] Todas las banderas comerciales en `false` antes de pedir autorización.
 
 ## 6. Activación gradual
 

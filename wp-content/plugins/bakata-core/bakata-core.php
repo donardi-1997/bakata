@@ -71,7 +71,7 @@ add_action('rest_api_init', static function (): void {
         new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
         new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
     );
-    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent, $mediaIngestor)))->register();
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent, $mediaIngestor, new \Bakata\Core\WhatsApp\Satisfaction($store))))->register();
 });
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
@@ -128,6 +128,9 @@ require_once __DIR__ . '/src/Intelligence/AlertDashboardSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
+require_once __DIR__ . '/src/Suppliers/ProviderHttpAccess.php';
+
+Suppliers\ProviderHttpAccess::register();
 Intelligence\AdminPanel::register();
 Analytics\AdminPanel::register();
 Analytics\Runtime::register();
@@ -140,6 +143,7 @@ require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
 require_once __DIR__ . '/src/Intelligence/RecommendationAuthorization.php';
 require_once __DIR__ . '/src/Intelligence/ObservedFunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/CommercialFunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';

@@ -57,6 +57,60 @@ final class ContextWindow
 }
 interface MediaInterpreter{public function transcribe(string $bytes,string $mime):?string;public function describe(string $bytes,string $mime):?string;}
 final class DisabledMediaInterpreter implements MediaInterpreter{public function transcribe(string $bytes,string $mime):?string{return null;}public function describe(string $bytes,string $mime):?string{return null;}}
+/**
+ * CSAT over explicit standalone ratings. Stored in the existing key-value meta
+ * table (no schema migration). A rating is recorded only for a conversation
+ * with a pending survey, so ordinary numbers are never interpreted as scores.
+ */
+final class Satisfaction
+{
+    private const PENDING='csat_request:';
+    private const RATING='csat_score:';
+
+    private Clock $clock;
+
+    public function __construct(private Store $store,?Clock $clock=null) { $this->clock=$clock??$store->clock; }
+
+    private function now(): int { return $this->clock->now(); }
+
+    public function request(int $conversationId): void
+    {
+        if($conversationId<=0)throw new \InvalidArgumentException('Invalid conversation.');
+        $this->store->meta(self::PENDING.$conversationId,(string)$this->now());
+    }
+
+    /** @return int|null the recorded score, or null when ignored */
+    public function record(int $conversationId,string $text): ?int
+    {
+        $score=self::parse($text);
+        if($score===null||$this->store->meta(self::PENDING.$conversationId)===null)return null;
+        $this->store->meta(self::RATING.$conversationId,Store::json(['score'=>$score,'at'=>$this->now(),'source'=>'inbound']));
+        $this->store->db->exec('DELETE FROM '.$this->store->db->table('meta').' WHERE k=?',[self::PENDING.$conversationId]);
+        $this->store->audit('customer','satisfaction.recorded','conversation',(string)$conversationId,['score'=>$score]);
+        return $score;
+    }
+
+    /** Whole-message ratings only: 1..5 or one explicit word. */
+    public static function parse(string $text): ?int
+    {
+        $value=mb_strtolower(trim(strip_tags($text)));
+        if(preg_match('/\A([1-5])\z/u',$value,$m)===1)return (int)$m[1];
+        return ['pésimo'=>1,'pesimo'=>1,'malo'=>2,'regular'=>3,'bueno'=>4,'excelente'=>5][$value]??null;
+    }
+
+    /** @return array{responses:int,average:?float,distribution:array<int,int>} */
+    public function aggregate(int $since,int $until): array
+    {
+        $distribution=[1=>0,2=>0,3=>0,4=>0,5=>0];$sum=0;$responses=0;
+        foreach($this->store->db->all('SELECT v FROM '.$this->store->db->table('meta').' WHERE k LIKE ?',[self::RATING.'%']) as $row){
+            $data=Store::decode($row['v']??null);$score=(int)($data['score']??0);$at=(int)($data['at']??0);
+            if($score<1||$score>5||$at<$since||$at>=$until)continue;
+            $distribution[$score]++;$sum+=$score;$responses++;
+        }
+        return ['responses'=>$responses,'average'=>$responses>0?round($sum/$responses,2):null,'distribution'=>$distribution];
+    }
+}
+
 final class Automations
 {
     public function __construct(private Store $store,private Policy $policy,private Config $config,private ?Clock $clock=null){}

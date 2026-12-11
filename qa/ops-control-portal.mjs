@@ -29,13 +29,19 @@ try{
         deployed_to:["production"],full_ci_verified:false}],
       deployed:{production:{target:"production",deployment_id:4,sha:"c".repeat(40),state:"success",created_at:"2026-12-09T10:00:00Z"},
         qa:{target:"qa",deployment_id:null,sha:null,state:"none",created_at:null}},
-      targets:{production:{label:"Producción",activation:"not-configured",workflow:null},
+      targets:{production:{label:"Producción",activation:"blocked",workflow:"ops-deploy.yml"},
         qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
       scope:"read-only-inventory",deploy_enabled:false}
   };
   data.bcs={state:"fresh",generated_at:1765000000,document:{schema:"bakata-bcs-control-v1",generated_at:1765000000,health:{ok:true},
   conversations:{total:5,open:2,human:1,handoffs:1},messages:{recorded:40,failed:1,ambiguous:0},
   quality:{ai_fallbacks:2},commerce:{cost_minor:150,profitability_minor:null},activation:{whatsapp_send:false,campaigns:false}}};
+data.action_scheduler={state:"fresh",pending:3,past_due:1,failed:0,runner:"disabled",policy_hold:0,last_execution:null,alerts:[]};
+data.agents={state:"fresh",captured:1765000000,counts:{active:2,blockers:1,pending:5,registered:4},agents:[
+  {id:"A1",registered:true,active_session:true,task:"control",blockers:0,pending_messages:2},
+  {id:"A2",registered:true,active_session:false,task:"intelligence",blockers:1,pending_messages:3},
+  {id:"A6",registered:true,active_session:"unknown",task:"payments",blockers:0,pending_messages:0},
+  {id:"A12",registered:true,active_session:false,task:"future agent",blockers:0,pending_messages:0}]};
 const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
   // A synthetic document performs navigation, so each subsequent request
@@ -119,7 +125,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),10);
+  assert.equal(await nav.getByRole("link").count(),12);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
@@ -129,7 +135,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   const config=page.locator("#config");
   assert.match(await config.innerText(),/Configuración del portal/);
   assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
-  assert.match(await config.innerText(),/Activación: no configurada/);
+  assert.match(await config.innerText(),/Activación: bloqueada/);
   assert.match(await config.innerText(),/Activación: pausada/);
   assert.match(await config.innerText(),/Público \(sin credencial\)/);
   assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
@@ -139,6 +145,18 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await bcs.innerText(),/Atención humana/i);
   assert.match(await bcs.innerText(),/Beneficio: sin COGS/i);
   assert.match(await bcs.innerText(),/ninguna bandera activa/i);
+  const scheduler=page.locator("#action-scheduler");
+  assert.match(await scheduler.innerText(),/Action Scheduler/);
+  assert.match(await scheduler.innerText(),/Pendientes/);
+  assert.match(await scheduler.innerText(),/Deshabilitado/);
+  assert.match(await scheduler.innerText(),/Solo lectura/);
+  const agents=page.locator("#agents");
+  assert.match(await agents.innerText(),/Agents \(BAB\)/);
+  assert.match(await agents.innerText(),/Sesión activa/);
+  assert.match(await agents.innerText(),/Solo registrado/);
+  assert.match(await agents.innerText(),/A6/);
+  assert.match(await agents.innerText(),/A12/);
+  assert.match(await agents.innerText(),/no implica una sesión activa/);
   data.bcs=null;
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await bcs.innerText(),/Proyección no disponible/);
@@ -148,7 +166,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await releases.innerText(),/feat: fixture commit/);
   assert.match(await releases.innerText(),/CI exitoso/);
   assert.match(await releases.innerText(),/Desplegado en: PROD/);
-  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: no configurada/);
+  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: bloqueada/);
   assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: pausada/);
   assert.equal(await releases.locator("#release-commits .commit").count(),1);
   assert.match(await releases.innerText(),/CI exacto observado: success/);

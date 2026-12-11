@@ -9,6 +9,7 @@ from dropify_security_patch import patch_security
 from dropify_hpos_patch import patch_hpos
 from dropify_catalog_patch import patch_catalog
 from dropify_commercial_draft_patch import patch_commercial_draft
+from dropify_category_filter_patch import patch_category_filter
 
 SHA = 'bf23c6b1c5dd640aab3d38e3f370a41fbd60139ac60a1ce5f0347a059e9b6700'
 ROOT = 'wc-dropi-integration/'
@@ -70,7 +71,7 @@ def patch(name, source):
         if count != 27:
             raise ValueError(f'Unexpected order log count: {count}')
         source = replace(source, 'echo $e->getMessage();', '')
-    return patch_hpos(name, patch_security(name, source))
+    return patch_category_filter(name, patch_hpos(name, patch_security(name, source)))
 
 
 def patch_zero_based_offset(name, source):

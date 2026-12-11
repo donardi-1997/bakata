@@ -4,7 +4,7 @@ namespace Bakata\Core\WhatsApp;
 
 final class InboundProcessor
 {
-    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null){}
+    public function __construct(private Store $store,private Config $config,private Policy $policy,private ?Agent $agent=null,private ?MediaIngestor $media=null,private ?Satisfaction $satisfaction=null){}
     /** Verify/normalize is performed before this method. It only receives typed events. */
     public function accept(array $event): bool
     {
@@ -23,6 +23,11 @@ final class InboundProcessor
         $contact=$this->store->contact($event['bsuid']??null,$event['phone']??null,$event['name']??null,$event['username']??null);$conversation=$this->store->conversation((int)$contact['id']);
         $text=(string)($event['text']??''); $preference=$text!==''?$this->policy->handleInbound((int)$contact['id'],$text):null;
         $this->store->addMessage($conversation,'in',(string)($event['type']??'unsupported'),$text===''?null:$text,'customer',$event['wamid']??null,$event['media']??null,null,'received');
+        // A pending CSAT survey consumes the whole-message rating; no AI reply is needed.
+        if($this->satisfaction!==null&&$this->satisfaction->record((int)$conversation['id'],$text)!==null){
+            $this->store->inboxDone($job);
+            return;
+        }
         $replyInput=$text;
         if($replyInput===''&&$this->media!==null&&is_array($event['media']??null)){
             try{$replyInput=(string)($this->media->ingest($event)??'');}

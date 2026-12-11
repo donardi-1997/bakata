@@ -27,8 +27,12 @@ class TransportTests(unittest.TestCase):
         target, command, timeout = invocation.call_args.args
         self.assertEqual((target, timeout), (NODE, 60))
         self.assertIn("php /var/www/html/wp-content/plugins/bakata-core/bin/bcs-control-projection.php", command)
+        self.assertIn("--filter label=bakata.release", command)
+        self.assertNotIn("bakata.purpose", command)
         self.assertNotIn("wp option", command)
         self.assertNotIn("mysql", command)
+        # Ambiguous matches must fail closed instead of guessing a container.
+        self.assertIn('test -z "$wp" || exit 3', command)
         self.assertNotIn("{{", command.replace("{{range .Mounts}}{{.Destination}} {{end}}", ""))
 
     def test_failures_fail_closed(self):
@@ -48,3 +52,19 @@ class TransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ExportTransportTests(unittest.TestCase):
+    def test_export_read_is_bounded_and_private(self):
+        document = fixture()
+        invocation = Mock(return_value=("Success", json.dumps(document), 0))
+        result = collect_bcs.read_export(invocation, SCHEMA, now=document["generated_at"] + 5)
+        self.assertEqual(result["transport"]["source"], "private-file-export")
+        self.assertEqual(result["transport"]["path"], "/var/lib/bakata-bcs/control-projection.json")
+        command = invocation.call_args.args[1]
+        for forbidden in ("wp ", "/var/www", "docker exec -i"):
+            self.assertNotIn(forbidden, command)
+        for required in ("test ! -L", "stat -c %a", "head -c"):
+            self.assertIn(required, command)
+        for answer in (("Failed", "", 1), ("Success", "", 0), ("Success", "x" * (collect_bcs.MAX_OUTPUT + 1), 0)):
+            with self.assertRaises(ValueError):
+                collect_bcs.read_export(Mock(return_value=answer), SCHEMA)

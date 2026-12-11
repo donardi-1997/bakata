@@ -29,6 +29,11 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P0-04 | Sin contrato de integración BCS → Control Bakatá | Esquema JSON versionado + proyección agregada sin PII + validador PHP |
 | BCS-P0-05 | Sin backlog/registro GO/NO-GO de activación | Este archivo + `docs/bcs-go-no-go.md` |
 | BCS-P0-06 | La consulta segura de pedidos no era alcanzable desde el agente | `SecureOrderLookup` cableado en `CommerceAgent`: claims explícitos, `summaryAuthorized`, negativa idéntica exista o no el pedido y rate limit |
+| BCS-P0-07 | Sin recorrido E2E único de extremo a extremo | `test-bcc-journey.php`: FAQ → borrador → outbox → envío simulado → recibo → identidad/pedido → reclamo/humano → pausa/reanudación → duplicado → borrado |
+| BCS-P0-08 | Configurar WhatsApp desde Bakatá no tenía flujo guiado | `MetaOnboarding`: 8 pasos con estado automático (credenciales, IDs, HTTPS) y manuales explícitos, sin valores secretos |
+| BCS-P0-09 | Sin observabilidad agregada de Action Scheduler | `bakata-action-scheduler-v1`: helper PHP fijo de solo lectura, desconocido≠cero, sin hooks/args/PII; coordinación A1 #474 y A3 #475 |
+| BCS-P0-10 | `policy_hold` podía mostrarse como exacto siendo cota inferior | `policy_hold_exact=false` para cotas de hooks, `true` solo en cero exacto; alineado con #493 y #474 |
+| BCS-P0-11 | Sin escritor del export privado que Control ya sabe leer | `ControlProjection::exportTo` atómico 0640 sin symlinks + hook horario opt-in (`BAKATA_BCS_EXPORT_DIR`); `collect_bcs.read_export` lo consume |
 
 ### P1
 
@@ -43,6 +48,12 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P1-07 | Solo existía el gate de herramientas: sin catálogo verificado ni enlaces de compra | `WooCatalogGateway` de solo lectura (CRUD), `CatalogResponder`, `CommerceAgent` y `CheckoutLinks` con host HTTPS aprobado |
 | BCS-P1-08 | No se consumían hechos ni autorizaciones de Intelligence | `IntelligenceCatalogSource` mapea hechos observados etiquetados y solo expone el estado de autorización; `CompositeCatalogGateway` prefiere WooCommerce |
 | BCS-P1-09 | Sin diagnóstico de credenciales ni runbook de sandbox Meta | `MetaSandboxReadiness` (solo nombres/booleanos), estado en bandeja y `docs/bcs-meta-sandbox.md` con secretos, webhook, plantillas y activación gradual |
+| BCS-P1-10 | Bedrock tenía presupuesto y timeout, pero no cuota diaria ni circuit breaker | `AiQuota` (`ai_daily_call_cap`) y `AiCircuitBreaker` antes de cualquier llamada; fallback determinista |
+| BCS-P1-11 | El agente no distinguía etapa de compra, presupuesto ni objeciones | `SalesContext` determinista: etapa, presupuesto explícito filtrado en recomendaciones y objeciones respondidas solo con hechos publicados |
+| BCS-P1-12 | Sin flujo de garantías/devoluciones/retracto | `AfterSales`: clasificación con hechos autorizados, evidencia exigida, ventana conservadora y handoff humano; nunca promete monto, reemplazo ni plazo |
+| BCS-P1-13 | Join `product_ref` no implementado | `AuthorizedRecommendationJoin` delega la identidad en `CustomerServiceCatalogReader::joinFact` (A2, fuente única): sin `supplier_store_id` se abstiene con `supplier-store-unbound`; nunca declara coincidencia exacta por external_id/SKU; política revalidada por fila |
+| BCS-P1-14 | Sin caché de respuestas de IA | `AiCache` opcional (`ai_cache_ttl`, 0 por defecto): clave hash, TTL, nunca cachea texto con posible PII y un hit no consume cuota ni presupuesto |
+| BCS-P1-15 | Sin sandbox CS ni manual del piloto | `docs/bcs-cs-sandbox-pilot.md`: sandbox aislado, configuración determinista sin Bedrock, matriz de validación, manual breve y condiciones de reactivación |
 
 ### P2
 
@@ -54,6 +65,11 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | BCS-P2-04 | Multimedia opcional no integrada en la entrada | `CloudMediaIngestor`: gate antes de cualquier descarga, bytes acotados e íntegros, intérprete deshabilitado por defecto; la transcripción alimenta solo el borrador del agente, nunca se guardan bytes |
 | BCS-P2-05 | Control solo tenía el contrato, sin consumidor | `scripts/bcs_control_ingest.py`: valida esquema, rechaza PII, detecta obsolescencia y resume; 6 pruebas |
 | BCS-P2-06 | Análisis de conversaciones no implementado | `ConversationAnalyzer`: intenciones y reclamos agregados por periodo, sin cuerpos ni identidades |
+| BCS-P2-07 | Tono, horarios y escalamiento no eran configurables | Tono validado (prompt de IA), ventana de atención configurable con valores Colombia por defecto y `faq_auto_handoff_after` editable en la bandeja |
+| BCS-P2-08 | Sin bucle de aprendizaje anonimizado | `LearningLoop`: propuestas agregadas (FAQ, reclamos, CSAT, handoffs, fallback IA) con `auto_applied=false`; nunca cambia políticas |
+| BCS-P2-09 | Bandeja sin etiquetas ni búsqueda avanzada | `Tags` normalizadas y acotadas, filtro por etiqueta, búsqueda por etiqueta/últimos 4/id exacta y gestión con nonce/capability |
+| BCS-P2-10 | Plantillas solo en tabla, sin inventario ni restricción de uso | Inventario de solo lectura en la bandeja + `TemplateAllowlist` opcional aplicada a logística y campañas (vacía = sin restricción) |
+| BCS-P2-11 | Métricas de resolución y latencia no consolidadas en Control | `metrics` opcional: `resolution_rate`, `first_response_seconds`, `csat_average`, `cost_per_resolution_minor`, `messages_per_conversation`; `null` si no hay datos |
 
 ## Decisiones arquitectónicas
 
@@ -94,6 +110,10 @@ Este archivo es el registro durable de avance, decisiones, bloqueos y evidencias
 | 2026-12-09 | BCS-P1-07 catálogo y enlaces | Hecho | `Catalog.php` + `test-bcc-catalog.php`: adaptador Woo de solo lectura, descarte de datos no verificados, enlaces solo en hosts configurados, checkout sin parámetros |
 | 2026-12-09 | BCS-P2-04 multimedia | Hecho | `AgentProviders.php`/`Inbound.php` + `test-bcc-media.php`: gate previo a red, tamaño/integridad, fallo contenido y auditoría por código |
 | 2026-12-09 | BCS-P2-05 consumidor Control | Hecho | `bcs_control_ingest.py` + `test_bcs_control_ingest.py`: esquema, PII, obsolescencia y resumen |
+| 2026-12-10 | BCS-P0-10 exactitud de `policy_hold` | Hecho | `test-bcc-action-scheduler.php` + `test_bcs_action_scheduler_contract/transport.py`: cota marcada, indicador ≥N, cero exacto |
+| 2026-12-10 | Delta de release y onboarding | Hecho | `docs/bcs-prod-release-delta-2026-12-10.md`: `ba9677ab` = digest de runtime, release git `3899853`, delta por grupo y sin migraciones |
+| 2026-12-10 | Esquema catálogo v2 (A2 #510) | Hecho | `IntelligenceCatalogSource::facts` propaga `supplier_store_id` validado; fixtures demuestran join exacto solo con tienda, SKU discrepante y descarte de IDs inválidos |
+| 2026-12-10 | Canal seguro de secretos Meta | Hecho | `bin/meta-readiness.php` (solo nombres/booleanos) y guía del operador sin valores por chat/GitHub/BAB |
 | 2026-12-09 | BCS-P0-06 consulta segura de pedido | Hecho | `test-bcc-order-lookup.php`: sin datos antes de verificar, negativa indistinguible, 2 factores, bloqueo y expiración, agente con contexto de contacto |
 | 2026-12-09 | BCS-P2-06 análisis de conversaciones | Hecho | `test-bcc-analysis.php`: agregados por intención/categoría, periodo, truncamiento, determinismo y ausencia de PII |
 | 2026-12-09 | BCS-P0-04 transporte Control sin wp-cli | Hecho | `bin/bcs-control-projection.php` + `cliPayload` + colector SSM actualizado; sandbox `9d72cd`: salidas 0/3/4/5 y opción sin cambios tras leer |

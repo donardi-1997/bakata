@@ -43,7 +43,8 @@ OPTIONAL_CI_JOBS = frozenset(
 # A future adapter must name an existing workflow and an explicit input map;
 # arbitrary workflow names or inputs are rejected by dispatch().
 ADAPTERS = {
-    "production": {"workflow": None, "activation": "not-configured"},
+    "production": {"workflow": "ops-deploy.yml", "document": "Bakata-Prod-Deploy",
+                   "activation": "blocked"},
     "qa": {"workflow": "qa-deploy.yml", "activation": "paused"},
 }
 
@@ -330,6 +331,8 @@ def eligibility(sha, target, *, on_main, ci, artifact, deployed_sha):
     adapter = ADAPTERS[target]
     if adapter["activation"] == "paused":
         reasons.append("environment-paused")
+    elif adapter["activation"] == "blocked":
+        reasons.append("operator-approval-required")
     elif adapter["activation"] != "active" or not adapter.get("workflow"):
         reasons.append("deploy-adapter-not-configured")
     if deployed_sha == sha:
@@ -427,6 +430,8 @@ def dispatch(github, request):
     adapter = ADAPTERS[target]
     if not adapter.get("workflow"):
         return {"dispatched": False, "reason": "deploy-adapter-not-configured"}
+    if adapter["activation"] == "blocked":
+        return {"dispatched": False, "reason": "operator-approval-required"}
     if adapter["activation"] != "active":
         return {"dispatched": False, "reason": "environment-" + adapter["activation"]}
     sha = request.get("sha")

@@ -24,11 +24,11 @@ def plan(target="production", sha=SHA, **overrides):
 
 
 class DeployRequestTests(unittest.TestCase):
-    def test_production_request_is_blocked_without_adapter(self):
+    def test_production_request_is_blocked_pending_approval(self):
         request = deploy.build(plan(), deploy.AUTHORIZATION["production"])
         self.assertEqual(request["state"], "blocked")
-        self.assertEqual(request["reason"], "host-adapter-not-provisioned")
-        self.assertIsNone(request["adapter"]["document"])
+        self.assertEqual(request["reason"], "operator-approval-required")
+        self.assertEqual(request["adapter"]["document"], "Bakata-Prod-Deploy")
         self.assertFalse(request["deployment_authorized"])
         self.assertTrue(request["immutable"])
         self.assertEqual(len(request["correlation_id"]), 64)
