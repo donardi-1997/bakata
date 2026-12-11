@@ -95,28 +95,70 @@ try {
   await page.goto(url);
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
-  const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
-  assert.equal(await workspace.getByRole('link').count(),13);
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  const modules=[
+    ['Resumen',['bakata-intelligence']],
+    ['Productos',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel']],
+    ['Mercado',['bakata-market','bakata-alert-dashboard']],
+    ['Marketing',['bakata-marketing-center','bakata-marketing-portfolio']],
+    ['Comercio',['bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox']],
+    ['Analítica',['bakata-analytics']],
+    ['Configuración',['bakata-dropi-connection']]
+  ];
+  const workspace=page.getByRole('navigation',{name:'Módulos de Intelligence'});
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const allRoutes=modules.flatMap(([,routes])=>routes);
+  const moduleRoutes=modules.map(([,routes])=>routes[0]);
+  assert.equal(new Set(allRoutes).size,14);
+  assert.deepEqual(await workspace.getByRole('link').allTextContents(),modules.map(([name])=>name));
+  assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
   assert.equal(await priorities.getByRole('link').count(),2);
   assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
-  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
-  assert.equal(await workspaces.getByRole('link').count(),11);
-  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  const navPages=await destinations(workspace.getByRole('link'));
-  const homePages=await destinations(workspaces.getByRole('link'));
-  assert.equal(new Set(navPages).size,13);
-  assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Productos','Mercado','Marketing','Comercio','Analítica']);
+  assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
-  const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  for(const slug of navPages) assert(registeredPages.includes(slug),'WordPress admin route registered: '+slug);
+  const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
+  const checkSidebar=async expected=>{
+    const known=(await destinations(sidebar)).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(known,moduleRoutes,'only seven known module entries in the WordPress sidebar');
+    const selected=(await destinations(page.locator('#toplevel_page_bakata-intelligence .wp-submenu li.current a'))).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(selected,[expected],'active WordPress module');
+  };
+  // Visit each original slug directly: hidden submenu pages must still resolve
+  // to their real callback and show exactly one current section.
+  for(const [name,routes] of modules){
+    for(const slug of routes){
+      const response=await page.goto(base+'/wp-admin/admin.php?page='+slug);
+      assert.equal(response?.status(),200,'registered deep link: '+slug);
+      assert.equal(new URL(page.url()).searchParams.get('page'),slug);
+      await workspace.waitFor();
+      assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+      assert.equal(await workspace.locator('.bk-module-active').innerText(),name);
+      const tabs=page.getByRole('navigation',{name:'Secciones de '+name,exact:true});
+      if(routes.length>1){
+        assert.deepEqual(await destinations(tabs.getByRole('link')),routes);
+        assert.equal(new URL(await tabs.locator('[aria-current="page"]').getAttribute('href')).searchParams.get('page'),slug);
+      }else{
+        assert.equal(await tabs.count(),0);
+        assert.equal(await workspace.locator('[aria-current="page"]').innerText(),name);
+      }
+      await checkSidebar(routes[0]);
+    }
+  }
+  // Exercise real module and section links, not just direct URLs.
+  await workspace.getByRole('link',{name:'Productos',exact:true}).click();
+  await page.getByRole('navigation',{name:'Secciones de Productos'}).getByRole('link',{name:'Captura',exact:true}).click();
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await workspace.getByRole('link',{name:'Resumen',exact:true}).click();
+  await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
   assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
   await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
