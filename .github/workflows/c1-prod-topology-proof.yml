@@ -1,0 +1,184 @@
+name: C1 production topology proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-prod-topology-contract]
+    paths: ['scripts/rehearse_c1_prod_topology.py', '.github/workflows/c1-prod-topology-proof.yml', 'scripts/rehearse_c1_native_runtime.py']
+permissions:
+  contents: read
+jobs:
+  topology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate exact topology contract with real Docker inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_prod_topology.py "$RUNNER_TEMP/rehearse_c1_prod_topology.py"
+          git checkout --detach 349b950128385880abc5d6d02851aaf934618c94
+          git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_prod_topology.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
+  journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify durable journal and interrupted writer recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach b9223f6ff229ee474c58733cedf3ea5a41574b56
+          test "$(git rev-parse HEAD)" = b9223f6ff229ee474c58733cedf3ea5a41574b56
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_release_finalization.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_terminal_archive.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_descriptor.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_locked_boot.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_stopped_recovery.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_native_backend.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_access_fence.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_fenced_release.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_fenced_recovery.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_boot_handoff.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_host_containment.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_release_entry.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_activation.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_executor.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_profile.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_backend.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_scheduler_runner.py' -v
+          php -l wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php
+          for mode in unset false enabled; do php scripts/test-bci-c1-scheduler-containment.php "$mode"; done
+          python3 -m unittest discover -s scripts -p 'test_bakata_prod_release_executor.py' -v
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import bakata_c1_swap_journal as c1
+          from test_bci_c1_swap_journal import record, ident, plan, outer_receipt
+
+          child = """
+          import os, sys
+          from pathlib import Path
+          import bakata_c1_swap_journal as c1
+          from test_bci_c1_swap_journal import record, ident, outer_receipt
+          journal = c1.Journal(Path(sys.argv[1]))
+          row = journal.begin(record())
+          for phase in c1.PHASES[1:]:
+              if row["phase"] == sys.argv[2]:
+                  break
+              row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None,
+                                       outer=outer_receipt(row, "succeeded") if phase == "committed" else None,
+                                       pointer_release=row["new_release"])
+          os.kill(os.getpid(), 9)
+          """
+          for phase in c1.PHASES:
+              with tempfile.TemporaryDirectory() as directory:
+                  path = Path(directory) / "transaction.json"
+                  result = subprocess.run([sys.executable, "-c", child, str(path), phase])
+                  assert result.returncode == -9
+                  row = c1.Journal(path).read()
+                  assert row["phase"] == phase
+                  assert row["old_policy"] == record()["old_policy"]
+                  assert path.stat().st_mode & 0o777 == 0o600
+                  if phase == "committed":
+                      recovered = plan(row, {"canonical": ident(9), "previous": ident(2), "next": None},
+                                       dict(row["old_policy"], wordpress_id=ident(9)),
+                                       pointer_release=row["new_release"])
+                      assert recovered["state"] == "verify-committed"
+                  else:
+                      assert plan(row)["state"] == "rollback-required"
+                  print("C1_JOURNAL_SIGKILL", phase, "PASS", flush=True)
+          PY
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Real WordPress and MariaDB C1 replacement and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
+          git checkout --detach b9223f6ff229ee474c58733cedf3ea5a41574b56
+          git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
+
+  cold:
+    # Reuse the exact locally inspected public images, not application state.
+    # Each scenario starts a new Python process and creates a fresh fixture.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Stage exact candidate and gateway source
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
+          git checkout --detach b9223f6ff229ee474c58733cedf3ea5a41574b56
+          git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
+      - name: Recover each pending transaction in a freshly initialized fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          failures=0
+          for phase in before-inner-journal verified outer-terminal archive-cleared; do
+            echo "::group::C1 cold phase $phase"
+            if C1_COLD_PHASE="$phase" sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_COLD_PHASE python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"; then
+              echo "C1_COLD_PHASE $phase PASS"
+            else
+              echo "::error::C1 cold phase $phase failed"
+              failures=$((failures+1))
+            fi
+            echo "::endgroup::"
+          done
+          test "$failures" -eq 0
+
+  fence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Real systemd access fence
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_access_fence.py "$RUNNER_TEMP/"
+          git checkout --detach b9223f6ff229ee474c58733cedf3ea5a41574b56
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_access_fence.py" "$GITHUB_WORKSPACE"
+
+  woo-scheduler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Real WooCommerce Action Scheduler async gate
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_woo_scheduler.sh "$RUNNER_TEMP/"
+          git checkout --detach b9223f6ff229ee474c58733cedf3ea5a41574b56
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$RUNNER_TEMP/woocommerce.zip"
+          echo "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  $RUNNER_TEMP/woocommerce.zip" | sha256sum -c -
+          bash "$RUNNER_TEMP/rehearse_c1_woo_scheduler.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/woocommerce.zip"
