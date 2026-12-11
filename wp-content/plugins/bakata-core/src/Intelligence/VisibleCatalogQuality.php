@@ -8,6 +8,29 @@ final class VisibleCatalogQuality
     public const LIMIT=10000;
     public const POLICY=['min_stock'=>20,'min_suggested'=>60000,'max_suggested'=>150000,'min_spread'=>30000,'max_age_seconds'=>86400,'shortlist_limit'=>50];
 
+    private static function group(array &$groups,string $label,string $state,?int $stock): void
+    {
+        $label=trim($label);
+        // Prefix the key to preserve numeric labels and distinguish missing values.
+        $key=$label===''?'missing':'label:'.$label;
+        if (!isset($groups[$key])) $groups[$key]=['label'=>$label,'products'=>0,'eligible'=>0,'needs_evidence'=>0,'below_filter'=>0,'stock_unknown'=>0,'stock_positive'=>0];
+        ++$groups[$key]['products'];++$groups[$key][$state];
+        if ($stock===null) ++$groups[$key]['stock_unknown'];
+        elseif ($stock>0) ++$groups[$key]['stock_positive'];
+    }
+
+    private static function topGroups(array $groups): array
+    {
+        // Keep missing values visible even when outside the top ten.
+        $missing=$groups['missing']??null;unset($groups['missing']);
+        $rows=array_values($groups);
+        usort($rows,static fn($a,$b)=>[-$a['eligible'],-$a['products'],$a['label']]<=>[-$b['eligible'],-$b['products'],$b['label']]);
+        $top=array_slice($rows,0,10);
+        $other=['label'=>'','products'=>0,'eligible'=>0,'needs_evidence'=>0,'below_filter'=>0,'stock_unknown'=>0,'stock_positive'=>0];
+        foreach (array_slice($rows,10) as $r) foreach ($other as $k=>$v) if ($k!=='label') $other[$k]+=$r[$k];
+        return ['top'=>$top,'other'=>$other,'missing'=>$missing,'distinct'=>count($rows)];
+    }
+
     public static function report(iterable $rows,int $now,array $policy=self::POLICY): array
     {
         if ($now<=0 || array_keys($policy)!==array_keys(self::POLICY)) throw new \InvalidArgumentException('Policy');
@@ -17,6 +40,8 @@ final class VisibleCatalogQuality
         $states=['eligible'=>0,'needs_evidence'=>0,'below_filter'=>0];
         $reasons=array_fill_keys(['stale_or_future','stock_unknown','price_unknown_or_zero','suggested_unknown_or_zero','stock_below_min','suggested_outside_range','spread_below_min'],0);
         $seen=[];$skus=[];$short=[];$n=0;$oldest=null;$latest=null;
+        $categories=[];$warehouses=[];
+        $bands=array_fill_keys(['unknown','zero','under_60000','60000_to_99999','100000_to_150000','over_150000'],0);
         foreach ($rows as $row) {
             if (++$n>self::LIMIT) throw new \RuntimeException('Catalog exceeds audit scope');
             if (!is_array($row)||!is_string($row['identity']??null)||!preg_match('/\A[a-f0-9]{64}\z/D',$row['identity'])
@@ -54,15 +79,23 @@ final class VisibleCatalogQuality
             $below=['stock_below_min'=>$stock!==null&&$stock<$policy['min_stock'],'suggested_outside_range'=>$suggested!==null&&$suggested>0&&($suggested<$policy['min_suggested']||$suggested>$policy['max_suggested']),'spread_below_min'=>$price!==null&&$price>0&&$suggested!==null&&$suggested>0&&$spread<$policy['min_spread']];
             foreach ($unknown+$below as $reason=>$flag) if ($flag) ++$reasons[$reason];
             // A known failed filter excludes from this shortlist, even with other missing data.
-            if (in_array(true,$below,true)) { ++$states['below_filter'];continue; }
-            if (in_array(true,$unknown,true)) { ++$states['needs_evidence'];continue; }
-            ++$states['eligible'];
+            $state=in_array(true,$below,true)?'below_filter':(in_array(true,$unknown,true)?'needs_evidence':'eligible');
+            ++$states[$state];
+            self::group($categories,$v['category'],$state,$stock);
+            self::group($warehouses,$v['warehouse'],$state,$stock);
+            $band=match(true) {
+                $suggested===null=>'unknown',$suggested===0=>'zero',$suggested<60000=>'under_60000',
+                $suggested<100000=>'60000_to_99999',$suggested<=150000=>'100000_to_150000',default=>'over_150000',
+            };
+            ++$bands[$band];
+            if ($state!=='eligible') continue;
             $short[]=['identity'=>$row['identity'],'external_id'=>$v['external_id'],'title'=>$v['title'],'sku'=>$v['sku'],'price'=>$price,'suggested'=>$suggested,'stock'=>$stock,'spread'=>$spread,'observed_at'=>$row['observed_at'],'digest'=>$row['digest']];
             usort($short,static fn($a,$b)=>[-$a['spread'],-$a['stock'],$a['identity']]<=>[-$b['spread'],-$b['stock'],$b['identity']]);
             if (count($short)>$policy['shortlist_limit']) array_pop($short);
         }
         foreach ($skus as $count) if ($count>1) $quality['duplicate_sku_products']+=$count;
         return ['schema'=>'bakata-visible-catalog-quality-v1','products'=>$n,'quality'=>$quality,'states'=>$states,'reasons'=>$reasons,'shortlist'=>$short,'policy'=>$policy,'oldest_at'=>$oldest,'latest_at'=>$latest,
+            'dashboard'=>['categories'=>self::topGroups($categories),'warehouses'=>self::topGroups($warehouses),'suggested_price_bands'=>$bands],
             'coverage_verified'=>false,'commercial_authorized'=>false,'basis'=>'latest-visible-observations','price_basis'=>'displayed-not-confirmed-cost'];
     }
 }

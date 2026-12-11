@@ -750,6 +750,46 @@ final class VisibleCatalogPanel
     }
 
     /** Explicit on-demand local review. One bounded read; never queries Dropi. */
+    /** Render the same audited population; no second catalog read. */
+    private static function opportunityDashboard(array $r): void
+    {
+        $states=$r['states'];$quality=$r['quality'];$d=$r['dashboard'];
+        echo '<h3>Distribución de oportunidades preliminares</h3>';
+        echo AdminCharts::donut('Preselección',[
+            ['label'=>'Candidatos preliminares','value'=>$states['eligible'],'tone'=>'success'],
+            ['label'=>'Requieren evidencia','value'=>$states['needs_evidence'],'tone'=>'warning'],
+            ['label'=>'Fuera de filtros','value'=>$states['below_filter'],'tone'=>'muted'],
+        ]);
+        echo AdminCharts::donut('Stock observado',[
+            ['label'=>'Positivo','value'=>$quality['stock_positive'],'tone'=>'success'],
+            ['label'=>'Cero','value'=>$quality['stock_zero'],'tone'=>'muted'],
+            ['label'=>'Desconocido','value'=>$quality['stock_unknown'],'tone'=>'warning'],
+        ]);
+        $labels=['unknown'=>'Sin dato','zero'=>'Cero','under_60000'=>'Menos de 60.000','60000_to_99999'=>'60.000–99.999','100000_to_150000'=>'100.000–150.000','over_150000'=>'Más de 150.000'];
+        $bars=[];
+        foreach ($d['suggested_price_bands'] as $k=>$count) $bars[]=['label'=>$labels[$k],'value'=>$count];
+        echo AdminCharts::bars('Distribución del precio sugerido mostrado',$bars,'Rangos fijos de referencia; moneda y costo real deben confirmarse.');
+        foreach (['categories'=>'Categorías informadas (combinación exacta)','warehouses'=>'Bodegas informadas'] as $key=>$title) {
+            $g=$d[$key];
+            echo '<h3>'.esc_html($title).'</h3><p>'.esc_html((string)$g['distinct']).' etiquetas distintas no vacías. Top 10 por cantidad de candidatos; «Otras» y «Sin dato» completan la población. No acredita identidad o fiabilidad del proveedor.</p>';
+            echo '<table class="widefat striped"><thead><tr><th>Grupo</th><th>Productos</th><th>Candidatos</th><th>Requieren evidencia</th><th>Fuera de filtros</th><th>Stock desconocido</th><th>% candidatos</th></tr></thead><tbody>';
+            $render=static function(string $label,array $v): void {
+                echo '<tr><th scope="row">'.esc_html($label).'</th>';
+                foreach (['products','eligible','needs_evidence','below_filter','stock_unknown'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
+                echo '<td>'.esc_html($v['products']?number_format(100*$v['eligible']/$v['products'],1,',','.').'%':'—').'</td></tr>';
+            };
+            foreach ($g['top'] as $v) $render($v['label'],$v);
+            if ($g['other']['products']) $render('Otras (agrupadas)',$g['other']);
+            if ($g['missing']!==null) $render('Sin dato (campo vacío)',$g['missing']);
+            if (!$g['top']&&!$g['other']['products']&&$g['missing']===null) echo '<tr><td colspan="7">Sin observaciones.</td></tr>';
+            echo '</tbody></table>';
+        }
+        echo '<h3>Motivos para revisar o excluir</h3><p>Un producto puede tener varios motivos. No son grupos exclusivos.</p>';
+        $labels=['stale_or_future'=>'Fecha caduca o futura','stock_unknown'=>'Stock desconocido','price_unknown_or_zero'=>'Mostrado desconocido o cero','suggested_unknown_or_zero'=>'Sugerido desconocido o cero','stock_below_min'=>'Stock inferior al mínimo','suggested_outside_range'=>'Sugerido fuera del rango','spread_below_min'=>'Diferencia inferior al mínimo'];
+        $bars=[];foreach ($r['reasons'] as $k=>$count) $bars[]=['label'=>$labels[$k],'value'=>$count];
+        echo AdminCharts::bars('Motivos de filtro',$bars);
+    }
+
     private static function renderQuality(string $table): void
     {
         global $wpdb;
@@ -770,6 +810,7 @@ final class VisibleCatalogPanel
             ['label'=>'Requieren evidencia','value'=>self::number($r['states']['needs_evidence'])],
             ['label'=>'Fuera de filtros','value'=>self::number($r['states']['below_filter'])],
         ]);
+        self::opportunityDashboard($r);
         $labels=['sku_missing'=>'Sin SKU','category_missing'=>'Sin categoría','warehouse_missing'=>'Sin bodega','price_missing'=>'Precio mostrado desconocido','price_zero'=>'Precio mostrado cero','suggested_missing'=>'Sugerido desconocido','suggested_zero'=>'Sugerido cero','stock_unknown'=>'Stock desconocido','stock_zero'=>'Stock cero','stock_positive'=>'Stock positivo','suggested_below_price'=>'Sugerido inferior al mostrado','stale'=>'Observación caduca','future'=>'Fecha futura','duplicate_sku_products'=>'Productos con SKU repetido en la misma tienda'];
         echo '<p>Las señales de calidad pueden solaparse; SKU repetido no implica producto duplicado.</p><table class="widefat striped"><thead><tr><th>Señal</th><th>Productos</th></tr></thead><tbody>';
         foreach ($r['quality'] as $k=>$v) echo '<tr><td>'.esc_html($labels[$k]).'</td><td>'.esc_html(self::number($v)).'</td></tr>';
@@ -803,7 +844,7 @@ final class VisibleCatalogPanel
                 ['label'=>'Observaciones','value'=>self::number($counts['observations']),'hint'=>'Historial acumulado'],
                 ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
             ]);
-            echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_quality'=>'1'],admin_url('admin.php'))).'">Auditar calidad y preseleccionar</a></p>';
+            echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_quality'=>'1'],admin_url('admin.php'))).'">Dashboard de oportunidades y calidad</a></p>';
             $simulation=self::param('bk_simulation');
             if ($simulation!=='') {
                 require_once __DIR__.'/VisibleCatalogSimulation.php';

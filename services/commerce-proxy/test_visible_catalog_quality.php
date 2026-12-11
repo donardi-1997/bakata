@@ -32,4 +32,21 @@ $generator=static function(){for($i=1;$i<=10000;$i++)yield row($i);};
 $r=Q::report($generator(),$n);ck($r['products']===10000&&$r['states']['eligible']===10000&&count($r['shortlist'])===50,'scale');
 $overflow=static function(){for($i=1;$i<=10001;$i++)yield row($i);};
 ck(fails(fn()=>Q::report($overflow(),$n)),'scope cap');
+$r=Q::report([row(1,['category'=>'Hogar, Camping','warehouse'=>'Bodega A']),row(2,['category'=>'Hogar, Camping','warehouse'=>'Bodega A','display_stock'=>'']),row(3,['category'=>'','warehouse'=>'','display_stock'=>'0']),row(4,['category'=>'7','warehouse'=>'Bodega B','suggested_price'=>'150001'])],$n);
+$d=$r['dashboard'];
+ck($d['categories']['distinct']===2&&$d['categories']['top'][0]['label']==='Hogar, Camping','exact category combination');
+ck($d['categories']['top'][0]['products']===2&&$d['categories']['top'][0]['eligible']===1&&$d['categories']['top'][0]['needs_evidence']===1,'group states');
+ck($d['categories']['missing']['products']===1&&$d['warehouses']['missing']['below_filter']===1,'missing retained');
+ck($d['categories']['top'][1]['label']==='7','numeric label');
+ck(array_sum($d['suggested_price_bands'])===4&&$d['suggested_price_bands']['60000_to_99999']===3&&$d['suggested_price_bands']['over_150000']===1,'price bands');
+$many=[];for($i=1;$i<=14;$i++)$many[]=row($i,['category'=>'C'.$i,'warehouse'=>'W'.$i]);
+$many[]=row(15,['category'=>'','warehouse'=>'']);
+$r=Q::report($many,$n);
+foreach(['categories','warehouses'] as $key){
+ $g=$r['dashboard'][$key];ck(count($g['top'])===10&&$g['other']['products']===4&&$g['missing']['products']===1,'bounded groups');
+ foreach(['products','eligible','needs_evidence','below_filter','stock_unknown','stock_positive'] as $field)
+  ck(array_sum(array_column($g['top'],$field))+$g['other'][$field]+$g['missing'][$field]===($field==='products'||$field==='eligible'||$field==='stock_positive'?15:0),'group reconciliation');
+}
+$r=Q::report([row(1,['suggested_price'=>'']),row(2,['suggested_price'=>'0']),row(3,['suggested_price'=>'59999']),row(4,['suggested_price'=>'60000']),row(5,['suggested_price'=>'99999']),row(6,['suggested_price'=>'100000']),row(7,['suggested_price'=>'150000']),row(8,['suggested_price'=>'150001'])],$n);
+ck(array_values($r['dashboard']['suggested_price_bands'])===[1,1,1,2,2,1],'price boundary partition');
 echo "VISIBLE_CATALOG_QUALITY_PASS $checks\n";
