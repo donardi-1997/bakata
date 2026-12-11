@@ -14,11 +14,13 @@ import time
 
 import rehearse_c1_prod_topology as f
 from bakata_c1_runtime_profile import CommerceRuntime
+from bakata_c1_release_callbacks import ReleaseCallbacks
+from test_bakata_prod_release_executor import backup_fixture, NOW
 from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "9158e27b7fb9967db5c580c69370fb249ba2533d"
+f.TOPOLOGY = "afc2b99686ea9033ecd05b818f84c1199e43e055"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 
@@ -231,6 +233,97 @@ def trial(fixture, old, new, phase):
     mark("SIGKILL_"+phase+"_PASS")
 
 
+def integrated_trial(fixture, old, new, phase):
+    """Drive actual install/recover and durable receipts; no synthetic outer transitions."""
+    root = fixture/("integrated-"+phase)
+    root.mkdir(mode=0o700)
+    policy = up.read_commerce_policy()
+    record = {"schema": journal.SCHEMA, "transaction": secrets.token_hex(32),
+              "phase": "prepared", "old_release": old.name, "new_release": new.name,
+              "old_policy": policy, "candidate_id": None, "base_ip": "172.20.0.3",
+              "base_network_id": f.one("network", up.NETWORK)["Id"], "database_id": f.row(up.DB)["id"]}
+    descriptor = root/"prepared.json"
+    with os.fdopen(os.open(descriptor, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600), "w") as stream:
+        json.dump(record, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(root, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    backup = backup_fixture(root/"backups")
+    marker = root/"installation-in-progress"
+    outer._point(root/"current", old)
+
+    def arguments(checkpoint=None, fail_smoke=False):
+        # Reconstruct from fixture-owned durable descriptor on every process.
+        prepared = journal.validate(json.loads(descriptor.read_text()))
+        backend = NativeBackend(root, prepared)
+        ledger = journal.Journal(root/"transaction.json")
+        callbacks = ReleaseCallbacks(prepared, ledger, backend, checkpoint)
+        def smoke():
+            release = backend.current.resolve(strict=True)
+            f.validate(release, active=True)
+            identity = f.row(up.WP)["id"]
+            verify_marker(identity, release)
+            if fail_smoke and release == new:
+                raise ValueError("injected-native-smoke-failure")
+        return dict(current=backend.current, journal=backend.outer_path, marker=marker,
+                    lock_factory=lambda: outer.operations_lock(root/"lock"),
+                    smoke=smoke, runtime_apply=callbacks.apply,
+                    runtime_preflight=callbacks.preflight, c1_finalize=callbacks.finalize)
+
+    def install(args):
+        return outer.install(**args, release=new, backup=backup, now=NOW,
+                             migration_policy="no-data-change", c1_transaction=record["transaction"])
+
+    if phase == "success":
+        result = install(arguments())
+        assert result["state"] == "succeeded"
+    elif phase == "smoke-failure":
+        try:
+            install(arguments(fail_smoke=True))
+        except ValueError as exc:
+            assert str(exc) == "smoke-failed-rolled-back"
+        else:
+            raise AssertionError("injected smoke failure accepted")
+    else:
+        def kill_here(checkpoint):
+            if checkpoint == phase:
+                os.kill(os.getpid(), signal.SIGKILL)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                install(arguments(kill_here))
+                os._exit(3)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, phase
+        assert marker.exists()
+        decision = outer.read_journal(root/"outer.json")
+        assert decision["state"] == ("succeeded" if phase in ("outer-terminal", "committed") else "verifying")
+        result = outer.recover(**arguments())
+        assert result["state"] == ("succeeded" if phase in ("outer-terminal", "committed") else "rolled-back")
+    assert not marker.exists()
+    expected = new if phase in ("outer-terminal", "committed", "success") else old
+    expected_state = "succeeded" if expected == new else "rolled-back"
+    assert outer.read_journal(root/"outer.json")["state"] == expected_state
+    assert (root/"current").resolve() == expected
+    assert outer.recover(**arguments())["state"] == expected_state
+    assert not marker.exists()
+    assert f.row(up.DB)["id"] == record["database_id"]
+    assert f.row(up.WP)["networks"][up.NETWORK]["IPAddress"] == record["base_ip"]
+    assert f.one("container", policy["gateway_id"])["Id"] == policy["gateway_id"]
+    verify_marker(f.row(up.WP)["id"], expected)
+    f.validate(expected, active=True)
+    mark("INTEGRATED_"+phase+"_PASS")
+    return expected
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="c1-native-") as tmp:
         fixture = Path(tmp)
@@ -259,9 +352,13 @@ def main():
         f.validate(old, active=True)
         verify_marker(identity, old)
         mark("wordpress_mariadb_initialized")
-        trial(fixture, old, new, "verified")
-        trial(fixture, old, new, "committed")
+        for phase in ("before-inner-journal", "verified", "smoke-failure", "outer-terminal",
+                      "committed", "success"):
+            active = integrated_trial(fixture, old, new, phase)
+            if active == new:
+                old, new = new, old
         mark("native_runtime_data_preserved")
+        mark("real_release_executor_callbacks_PASS")
 
 
 if __name__ == "__main__":
