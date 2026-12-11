@@ -10,7 +10,7 @@
     "production": {
       "role_arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionPreflight",
       "environment": "production",
-      "managed_instance": "mi-03c850e1e5e8f0cc5",
+      "managed_instance": "mi-071156ed6317fad48",
       "trust_policy": {
         "Version": "2012-10-17",
         "Statement": [
@@ -97,10 +97,12 @@
     }
   },
   "production_approval": {
-    "mode": "single-owner",
-    "reviewer": "donardi-1997",
-    "reviewer_id": 306037785,
-    "manual_approval_required": true,
+    "mode": "single-owner-explicit-dispatch",
+    "requester": "donardi-1997",
+    "requester_id": 306037785,
+    "explicit_request_required": true,
+    "required_event": "workflow_dispatch",
+    "manual_approval_required": false,
     "prevent_self_review": false,
     "administrator_bypass": false,
     "allowed_ref": "refs/heads/main",

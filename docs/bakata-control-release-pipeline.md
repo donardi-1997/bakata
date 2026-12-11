@@ -142,3 +142,157 @@ La captura del propietario confirma production guardado con main como única ram
 Esta decisión sustituye el requisito organizativo de dos personas de las notas anteriores. El propietario informa haber desactivado Prevent self-review; sigue requerido donardi-1997, main exacta y bypass administrativo desactivado. Se distingue aprobación explícita de una separación humana independiente: esta última no se exige durante la etapa unipersonal. La declaración no constituye evidencia de la configuración guardada ni autorización de una instalación concreta. Se mantienen CI, procedencia, permisos mínimos, backup, rollback, registro y restricciones de herramientas. El contrato offline conserva live_protection_verified=false.
 
 El workflow existente admite un ensayo opcional de aprobación, solo manual en main, target production y tras preparar el plan. El job utiliza environment production, permissions vacíos, no checkout, no credenciales AWS ni OIDC, y escribe un resumen explícitamente no autorizante. Llegar al job no acredita por sí solo quién aprobó ni que las reglas estén vigentes: revisar el historial de aprobación en GitHub. No prueba el token OIDC ni ejecuta instalaciones. QA no entra al ensayo. El conector no permite dispatch: el ensayo no se ha ejecutado. No se provisionan roles ni se modifica AWS. No usar este ensayo para eludir restricciones de otras operaciones.
+
+
+## BCO-09a — destinos independientes y centro de despliegues
+
+Decisión del propietario: main es la fuente común; producción y QA son
+opciones independientes, sin tránsito obligatorio por QA. Dev podrá ser
+un tercer destino futuro, con identidad y contrato propios, no la antigua
+ruta Dev. QA sigue pausado hasta decisión de habilitación. Esta decisión
+fija el modelo objetivo; no sustituye todavía los gates operativos BPR
+vigentes que exigen QA previo, ni autoriza una instalación. Antes de activar
+el motor directo a producción se debe revisar explícitamente ese contrato,
+conservar sus controles de CI exacto, procedencia, backup/restore, lock,
+autorización, smoke y rollback, y definir pruebas adecuadas al destino.
+
+El portal de solo lectura presenta sección Despliegues con dos tarjetas
+independientes, último SHA de main observado, checkout productivo observado
+(no recibo de instalación), comparación y CI más reciente solo cuando
+coinciden SHA, evento push/manual y metadatos run/attempt. No usa éxito
+histórico o PR para inferir elegibilidad. QA no tiene observación de checkout.
+Dev se menciona como futuro, no como destino seleccionable. Ambos botones
+por destino están deshabilitados; no tienen handlers de ejecución. Se reutiliza
+GET /api/overview y sus límites de frescura; no hay nuevas rutas, IAM, SSM,
+permisos GitHub ni cambios de infraestructura. La prueba de navegador cubre
+estado inicial, PR-only CI, evidencias caducadas, error y logout.
+
+## BCO-10a — contrato directo desde main (solo preparación)
+
+Producción y QA seleccionables de forma independiente, Dev futuro excluido.
+La ruta BPR v2 QA→production se conserva sin cambios de comportamiento;
+no se fabrican recibos QA. El nuevo esquema bakata-bco-direct-release-v1
+reutiliza la validación estructural de artefactos, ventanas, preflight,
+restore, rollback y smoke. Fija source refs/heads/main, SHA completo,
+identidad candidata del destino (digest cuenta/región/ambiente/nodo SSM),
+run/attempt de Foundation y digest del recibo del verificador BPR. Solo
+store.zip first-party; census conserva su contrato de admisión separado.
+Los tests de aceptación previos se harán en candidato desechable aislado,
+con bytes exactos y runtime compatible con el destino, sin requerir QA vivo.
+Su evidencia queda ligada a target, digest del conjunto y evidencia smoke.
+Los gates incluyen autorización de propietario y destino, seguridad, lock
+durable, recuperación y reconciliación de autoridad histórica. No se permite
+Dev ni sustituir el destino después de preparar un packet.
+
+El validador directo recibe observaciones de CI/recibo y comprueba estructura
+y binding; no autentica diccionarios, ni verifica archivos reales, identidad
+humana, locks o resultados de runtime. Un packet estructuralmente correcto
+sigue NO-GO (direct-executor-not-implemented); QA conserva su pausa. La
+preparación existente expone los requisitos candidatos en direct_store_contract,
+no invoca el validador como gate operativo. El futuro motor debe recuperar
+provenance autenticada, verificar los bytes/evidencias y estado bajo lock,
+obtener aprobación específica y ejecutar smoke post-deploy/rollback real.
+No se altera ningún workflow privilegiado, IAM, SSM o servidor. No se reutiliza
+el adapter BPR v2 con un packet directo. Pruebas offline cubren ambos destinos,
+Dev, cruces de target, CI/recibo alterado, gates, aceptación y compatibilidad v2.
+
+## BCO-10b — selector local de versiones observadas
+
+El portal permite seleccionar el SHA actual observado de main o un SHA de
+la muestra acotada de Foundation (solo push/manual, metadatos run/attempt),
+con deduplicación por run/attempt más reciente observado. No es una lista
+exhaustiva de commits elegibles ni prueba de ancestry histórica; el preparador
+autenticado sigue siendo obligatorio. Ambos destinos usan el mismo SHA
+seleccionado, nunca se instala automáticamente. La selección permanece solo
+en memoria durante la sesión, se conserva si sigue en la muestra y se borra
+si desaparece o caduca, falla el inventario o termina la sesión. Se recalcula
+la frescura al volver a la página y en el sondeo periódico.
+
+Muestra el estado del inventario census únicamente cuando coincide el SHA.
+El inventario BPR de tienda aún no existe en el portal: se declara sin
+verificar y se enlaza el workflow de empaquetado, no se deduce del CI.
+La consulta de artifacts de tienda queda para BCO-10c. No hay nuevos endpoints,
+permisos, collector, dispatch, aprobación ni ejecución. Los cuatro botones
+siguen deshabilitados; QA sigue pausado y Dev excluido. Pruebas browser cubren
+selección histórica fallida, conservación durante refresh, evidencia por SHA,
+PR-only CI, caducidad y limpieza.
+
+## BCO-10c — inventario acotado de paquetes de tienda
+
+El collector slow observa hasta dos ejecuciones del publisher BPR en main,
+solo workflow_dispatch del repositorio fijo y título estructurado exacto.
+Distingue SHA solicitado del SHA del builder; liga nombre, run/attempt,
+repositorio, rama e identidad del builder al metadato de artifact. Consulta
+hasta dos listados completos acotados; un error queda desconocido. No
+se descarga ZIP ni se comprueba su contenido. SHA-256 mostrado es el digest
+externo del contenedor GitHub, no el del ZIP interno ni prueba de procedencia.
+El portal sanea la muestra, reevalúa caducidad, muestra solo filas del SHA
+seleccionado y no interpreta ausencia en la muestra como ausencia global.
+Conserva GET de solo lectura, sin nuevos permisos, rutas o schedulers.
+El template generado del collector se actualiza; publicación y despliegue
+cloud pendientes de CI/revisión. BCO-10d deberá integrar el recibo autenticado
+de preparación, no confiar en este inventario para habilitar el motor.
+
+## BCO-10d — preparación fijada al artefacto seleccionado
+
+El portal genera instrucciones manuales de preparación por destino para un
+SHA con CI observado exitoso y paquete listado no caducado. Si hay varios
+paquetes, se selecciona explícitamente uno; no se sustituye el paquete al
+caducar o desaparecer. Las instrucciones se borran con evidencia inválida,
+selección diferente o sesión terminada. Solo se muestran comandos para el
+workflow existente de preparación (no dispatch automático ni despliegue).
+QA puede preparar un plan, pero conserva NO-GO operativo.
+
+El workflow acepta opcionalmente el par expected_artifact_id y
+expected_github_digest, solo store con run/attempt exactos. El preparador
+comprueba ID y digest externos contra API autenticada antes de descargar,
+recalcula SHA-256 de los bytes y exige que el recibo del verificador coincida.
+Conserva la validación previa de main, CI exacto, job y manifiesto interno.
+Emite binding canónico no autorizante de SHA, target digest, run/attempt CI,
+publisher, ID/digest y digest de recibo. No es firma, aprobación ni lease;
+requiere verificación de nuevo antes de uso operativo. Los consumidores
+manuales antiguos sin pin siguen siendo plan-only. Sin IAM, SSM, portal
+write API, dispatch automático, credenciales nuevas o despliegue. La UI
+solo presenta comandos; no se presenta un recibo real hasta ejecutar el
+workflow autenticado y revisar su artefacto de salida.
+
+## BCO-11a — núcleo transaccional de despliegue directo
+
+Se extrae la primitiva interna de transacción BPR sin cambiar la validación
+pública v2 ni el orden de sus operaciones. La ruta directa valida su propio
+manifest y el binding de preparación BCO-10d, sin fabricar evidencia de QA.
+La única integración nueva es rehearse(), sin CLI ni adapter inyectable:
+crea su propio directorio temporal y usa archivos desechables, staging
+privado, lock POSIX, backup y restore de bytes, switch atómico, smoke
+sintético y journal durable. Simula fallo de backup, lock ocupado, switch
+parcial, smoke y rollback ambiguo. Reporta estado observado del lease y
+staging antes de eliminar el entorno temporal; no prueba persistencia de un
+servidor real. Nunca retorna autorización ni instalación real. QA sigue
+pausado y Dev excluido. Los diccionarios son fixtures/observaciones, no
+aprobación autenticada. No se toca AWS ni se habilita ejecución directa.
+BCO-11b requiere preflight real read-only, adapter con identidad y paths
+fijos, backup de aplicación/datos verificable y pruebas runtime aisladas;
+se mantiene NO-GO hasta aprobación, autoridad efectiva y recuperación.
+
+## BCO-11c — recuperación con dos instancias (2026-12-08)
+
+El propietario eliminó la instancia física bakata-dev-2gb. Inventario AWS
+confirma únicamente bakata-prod-2gb y bakata-qa-2gb. La IP histórica
+98.86.5.107 se reasoció a producción (operaciones Lightsail
+8b060d97-3830-4ab8-af19-09701b22fbd1 y dbd4f0e2-5996-46ab-afcf-7e38793c9e4f,
+Succeeded; readback independiente). Puertos 80/443 cerrados; no prueba de
+servicio público. El registro BCO se actualiza a mi-071156ed6317fad48,
+ip-172-26-0-229 y ARN de instancia 217479b8-64a9-4899-bc8e-15972f14a381.
+El digest anterior no es reutilizable. La propuesta OIDC sigue sin
+aprovisionar, producción not-configured, QA paused, NO-GO para despliegue.
+El nombre de recurso de la IP bakata-dev-ip se conserva deliberadamente.
+No se revive el destino eliminado ni se reaprovecha el documento legado.
+El nuevo procedimiento se describe en docs/prod-recovery-two-environments.md.
+
+## BCO-10c — política de solicitud explícita única (aclaración independiente del inventario) (decisión del propietario, 2026-12-08)
+
+Sustituye la política organizativa de BCO-08g únicamente como contrato candidato de planificación BCO. El propietario acepta eliminar Required reviewers para el futuro CD bajo demanda: la solicitud explícita de un release concreto sustituye la segunda aprobación humana. La decisión de integrar código no equivale por sí misma a esa solicitud. El contrato identifica al propietario, exige evento manual workflow_dispatch y main, prohíbe bypass administrativo y conserva live_protection_verified=false. No autoriza ejecución; el plan continúa NO-GO, incluso con CI y artefacto válidos. No se ha verificado la configuración efectiva posterior al cambio del propietario.
+
+Se conservan CI exacto, procedencia, artefacto inmutable, destino, permisos mínimos, respaldo/restauración, lock, validaciones de salud, recuperación y trazabilidad. QA sigue pausado. Los requisitos BCI/BPR para otros workflows privilegiados o promociones existentes no se modifican ni se declaran satisfechos; cualquier incompatibilidad debe resolverse mediante revisión separada antes de activar un nuevo canal. El ensayo anterior 48056323752 verificó una aprobación manual con la política anterior, no la configuración actual; el job opcional existente solo prueba que llegó al entorno, no que hubo aprobación ni autoridad de despliegue. No se añaden permisos, workflows ejecutores, recursos IAM ni rutas alternativas para operaciones restringidas.
+
+Reconciliación posterior con BCO-10a/10d y BCO-11a/12: el modo candidato describe el canal manual de GitHub Actions, no acredita que una sesión Cognito o un botón del portal sea una solicitud autenticada equivalente. El gate human_approval del contrato directo sigue vigente; debe vincularse al acto explícito del propietario, SHA, artefacto y destino, mediante revisión separada del ejecutor. No se cambia el estado de deploy_enabled, las protecciones activas ni los gates existentes.

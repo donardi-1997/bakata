@@ -1,0 +1,69 @@
+{
+  "schema": "bakata-candidate-backup-storage-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "candidate": "bakata-prod-2gb",
+  "bucket": "bakata-prod-candidate-backups-765761474007-us-east-1",
+  "versioning": "Enabled",
+  "encryption": "AES256",
+  "ownership": "BucketOwnerEnforced",
+  "public_access_block": {
+    "BlockPublicAcls": true,
+    "IgnorePublicAcls": true,
+    "BlockPublicPolicy": true,
+    "RestrictPublicBuckets": true
+  },
+  "tls_required": true,
+  "abort_incomplete_multipart_days": 7,
+  "completed_object_expiration_days": null,
+  "synthetic_storage_test": {
+    "key": "validation/storage-contract-v1.json",
+    "version_id": "pm0oeCaUdVmOCGttjZ5Jmy6.wqBk9OS_",
+    "sha256_base64": "0CfYXIbDjxu06f7Fq19zAzit93911KzoFgswxuF460Q=",
+    "bytes": 104
+  },
+  "data_prefix": "rehearsals/",
+  "publisher_role_provisioned": true,
+  "restore_role_provisioned": true,
+  "remote_application_backup_verified": true,
+  "commercial_activation_authorized": false,
+  "application_backup": {
+    "backup": "backup-20261209T130701Z",
+    "prefix": "rehearsals/backup-20261209T130701Z/attempt-01/",
+    "remote_receipt_version_id": "YUYgGBQPOXP_i2fdUtmDgv.oBculssxa",
+    "remote_receipt_sha256": "c71ba8fbf5468353678d353fa1760374fca73a8629dad4b51e6b4557dcf50294",
+    "pin_sha256": "9039f86c0d7dc3f7f54735bc8e2f8efea1a28b56f288e102f0436cf5d7f51541",
+    "restore_verified": true,
+    "restored_table_count": 72,
+    "restored_file_count": 10100,
+    "restore_network": "none",
+    "external_binds_verified": false,
+    "temporary_permissions_revoked": true,
+    "recurring_automation_enabled": false,
+    "commercial_activation_authorized": false
+  },
+  "enforce_conditional_write": true,
+  "enforce_explicit_aes256": true,
+  "multipart_supported": false,
+  "publisher": {
+    "role": "BakataCandidateBackupPublisher",
+    "policy": "SyntheticBackupPublicationOnly",
+    "action": "s3:PutObject",
+    "key": "validation/publisher-contract-v1.json",
+    "if_none_match": "*",
+    "encryption": "AES256",
+    "application_scope_enabled": false
+  },
+  "restore": {
+    "role": "BakataCandidateBackupRestore",
+    "policy": "SyntheticBackupRestoreVersionOnly",
+    "action": "s3:GetObjectVersion",
+    "key": "validation/storage-contract-v1.json",
+    "version_id": "pm0oeCaUdVmOCGttjZ5Jmy6.wqBk9OS_",
+    "expires_utc": "2026-12-09T03:33:03Z",
+    "application_scope_enabled": false
+  },
+  "source_managed_node": "mi-071156ed6317fad48",
+  "role_identity_test_verified": false,
+  "candidate_sdk_conditional_put_supported": false
+}

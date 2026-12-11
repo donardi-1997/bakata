@@ -8,6 +8,7 @@ final class Runtime
     public const RETENTION_HOOK='bakata_bcc_retention';
     public const HEALTH_HOOK='bakata_bcc_health';
     public const INTELLIGENCE_HOOK='bakata_bcc_intelligence_projection';
+    public const CONTROL_EXPORT_HOOK='bakata_bcs_control_export';
 
     public static function register(): void
     {
@@ -17,6 +18,7 @@ final class Runtime
         add_action(self::RETENTION_HOOK,[self::class,'retention']);
         add_action(self::HEALTH_HOOK,[self::class,'checkHealth']);
         add_action(self::INTELLIGENCE_HOOK,[self::class,'publishIntelligence']);
+        add_action(self::CONTROL_EXPORT_HOOK,[self::class,'exportControlProjection']);
     }
 
     private static function services(): array
@@ -50,6 +52,7 @@ final class Runtime
         if(!wp_next_scheduled(self::RETENTION_HOOK))wp_schedule_event(time()+300,'daily',self::RETENTION_HOOK);
         if(!wp_next_scheduled(self::HEALTH_HOOK))wp_schedule_event(time()+600,'hourly',self::HEALTH_HOOK);
         if(!wp_next_scheduled(self::INTELLIGENCE_HOOK))wp_schedule_event(time()+900,'hourly',self::INTELLIGENCE_HOOK);
+        if(!wp_next_scheduled(self::CONTROL_EXPORT_HOOK))wp_schedule_event(time()+1200,'hourly',self::CONTROL_EXPORT_HOOK);
     }
 
     public static function retention(): void
@@ -65,4 +68,15 @@ final class Runtime
     { $health=self::health();if(!$health['ok'])do_action('bakata_bcc_alert',$health); }
     public static function publishIntelligence(): array
     { [$store]=self::services();return (new IntelligenceProjection(new Metrics($store)))->publish(time()-30*86400,time()+1); }
+
+    /** No-op unless BAKATA_BCS_EXPORT_DIR is explicitly configured. */
+    public static function exportControlProjection(): void
+    {
+        $directory=(string)(getenv('BAKATA_BCS_EXPORT_DIR')?:'');
+        if($directory==='')return;
+        [$store,$config]=self::services();
+        $until=time();$since=$until-30*86400;
+        $result=(new ControlProjection($store,$config))->exportTo($since,$until,$directory);
+        $store->audit('system','control.export.'.($result['ok']?'ok':'failed'),'control',(string)$result['bytes'],['reason'=>$result['reason']]);
+    }
 }

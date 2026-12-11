@@ -6,9 +6,16 @@ namespace Bakata\Core\Intelligence;
 final class VisibleCatalogPanel
 {
     public const SLUG='bakata-visible-catalog';
+    public const CAPTURE_SLUG='bakata-catalog-capture';
+    public const STATUS_OPTION='bakata_catalog_capture_status_v1';
+    public const CANCEL_OPTION='bakata_catalog_census_cancel_v1';
+    public const STATUS_SCHEMA='bakata-catalog-capture-status-v1';
+    private const STATUS_MAX_BYTES=32768;
+    private const CATALOG_REFERENCE=9999;
     private const ACTION='bakata_visible_catalog_save';
     private const MAX_ROWS=100000;
     private const FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'];
+    private const V2_FIELDS=['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store','supplier_store_id'];
     public static function register(): void
     {
         add_action('admin_menu',[self::class,'menu'],20);
@@ -18,6 +25,7 @@ final class VisibleCatalogPanel
     public static function menu(): void
     {
         add_submenu_page(AdminPanel::SLUG,'Catálogo Dropi','Catálogo Dropi',AdminPanel::CAPABILITY,self::SLUG,[self::class,'render']);
+        add_submenu_page(AdminPanel::SLUG,'Captura de productos','Captura de productos',AdminPanel::CAPABILITY,self::CAPTURE_SLUG,[self::class,'renderCapture']);
     }
     private static function amount(string $v,int $max): ?int
     {
@@ -31,23 +39,28 @@ final class VisibleCatalogPanel
     {
         if ($raw==='' || strlen($raw)>262144) throw new \InvalidArgumentException('Size');
         $data=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
-        if (!is_array($data) || count($data)!==3 || ($data['schema']??null)!=='bakata-dropify-visible-v1'
+        $schema=is_array($data)?($data['schema']??null):null;
+        $v2=$schema==='bakata-dropify-visible-v2';
+        if (!is_array($data) || count($data)!==3
+            || !in_array($schema,['bakata-dropify-visible-v1','bakata-dropify-visible-v2'],true)
             || !is_string($data['captured_at']??null) || !is_array($data['rows']??null)
             || !array_is_list($data['rows']) || count($data['rows'])<1 || count($data['rows'])>100) throw new \InvalidArgumentException('Schema');
+        $fields=$v2?self::V2_FIELDS:self::FIELDS;
         $at=$data['captured_at'];
         if (!preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/D',$at)) throw new \InvalidArgumentException('Time');
         $dt=\DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s.v\Z',$at,new \DateTimeZone('UTC'));
         if (!$dt || $dt->format('Y-m-d\TH:i:s.v\Z')!==$at || $dt->getTimestamp()>$now+300) throw new \InvalidArgumentException('Time');
         $seen=[];$out=[];
         foreach ($data['rows'] as $item) {
-            if (!is_array($item) || count($item)!==count(self::FIELDS)) throw new \InvalidArgumentException('Fields');
+            if (!is_array($item) || count($item)!==count($fields)) throw new \InvalidArgumentException('Fields');
             $row=[];
-            foreach (self::FIELDS as $f) {
+            foreach ($fields as $f) {
                 $v=$item[$f]??null;
                 if (!is_string($v) || strlen($v)>2048 || preg_match('/[\x00-\x1f\x7f]/u',$v)!==0 || preg_match('/\A.{0,512}\z/usD',$v)!==1) throw new \InvalidArgumentException('Field');
                 $row[$f]=$v;
             }
             if (!preg_match('/\A[1-9][0-9]{0,29}\z/D',$row['external_id']) || trim($row['title'])==='' || trim($row['store'])==='') throw new \InvalidArgumentException('Identity');
+            if ($v2 && preg_match('/\A[1-9][0-9]{0,9}\z/D',$row['supplier_store_id'])!==1) throw new \InvalidArgumentException('Supplier store');
             $key=hash('sha256',json_encode([$row['store'],$row['external_id']],JSON_THROW_ON_ERROR));
             if (isset($seen[$key])) throw new \InvalidArgumentException('Duplicate');
             $seen[$key]=true;
@@ -421,8 +434,143 @@ final class VisibleCatalogPanel
         if (!current_user_can(AdminPanel::CAPABILITY)) throw new \RuntimeException('Access');
         $r=get_option(self::CENSUS_REQUEST,false);
         if (!self::censusRequestValid($r,$now) || get_option(self::CENSUS_PAUSE,false)!==false
+            || get_option(self::CANCEL_OPTION,false)!==false
             || !user_can($r['operator_id'],AdminPanel::CAPABILITY)) return null;
         return $r;
+    }
+
+    /** Real local control state; a request is not evidence of an active worker. */
+    public static function controlState(int $now): array
+    {
+        $request=get_option(self::CENSUS_REQUEST,false);
+        return ['request'=>self::censusRequestValid($request,$now)?$request:null,
+            'paused'=>get_option(self::CENSUS_PAUSE,false)!==false,
+            'cancelled'=>get_option(self::CANCEL_OPTION,false)!==false];
+    }
+
+    private static function keys(array $value,array $expected): bool
+    {
+        $actual=array_keys($value);
+        sort($actual);
+        sort($expected);
+        return $actual===$expected;
+    }
+
+    private static function count($value,int $max): bool
+    {
+        return $value===null || (is_int($value) && $value>=0 && $value<=$max);
+    }
+
+    private static function stamp($value,int $now): bool
+    {
+        if ($value===null) return true;
+        if (!is_string($value) || preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)\z/D',$value)!==1)
+            return false;
+        try {
+            $at=new \DateTimeImmutable($value);
+            return $at->getTimestamp()<=$now+300;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** Host-published, bounded, non-secret status contract. Unknown is never replaced by a guess. */
+    public static function decodeStatus(string $raw,int $now): array
+    {
+        if ($raw==='' || strlen($raw)>self::STATUS_MAX_BYTES) throw new \InvalidArgumentException('Size');
+        $d=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
+        if (!is_array($d) || !self::keys($d,['schema','published_at','source_sha','capture','history','components'])
+            || $d['schema']!==self::STATUS_SCHEMA) throw new \InvalidArgumentException('Schema');
+        if (!is_int($d['published_at']) || $d['published_at']>$now+300 || $d['published_at']<$now-30*86400)
+            throw new \InvalidArgumentException('Time');
+        if ($d['source_sha']!==null && (!is_string($d['source_sha']) || preg_match('/\A[0-9a-f]{40}\z/D',$d['source_sha'])!==1))
+            throw new \InvalidArgumentException('Source');
+        $c=$d['capture'];
+        $fields=['discovered','captured_pages','captured_observations','new','updated','unchanged',
+            'pending_reference','failed_windows','uncertain_windows','duplicates','repeated_observations',
+            'stock_unknown','speed_products_per_hour','last_checkpoint_at','eta_seconds','eta_basis','next_page','state',
+            'reference_total','coverage_verified','provider_total_verified','global_snapshot'];
+        if (!is_array($c) || !self::keys($c,$fields)) throw new \InvalidArgumentException('Capture');
+        foreach (['discovered','captured_pages','captured_observations','new','updated','unchanged',
+                  'pending_reference','failed_windows','duplicates','repeated_observations',
+                  'stock_unknown'] as $key)
+            if (!self::count($c[$key],100000000)) throw new \InvalidArgumentException('Capture count');
+        if ($c['uncertain_windows']!==0 && $c['uncertain_windows']!==1) throw new \InvalidArgumentException('Uncertain');
+        if ($c['reference_total']!==self::CATALOG_REFERENCE || $c['coverage_verified']!==false
+            || $c['provider_total_verified']!==false || $c['global_snapshot']!==false)
+            throw new \InvalidArgumentException('Coverage claim');
+        if ($c['speed_products_per_hour']!==null && ((!is_int($c['speed_products_per_hour'])
+                && !is_float($c['speed_products_per_hour'])) || $c['speed_products_per_hour']<0
+                || $c['speed_products_per_hour']>1000000000)) throw new \InvalidArgumentException('Speed');
+        if ($c['eta_seconds']!==null && (!is_int($c['eta_seconds']) || $c['eta_seconds']<0 || $c['eta_seconds']>100*366*86400))
+            throw new \InvalidArgumentException('ETA');
+        if (!in_array($c['eta_basis'],[null,'reference','goal'],true)) throw new \InvalidArgumentException('ETA basis');
+        if ($c['next_page']!==null && (!is_int($c['next_page']) || $c['next_page']<1 || $c['next_page']>2000))
+            throw new \InvalidArgumentException('Page');
+        if (!is_string($c['state']) || preg_match('/\A[a-z][a-z0-9-]{0,39}\z/D',$c['state'])!==1)
+            throw new \InvalidArgumentException('State');
+        if (!self::stamp($c['last_checkpoint_at'],$now)) throw new \InvalidArgumentException('Checkpoint time');
+        $history=$d['history'];
+        if (!is_array($history) || !array_is_list($history) || count($history)>20) throw new \InvalidArgumentException('History');
+        $window=0;
+        foreach ($history as $item) {
+            if (!is_array($item) || !self::keys($item,['window','run','kind','pages','products','captured_at','reader_state','aws_services'])
+                || !is_int($item['window']) || $item['window']<=$window || $item['window']>2000)
+                throw new \InvalidArgumentException('History entry');
+            $window=$item['window'];
+            if ($item['run']!==null && (!is_string($item['run']) || preg_match('/\A[A-Za-z0-9_-]{1,64}\z/D',$item['run'])!==1))
+                throw new \InvalidArgumentException('History run');
+            if (!in_array($item['kind'],[null,'historical-seed','runtime'],true) || !self::count($item['pages'],2000)
+                || !self::count($item['products'],100000) || !self::stamp($item['captured_at'],$now)
+                || !in_array($item['reader_state'],[null,'reader-disabled-verified'],true))
+                throw new \InvalidArgumentException('History values');
+            if ($item['aws_services']!==null) {
+                if (!is_array($item['aws_services']) || !array_is_list($item['aws_services'])
+                    || count($item['aws_services'])>4 || count(array_unique($item['aws_services'],SORT_STRING))!==count($item['aws_services'])
+                    || array_diff($item['aws_services'],['sts','rolesanywhere','scheduler','secretsmanager'])) 
+                    throw new \InvalidArgumentException('History services');
+            }
+        }
+        $components=$d['components'];
+        if (!is_array($components) || !self::keys($components,['reader','aws'])
+            || !in_array($components['reader'],['unknown','disabled-verified'],true)
+            || !is_array($components['aws']) || !self::keys($components['aws'],['sts','rolesanywhere','scheduler','secretsmanager']))
+            throw new \InvalidArgumentException('Components');
+        foreach ($components['aws'] as $value)
+            if (!in_array($value,['unknown','verified'],true)) throw new \InvalidArgumentException('Component value');
+        return $d;
+    }
+
+    public static function captureStatus(int $now): ?array
+    {
+        $value=get_option(self::STATUS_OPTION,false);
+        if ($value===false) return null;
+        try {
+            return self::decodeStatus(json_encode($value,JSON_THROW_ON_ERROR),$now);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** Called only by the fixed host publisher inside an isolated WP CLI. */
+    public static function storeStatus(array $status,int $now): array
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) throw new \RuntimeException('Access');
+        $decoded=self::decodeStatus(json_encode($status,JSON_THROW_ON_ERROR),$now);
+        $existing=get_option(self::STATUS_OPTION,false);
+        if ($existing!==false) {
+            try {
+                $old=self::decodeStatus(json_encode($existing,JSON_THROW_ON_ERROR),$now);
+            } catch (\Throwable) {
+                // An expired or corrupt old snapshot cannot block a fresh validated one.
+                $old=null;
+            }
+            if ($old!==null && $old['published_at']>$decoded['published_at'])
+                throw new \InvalidArgumentException('Stale status');
+        }
+        update_option(self::STATUS_OPTION,$decoded,false);
+        if (get_option(self::STATUS_OPTION) !== $decoded) throw new \RuntimeException('Status readback');
+        return ['state'=>'status-recorded','published_at'=>$decoded['published_at']];
     }
 
     public static function submitCensusRequest(): void
@@ -431,7 +579,7 @@ final class VisibleCatalogPanel
             wp_die('Acceso no autorizado.','',['response'=>403]);
         check_admin_referer('bakata_catalog_census_request');
         $mode=$_POST['bk_census_action']??null;
-        if (!is_string($mode) || !in_array($mode,['start','pause'],true))
+        if (!is_string($mode) || !in_array($mode,['start','pause','resume','cancel'],true))
             wp_die('Solicitud inválida.','',['response'=>400]);
         global $wpdb;
         $lock='bk_census_request_'.substr(hash('sha256',DB_NAME.':'.$wpdb->options),0,40);
@@ -440,49 +588,165 @@ final class VisibleCatalogPanel
         try {
             // Do not replace a consumed or uncertain request. A new round needs
             // reconciliation and a fresh root policy; no budget reset from WP.
-            wp_cache_delete(self::CENSUS_REQUEST,'options');
-            wp_cache_delete(self::CENSUS_PAUSE,'options');
+            foreach ([self::CENSUS_REQUEST,self::CENSUS_PAUSE,self::CANCEL_OPTION] as $option)
+                wp_cache_delete($option,'options');
             wp_cache_delete('notoptions','options');
             $existing=get_option(self::CENSUS_REQUEST,false);
-            if ($mode==='start' && $existing===false && get_option(self::CENSUS_PAUSE,false)===false) {
+            $paused=get_option(self::CENSUS_PAUSE,false)!==false;
+            $cancelled=get_option(self::CANCEL_OPTION,false)!==false;
+            if ($mode==='start' && $existing===false && !$paused && !$cancelled) {
                 $now=time();
                 if (!add_option(self::CENSUS_REQUEST,['schema'=>'bakata-catalog-census-request-v1',
                     'request_id'=>'catalog-'.bin2hex(random_bytes(16)),'operator_id'=>get_current_user_id(),
                     'requested_at'=>$now,'expires_at'=>$now+604800],'',false))
                     throw new \RuntimeException('Request not confirmed');
-            } elseif ($mode==='pause' && $existing!==false && get_option(self::CENSUS_PAUSE,false)===false) {
+            } elseif ($mode==='pause' && $existing!==false && !$paused && !$cancelled) {
                 if (!add_option(self::CENSUS_PAUSE,1,'',false)) throw new \RuntimeException('Pause not confirmed');
+            } elseif ($mode==='resume' && $existing!==false && $paused && !$cancelled) {
+                if (!delete_option(self::CENSUS_PAUSE) || get_option(self::CENSUS_PAUSE,false)!==false)
+                    throw new \RuntimeException('Resume not confirmed');
+            } elseif ($mode==='cancel' && $existing!==false && !$cancelled) {
+                // Blocks new windows; never interrupts a reserved one.
+                if (!add_option(self::CANCEL_OPTION,['schema'=>'bakata-catalog-census-cancel-v1',
+                    'request_id'=>$existing['request_id'],'operator_id'=>get_current_user_id(),
+                    'requested_at'=>time()],'',false)) throw new \RuntimeException('Cancel not confirmed');
             }
         } catch (\Throwable) {
             wp_die('Solicitud no confirmada. Revisa el estado antes de repetir.','',['response'=>503]);
         } finally { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
-        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG.'&bk_view=cards'),303);
+        wp_safe_redirect(admin_url('admin.php?page='.self::CAPTURE_SLUG),303);
         exit;
     }
 
     private static function renderCensusRequest(): void
     {
-        $existing=get_option(self::CENSUS_REQUEST,false);
-        $active=self::censusRequest(time());
-        echo '<section class="bk-card"><h2>Lectura completa del catálogo</h2>';
-        echo '<p>Lectura por lotes hasta la página final observada o los límites aprobados. No publica productos ni envía pedidos.</p>';
-        if ($existing===false && get_option(self::CENSUS_PAUSE,false)===false) {
-            $mode='start';$label='Leer todo el catálogo';
-            echo '<p>La solicitud queda pendiente hasta la admisión del lector y una política operativa vigente.</p>';
-        } elseif ($active!==null) {
-            $mode='pause';$label='Pausar nuevas ventanas';
-            echo '<p role="status">Solicitud registrada; la ejecución depende de la política y del lector operativo. No confirma que haya una lectura activa.</p>';
-            echo '<p>Referencia: <code>'.esc_html($active['request_id']).'</code></p>';
+        $raw=get_option(self::CENSUS_REQUEST,false);
+        $state=self::controlState(time());
+        $request=$state['request'];
+        echo '<section class="bk-card" id="bk-capture-controls"><h2>Control de captura completa</h2>';
+        echo '<p>Recorrido por lotes del catálogo Dropi. No publica productos ni envía pedidos. Los botones registran señales locales; la ejecución depende de la política admitida y del lector operativo.</p>';
+        if ($state['cancelled']) {
+            echo '<p role="status"><strong>Cancelación registrada.</strong> No se reservarán nuevas ventanas; una ventana ya reservada no se interrumpe. Requiere conciliación del operador antes de otra ronda.</p>';
+        } elseif ($request!==null && $state['paused']) {
+            echo '<p role="status"><strong>Captura pausada.</strong> No se reservarán nuevas ventanas. Referencia: <code>'.esc_html($request['request_id']).'</code></p>';
+        } elseif ($request!==null) {
+            echo '<p role="status"><strong>Solicitud activa.</strong> La ejecución depende de la política y del lector operativo; no confirma que haya una lectura en curso. Referencia: <code>'.esc_html($request['request_id']).'</code></p>';
+        } elseif ($raw===false) {
+            echo '<p role="status">Sin solicitud de captura.</p>';
         } else {
-            echo '<p role="status">Solicitud pausada, vencida o no válida. Requiere conciliación del operador antes de otra lectura.</p></section>';
+            echo '<p role="status">Solicitud vencida o no válida. Requiere conciliación del operador.</p>';
+        }
+        $actions=[];
+        if ($raw===false && !$state['paused'] && !$state['cancelled'])
+            $actions['start']=['Iniciar captura completa','button button-primary'];
+        if ($request!==null && !$state['paused'] && !$state['cancelled'])
+            $actions['pause']=['Pausar','button'];
+        if ($request!==null && $state['paused'] && !$state['cancelled'])
+            $actions['resume']=['Reanudar','button button-primary'];
+        if ($request!==null && !$state['cancelled'])
+            $actions['cancel']=['Cancelar de forma segura','button'];
+        if ($actions) {
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+            wp_nonce_field('bakata_catalog_census_request');
+            echo '<input type="hidden" name="action" value="bakata_catalog_census_request">';
+            foreach ($actions as $mode=>[$label,$class])
+                echo '<button type="submit" class="'.esc_attr($class).'" name="bk_census_action" value="'.esc_attr($mode).'">'.esc_html($label).'</button> ';
+            echo '</form>';
+        }
+        echo '<p class="bk-muted">Pausar o cancelar impide nuevas ventanas; no interrumpe una solicitud ya reservada ni reinicia el presupuesto. Reanudar solo retira la pausa local.</p>';
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar catálogo</a></p></section>';
+    }
+
+    private static function duration(?int $seconds): string
+    {
+        if ($seconds===null) return 'Sin datos suficientes';
+        if ($seconds<60) return $seconds.' s';
+        $hours=intdiv($seconds,3600);
+        $minutes=intdiv($seconds%3600,60);
+        if ($hours>=24) return intdiv($hours,24).' d '.($hours%24).' h';
+        return ($hours>0?$hours.' h ':'').$minutes.' min';
+    }
+
+    /** Real host-published telemetry only; absence is shown as unknown. */
+    private static function renderCaptureStatus(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-capture-telemetry"><h2>Telemetría del coordinador</h2>';
+        $status=self::captureStatus($now);
+        if ($status===null) {
+            echo '<p role="status">Sin telemetría publicada por el coordinador.</p><p>No se muestran valores simulados. Una solicitud de lectura no confirma que un trabajador esté activo.</p></section>';
             return;
         }
-        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
-        wp_nonce_field('bakata_catalog_census_request');
-        echo '<input type="hidden" name="action" value="bakata_catalog_census_request"><input type="hidden" name="bk_census_action" value="'.esc_attr($mode).'">';
-        echo '<button type="submit" class="button button-primary">'.esc_html($label).'</button></form>';
-        if ($mode==='pause') echo '<p>La pausa impide nuevas ventanas; no interrumpe una solicitud ya reservada. No reinicia el presupuesto.</p>';
+        $c=$status['capture'];
+        $states=['ready'=>'Listo','incomplete'=>'Incompleto: requiere conciliación',
+            'terminal-page-observed'=>'Fin del proveedor observado','page-ceiling-reached'=>'Techo de páginas alcanzado',
+            'goal-reached'=>'Meta de productos alcanzada','adopting'=>'Adoptando evidencia existente'];
+        echo '<p role="status">Estado: <strong>'.esc_html($states[$c['state']]??$c['state']).'</strong> · Última actualización de telemetría (UTC): '.esc_html(gmdate('Y-m-d H:i:s',$status['published_at'])).'</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Descubiertos','value'=>self::number($c['discovered']),'hint'=>'Identidades únicas del recorrido','tone'=>'primary'],
+            ['label'=>'Capturados','value'=>self::number($c['captured_observations']),'hint'=>'Observaciones archivadas y publicadas'],
+            ['label'=>'Actualizados','value'=>self::number($c['updated']),'hint'=>'Identidades con cambios'],
+            ['label'=>'Pendientes (referencia)','value'=>self::number($c['pending_reference']),'hint'=>'No es un total del proveedor','tone'=>'muted'],
+            ['label'=>'Fallidos','value'=>self::number($c['failed_windows']),'hint'=>'Ventanas con error','tone'=>$c['failed_windows']?'warning':'muted'],
+            ['label'=>'Duplicados','value'=>self::number($c['duplicates']),'hint'=>'Conflictos rechazados'],
+            ['label'=>'Velocidad','value'=>$c['speed_products_per_hour']===null?'Sin datos':number_format($c['speed_products_per_hour'],0,',','.').' prod/h','hint'=>'Tasa observada del archivo','tone'=>'muted'],
+            ['label'=>'Tiempo estimado','value'=>self::duration($c['eta_seconds']),'hint'=>$c['eta_basis']==='goal'?'Hacia la meta aprobada':($c['eta_basis']==='reference'?'Hacia la referencia de 9.999':'Requiere más datos'),'tone'=>'muted'],
+        ]);
+        $reference=$c['reference_total'];
+        $discovered=$c['discovered']??0;
+        $pct=number_format(min(100,$discovered*100/$reference),2,',','.');
+        echo '<p><label for="bk-capture-run-progress">Descubiertos respecto a la referencia: '.esc_html($pct).'%</label> <progress id="bk-capture-run-progress" value="'.esc_attr((string)min($discovered,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
+        echo '<p>Último checkpoint (UTC): '.esc_html($c['last_checkpoint_at']??'Desconocido').' · Próxima página: '.esc_html($c['next_page']===null?'Sin continuación':(string)$c['next_page']).' · Ventanas inciertas: '.esc_html((string)$c['uncertain_windows']).'</p>';
+        echo '<p class="bk-muted">Productos descubiertos, observaciones capturadas y actualizaciones son registros distintos. La referencia 9.999 es del operador, no un total certificado; la cobertura y el total del proveedor siguen sin verificarse.</p>';
+        echo '<h3>Componentes del lector</h3><ul>';
+        echo '<li>Lector: '.esc_html($status['components']['reader']==='disabled-verified'?'Deshabilitado y verificado en la última ventana':'Sin verificación publicada').'</li>';
+        foreach ($status['components']['aws'] as $name=>$value)
+            echo '<li>AWS '.esc_html($name).': '.esc_html($value==='verified'?'Verificado en una ventana':'Sin verificación publicada').'</li>';
+        echo '</ul>';
+        echo '<h3>Historial de ejecuciones</h3>';
+        if (!$status['history']) {
+            echo '<p>Sin ventanas adoptadas en el historial.</p>';
+        } else {
+            echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Ventana</th><th>Tipo</th><th>Páginas</th><th>Productos</th><th>Capturada (UTC)</th><th>Lector</th><th>Servicios AWS</th></tr></thead><tbody>';
+            foreach ($status['history'] as $entry) {
+                echo '<tr><td>'.esc_html((string)$entry['window']).'</td><td>'.esc_html($entry['kind']??'Desconocido').'</td>'
+                    .'<td>'.esc_html(self::number($entry['pages'])).'</td><td>'.esc_html(self::number($entry['products'])).'</td>'
+                    .'<td>'.esc_html($entry['captured_at']??'Desconocido').'</td>'
+                    .'<td>'.esc_html($entry['reader_state']==='reader-disabled-verified'?'Deshabilitado verificado':'Sin verificación').'</td>'
+                    .'<td>'.esc_html($entry['aws_services']===null?'Desconocido':implode(', ',$entry['aws_services'])).'</td></tr>';
+            }
+            echo '</tbody></table></div>';
+        }
+        echo '<p>Errores y evidencias: '.esc_html((string)$c['failed_windows']).' ventanas fallidas, '.esc_html((string)$c['uncertain_windows']).' inciertas. <a href="'.esc_url(admin_url('admin.php?page=bakata-funnel&bk_status=blocked')).'">Ver candidatos retenidos</a> · <a href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Ver catálogo registrado</a></p>';
         echo '</section>';
+    }
+
+    /** Separate the control request from the catalog's observation/history view. */
+    public static function renderCapture(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Captura de productos','Control de lectura por lotes del catálogo Dropi. Los productos registrados no son productos publicados en la tienda.');
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar catálogo</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-dropi-connection')).'">Conexión Dropi</a></p>';
+        echo '<section class="bk-card" id="bk-capture-progress"><h2>Catálogo registrado</h2>';
+        try {
+            $summary=self::summary();
+            $products=$summary['products'];
+            $reference=self::CATALOG_REFERENCE;
+            $pct=number_format($products*100/$reference,2,',','.');
+            echo AdminCharts::kpis([
+                ['label'=>'Productos registrados','value'=>number_format($products,0,',','.'),'hint'=>'Identidades únicas en WordPress.','tone'=>'primary'],
+                ['label'=>'Observaciones conservadas','value'=>number_format($summary['observations'],0,',','.'),'hint'=>'Incluye revisiones históricas.','tone'=>'primary'],
+                ['label'=>'Referencia del catálogo','value'=>number_format($reference,0,',','.'),'hint'=>'Referencia informada por el operador; no total certificado.','tone'=>'muted'],
+            ]);
+            echo '<p><label for="bk-capture-reference-progress">Avance respecto a la referencia: '.esc_html($pct).'%</label> <progress id="bk-capture-reference-progress" value="'.esc_attr((string)min($products,$reference)).'" max="'.esc_attr((string)$reference).'">'.esc_html($pct).'%</progress></p>';
+            echo '<p>Última observación (UTC): '.esc_html($summary['latest']??'Sin observaciones').'</p>';
+            echo '<p class="bk-muted">Esta proporción no certifica cobertura, disponibilidad actual ni el avance de una corrida. El final del proveedor debe verificarse independientemente.</p>';
+        } catch (\Throwable) {
+            echo '<p role="status">No se pudo consultar el catálogo registrado. Progreso desconocido.</p>';
+        }
+        echo '</section>';
+        self::renderCaptureStatus(time());
+        self::renderCensusRequest();
+        echo '</div>';
     }
 
     public static function render(): void
@@ -491,7 +755,7 @@ final class VisibleCatalogPanel
         global $wpdb;
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
         echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
-        self::renderCensusRequest();
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Captura de productos</a> · Gestionar solicitudes de lectura y consultar progreso.</p>';
         echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. Ese guardado manual no hace consultas adicionales.</p>';
         echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
         $prior=$wpdb->suppress_errors(true);

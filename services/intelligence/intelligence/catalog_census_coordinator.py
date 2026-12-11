@@ -17,6 +17,7 @@ import stat
 import time
 
 from .dropify_capture import durable, policy, read_record
+from .dropify_catalog import MAX_BYTES
 from .dropify_bridge import decode
 from .dropify_census import audit
 from .research_local_autocensus import _lock
@@ -30,6 +31,11 @@ ROOT = Path("/var/lib/bakata-research/catalog-census")
 POLICY = Path("/etc/bakata/research/catalog-census-policy.json")
 KEY = {"pk": {"S": "OBSERVED#STORE#1"}, "sk": {"S": "CENSUS"}}
 MAX_WINDOW = 10
+MAX_SEED_BYTES = 32 * 1024 * 1024
+REFERENCE_TOTAL = 9999
+STATUS_SCHEMA = "bakata-catalog-capture-status-v1"
+MAX_HISTORY = 20
+STATUS_AWS_SERVICES = ("sts", "rolesanywhere", "scheduler", "secretsmanager")
 
 
 def private_root(root):
@@ -65,7 +71,10 @@ def initialize(root, *, name, archive, now):
                   "errors": 0, "duplicates": 0, "initialized_at": now,
                   "budget_charged": 0, "budget_days": {}, "policy_digest": None,
                  "next_due": None, "recurrence_authorized": False,
-                  "goal_reached": False}
+                  "goal_reached": False, "history_new": 0, "history_updated": 0,
+                  "history_unchanged": 0, "last_checkpoint_at": None,
+                  "authorized_total": None, "authorized_max_page": None,
+                  "authorized_goal": None}
         r._txn(r._put(KEY, None, state))
     return status(root, now=now)
 
@@ -91,16 +100,23 @@ def verified(root, r, state, *, now):
             raise ValueError("Window outside coordinator root")
         windows.append(directory)
     if not windows:
-        return None
+        return None, None
     with closing(sqlite3.connect(archive.as_uri()+"?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Archive integrity failure")
         result = audit(db, windows, now=datetime.fromtimestamp(now, timezone.utc))
+        archive_counts = {
+            "pages": db.execute("SELECT COUNT(*) FROM pages").fetchone()[0],
+            "observations": db.execute("SELECT COUNT(*) FROM observations").fetchone()[0],
+            "identities": db.execute("SELECT COUNT(DISTINCT id) FROM observations").fetchone()[0],
+            "first_at": db.execute("SELECT MIN(at) FROM pages").fetchone()[0],
+            "last_at": db.execute("SELECT MAX(at) FROM pages").fetchone()[0],
+        }
     if (result["pages_archived"] != state["pages_completed"]
             or result["unique_products_observed"] != state["unique_products"]
             or result["next_page"] != state["next_page"]):
         raise ValueError("Checkpoint differs from reverified census")
-    return result
+    return result, archive_counts
 
 
 def status(root, *, now):
@@ -109,16 +125,115 @@ def status(root, *, now):
         state = r._read(KEY)
         if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
             raise ValueError("Missing real census checkpoint")
-        result = verified(root, r, state, now=now)
-        return {**state, "audit": result, "coverage_verified": False,
-                "provider_total_verified": False, "global_snapshot": False,
-                "provider_calls_this_execution": 0}
+        result, archive = verified(root, r, state, now=now)
+        return {**state, "audit": result, "archive": archive,
+                "coverage_verified": False, "provider_total_verified": False,
+                "global_snapshot": False, "provider_calls_this_execution": 0}
+
+
+def window_history(root, r, state, limit=MAX_HISTORY):
+    """Bounded adopted-window receipts; missing fields remain unknown."""
+    rows = []
+    for n in range(max(1, state["windows"]-limit+1), state["windows"]+1):
+        receipt = r._read(window_key(n))
+        if receipt is None or receipt.get("state") != "adopted":
+            raise ValueError("Window receipt missing or unresolved")
+        rows.append({"window": n, "run": receipt.get("run"), "kind": receipt.get("kind"),
+                     "pages": receipt.get("pages"), "products": receipt.get("products"),
+                     "captured_at": receipt.get("captured_at"),
+                     "reader_state": receipt.get("reader_state"),
+                     "aws_services": receipt.get("aws_services")})
+    return rows
+
+
+def metrics(state, archive=None, history=(), *, reference=REFERENCE_TOTAL):
+    """Derived progress from durable records only; never a provider total."""
+    archive = archive or {}
+    def count(name):
+        value = state.get(name)
+        return value if type(value) is int and value >= 0 else None
+    discovered = count("unique_products")
+    observations = archive.get("observations") if type(archive.get("observations")) is int else None
+    identities = archive.get("identities") if type(archive.get("identities")) is int else None
+    repeated = (observations-identities if observations is not None and identities is not None
+                and observations >= identities else None)
+    pending = max(reference-discovered, 0) if discovered is not None else None
+    speed = eta = basis = None
+    first_at, last_at = archive.get("first_at"), archive.get("last_at")
+    if observations and isinstance(first_at, str) and isinstance(last_at, str):
+        try:
+            elapsed = (datetime.fromisoformat(last_at.replace("Z", "+00:00"))
+                       - datetime.fromisoformat(first_at.replace("Z", "+00:00"))).total_seconds()
+        except (ValueError, TypeError):
+            elapsed = 0
+        if elapsed >= 60:
+            rate = observations/elapsed
+            speed = round(rate*3600, 2)
+            goal = state.get("authorized_goal")
+            if type(goal) is int and discovered is not None and goal > discovered:
+                target, basis = goal, "goal"
+            else:
+                target, basis = reference, "reference"
+            if discovered is not None and target > discovered:
+                estimate = int(round((target-discovered)/rate))
+                eta = estimate if estimate <= 100*366*86400 else None
+    audit = state.get("audit") if isinstance(state.get("audit"), dict) else {}
+    stock_unknown = audit.get("stock_unknown") if type(audit.get("stock_unknown")) is int else None
+    state_name = state.get("state")
+    return {
+        "discovered": discovered,
+        "captured_pages": count("pages_completed"),
+        "captured_observations": observations,
+        "new": count("history_new"),
+        "updated": count("history_updated"),
+        "unchanged": count("history_unchanged"),
+        "pending_reference": pending,
+        "failed_windows": count("errors"),
+        "uncertain_windows": 1 if state.get("active") is not None else 0,
+        "duplicates": count("duplicates"),
+        "repeated_observations": repeated,
+        "stock_unknown": stock_unknown,
+        "speed_products_per_hour": speed,
+        "last_checkpoint_at": (last_at if isinstance(last_at, str) else state.get("last_checkpoint_at")),
+        "eta_seconds": eta,
+        "eta_basis": basis,
+        "next_page": state.get("next_page") if type(state.get("next_page")) is int else None,
+        "state": state_name if isinstance(state_name, str) else "unknown",
+        "reference_total": reference,
+        "coverage_verified": False,
+        "provider_total_verified": False,
+        "global_snapshot": False,
+    }
+
+
+def snapshot(root, *, now, reference=REFERENCE_TOTAL):
+    """Read-only operator status contract; no provider or commerce access."""
+    root = private_root(root)
+    with ledger(root) as r:
+        state = r._read(KEY)
+        if state is None or state.get("schema") != "bakata-real-census-checkpoint-v1":
+            raise ValueError("Missing real census checkpoint")
+        result, archive = verified(root, r, state, now=now)
+        history = window_history(root, r, state)
+        capture = metrics({**state, "audit": result}, archive, history, reference=reference)
+        reader = "unknown"
+        services = {name: "unknown" for name in STATUS_AWS_SERVICES}
+        for item in reversed(history):
+            if item["reader_state"] == "reader-disabled-verified":
+                reader = "disabled-verified"
+            for name in item["aws_services"] or []:
+                if name in services:
+                    services[name] = "verified"
+        return {"schema": STATUS_SCHEMA, "published_at": now,
+                "source_sha": state.get("source_sha"),
+                "capture": capture, "history": history,
+                "components": {"reader": reader, "aws": services}}
 
 
 def adopt_pilot(root, pilot_path, *, now):
     """Adopt archived BIF-01 evidence, never reissue a consumed reader page."""
     root = private_root(root)
-    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path))) as pilot:
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
         state = r._read(KEY)
         if state is None or state["windows"] or state["active"] is not None:
             raise ValueError("Historical seed requires a pristine census checkpoint")
@@ -289,51 +404,120 @@ def materialize_window(directory, pilot):
         durable(directory/"closed.json", encode(pilot.seal_window()).encode())
 
 
-def adopt_windows(root, directories, pilot_path, *, now):
-    """Adopt a previously reconciled traversal (including sealed handoffs)."""
-    root = private_root(root)
-    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path))) as pilot:
-        state = r._read(KEY)
-        if state["windows"] or state["active"] is not None or not directories:
-            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
-        with closing(sqlite3.connect(Path(state["archive"]).as_uri()+"?mode=ro", uri=True)) as db:
-            result = audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
-        last_plan = json.loads(read_record(Path(directories[-1])/"run.json", 8192))
-        if (_plan_from_ledger(pilot) != last_plan or last_plan["store"] != "1"
-                or pilot.status()["state"] not in ("pilot-limit", "terminal-page-observed")):
-            raise ValueError("Exact final closed seed ledger required")
-        last_rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
-        if (not last_rows or any(row["state"] != "archived" or
-                read_record(Path(directories[-1])/f"page-{row['page']:03d}.json", 262144) != row["raw"]
-                or hashlib.sha256(row["raw"]).hexdigest() != row["sha"] for row in last_rows)):
+def _historical_audit(archive, directories, *, now):
+    with closing(sqlite3.connect(Path(archive).as_uri()+"?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Historical archive integrity failure")
+        return audit(db, directories, now=datetime.fromtimestamp(now, timezone.utc))
+
+
+def _historical_snapshot(directories):
+    """Read only the bounded, canonical records already admitted by audit."""
+    snapshots = []
+    total_bytes = 0
+    for directory in directories:
+        source = Path(directory)
+        raw = read_record(source/"run.json", 8192)
+        plan = json.loads(raw)
+        if plan != policy(plan["run"], plan["store"], plan["first"], plan["last"],
+                          plan["until"], plan["operator"], plan["source_ref"]):
+            raise ValueError("Invalid historical snapshot plan")
+        records = {"run.json": raw}
+        hashes, times = [], []
+        for page in range(plan["first"], plan["last"]+1):
+            path = source/f"page-{page:03d}.json"
+            marker = source/f"attempt-{page:03d}.json"
+            if not os.path.lexists(path):
+                if os.path.lexists(marker):
+                    raise ValueError("Uncertain historical reservation")
+                break
+            page_raw = read_record(path, MAX_BYTES)
+            attempt_raw = read_record(marker, 8192)
+            records[path.name] = page_raw
+            records[marker.name] = attempt_raw
+            hashes.append(hashlib.sha256(page_raw).hexdigest())
+            times.append(json.loads(attempt_raw)["at"])
+        close = source/"closed.json"
+        if os.path.lexists(close):
+            records[close.name] = read_record(close, 8192)
+        total_bytes += sum(len(value) for value in records.values())
+        if total_bytes > MAX_SEED_BYTES:
+            raise ValueError("Historical snapshot exceeds bounded adoption size")
+        snapshots.append((plan, records, hashes, times))
+    return snapshots
+
+
+def _verify_final_seed(pilot, snapshot, result, *, now):
+    plan, records, hashes, times = snapshot
+    state = pilot.status()
+    rows = pilot.db.execute("SELECT * FROM pages ORDER BY page").fetchall()
+    if (_plan_from_ledger(pilot) != plan or plan["store"] != "1"
+            or state["state"] not in ("pilot-limit", "terminal-page-observed")
+            or not rows or len(rows) != len(hashes)
+            or [row["page"] for row in rows] != list(range(plan["first"], state["next_page"]))
+            or (state["state"] == "pilot-limit" and state["next_page"] != plan["last"]+1)
+            or "closed.json" in records):
+        raise ValueError("Exact final closed seed ledger required")
+    for row, digest, reserved_at in zip(rows, hashes, times):
+        raw = records[f"page-{row['page']:03d}.json"]
+        at, page = decode(raw, datetime.fromtimestamp(now, timezone.utc))
+        if (row["state"] != "archived" or row["raw"] != raw
+                or row["sha"] != digest or row["reserved_at"] != reserved_at
+                or row["rows"] != len(page["rows"])
+                or row["captured_at"] != int(datetime.fromisoformat(at).timestamp())):
             raise ValueError("Final seed ledger differs from audited evidence")
+    if (state["last_at"] != rows[-1]["captured_at"]
+            or (state["state"] == "terminal-page-observed") != (result["state"] == "terminal-page-observed")
+            or (result["next_page"] is not None and state["next_page"] != result["next_page"])):
+        raise ValueError("Final seed boundary mismatch")
+    # Empty terminal pages retain the preceding ID; compare the last nonempty
+    # row in the final window when present. Audit checks the global ordering.
+    for row in reversed(rows):
+        _, page = decode(row["raw"], datetime.fromtimestamp(now, timezone.utc))
+        if page["rows"]:
+            if state["last_id"] != page["rows"][-1]["external_id"]:
+                raise ValueError("Final seed ID mismatch")
+            break
+
+
+def adopt_windows(root, directories, pilot_path, *, now):
+    """Adopt an audited closed traversal; never replay or repair source evidence."""
+    root = private_root(root)
+    directories = tuple(Path(p) for p in directories)
+    with _lock(root), ledger(root) as r, closing(PilotLedger(Path(pilot_path), read_only=True)) as pilot:
+        state = r._read(KEY)
+        if (state is None or state["windows"] or state["active"] is not None
+                or not directories or state["requests_observed"] or state["requests_new"]
+                or state["budget_charged"]):
+            raise ValueError("Pristine checkpoint and explicit ordered seed windows required")
+        verified(root, r, state, now=now)  # revalidate the pinned archive inode
+        if any(os.path.lexists(root/f"window-{n:04d}") for n in range(1, len(directories)+1)):
+            raise ValueError("Existing seed destination; never overwrite evidence")
+        result = _historical_audit(state["archive"], directories, now=now)
+        snapshots = _historical_snapshot(directories)
+        _verify_final_seed(pilot, snapshots[-1], result, now=now)
+        if sum(len(s[2]) for s in snapshots) != result["pages_archived"]:
+            raise ValueError("Seed inventory differs from audit")
         claim = dict(state, active={"kind": "historical-traversal"}, state="adopting")
         r._txn(r._put(KEY, state, claim))
-        operations = []
-        times = []
-        for n, source in enumerate(directories, 1):
-            source = Path(source)
-            plan = json.loads(read_record(source/"run.json", 8192))
+        operations, times, copied = [], [], []
+        for n, (plan, records, hashes, attempts) in enumerate(snapshots, 1):
             directory = root/f"window-{n:04d}"
             directory.mkdir(mode=0o700)
-            durable(directory/"run.json", encode(plan).encode())
-            hashes = []
-            for page in range(plan["first"], plan["last"]+1):
-                path = source/f"page-{page:03d}.json"
-                if not path.exists():
-                    break
-                raw = read_record(path, 262144)
-                marker = read_record(source/f"attempt-{page:03d}.json", 8192)
-                times.append(json.loads(marker)["at"])
-                durable(directory/path.name, raw)
-                durable(directory/f"attempt-{page:03d}.json", marker)
-                hashes.append(hashlib.sha256(raw).hexdigest())
-            if (source/"closed.json").exists():
-                durable(directory/"closed.json", read_record(source/"closed.json", 8192))
+            for name, raw in records.items():
+                durable(directory/name, raw)
+            copied.append(directory)
+            times.extend(attempts)
             receipt = {"state": "adopted", "kind": "historical-seed", "directory": directory.name,
                        "run": plan["run"], "pages": len(hashes), "page_hashes": hashes,
                        "pilot_ledger": str(pilot.path) if n == len(directories) else None}
             operations.append(r._put(window_key(n), None, receipt))
+        # Re-audit the actual durable copies before advancing the checkpoint.
+        # On failure the active adoption claim persists for manual review.
+        if (_historical_snapshot(copied) != snapshots
+                or _historical_audit(state["archive"], copied, now=now) != result
+                or _historical_snapshot(directories) != snapshots):
+            raise ValueError("Historical source or durable copy changed")
         updated = dict(state, windows=len(directories), active=None, state=result["state"],
                        next_page=result["next_page"], pages_completed=result["pages_archived"],
                        unique_products=result["unique_products_observed"], requests_observed=len(times),
@@ -395,7 +579,9 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
         charges[day] = charges.get(day, 0)+count
     adopted = {"state": "adopted", "kind": "runtime", "directory": directory.name,
                "run": plan["run"], "pages": len(rows), "page_hashes": hashes,
-               "products": len(current),
+               "products": len(current), "captured_at": at,
+               "reader_state": receipt["reader_state"],
+               "aws_services": ["sts", "rolesanywhere", "scheduler"],
                "pilot_ledger": str(path), "publication": publication, "history": history}
     target = active.get("goal_target")
     reached = target is not None and result["unique_products_observed"] >= target
@@ -409,8 +595,196 @@ def _finalize(root, r, claim, *, adapter, read_only, now):
                    budget_charged=claim["budget_charged"]-active["reserved"]+len(rows),
                    budget_days=charges,
                    next_due=None if reached or result["next_page"] is None else now+active["interval_seconds"],
-                   last_history=history)
+                   last_history=history,
+                   history_new=claim.get("history_new", 0)+history["new"],
+                   history_updated=claim.get("history_updated", 0)+history["updated"],
+                   history_unchanged=claim.get("history_unchanged", 0)+history["unchanged"],
+                   duplicates=claim.get("duplicates", 0)+history["duplicates"],
+                   last_checkpoint_at=at)
     r._txn(r._put(window_key(updated["windows"]), active, adopted), r._put(KEY, claim, updated))
+
+
+def _verify_retained_stop(directory):
+    from .research_live_stop import EmergencyStop, load_intent
+    boundary = load_intent(Path(directory)/"live"/"egress")
+    if EmergencyStop(boundary).verify() is not True:
+        raise ValueError("Retained stop not verified")
+    return True
+
+
+def abandon_active(root, *, now, stop_verifier=_verify_retained_stop):
+    """Release a claim that failed before any provider request.
+
+    Preconditions are re-derived from disk, never trusted from a report. The
+    budget stays conservatively charged and the traversal does not advance.
+    """
+    root = private_root(root)
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        active = state["active"]
+        if active is None or active.get("kind") != "runtime":
+            raise ValueError("No active runtime claim")
+        directory = root/active["directory"]
+        number = state["windows"]+1
+        materialized = os.path.lexists(directory)
+        if materialized:
+            if os.path.lexists(directory/"runtime-receipt.json"):
+                raise ValueError("Runtime receipt exists; reconcile instead")
+            if os.path.lexists(directory/"abandoned.json"):
+                raise ValueError("Claim already abandoned")
+            plan = json.loads(read_record(directory/"run.json", 8192))
+        else:
+            plan = active["plan"]
+        if plan != active["plan"]:
+            raise ValueError("Claimed authorization changed")
+        archive = Path(state["archive"])
+        info = archive.lstat()
+        if (archive.is_symlink() or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1
+                or (info.st_dev, info.st_ino) != (state["archive_device"], state["archive_inode"])):
+            raise ValueError("Archive identity changed")
+        if materialized:
+            ledgers = list(directory.rglob("ledger.sqlite"))
+            if len(ledgers) != 1:
+                raise ValueError("Single pilot ledger required")
+            with closing(PilotLedger(ledgers[0])) as pilot:
+                pilot_state = pilot.status()
+                pages = pilot.db.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+            if (pages != 0 or pilot_state["state"] != "ready"
+                    or pilot_state["next_page"] != plan["first"]):
+                raise ValueError("Pilot advanced; never abandon captured evidence")
+        if state["budget_charged"] < active["reserved"]:
+            raise ValueError("Reservation was not charged")
+        if materialized and stop_verifier(directory) is not True:
+            raise ValueError("Retained stop not verified")
+        receipt = {"schema": "bakata-census-claim-abort-v1",
+                   "state": "aborted-before-provider", "run": plan["run"],
+                   "first": plan["first"], "last": plan["last"],
+                   "reserved": active["reserved"], "refunded_minor": 0,
+                   "budget_policy": "conservative",
+                   "budget_charged_before": state["budget_charged"],
+                   "budget_charged_after": state["budget_charged"],
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "preconditions": {"no_runtime_receipt": True, "no_pages": True,
+                                     "archive_identity_verified": True,
+                                     "reservation_charged": True,
+                                     "retained_stop_verified": materialized,
+                                     "window_directory_absent": not materialized},
+                   "provider_calls": 0, "receipt_fabricated": False, "aborted_at": now}
+        preserved = None
+        if materialized:
+            durable(directory/"abandoned.json", encode(receipt).encode())
+            preserved = root/f"abandoned-{number:04d}-{now}"
+            if os.path.lexists(preserved):
+                raise ValueError("Abandoned evidence path exists")
+            os.rename(directory, preserved)
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": plan["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": now, "reason": "aborted-before-provider"}
+        updated = dict(state, active=None,
+                       retry_hold={"reason": "aborted-before-provider", "at": now})
+        try:
+            r._txn(r._put(window_key(number), active, record), r._put(KEY, state, updated))
+        except BaseException:
+            if preserved is not None:
+                os.rename(preserved, directory)
+            raise
+    return {"state": "ABANDONED_BEFORE_PROVIDER", "run": plan["run"],
+            "budget_charged": receipt["budget_charged_after"],
+            "checkpoint": receipt["checkpoint"], "retry_hold": True,
+            "evidence_directory": preserved.name if preserved is not None else None}
+
+
+def clear_retry_hold(root, *, now, approval_ref):
+    """Remove the retry hold after an explicit operator authorization.
+
+    Only the hold is cleared: budget, checkpoint and captured evidence keep
+    their exact values, and an active claim blocks the operation.
+    """
+    root = private_root(root)
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        hold = state.get("retry_hold")
+        if hold is None:
+            raise ValueError("No retry hold to clear")
+        receipt = {"schema": "bakata-retry-hold-clear-v1", "cleared_at": now,
+                   "approval_ref": approval_ref, "hold": hold,
+                   "checkpoint": {"next_page": state["next_page"],
+                                  "pages_completed": state["pages_completed"],
+                                  "unique_products": state["unique_products"]},
+                   "budget_charged": state["budget_charged"]}
+        path = root/f"retry-hold-cleared-{now}.json"
+        if os.path.lexists(path):
+            raise ValueError("Retry hold already cleared")
+        durable(path, encode(receipt).encode())
+        r._txn(r._put(KEY, state, dict(state, retry_hold=None)))
+    return {"state": "RETRY_HOLD_CLEARED", "approval_ref": approval_ref,
+            "checkpoint": receipt["checkpoint"],
+            "budget_charged": receipt["budget_charged"]}
+
+
+def repair_abandoned_window(root, *, number, now, approval_ref):
+    """Rebind an already-abandoned window receipt without deleting evidence.
+
+    For windows abandoned before the receipt CAS existed: requires the
+    recorded abandoned.json, the matching superseded receipt and an explicit
+    approval reference. Budget and checkpoint numbers never change.
+    """
+    root = private_root(root)
+    if type(number) is not int or not 1 <= number <= 2000:
+        raise ValueError("Exact window number required")
+    if (not isinstance(approval_ref, str)
+            or re.fullmatch(r"[A-Za-z0-9._-]{1,100}", approval_ref) is None):
+        raise ValueError("Explicit approval reference required")
+    with _lock(root), ledger(root) as r:
+        state = r._read(KEY)
+        if state["active"] is not None:
+            raise ValueError("Active claim must be reconciled first")
+        directory = root/f"window-{number:04d}"
+        abandoned_path = directory/"abandoned.json"
+        evidence_path = directory/"abandoned-repair.json"
+        abandoned = json.loads(read_record(abandoned_path, 8192))
+        if (not isinstance(abandoned, dict) or abandoned.get("state") != "aborted-before-provider"
+                or abandoned.get("receipt_fabricated") is not False):
+            raise ValueError("Not an abandoned-before-provider window")
+        current = r._read(window_key(number))
+        if (not isinstance(current, dict) or current.get("state") == "adopted"
+                or (current.get("plan") or {}).get("run") != abandoned.get("run")
+                or current.get("directory") != directory.name):
+            raise ValueError("Window receipt does not match the abandoned claim")
+        record = {"state": "abandoned", "kind": "runtime", "directory": directory.name,
+                  "run": abandoned["run"], "pages": 0, "page_hashes": [],
+                  "abandoned_at": abandoned.get("aborted_at", now),
+                  "reason": "aborted-before-provider"}
+        evidence = {"schema": "bakata-abandoned-window-repair-v1", "repaired_at": now,
+                    "approval_ref": approval_ref, "window": number,
+                    "previous_sha256": hashlib.sha256(encode(current).encode()).hexdigest(),
+                    "replacement_sha256": hashlib.sha256(encode(record).encode()).hexdigest()}
+        if os.path.lexists(evidence_path):
+            prior = json.loads(read_record(evidence_path, 8192))
+            if (prior.get("previous_sha256") != evidence["previous_sha256"]
+                    or prior.get("replacement_sha256") != evidence["replacement_sha256"]):
+                raise ValueError("Existing repair evidence differs")
+        else:
+            durable(evidence_path, encode(evidence).encode())
+        preserved = root/f"abandoned-{number:04d}-{now}"
+        if os.path.lexists(preserved):
+            raise ValueError("Abandoned evidence path exists")
+        os.rename(directory, preserved)
+        try:
+            r._txn(r._put(window_key(number), current, record))
+        except BaseException:
+            os.rename(preserved, directory)
+            raise
+    return {"state": "ABANDONED_WINDOW_REPAIRED", "window": number,
+            "approval_ref": approval_ref, "evidence_directory": preserved.name}
 
 
 def reconcile_active(root, *, adapter, now):
@@ -424,7 +798,8 @@ def reconcile_active(root, *, adapter, now):
     return status(root, now=now)
 
 
-def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None):
+def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_check=None,
+         control_check=None):
     """One durable bounded tick; no implicit deployment/identity/transport."""
     root = private_root(root)
     clock = (lambda: now) if clock is None else clock
@@ -432,11 +807,19 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         result = status(root, now=now)
         if result["active"] is not None:
             return {**result, "tick_state": "blocked-active-claim", "next_update": None}
+        if result.get("retry_hold") is not None:
+            return {**result, "tick_state": "retry-parked", "next_update": None}
         if not Path(policy_path).exists():
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
         approved = read_policy(policy_path, now=now)
         if approved is None:
             return {**result, "tick_state": "awaiting-recurring-policy", "next_update": None}
+        control = control_check(now) if control_check is not None else "run"
+        if control not in ("run", "pause", "cancel"):
+            raise ValueError("Unexpected capture control")
+        if control != "run":
+            return {**result, "tick_state": "paused" if control == "pause" else "cancelled",
+                    "next_update": None, "reader_activated": False}
         if adapter is None:
             return {**result, "tick_state": "blocked-runtime-admission", "next_update": None,
                     "recurrence_authorized": True, "reader_activated": False}
@@ -486,8 +869,19 @@ def tick(root, *, policy_path=POLICY, now, adapter=None, clock=None, request_che
         for day in days:
             charges[day] = charges.get(day, 0)+count
         claim = dict(state, active=active, policy_digest=digest,
-                     budget_charged=state["budget_charged"]+count, budget_days=charges)
-        r._txn(r._put(window_key(state["windows"]+1), None, active), r._put(KEY, state, claim))
+                     budget_charged=state["budget_charged"]+count, budget_days=charges,
+                     recurrence_authorized=True,
+                     authorized_total=approved["total_request_budget"],
+                     authorized_max_page=approved["max_catalog_page"],
+                     authorized_goal=goal)
+        target_key = window_key(state["windows"]+1)
+        target = r._read(target_key)
+        if target is not None and not (
+                isinstance(target, dict) and target.get("state") == "abandoned"
+                and target.get("reason") == "aborted-before-provider"
+                and target.get("pages") == 0 and target.get("page_hashes") == []):
+            raise ValueError("Existing window receipt requires reconciliation")
+        r._txn(r._put(target_key, target, active), r._put(KEY, state, claim))
         try:
             adapter.execute(root=root, claim=active, archive=Path(state["archive"]), policy_path=policy_path)
             _finalize(root, r, claim, adapter=adapter, read_only=False, now=int(clock()))

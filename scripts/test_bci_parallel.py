@@ -13,6 +13,7 @@ class ParallelTest(unittest.TestCase):
         self.ci = SOURCE.read_text(encoding="utf-8")
         self.nightly = NIGHTLY.read_text(encoding="utf-8")
         self.manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+
         self.security = (
             SOURCE.parents[1] / "workflows/security-supply-chain.yml"
         ).read_text(encoding="utf-8")
@@ -31,13 +32,10 @@ class ParallelTest(unittest.TestCase):
         )
 
     def test_full_ci_layout_and_coverage_manifest(self):
-        result = self.validate_with_security()
+        result = validate(self.ci, self.nightly, self.manifest)
         self.assertEqual(set(result["validation_jobs"]), VALIDATION_JOBS)
         self.assertGreaterEqual(result["required_steps"], 50)
-        self.assertEqual(
-            result["gate"],
-            "checks (always; six validation lanes plus fail-closed security workflow)",
-        )
+        self.assertEqual(result["gate"], "checks (always; eight validation lanes plus fail-closed security workflow)")
         self.assertEqual(result["deployment"], "legacy Dev CD retired")
 
     def test_protected_checks_context_is_unique_across_workflows(self):
@@ -73,8 +71,8 @@ class ParallelTest(unittest.TestCase):
         self.assertEqual(
             result["serial_lanes"],
             [
-                "offline_contracts", "backup_restore", "store_runtime",
-                "browser_admin", "browser_catalog", "browser_commerce",
+                "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+                "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
             ],
         )
         self.assertIn("checks remains the required PR gate", result["serial_gate"])
@@ -116,11 +114,11 @@ class ParallelTest(unittest.TestCase):
             validate_serial_control(changed)
 
         changed = self.ci.replace(
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce, serial_browser_product_account]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "gate must evaluate all six serial lane results"):
+        with self.assertRaisesRegex(ValueError, "gate must evaluate all eight serial lane results"):
             validate_serial_control(changed)
 
     def test_missing_coverage_is_rejected(self):
@@ -182,7 +180,7 @@ class ParallelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixture command missing in browser_catalog"):
             validate(changed, self.nightly, self.manifest)
         start = self.ci.index("      - name: Prepare published shipping-policy fixture\n")
-        end = self.ci.index("      - name: Browser QA — shop filters and pagination\n", start)
+        end = self.ci.index("      - name: Browser QA — cart quantities, coupon and removal\n", start)
         changed = self.ci[:start] + self.ci[start:end].replace(
             "scripts/footer-fixtures-ci.php",
             "scripts/missing-fixtures-ci.php",
@@ -208,12 +206,12 @@ class ParallelTest(unittest.TestCase):
 
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce, security_validation]",
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account, security_validation]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce]",
             1,
         )
         with self.assertRaisesRegex(ValueError, "every validation and security job"):
-            self.validate_with_security(ci=changed)
+            validate(changed, self.nightly, self.manifest)
 
     def test_security_workflow_is_reusable_not_path_filtered(self):
         filtered = self.security.replace(
@@ -248,6 +246,12 @@ class ParallelTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "called unconditionally"):
             self.validate_with_security(ci=changed)
+
+    def test_security_workflow_digest_rejects_unreviewed_scan_changes(self):
+        changed = self.security.replace("trivy image --image-src docker", "trivy image --image-src docker --ignore-unfixed", 1)
+        self.assertNotEqual(changed, self.security)
+        with self.assertRaisesRegex(ValueError, "security workflow content changed"):
+            self.validate_with_security(security=changed)
 
     def test_conditional_validation_job_is_rejected(self):
         changed = self.ci.replace(

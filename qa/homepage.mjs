@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, webkit } from 'playwright';
 
 const require = createRequire(import.meta.url);
-const base = new URL('http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const mode = process.argv[2] ?? 'populated';
 assert(['empty', 'populated'].includes(mode));
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1', 'Use only disposable local QA data');

@@ -1,0 +1,16 @@
+[Unit]
+Description=Bakatá WordPress loopback socket
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+BindsTo=bakata-wordpress-upstream-prepare.service docker.service
+After=bakata-wordpress-upstream-prepare.service docker.service
+
+[Socket]
+ListenStream=127.0.0.1:8080
+Accept=no
+NoDelay=yes
+Service=bakata-wordpress-upstream.service
+
+[Install]
+WantedBy=multi-user.target

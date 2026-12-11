@@ -32,3 +32,208 @@ foreach (['operator_id'=>'1','request_id'=>'anything','expires_at'=>$now+604801,
 }
 $bad=$req;$bad['command']='docker run';ck(!Panel::censusRequestValid($bad,$now));
 echo "Catalog census request validation PASS\n";
+
+$at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
+$status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
+ 'capture'=>['discovered'=>130,'captured_pages'=>13,'captured_observations'=>130,'new'=>100,
+  'updated'=>0,'unchanged'=>0,'pending_reference'=>9999-130,'failed_windows'=>0,
+  'uncertain_windows'=>0,'duplicates'=>0,'repeated_observations'=>0,'stock_unknown'=>5,
+  'speed_products_per_hour'=>4254.55,'last_checkpoint_at'=>$at,'eta_seconds'=>8354,
+  'eta_basis'=>'reference','next_page'=>14,'state'=>'incomplete','reference_total'=>9999,
+  'coverage_verified'=>false,'provider_total_verified'=>false,'global_snapshot'=>false],
+ 'history'=>[['window'=>1,'run'=>'pilot-abcdef','kind'=>'runtime','pages'=>10,'products'=>100,
+  'captured_at'=>$at,'reader_state'=>'reader-disabled-verified','aws_services'=>['sts','rolesanywhere']]],
+ 'components'=>['reader'=>'disabled-verified','aws'=>['sts'=>'verified','rolesanywhere'=>'verified',
+  'scheduler'=>'verified','secretsmanager'=>'unknown']]];
+$statusDecode=static fn($d)=>Panel::decodeStatus(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($statusDecode($status)===$status);
+foreach ([
+ ['capture','reference_total',10000],['capture','coverage_verified',true],
+ ['capture','provider_total_verified',true],['capture','global_snapshot',true],
+ ['capture','state','Bad State'],['capture','next_page',0],['capture','uncertain_windows',2],
+ ['capture','eta_basis','other'],['published_at',null,$now+301],['schema',null,'other'],
+ ['source_sha',null,'xyz'],['components','reader','enabled'],
+] as [$section,$key,$value]) {
+ $bad=$status;
+ if ($section==='published_at') $bad['published_at']=$value;
+ elseif ($section==='schema') $bad['schema']=$value;
+ elseif ($section==='source_sha') $bad['source_sha']=$value;
+ else $bad[$section][$key]=$value;
+ try {$statusDecode($bad);throw new RuntimeException('accepted invalid status');} catch(InvalidArgumentException) {}
+}
+$bad=$status;$bad['capture']['extra']=1;
+try {$statusDecode($bad);throw new RuntimeException('accepted extra field');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history'][0]['aws_services']=['ec2'];
+try {$statusDecode($bad);throw new RuntimeException('accepted unknown service');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history'][0]['window']=0;
+try {$statusDecode($bad);throw new RuntimeException('accepted invalid window');} catch(InvalidArgumentException) {}
+$bad=$status;$bad['history']=array_fill(0,21,$status['history'][0]);
+try {$statusDecode($bad);throw new RuntimeException('accepted oversized history');} catch(InvalidArgumentException) {}
+try {Panel::decodeStatus(str_repeat('x',32769),$now);throw new RuntimeException('accepted oversized status');} catch(InvalidArgumentException) {}
+echo "Catalog capture status validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/FunnelPanel.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialCenterSnapshot.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/RecommendationAuthorization.php';
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CustomerServiceCatalogReader.php';
+$reader=\Bakata\Core\Intelligence\CustomerServiceCatalogReader::class;
+$fact=$reader::project($r,$now);
+$payload=json_decode($r['payload'],true,12,JSON_THROW_ON_ERROR);
+ck($fact['schema']==='bakata-customer-catalog-fact-v1' && $fact['display_price_minor']===7000
+    && $fact['stock_reported']===0 && $fact['title']===$payload['title']);
+ck($fact['commercial_authorized']===false && $fact['currency']===null && $fact['acquisition_cost_minor']===null);
+ck(in_array('stock-reported-zero',$fact['flags'],true));
+$rec=$reader::recommendations($now);
+ck($rec['state']==='awaiting-authorization-criterion' && $rec['rows']===[] && $rec['published']===false);
+$join=$reader::joinFact('dropi-1-96',$fact,'025216');
+ck($join['exact']===false && $join['external_id_match']===true && $join['store_match']===false
+   && $join['sku_match']===true && $join['reason']==='supplier-store-unbound');
+ck($reader::joinFact('dropi-1-97',$fact)['reason']==='external-id-mismatch');
+ck($reader::joinFact('bad',$fact)['reason']==='invalid-product-ref');
+$bound=$fact;$bound['supplier_store_id']='1';
+ck($reader::joinFact('dropi-1-96',$bound,'025216')['exact']===true);
+ck($reader::joinFact('dropi-1-96',$bound)['exact']===true);
+ck($reader::joinFact('dropi-1-96',$bound,'other')['reason']==='sku-mismatch');
+$v2=$data;$v2['schema']='bakata-dropify-visible-v2';
+foreach ($v2['rows'] as $index=>$row) $v2['rows'][$index]['supplier_store_id']='1';
+$decodedV2=$decode($v2);
+ck($decodedV2[0]['identity']===$r['identity']);
+$factV2=$reader::project($decodedV2[0],$now);
+ck($factV2['supplier_store_id']==='1');
+ck($reader::joinFact('dropi-1-96',$factV2,'025216')['exact']===true);
+$bad=$v2;unset($bad['rows'][0]['supplier_store_id']);
+try {$decode($bad);throw new RuntimeException('accepted v2 without supplier store');} catch(InvalidArgumentException) {}
+foreach (['0','abc',''] as $value) {
+ $bad=$v2;$bad['rows'][0]['supplier_store_id']=$value;
+ try {$decode($bad);throw new RuntimeException('accepted invalid supplier store');} catch(InvalidArgumentException) {}
+}
+foreach ([0,-1] as $at) {
+ try {$reader::project($r,$at);throw new RuntimeException('accepted invalid time');} catch(InvalidArgumentException) {}
+}
+try {$reader::lookup('x',$now,0);throw new RuntimeException('accepted invalid limit');} catch(InvalidArgumentException) {}
+echo "Customer service factual read-only reader PASS\n";
+
+$auth=\Bakata\Core\Intelligence\RecommendationAuthorization::class;
+$clock=1796830000;
+$unapproved=['schema'=>'bakata-recommendation-policy-v2','criterion_version'=>'customer-recommendation-criterion-v1','approved'=>false,'approval_ref'=>null,
+ 'valid_until'=>null,'allowed_actions'=>[],'min_margin_bps'=>null,'allowed_risk_flags'=>[],'max_age_seconds'=>null];
+$policy=['schema'=>'bakata-recommendation-policy-v2','criterion_version'=>'customer-recommendation-criterion-v1','approved'=>true,'approval_ref'=>'owner-policy-1',
+ 'valid_until'=>$clock+3600,'allowed_actions'=>['scale'],'min_margin_bps'=>2000,
+ 'allowed_risk_flags'=>['reviewed'],'max_age_seconds'=>3600];
+$rec=['product_ref'=>'dropi-1-96','action'=>'scale','margin_bps'=>2500,
+ 'risk_flags'=>['reviewed'],'as_of'=>$clock-60,'evidence_as_of'=>$clock-120,
+ 'published'=>true,'commercially_authorized'=>true,'price_verified'=>true,
+ 'stock_verified'=>true,'availability_verified'=>true,
+ 'profitability_evidence_ref'=>'profit-1','logistics_evidence_ref'=>'logistics-1',
+ 'evidence_refs'=>['review-1','profit-1','logistics-1']];
+ck($auth::evaluate($rec,$policy,$clock)['authorized']===true);
+foreach ([['action'=>'hold'],['margin_bps'=>100],['risk_flags'=>['unreviewed']],
+          ['as_of'=>$clock-7200],['as_of'=>$clock+60],['evidence_refs'=>[]]] as $bad) {
+ $mut=$rec;foreach($bad as $k=>$value)$mut[$k]=$value;
+ $check=$auth::evaluate($mut,$policy,$clock);
+ ck($check['authorized']===false && $check['reasons']!==[]);
+}
+foreach ([['published','not-published'],['commercially_authorized','not-commercially-authorized'],
+          ['price_verified','price-unverified'],['stock_verified','stock-unverified'],
+          ['availability_verified','availability-unverified']] as [$field,$reason]) {
+ $mut=$rec;$mut[$field]=false;
+ $check=$auth::evaluate($mut,$policy,$clock);
+ ck($check['authorized']===false && in_array($reason,$check['reasons'],true));
+}
+$mut=$rec;$mut['evidence_as_of']=$clock-7200;
+ck(in_array('evidence-stale',$auth::evaluate($mut,$policy,$clock)['reasons'],true));
+$mut=$rec;$mut['evidence_as_of']=$clock+60;
+ck(in_array('evidence-future',$auth::evaluate($mut,$policy,$clock)['reasons'],true));
+ck($auth::evaluate($rec,null,$clock)['reasons']===['policy-missing']);
+ck($auth::evaluate($rec,$unapproved,$clock)['reasons']===['policy-unapproved']);
+ck($auth::evaluate($rec,array_merge($policy,['valid_until'=>$clock-1]),$clock)['reasons']===['policy-expired']);
+ck($auth::policy('{}')===null);
+$second=$rec;$second['product_ref']='dropi-1-97';$second['action']='hold';
+$approvedRows=$reader::recommendations($clock,[$rec,$second],$policy);
+ck($approvedRows['state']==='authorized-for-read' && count($approvedRows['rows'])===1
+   && $approvedRows['rejected']===1 && $approvedRows['policy_ref']==='owner-policy-1');
+$none=$reader::recommendations($clock,[$second],$policy);
+ck($none['state']==='no-authorized-recommendations' && $none['rows']===[] && $none['commercial_authorized']===false);
+echo "Recommendation authorization mechanism PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/ObservedFunnelPublishedView.php';
+$observedView=['schema'=>'bakata-bif-observed-view-v1','mode'=>'observed-bridge','as_of'=>$now,
+ 'store_id'=>'1','policy_digest'=>str_repeat('a',64),'input_digest'=>str_repeat('b',64),
+ 'evaluated'=>2,'counts'=>['blocked'=>0,'review'=>2,'excluded'=>0,'watch'=>0,'shortlisted'=>0],
+ 'shortlist'=>[],'ranking'=>[
+   ['position'=>1,'candidate_id'=>'dropi-1-96','state'=>'review','reasons'=>['category-missing'],'stock_reported'=>0],
+   ['position'=>2,'candidate_id'=>'dropi-1-97','state'=>'review','reasons'=>['stock-unknown'],'stock_reported'=>null]],
+ 'ranking_truncated'=>false,'coverage_verified'=>false,'commercial_authorized'=>false,'provider_queries'=>0];
+$viewDecode=static fn($d)=>\Bakata\Core\Intelligence\ObservedFunnelPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($viewDecode($observedView)===$observedView);
+foreach ([['coverage_verified',true],['commercial_authorized',true],['provider_queries',1],
+          ['extra',1],['as_of',$now+301],['policy_digest','x'],
+          ['counts',['blocked'=>1,'review'=>2,'excluded'=>0,'watch'=>0,'shortlisted'=>0]],
+          ['ranking',[['position'=>3,'candidate_id'=>'dropi-1-96','state'=>'review','reasons'=>[],'stock_reported'=>0]]],
+          ['ranking',[['position'=>1,'candidate_id'=>'dropi-1-96','state'=>'unknown','reasons'=>[],'stock_reported'=>0]]]] as [$key,$value]) {
+ $bad=$observedView;$bad[$key]=$value;
+ try {$viewDecode($bad);throw new RuntimeException('accepted invalid observed view');} catch(InvalidArgumentException) {}
+}
+echo "Observed funnel view validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/RecommendationPolicyPublishedView.php';
+$policySha=str_repeat('a',64);
+$dimensions=[];
+foreach (['profitability','demand','competition','supplier','logistics','advertising'] as $name) {
+    $dimensions[]=['dimension'=>$name,'score'=>null,'weight_bps'=>1000,'points_bps'=>null,'reason'=>'missing-evidence'];
+}
+$candidate=['schema'=>'bakata-commercial-candidate-v1','kind'=>'commercial-candidate',
+ 'policy_version'=>'rec-policy-2026-12-09-v1','policy_sha256'=>$policySha,
+ 'product_ref'=>'dropi-1-96','observed_at'=>$now-60,'as_of'=>$now,'state'=>'blocked',
+ 'band'=>null,'total'=>null,'dimensions'=>$dimensions,'blockers'=>['stock-unknown'],
+ 'missing'=>['demand'],'economics'=>['currency'=>'COP','unit'=>'minor-100-per-peso'],
+ 'sensitivity'=>null,'authorized_recommendation'=>false,'approved_for_publication'=>false,
+ 'commercial_authorized'=>false,'coverage_verified'=>false];
+$report=['schema'=>'bakata-recommendation-report-v1','as_of'=>$now,
+ 'policy_version'=>'rec-policy-2026-12-09-v1','policy_sha256'=>$policySha,
+ 'candidates'=>[$candidate],
+ 'counts'=>['states'=>['ranked'=>0,'uncertain'=>0,'blocked'=>1],
+            'bands'=>['priority-candidate'=>0,'validation-candidate'=>0,'further-research'=>0,
+                      'low-priority'=>0,'discard'=>0,'unclassified'=>1]],
+ 'coverage_verified'=>false,'commercial_authorized'=>false];
+$reportDecode=static fn($d)=>\Bakata\Core\Intelligence\RecommendationPolicyPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($reportDecode($report)===$report);
+foreach ([['commercial_authorized',true],['coverage_verified',true],['as_of',$now+301],['extra',1]] as [$k,$value]) {
+ $bad=$report;$bad[$k]=$value;
+ try {$reportDecode($bad);throw new RuntimeException('accepted invalid report');} catch(InvalidArgumentException) {}
+}
+foreach ([['commercial_authorized',true],['band','priority-candidate'],['dimensions',array_slice($dimensions,0,5)]] as [$k,$value]) {
+ $bad=$report;$bad['candidates'][0][$k]=$value;
+ try {$reportDecode($bad);throw new RuntimeException('accepted invalid candidate');} catch(InvalidArgumentException) {}
+}
+$bad=$report;$bad['counts']['states']['blocked']=2;
+try {$reportDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
+echo "Recommendation policy report validation PASS\n";
+
+require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/CommercialFunnelPublishedView.php';
+$funnelCandidate=['product_ref'=>'dropi-1-96','title'=>'Producto','category'=>'Hogar',
+ 'stock_reported'=>null,'base_price_reported'=>'6500.00','screening_state'=>'review',
+ 'screening_reasons'=>['category-missing'],'policy_state'=>'blocked','policy_band'=>null,
+ 'policy_total'=>null,'margin_bps'=>null,'max_cpa_minor'=>null,'break_even_price_minor'=>null,
+ 'blockers'=>['stock-unknown'],'missing'=>['demand']];
+$funnel=['schema'=>'bakata-commercial-funnel-v1','as_of'=>$now,'store_id'=>'1',
+ 'quality'=>['identities'=>1,'stock'=>['known'=>0,'unknown'=>1,'zero'=>0,'positive'=>0],
+   'missing'=>['title'=>0,'sku'=>0,'base_price'=>0,'suggested_price'=>0,'category'=>0,'warehouse'=>0],
+   'unresolved_type'=>0,'distinct_categories'=>0,'stale'=>0,'future'=>0,'source_digest'=>str_repeat('a',64)],
+ 'screening'=>[],
+ 'policy'=>['version'=>'rec-policy-2026-12-09-v1','sha256'=>str_repeat('a',64),
+   'counts'=>['states'=>['ranked'=>0,'uncertain'=>0,'blocked'=>1],
+              'bands'=>['priority-candidate'=>0,'validation-candidate'=>0,'further-research'=>0,'low-priority'=>0,'discard'=>0,'unclassified'=>1]]],
+ 'candidates'=>[$funnelCandidate],'selection_ready'=>0,
+ 'coverage_verified'=>false,'commercial_authorized'=>false,'provider_queries'=>0];
+$funnelDecode=static fn($d)=>\Bakata\Core\Intelligence\CommercialFunnelPublishedView::decode(json_encode($d,JSON_THROW_ON_ERROR),$now);
+ck($funnelDecode($funnel)===$funnel);
+foreach ([['commercial_authorized',true],['coverage_verified',true],['selection_ready',-1],['as_of',$now+301],['extra',1]] as [$k,$value]) {
+ $bad=$funnel;$bad[$k]=$value;
+ try {$funnelDecode($bad);throw new RuntimeException('accepted invalid funnel');} catch(InvalidArgumentException) {}
+}
+$bad=$funnel;$bad['candidates'][0]['policy_state']='ranked';
+try {$funnelDecode($bad);throw new RuntimeException('accepted invalid candidate');} catch(InvalidArgumentException) {}
+$bad=$funnel;$bad['policy']['counts']['states']['blocked']=-1;
+try {$funnelDecode($bad);throw new RuntimeException('accepted invalid counts');} catch(InvalidArgumentException) {}
+echo "Commercial funnel view validation PASS\n";

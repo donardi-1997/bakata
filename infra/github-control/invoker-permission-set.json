@@ -1,0 +1,64 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "BGC-03c unassigned Identity Center permission set for bootstrap invocation only",
+  "Parameters": {
+    "IdentityCenterInstanceArn": {
+      "Type": "String",
+      "AllowedPattern": "arn:aws:sso:::instance/ssoins-[a-zA-Z0-9]+",
+      "Description": "Owner-reviewed Identity Center instance in us-east-2"
+    }
+  },
+  "Resources": {
+    "BootstrapPermissionSet": {
+      "Type": "AWS::SSO::PermissionSet",
+      "Properties": {
+        "InstanceArn": {
+          "Ref": "IdentityCenterInstanceArn"
+        },
+        "Name": "BakataBGCInvoker",
+        "Description": "Bootstrap alias only; no assignment or admin access",
+        "SessionDuration": "PT1H",
+        "InlinePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "InvokeBootstrapAlias",
+              "Effect": "Allow",
+              "Action": "lambda:InvokeFunction",
+              "Resource": "arn:aws:lambda:us-east-1:765761474007:function:bakata-github-control-audit:bootstrap"
+            },
+            {
+              "Sid": "AuthorizeMcpOAuth",
+              "Effect": "Allow",
+              "Action": [
+                "signin:AuthorizeOAuth2Access",
+                "signin:CreateOAuth2Token"
+              ],
+              "Resource": "arn:aws:signin:*:*:service-principal/aws-mcp.amazonaws.com"
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "Bakata"
+          },
+          {
+            "Key": "Component",
+            "Value": "github-control"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "PermissionSetArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "BootstrapPermissionSet",
+          "PermissionSetArn"
+        ]
+      }
+    }
+  }
+}

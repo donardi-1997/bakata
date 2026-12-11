@@ -14,23 +14,27 @@ SOURCE = ROOT / ".github/workflows/ci.yml"
 NIGHTLY = ROOT / ".github/workflows/bci-nightly.yml"
 MANIFEST = ROOT / "docs/ci/required-step-manifest.json"
 VALIDATION_JOBS = frozenset({
-    "offline_contracts", "backup_restore", "store_runtime",
-    "browser_admin", "browser_catalog", "browser_commerce",
+    "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
 })
 SERIAL_JOBS = {
     "serial_offline_contracts": "offline_contracts",
     "serial_backup_restore": "backup_restore",
+    "serial_intelligence_runtime": "intelligence_runtime",
     "serial_store_runtime": "store_runtime",
     "serial_browser_admin": "browser_admin",
     "serial_browser_catalog": "browser_catalog",
     "serial_browser_commerce": "browser_commerce",
+    "serial_browser_product_account": "browser_product_account",
 }
 SERIAL_ARTIFACTS = {
     "serial_offline_contracts": ("bba-offline-evidence",),
     "serial_store_runtime": ("store-runtime-evidence",),
+    "serial_intelligence_runtime": ("intelligence-runtime-evidence",),
     "serial_browser_admin": ("browser-admin-qa",),
     "serial_browser_catalog": ("browser-catalog-qa",),
     "serial_browser_commerce": ("browser-commerce-qa",),
+    "serial_browser_product_account": ("browser-product-account-qa",),
 }
 SERIAL_IF = (
     "${{ github.event_name == 'workflow_dispatch' "
@@ -41,7 +45,11 @@ SERIAL_GATE_IF = (
     "&& startsWith(inputs.bci_request_id, 'serial-control-') }}"
 )
 CONSUMER_FIXTURE_STEPS = {
+    "intelligence_runtime": {
+        "Intelligence jobs — persistent offline scheduler smoke": "scheduler result ci-fixture > /tmp/bakata-job-result.json",
+    },
     "store_runtime": {
+        "Intelligence jobs — persistent offline scheduler smoke": "scheduler result ci-fixture > /tmp/bakata-job-result.json",
         "Intelligence approved draft — ledger to inert WooCommerce fixture": (
             "scripts/fixture-bif-experiment.py --review-roundtrip"
         ),
@@ -53,6 +61,14 @@ CONSUMER_FIXTURE_STEPS = {
         "Prepare public storefront configuration": "woocommerce_coming_soon no",
         "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
         "Browser QA — cart quantities, coupon and removal": "scripts/cart-fixtures-ci.php",
+        "Browser QA — full funnel sale with simulated payment": "scripts/funnel-order-verify.php",
+    },
+    "browser_product_account": {
+        "Prepare public storefront configuration": "woocommerce_coming_soon no",
+        "Prepare published shipping-policy fixture": "scripts/footer-fixtures-ci.php",
+        "Browser QA — shop filters and pagination": "scripts/shop-fixtures-ci.php",
+        "Browser QA — product detail and variants": "scripts/product-fixtures-ci.php",
+        "Browser QA — customer account and order isolation": "scripts/account-fixtures-ci.php",
     },
 }
 PR_GROUP = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
@@ -184,7 +200,7 @@ def validate_serial_control(ci_text):
     """Keep the opt-in serial control identical to parallel Full CI and non-bypassable."""
     jobs = job_blocks(ci_text)
     if set(SERIAL_JOBS) - set(jobs) or "serial_control_gate" not in jobs:
-        raise ValueError("serial control must contain all six lanes and its separate gate")
+        raise ValueError("serial control must contain all eight lanes and its separate gate")
 
     order = list(SERIAL_JOBS)
     for index, (serial_name, parallel_name) in enumerate(SERIAL_JOBS.items()):
@@ -210,7 +226,7 @@ def validate_serial_control(ci_text):
     if _job_setting(gate_prefix, "if") != SERIAL_GATE_IF:
         raise ValueError("serial control gate must always evaluate only for the manual serial request")
     if _needs(gate) != set(SERIAL_JOBS):
-        raise ValueError("serial control gate must evaluate all six serial lane results")
+        raise ValueError("serial control gate must evaluate all eight serial lane results")
     if (
         _job_setting(gate_prefix, "runs-on") != "ubuntu-24.04"
         or _job_setting(gate_prefix, "timeout-minutes") != "2"
@@ -240,6 +256,8 @@ def validate_workflow_digest(ci_text, manifest):
 def validate(ci_text, nightly_text, manifest, workflow_sources=None):
     if not isinstance(manifest, dict) or manifest.get("version") != 1:
         raise ValueError("unsupported required-step manifest")
+    if manifest.get("ci_topology") != "foundation-eight-security-candidate-v1":
+        raise ValueError("unsupported candidate CI topology")
     jobs = job_blocks(ci_text)
     expected_names = manifest.get("required_steps")
     if not isinstance(expected_names, list) or not expected_names or any(
@@ -254,7 +272,7 @@ def validate(ci_text, nightly_text, manifest, workflow_sources=None):
         if re.search(r"^    runs-on:", block, re.M)
     }
     expected_runnable = VALIDATION_JOBS | set(SERIAL_JOBS) | {"checks", "serial_control_gate"}
-    if runnable != expected_runnable:
+    if set(jobs) != expected_runnable | {"security_validation"} or runnable != expected_runnable:
         raise ValueError("workflow jobs differ from the explicit Full CI and serial-control inventory")
     all_steps = [step for name, block in jobs.items() if name in VALIDATION_JOBS for step in step_names(block)]
     missing = sorted(set(expected_names) - set(all_steps))
@@ -279,7 +297,11 @@ def validate(ci_text, nightly_text, manifest, workflow_sources=None):
         security_job is None
         or _job_setting(security_job, "uses")
         != "./.github/workflows/security-supply-chain.yml"
-        or _job_setting(security_job, "if") is not None
+        or security_job.strip() != (
+            "name: Security supply-chain validations\n"
+            "    uses: ./.github/workflows/security-supply-chain.yml\n"
+            "    permissions:\n      contents: read"
+        )
     ):
         raise ValueError("required security workflow must be called unconditionally")
 
@@ -304,6 +326,8 @@ def validate(ci_text, nightly_text, manifest, workflow_sources=None):
     ):
         raise ValueError("security workflow must be reusable and cannot be path-filtered")
     security_jobs = job_blocks(security_text)
+    if set(security_jobs) != EXPECTED_SECURITY_JOBS | {"security-gate"}:
+        raise ValueError("security workflow job inventory differs from the complete evidence contract")
     security_gate = security_jobs.get("security-gate")
     security_gate_if = (
         _job_setting(_job_prefix(security_gate), "if")
@@ -331,11 +355,17 @@ def validate(ci_text, nightly_text, manifest, workflow_sources=None):
         if _job_setting(security_jobs[name], "if") != expected_security_job_if:
             raise ValueError(f"security candidate job may be skipped for a required event: {name}")
 
+    security_digest = manifest.get("security_workflow_sha256")
+    if (not isinstance(security_digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", security_digest)
+            or hashlib.sha256(security_text.encode("utf-8")).hexdigest() != security_digest):
+        raise ValueError("security workflow content changed without explicit digest review")
+
     gate = jobs.get("checks")
     if gate is None or "${{ always() }}" not in gate:
         raise ValueError("required checks aggregate must always evaluate")
     if _needs(gate) != VALIDATION_JOBS | {"security_validation"}:
-        raise ValueError("required checks aggregate must depend on every validation and security job")
+        raise ValueError("required checks aggregate must depend on every validation and security job and no others")
     if "BCI_NEEDS_JSON: ${{ toJSON(needs) }}" not in gate or "python3 scripts/bci_gate.py" not in gate:
         raise ValueError("required checks aggregate must call the exact-result fail-closed gate")
     for name in VALIDATION_JOBS:
@@ -362,7 +392,7 @@ def validate(ci_text, nightly_text, manifest, workflow_sources=None):
         "serial_control_jobs": list(SERIAL_JOBS),
         "required_steps": len(expected_names),
         "nightly_diagnostics": nightly_names,
-        "gate": "checks (always; six validation lanes plus fail-closed security workflow)",
+        "gate": "checks (always; eight validation lanes plus fail-closed security workflow)",
         "deployment": "legacy Dev CD retired",
     }
 
@@ -380,12 +410,7 @@ def main():
         cancellation_count = validate_pr_cancellation(workflow_sources)
         ci_text = SOURCE.read_text(encoding="utf-8")
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-        report = validate(
-            ci_text,
-            NIGHTLY.read_text(encoding="utf-8"),
-            manifest,
-            workflow_sources,
-        )
+        report = validate(ci_text, NIGHTLY.read_text(encoding="utf-8"), manifest)
         validate_workflow_digest(ci_text, manifest)
         report["pull_request_workflows_with_safe_cancellation"] = cancellation_count
     except (OSError, ValueError, TypeError, KeyError) as exc:

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Transactional PROD release install for one exact validated SHA and correlation id. Executes only the fixed reviewed wrapper; no caller-supplied command, path or environment.",
+  "parameters": {
+    "Sha": {
+      "type": "String",
+      "description": "40-character lowercase Git commit SHA already on main with strict Full CI",
+      "allowedPattern": "^[0-9a-f]{40}$",
+      "interpolationType": "ENV_VAR"
+    },
+    "CorrelationId": {
+      "type": "String",
+      "description": "64-character lowercase immutable request correlation id",
+      "allowedPattern": "^[0-9a-f]{64}$",
+      "interpolationType": "ENV_VAR"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "installProdRelease",
+      "inputs": {
+        "timeoutSeconds": "1800",
+        "runCommand": [
+          "set -eu",
+          "test \"$(id -u)\" = 0",
+          "test -n \"$SSM_Sha\"",
+          "test -n \"$SSM_CorrelationId\"",
+          "exec /usr/local/sbin/bakata-prod-release \"$SSM_Sha\" \"$SSM_CorrelationId\""
+        ]
+      }
+    }
+  ]
+}

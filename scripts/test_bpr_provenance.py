@@ -18,12 +18,22 @@ from bpr_provenance import (
     ProvenanceError,
     is_main_ancestor,
     publish,
-    validate_ci_run,
+    validate_ci_run as _validate_ci_run,
     verify_bundle,
     verify_from_api,
 )
 from bci_security import inspect_workflow
 from bpr_qa_artifact import REQUIRED, build as build_release_artifact
+
+
+from test_bci_topology import EIGHT, V2, fixture_source
+
+
+def validate_ci_run(runs, jobs_by_run, source_commit, *, fetch_source=None):
+    # Supply synthetic immutable source evidence to existing test cases only.
+    if fetch_source is None:
+        fetch_source = lambda endpoint: fixture_source(endpoint, source_commit)
+    return _validate_ci_run(runs, jobs_by_run, source_commit, fetch_source=fetch_source)
 
 
 class FakeApi:
@@ -50,6 +60,8 @@ class FakeApi:
         raise AssertionError(f"unexpected API list endpoint: {endpoint}")
 
     def json(self, endpoint):
+        if endpoint.startswith("contents/"):
+            return fixture_source(endpoint, self.runs[0]["head_sha"])
         if endpoint == f"actions/runs/{self.builder_run['id']}":
             return self.builder_run
         raise AssertionError(f"unexpected API endpoint: {endpoint}")
@@ -194,6 +206,7 @@ class BprProvenanceTests(unittest.TestCase):
                 self.ci_jobs if ci_jobs is None else ci_jobs
             ),
             source_is_main_ancestor=main,
+            fetch_source=lambda endpoint: fixture_source(endpoint, self.source_commit),
         )
 
     def test_ci_run_requires_latest_exact_main_success_and_every_required_job(self):
@@ -212,6 +225,56 @@ class BprProvenanceTests(unittest.TestCase):
                 [self.ci_run], lambda _run_id, _attempt: skipped,
                 self.source_commit,
             )
+
+    def test_six_lane_topology_rejects_unknown_and_duplicate_jobs(self):
+        optional = [
+            {"name": "serial_store_runtime", "status": "completed", "conclusion": "skipped"},
+            {"name": "serial_control_gate", "status": "completed", "conclusion": "skipped"},
+        ]
+        self.assertEqual(validate_ci_run(
+            [self.ci_run], lambda *_: self.ci_jobs + optional, self.source_commit,
+        )["run_id"], self.ci_run["id"])
+        for name in ("intelligence_runtime", "browser_product_account", "unexpected"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ProvenanceError, "ci-job-topology-unsupported"
+            ):
+                validate_ci_run([self.ci_run], lambda *_: self.ci_jobs + [
+                    {"name": name, "status": "completed", "conclusion": "success"},
+                ], self.source_commit)
+        for duplicate in (self.ci_jobs[0], optional[0]):
+            with self.subTest(duplicate=duplicate["name"]), self.assertRaisesRegex(
+                ProvenanceError, "required-ci-job-not-successful"
+            ):
+                validate_ci_run([self.ci_run], lambda *_: self.ci_jobs + optional + [
+                    dict(duplicate),
+                ], self.source_commit)
+
+    def test_exact_source_v2_requires_both_new_lanes_and_no_v1_fallback(self):
+        fetch = lambda endpoint: fixture_source(endpoint, self.source_commit, EIGHT, V2)
+        rows = [{"name": name, "status": "completed", "conclusion": "success"}
+                for name in (*EIGHT, "checks")]
+        self.assertEqual(validate_ci_run(
+            [self.ci_run], lambda *_: rows, self.source_commit, fetch_source=fetch,
+        )["run_id"], self.ci_run["id"])
+        for missing in ("intelligence_runtime", "browser_product_account"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(
+                ProvenanceError, "required-ci-job-not-successful"
+            ):
+                validate_ci_run(
+                    [self.ci_run], lambda *_: [j for j in rows if j["name"] != missing],
+                    self.source_commit, fetch_source=fetch,
+                )
+        with self.assertRaisesRegex(ProvenanceError, "required-ci-job-not-successful"):
+            validate_ci_run([self.ci_run], lambda *_: self.ci_jobs,
+                            self.source_commit, fetch_source=fetch)
+
+    def test_unverified_source_blocks_before_job_lookup(self):
+        def invalid_jobs(*_):
+            self.fail("jobs must not be queried if source verification fails")
+        for fetch in (lambda _: {}, lambda _: None):
+            with self.assertRaisesRegex(ProvenanceError, "ci-source-topology-unverified"):
+                _validate_ci_run([self.ci_run], invalid_jobs, self.source_commit,
+                                 fetch_source=fetch)
 
     def test_newer_failed_ci_run_blocks_older_success(self):
         failed = dict(
@@ -314,6 +377,7 @@ class BprProvenanceTests(unittest.TestCase):
                 ci_runs=[self.ci_run],
                 jobs_by_run=lambda _run_id, _attempt: self.ci_jobs,
                 source_is_main_ancestor=True,
+                fetch_source=lambda endpoint: fixture_source(endpoint, self.source_commit),
             )
         expired = dict(self.remote_artifact, expired=True)
         with self.assertRaisesRegex(ProvenanceError, "github-artifact-unavailable"):

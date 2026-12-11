@@ -35,6 +35,16 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(result.rubric_version,RUBRIC_VERSION)
         self.assertEqual(len(result.components),7)
 
+    def test_loaded_margin_includes_advertising(self):
+        self.assertEqual(self.econ.loaded_contribution_minor(0), 1472000)
+        self.assertEqual(self.econ.loaded_contribution_minor(500000), 972000)
+        self.assertEqual(self.econ.loaded_margin_pct(500000),
+                         Decimal("17.05263157894736842105263158"))
+        for bad in (-1, True, 10**30):
+            with self.assertRaises(ValueError):
+                self.econ.loaded_contribution_minor(bad)
+        self.assertIsNone(replace(self.econ, shipping_minor=None).loaded_contribution_minor(1))
+
     def test_missing_evidence_is_not_zero(self):
         result = self.score(reviews=self.reviews[:-1])
         self.assertEqual(result.coverage_pct,95)

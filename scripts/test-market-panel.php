@@ -49,6 +49,17 @@ $bad=$d; $bad['candidates'][0]['status']='buy_now'; reject($bad,'status enum');
 $bad=$d; $bad['candidates'][0]['market']['min']=99999999; reject($bad,'min above median');
 $bad=$d; $bad['candidates'][0]['token']='x'; reject($bad,'extra key');
 
+foreach ([64,70,128] as $length) {
+    $fixture=$d;
+    $fixture['candidates'][$noCosts]['dropi_approval_ref']=str_repeat('a',$length);
+    $decodedRef=Snapshot::decode(json_encode($fixture,JSON_THROW_ON_ERROR));
+    check($decodedRef['candidates'][$noCosts]['dropi_approval_ref']===str_repeat('a',$length),'exact approval reference');
+}
+foreach (['',str_repeat('a',129),'a/b','a b',"a\n",'é',true] as $invalid) {
+    $bad=$d; $bad['candidates'][$noCosts]['dropi_approval_ref']=$invalid; reject($bad,'invalid approval reference');
+}
+$bad=$d; $bad['candidates'][$noCosts]['id']=str_repeat('a',65); reject($bad,'candidate ID bound unchanged');
+
 $extended=$d;
 $extended['acquisition']=['blocked'=>1,'budgeted_opener_attempts'=>null,'changed'=>1,
     'coverage_verified'=>false,'elapsed_ms'=>1500,'first_observed'=>1,'http_error'=>0,

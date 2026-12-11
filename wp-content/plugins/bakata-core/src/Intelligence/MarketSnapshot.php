@@ -112,7 +112,7 @@ final class MarketSnapshot
             self::ck($c['dropi_capture_sha256']===null
                 || (is_string($c['dropi_capture_sha256']) && preg_match('/\A[a-f0-9]{64}\z/',$c['dropi_capture_sha256'])===1));
             self::ck($c['dropi_approval_ref']===null
-                || (is_string($c['dropi_approval_ref']) && preg_match('/\A[A-Za-z0-9._-]{1,64}\z/',$c['dropi_approval_ref'])===1));
+                || (is_string($c['dropi_approval_ref']) && preg_match('/\A[A-Za-z0-9._-]{1,128}\z/',$c['dropi_approval_ref'])===1));
             self::text($c['dropi_sku'],128,true);
             self::ck($c['dropi_type']===null || in_array($c['dropi_type'],['simple','unresolved'],true));
             self::int($c['dropi_stock_reported'],true,0,1000000);

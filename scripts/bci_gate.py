@@ -5,8 +5,8 @@ import os
 import sys
 
 VALIDATION_EXPECTED = frozenset({
-    "offline_contracts", "backup_restore", "store_runtime",
-    "browser_admin", "browser_catalog", "browser_commerce",
+    "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+    "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
 })
 EXPECTED = VALIDATION_EXPECTED | {"security_validation"}
 SERIAL_EXPECTED = frozenset("serial_" + job for job in VALIDATION_EXPECTED)
@@ -46,7 +46,7 @@ def main():
         print("BCI gate: missing, unexpected, skipped, failed or cancelled job", file=sys.stderr)
         return 1
     label = "serial-control" if serial_control else "required full-CI"
-    count = 6 if serial_control else len(EXPECTED)
+    count = len(expected)
     print(f"BCI gate: all {count} {label} jobs succeeded")
     return 0
 

@@ -45,22 +45,28 @@ from .research_live_credential_delivery import delivery
 from . import research_reader_identity as reader
 from .research_reader_window import _reader_window, control_identity, verify_active_window
 from .storage import encode
+from .boot_receipt import verify as verify_boot_receipt
+from .wordpress_runtime import WORDPRESS_PLUGIN_MOUNT, select_wordpress_container
 from .research_live_census_boot import (stops as recurring_stops, verify_installation as verify_boot_stop,
                                         protected_file)
 
 CONFIG = Path("/etc/bakata/research/catalog-census-controller.json")
-PUBLISHER = Path("/opt/bakata/research/infra/research-worker/catalog-census-publication.php")
+
+
+def _release_root():
+    """Locate the checkout or release without assuming a fixed depth."""
+    path = Path(__file__).resolve()
+    for parent in path.parents:
+        if (parent/"infra/research-worker").is_dir():
+            return parent
+    return path.parent
+
+
+RELEASE_ROOT = _release_root()
+PUBLISHER = RELEASE_ROOT/"infra/research-worker/catalog-census-publication.php"
 CONTROL_PKI = Path("/etc/bakata/research/catalog-controller-identity/client")
-INSTALL_ROOT = Path("/var/lib/bakata-research/boot-install-b8324bc3")
-# Exact accepted host records observed in the read-only 2026-12-08 audit.
-# A changed installation requires a fresh reviewed admission, not a fallback.
-INSTALL_PINS = {
-    "preflight.py": "e55bf1c0b341708976ea9e4948daecf09946c13d56df4b5ec042344c09c0bc49",
-    "install_authorized.py": "c73c339184cb7cb7c56a2a5372a9f3e7c245d61391148456391ee777c29d0158",
-    "accepted.json": "779c79993e5ae64cc03cbbcfe3f3e668fed6c929a14aa87e0050508516ce15e6",
-    "transaction.json": "fbfb6d1a82aff831caa515ed5f9c3c0b1a55510069caebc474a2d4c9b9f02b22",
-}
-STOCK_STOP = INSTALL_ROOT.parent/"live-egress-stock-pilot-069c6f9"
+RESEARCH_STATE = Path("/var/lib/bakata-research")
+STOCK_STOP = RESEARCH_STATE/"live-egress-stock-pilot-069c6f9"
 STOCK_DROP = Path("/etc/systemd/system/bakata-live-egress-stop.service.d/25-stock-pilot-069c6f9.conf")
 STOCK_STOP_SHA = "93fa9b92649614d7dab6bb54fdb2d486400801326cd585f32cd5c92e5c23804c"
 STOCK_DROP_SHA = "6bde058caeb1fa3c16668456bdf941a9ad441dd6239e2393980a8fc794b3fc3b"
@@ -172,17 +178,58 @@ def _private_module(name, path, raw):
     return module
 
 
-def _installed_admission():
-    # Read and verify the entire set before loading either module.
-    records = {name: _pinned_host_record(INSTALL_ROOT/name, digest)
-               for name, digest in INSTALL_PINS.items()}
-    receipt = json.loads(records["accepted.json"])
-    journal = json.loads(records["transaction.json"])
-    installed = _private_module("_bakata_census_installed_preflight",
-                                INSTALL_ROOT/"preflight.py", records["preflight.py"])
-    transaction = _private_module("_bakata_census_installed_transaction",
-                                  INSTALL_ROOT/"install_authorized.py", records["install_authorized.py"])
-    return installed, transaction, receipt, journal
+def docker_identity(run=subprocess.check_output):
+    text = run(["/usr/bin/systemctl", "show", "docker.service", "-p", "MainPID",
+                "-p", "InvocationID", "-p", "ActiveState"],
+               stderr=subprocess.DEVNULL, timeout=15).decode()
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def commerce_identity(receipt, run=subprocess.check_output):
+    """Verify the receipt containers and the read-only composite release mount."""
+    commerce = receipt["commerce"]
+    if (not isinstance(commerce, dict) or commerce.get("mode") != "composite"
+            or not isinstance(commerce.get("release"), str)
+            or not isinstance(commerce.get("wp"), dict) or not isinstance(commerce.get("db"), dict)):
+        raise ValueError("Unexpected commercial identity")
+    inspected = {}
+    for role in ("wp", "db"):
+        expected = commerce[role]
+        value = json.loads(run(["/usr/bin/docker", "inspect", expected["id"]],
+                               stderr=subprocess.DEVNULL, timeout=15))[0]
+        if (value.get("Id") != expected["id"] or value["State"].get("Running") is not True
+                or value["State"].get("StartedAt") != expected["started_at"]
+                or value.get("Name") != expected["name"]):
+            raise ValueError("Commercial container identity changed")
+        inspected[role] = {"id": expected["id"], "name": expected["name"],
+                           "started_at": expected["started_at"]}
+    wp = json.loads(run(["/usr/bin/docker", "inspect", commerce["wp"]["id"]],
+                        stderr=subprocess.DEVNULL, timeout=15))[0]
+    code = [mount for mount in wp.get("Mounts") or []
+            if str(mount.get("Destination", "")).startswith("/var/www/html/")]
+    releases = Path("/srv/bakata/releases")
+    roots = set()
+    if not code or any(mount.get("Type") != "bind" or mount.get("RW") is not False
+                      for mount in code):
+        raise ValueError("Commercial code mount changed")
+    for mount in code:
+        try:
+            roots.add(Path(mount["Source"]).relative_to(releases).parts[0])
+        except (ValueError, IndexError):
+            raise ValueError("Commercial release outside custody") from None
+    if roots != {commerce["release"]}:
+        raise ValueError("Commercial release changed")
+    return {"mode": "composite", "release": commerce["release"], **inspected}
+
+
+def no_pilot():
+    for args in (("container", "ls", "-aq"), ("network", "ls", "-q")):
+        value = subprocess.check_output(
+            ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", *args,
+             "--filter", "label=bakata.pilot.run"],
+            stderr=subprocess.DEVNULL, timeout=15)
+        if value.strip():
+            raise ValueError("Pilot resources remain")
 
 
 def verify_stock_stop():
@@ -196,16 +243,15 @@ def verify_stock_stop():
 
 def production_admission(*, require_empty=True, active_run=None):
     """Validate installed barriers and unchanged commerce; never restart either."""
-    installed, transaction, receipt, journal = _installed_admission()
-    if (receipt["state"] != "PRODUCTION_PERMANENT_GUARDS_INSTALL_PASS"
-            or transaction.inventory() != journal["candidate"]
-            or installed.daemon() != receipt["docker"] or installed.commerce() != receipt["commerce"]):
-        raise ValueError("Installed guards or commercial health changed")
+    receipt = verify_boot_receipt()
+    if docker_identity() != receipt["docker"]:
+        raise ValueError("Docker identity changed")
+    commerce_identity(receipt)
     if require_empty:
-        installed.no_pilot()
-    EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress")).verify()
-    EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-4-13")).verify()
-    EmergencyStop(load_intent(INSTALL_ROOT.parent/"live-egress-pages-5-13")).verify()
+        no_pilot()
+    EmergencyStop(load_intent(RESEARCH_STATE/"live-egress")).verify()
+    EmergencyStop(load_intent(RESEARCH_STATE/"live-egress-pages-4-13")).verify()
+    EmergencyStop(load_intent(RESEARCH_STATE/"live-egress-pages-5-13")).verify()
     historical_stops()
     verify_stock_stop()
     verify_boot_stop()
@@ -351,12 +397,15 @@ class LiveCensusRuntime:
                 rows.append({"external_id":row["external_id"], "sku":row["sku"], "title":row["title"],
                     "display_price":amount(row["base_price"]), "suggested_price":amount(row["suggested_price"]),
                     "display_stock":"" if row["simple_stock"] is None else str(row["simple_stock"]),
-                    "category":", ".join(row["categories"]), "warehouse":row["warehouse"], "store":"bakata.store"})
+                    "category":", ".join(row["categories"]), "warehouse":row["warehouse"],
+                    "store":"bakata.store", "supplier_store_id":page["store_id"]})
             if rows:
-                result.append({"schema":"bakata-dropify-visible-v1", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
+                result.append({"schema":"bakata-dropify-visible-v2", "captured_at":datetime.fromisoformat(at).isoformat(timespec="milliseconds").replace("+00:00", "Z"), "rows":rows})
         return result
 
-    def _publish(self, directory, hashes, mode):
+    def _publisher_source(self):
+        if not self.publisher.is_absolute() or not self.publisher.is_file():
+            raise ValueError("Publisher must not be replaceable")
         info = self.publisher.lstat()
         if (self.publisher.resolve() != self.publisher or not self.publisher.is_file()
                 or info.st_uid != 0 or info.st_mode & 0o022):
@@ -365,25 +414,49 @@ class LiveCensusRuntime:
         source = read_record(self.publisher, 32768).decode("utf-8")
         if not source.startswith("<?php\n"):
             raise ValueError("Unexpected publisher source")
+        return source.removeprefix("<?php\n")
+
+    def _invoke_publisher(self, mode, payload):
+        container = wordpress_container()
+        result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", container,
+            "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
+            "-r", self._publisher_source(), "--", mode],
+            input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        if result.returncode or len(result.stdout) > 65536:
+            raise ValueError("Publication uncertain; inspect read-only, do not replay write")
+        try:
+            response = json.loads(result.stdout)
+        except (TypeError, ValueError):
+            raise ValueError("Publication response invalid; inspect read-only") from None
+        if not isinstance(response, dict):
+            raise ValueError("Publication response invalid; inspect read-only")
+        return response
+
+    def _publish(self, directory, hashes, mode):
+        self._publisher_source()
         frames = self._frames(directory, hashes)
         if not frames:
             return {"state":"intelligence-verified","page_hashes":hashes,"products":0}
         nonempty_hashes = [digest for digest, path in zip(hashes, sorted(Path(directory).glob("page-*.json")))
                            if decode(path.read_bytes(), datetime.now(timezone.utc))[1]["rows"]]
-        result = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", "--user", "33:33", "-i", "bakata-wordpress-1",
-            "php", "-d", "display_errors=0", "-d", "log_errors=0", "-d", "zend.exception_ignore_args=1",
-            "-r", source.removeprefix("<?php\n"), "--", mode],
-            input=json.dumps({"pages":frames, "pageHashes":nonempty_hashes}).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-        if result.returncode or len(result.stdout) > 65536:
-            raise ValueError("Publication uncertain; inspect read-only, do not replay write")
-        response = json.loads(result.stdout)
-        return {"state":response["state"], "page_hashes":hashes, "products":response["products"]}
+        response = self._invoke_publisher(mode, json.dumps(
+            {"pages":frames, "pageHashes":nonempty_hashes}).encode())
+        return {"state":response.get("state"), "page_hashes":hashes,
+                "products":response.get("products")}
 
     def publish(self, directory, hashes):
         return self._publish(directory, hashes, "publish")
 
     def verify_publication(self, directory, hashes):
         return self._publish(directory, hashes, "verify")
+
+    def publish_status(self, status):
+        """Record read-only coordinator telemetry; never touches commerce."""
+        response = self._invoke_publisher("status", encode(status).encode())
+        if (response.get("state") != "status-recorded"
+                or response.get("published_at") != status.get("published_at")):
+            raise ValueError("Status publication readback required")
+        return response
 
 
 def prepare_window(window):
@@ -537,6 +610,28 @@ def valid_admin_request(request, approved, now):
             and now < approved["valid_until"] <= request["expires_at"])
 
 
+def wordpress_container():
+    """Resolve WordPress by mount, bound to the admitted composite runtime."""
+    from .reader_admission import read as read_admission
+    release = Path(read_admission()["composite_runtime"]["manifest"]).parent
+    docker = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+    listing = subprocess.run([*docker, "ps", "--quiet", "--no-trunc", "--filter", "status=running"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+    identifiers = [line for line in listing.stdout.decode().splitlines() if line]
+    if not identifiers or len(set(identifiers)) != len(identifiers):
+        raise ValueError("Ambiguous running container inventory")
+    mounts = {}
+    for ident in identifiers:
+        result = subprocess.run([*docker, "inspect", "--format", "{{json .Mounts}}", ident],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=15, check=True)
+        value = json.loads(result.stdout)
+        if not isinstance(value, list):
+            raise ValueError("Invalid mount inventory")
+        mounts[ident] = value
+    return select_wordpress_container(mounts, release)
+
+
 def require_admin_request(approved, now):
     # Initial traversal only. Maintenance remains a separately approved policy.
     if approved.get("mode") != "initial":
@@ -548,8 +643,9 @@ $_SERVER['HTTP_HOST']='bakata.store';$_SERVER['HTTPS']='on';$_SERVER['REQUEST_ME
 require '/var/www/html/wp-load.php';wp_set_current_user(1);
 echo json_encode(\Bakata\Core\Intelligence\VisibleCatalogPanel::censusRequest(time()),JSON_THROW_ON_ERROR);"""
     try:
+        container = wordpress_container()
         result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",
-            "exec","--user","33:33","-i","bakata-wordpress-1","php",
+            "exec","--user","33:33","-i",container,"php",
             "-d","display_errors=0","-d","log_errors=0","-r",php],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=10, check=True)
@@ -569,9 +665,15 @@ def main():
     parser.add_argument("--publisher", type=Path, default=PUBLISHER)
     parser.add_argument("--status", action="store_true", help="Read-only checkpoint/closure; never provisions or activates")
     parser.add_argument("--close-active", action="store_true", help="Close existing active window only; never execute its pages")
+    parser.add_argument("--abandon-active", action="store_true", help="Abort a claim that failed before any provider request; budget stays charged")
+    parser.add_argument("--clear-retry-hold", metavar="APPROVAL_REF", help="Clear the retry hold with an explicit operator authorization reference")
+    parser.add_argument("--repair-abandoned-window", type=int, metavar="NUMBER", help="Rebind a pre-fix abandoned window receipt")
+    parser.add_argument("--approval-ref", metavar="REF", help="Explicit authorization reference for a repair")
     parser.add_argument("--reconcile-active", action="store_true", help="Read-only reconciliation of verified closure and publication")
     parser.add_argument("--seed-ledger", type=Path)
     parser.add_argument("--seed-windows", nargs="+", type=Path)
+    parser.add_argument("--publish-status", action="store_true",
+                        help="Record read-only coordinator telemetry in Intelligence")
     args = parser.parse_args()
     import fcntl
     if args.status:
@@ -583,10 +685,27 @@ def main():
         from .research_local_autocensus import _lock
         with _lock(args.root):
             result = _close_active(args.root, args.config)
+    elif args.abandon_active:
+        from .catalog_census_coordinator import abandon_active
+        result = abandon_active(args.root, now=int(time.time()))
+    elif args.clear_retry_hold:
+        from .catalog_census_coordinator import clear_retry_hold
+        result = clear_retry_hold(args.root, now=int(time.time()),
+                                  approval_ref=args.clear_retry_hold)
+    elif args.repair_abandoned_window is not None:
+        from .catalog_census_coordinator import repair_abandoned_window
+        if not args.approval_ref:
+            parser.error("--approval-ref required with --repair-abandoned-window")
+        result = repair_abandoned_window(args.root, number=args.repair_abandoned_window,
+                                         now=int(time.time()), approval_ref=args.approval_ref)
     elif args.seed_windows or args.seed_ledger:
         if not args.seed_windows or not args.seed_ledger:
             parser.error("Explicit ordered seed windows AND final ledger required")
         result = adopt_windows(args.root, args.seed_windows, args.seed_ledger, now=int(time.time()))
+    elif args.publish_status:
+        from .catalog_census_coordinator import snapshot
+        adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
+        result = adapter.publish_status(snapshot(args.root, now=int(time.time())))
     else:
         adapter = LiveCensusRuntime(config_path=args.config, publisher=args.publisher)
         now = int(time.time())
@@ -595,6 +714,12 @@ def main():
         else:
             result = tick(args.root, policy_path=args.policy, now=now, adapter=adapter, clock=time.time,
                           request_check=require_admin_request)
+        # Telemetry is best effort and never turns a completed capture into a failure.
+        try:
+            from .catalog_census_coordinator import snapshot
+            result["status_publication"] = adapter.publish_status(snapshot(args.root, now=int(time.time())))
+        except Exception as error:
+            result["status_publication"] = {"state": "not-published", "error": type(error).__name__}
     print(encode(result))
 
 

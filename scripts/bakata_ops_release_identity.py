@@ -2,19 +2,17 @@
 import json
 from pathlib import Path
 
-ACCOUNT = "765761474007"
-REGION = "us-east-1"
+from bakata_ops_targets import ACCOUNT, REGION, DESTINATIONS
 REPOSITORY = "donardi-1997/bakata"
 PREFIX = "repo:donardi-1997@306037785/bakata@1472601840:environment:"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
-TARGETS = {
-    "production": ("BakataReleaseProductionPreflight", "mi-03c850e1e5e8f0cc5"),
-    "qa": ("BakataReleaseQaPreflight", "mi-0a10430256ad6f22d"),
-}
+TARGETS = {target: (d.preflight_role, d.managed_instance) for target, d in DESTINATIONS.items()}
 PATH = "infra/iam/bakata-release-identity.proposed.json"
 PRODUCTION_APPROVAL = {
-    "mode": "single-owner", "reviewer": "donardi-1997", "reviewer_id": 306037785,
-    "manual_approval_required": True, "prevent_self_review": False,
+    "mode": "single-owner-explicit-dispatch",
+    "requester": "donardi-1997", "requester_id": 306037785,
+    "explicit_request_required": True, "required_event": "workflow_dispatch",
+    "manual_approval_required": False, "prevent_self_review": False,
     "administrator_bypass": False, "allowed_ref": "refs/heads/main",
     "live_protection_verified": False,
 }
@@ -88,3 +86,47 @@ def candidate(target):
         "activation": "not-configured" if target == "production" else "paused",
         "approval_policy": dict(PRODUCTION_APPROVAL) if target == "production" else None,
     }
+
+
+EXECUTION_PATH = "infra/iam/bakata-prod-execution.proposed.json"
+
+
+def expected_execution_contract():
+    """Restricted execution proposal, deliberately without a usable trust policy."""
+    node = DESTINATIONS["production"].managed_instance
+    prefix = f"arn:aws:ssm:{REGION}:{ACCOUNT}"
+    return {
+        "schema": "bakata-bco-prod-execution-identity-v1",
+        "mode": "offline-candidate", "activation": False,
+        "role_arn": f"arn:aws:iam::{ACCOUNT}:role/BakataReleaseProductionExecution",
+        "trust_policy": None,
+        "required_oidc_claims": {
+            "aud": "sts.amazonaws.com", "sub": PREFIX + "production",
+            "repository_id": "1472601840", "repository_owner_id": "306037785",
+            "ref": "refs/heads/main", "environment": "production",
+            "workflow": "Bakatá Control deploy",
+        },
+        "dispatcher_actor_id": None, "dispatcher_identity_verified": False,
+        "document": {
+            "name": "Bakata-Prod-Deploy", "version": "1", "hash_type": "Sha256",
+            "hash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949",
+        },
+        "inline_policy": {"Version": "2012-10-17", "Statement": [{
+            "Sid": "SendOnlyReviewedProductionDocumentToRegisteredNode",
+            "Effect": "Allow", "Action": "ssm:SendCommand",
+            "Resource": [prefix + ":document/Bakata-Prod-Deploy",
+                         prefix + ":managed-instance/" + node],
+        }]},
+        "receipt_channel": "not-configured", "execution_authority": False,
+    }
+
+
+def validate_execution(root):
+    """Fail closed on any expansion, activation or unreviewed identity."""
+    path = Path(root) / EXECUTION_PATH
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+        raise ValueError("execution-proposal-unavailable")
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if value != expected_execution_contract():
+        raise ValueError("execution-proposal-scope-drift")
+    return value

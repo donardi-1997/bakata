@@ -1,0 +1,34 @@
+{
+  "schema": "bakata-prod-deploy-adapter-binding-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "environment": "production",
+  "logical_instance": "bakata-prod-2gb",
+  "lightsail_arn": "arn:aws:lightsail:us-east-1:765761474007:Instance/217479b8-64a9-4899-bc8e-15972f14a381",
+  "managed_node": "mi-071156ed6317fad48",
+  "hostname": "ip-172-26-0-229",
+  "document": {
+    "name": "Bakata-Prod-Deploy",
+    "source": "infra/ssm/Bakata-Prod-Deploy.json",
+    "executable": "/usr/local/sbin/bakata-prod-release",
+    "installed": false
+  },
+  "dispatch_identity": {
+    "oidc_role": null,
+    "workflow": ".github/workflows/ops-deploy.yml",
+    "github_environment": "production",
+    "configured": false
+  },
+  "coordination": {
+    "shared_lock": "/run/lock/bakata-candidate-ops.lock",
+    "installation_marker": "/var/lib/bakata/production/installation-in-progress",
+    "backup_root": "/var/backups/bakata-prod-candidate",
+    "release_root": "/srv/bakata/releases",
+    "current_pointer": "/srv/bakata/current",
+    "journal": "/var/lib/bakata/production/release-journal.json",
+    "owner": "production recovery window (Agent 3)"
+  },
+  "activation": "blocked",
+  "activation_reason": "host-adapter-not-provisioned",
+  "commercial_activation_authorized": false
+}

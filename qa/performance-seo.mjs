@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1', 'Disposable CI only');
-const base = new URL('http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const reports = new URL('./reports/', import.meta.url);
 await mkdir(reports, {recursive:true});
 const browser = await chromium.launch();

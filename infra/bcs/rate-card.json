@@ -1,0 +1,74 @@
+{
+  "schema": "bakata-bcs-rate-card-v1",
+  "currency": "USD",
+  "as_of": "2026-12-09",
+  "region": "us-east-1",
+  "market": "CO",
+  "sources": {
+    "meta_whatsapp_pricing": "https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing (effective 2026-10-01)",
+    "aws_end_user_messaging_pricing": "https://aws.amazon.com/end-user-messaging/pricing/ (AWS message fee + Meta fee at INR rate card)",
+    "aws_bedrock_pricing": "https://aws.amazon.com/bedrock/pricing/ (Amazon Nova Lite on-demand)",
+    "aws_lambda_pricing": "https://aws.amazon.com/lambda/pricing/",
+    "aws_dynamodb_pricing": "https://aws.amazon.com/dynamodb/pricing/",
+    "aws_sqs_pricing": "https://aws.amazon.com/sqs/pricing/",
+    "aws_cloudwatch_pricing": "https://aws.amazon.com/cloudwatch/pricing/"
+  },
+  "meta": {
+    "inbound_per_message": 0.0,
+    "free_service_messages_per_number_month": 1000,
+    "CO": {
+      "marketing": 0.0094251686747415,
+      "utility": 0.000604955701424299,
+      "authentication": 0.000604955701424299,
+      "service": 0.000604955701424299
+    }
+  },
+  "aws_end_user_messaging": {
+    "outbound_per_message": 0.005,
+    "inbound_per_message": 0.001,
+    "meta_fee_note": "AWS charges Meta's fee using Meta's INR rate card converted to USD; the Meta USD list rate is used here as a lower bound."
+  },
+  "bedrock": {
+    "amazon.nova-micro-v1:0": {
+      "input_per_mtok": 0.035,
+      "output_per_mtok": 0.14
+    },
+    "amazon.nova-lite-v1:0": {
+      "input_per_mtok": 0.06,
+      "output_per_mtok": 0.24
+    },
+    "anthropic.claude-haiku-5-5": {
+      "input_per_mtok": 0.11,
+      "output_per_mtok": 0.55
+    },
+    "anthropic.claude-haiku-4-5": {
+      "input_per_mtok": 1.1,
+      "output_per_mtok": 5.5
+    }
+  },
+  "aws_infrastructure": {
+    "lambda_request": 0.0000002,
+    "lambda_gb_second": 0.0000166667,
+    "lambda_free_requests_month": 1000000,
+    "lambda_free_gb_seconds_month": 400000,
+    "dynamodb_write_request_unit": 0.000000625,
+    "dynamodb_read_request_unit": 0.000000125,
+    "dynamodb_storage_gb_month": 0.25,
+    "sqs_request": 0.0000004,
+    "sqs_free_requests_month": 1000000,
+    "cloudwatch_logs_gb": 0.5,
+    "cloudwatch_alarm_month": 0.1,
+    "s3_gb_month": 0.023,
+    "secrets_manager_secret_month": 0.4
+  },
+  "verified": {
+    "meta_CO_rates": true,
+    "aws_eums_message_fee": true,
+    "bedrock_nova_lite": true,
+    "lambda": true,
+    "dynamodb": false,
+    "sqs": true,
+    "cloudwatch_logs": true,
+    "api_gateway": false
+  }
+}

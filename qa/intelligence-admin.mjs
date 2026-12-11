@@ -3,7 +3,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
-const base = 'http://localhost:8080';
+const base = (process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080').replace(/\/$/, '');
 const url = base+'/wp-admin/admin.php?page=bakata-intelligence';
 const env = Object.fromEntries((await readFile('.env','utf8')).split(/\r?\n/).filter(l=>/^[A-Z_]+=/.test(l)).map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));
 const password = process.env.BAKATA_CI_INTELLIGENCE_PASSWORD;
@@ -55,9 +55,10 @@ try {
   assert.equal((await rp.goto(operationalUrl))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_operational_center_clear'}})).status(),403);
   const visibleUrl=base+'/wp-admin/admin.php?page=bakata-visible-catalog';
+  const captureUrl=base+'/wp-admin/admin.php?page=bakata-catalog-capture';
   const funnelUrl=base+'/wp-admin/admin.php?page=bakata-funnel';
   const inboxUrl=base+'/wp-admin/admin.php?page=bakata-bcc-inbox';
-  for(const target of [visibleUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
+  for(const target of [visibleUrl,captureUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_bcc_mode',conversation_id:'1',mode:'ai'}})).status(),403);
   const connectionUrl=base+'/wp-admin/admin.php?page=bakata-dropi-connection';
   assert.equal((await rp.goto(connectionUrl))?.status(),403);
@@ -94,28 +95,70 @@ try {
   await page.goto(url);
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
-  const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
-  assert.equal(await workspace.getByRole('link').count(),12);
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  const modules=[
+    ['Resumen',['bakata-intelligence']],
+    ['Productos',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel']],
+    ['Mercado',['bakata-market','bakata-alert-dashboard']],
+    ['Marketing',['bakata-marketing-center','bakata-marketing-portfolio']],
+    ['Comercio',['bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox']],
+    ['Analítica',['bakata-analytics']],
+    ['Configuración',['bakata-dropi-connection']]
+  ];
+  const workspace=page.getByRole('navigation',{name:'Módulos de Intelligence'});
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const allRoutes=modules.flatMap(([,routes])=>routes);
+  const moduleRoutes=modules.map(([,routes])=>routes[0]);
+  assert.equal(new Set(allRoutes).size,14);
+  assert.deepEqual(await workspace.getByRole('link').allTextContents(),modules.map(([name])=>name));
+  assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
   assert.equal(await priorities.getByRole('link').count(),2);
   assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
   assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
   const workspaces=page.locator('#bk-commercial-workspaces');
-  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Catálogo','Embudo','Mercado','Rentabilidad','Experimentos','Rendimiento']);
-  assert.equal(await workspaces.getByRole('link').count(),10);
-  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  const navPages=await destinations(workspace.getByRole('link'));
-  const homePages=await destinations(workspaces.getByRole('link'));
-  assert.equal(new Set(navPages).size,12);
-  assert.deepEqual(homePages,navPages.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Productos','Mercado','Marketing','Comercio','Analítica']);
+  assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
   assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
-  const registeredPages=await page.locator('#adminmenu a').evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
-  for(const slug of navPages) assert(registeredPages.includes(slug),'WordPress admin route registered: '+slug);
+  const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
+  const checkSidebar=async expected=>{
+    const known=(await destinations(sidebar)).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(known,moduleRoutes,'only seven known module entries in the WordPress sidebar');
+    const selected=(await destinations(page.locator('#toplevel_page_bakata-intelligence .wp-submenu li.current a'))).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(selected,[expected],'active WordPress module');
+  };
+  // Visit each original slug directly: hidden submenu pages must still resolve
+  // to their real callback and show exactly one current section.
+  for(const [name,routes] of modules){
+    for(const slug of routes){
+      const response=await page.goto(base+'/wp-admin/admin.php?page='+slug);
+      assert.equal(response?.status(),200,'registered deep link: '+slug);
+      assert.equal(new URL(page.url()).searchParams.get('page'),slug);
+      await workspace.waitFor();
+      assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+      assert.equal(await workspace.locator('.bk-module-active').innerText(),name);
+      const tabs=page.getByRole('navigation',{name:'Secciones de '+name,exact:true});
+      if(routes.length>1){
+        assert.deepEqual(await destinations(tabs.getByRole('link')),routes);
+        assert.equal(new URL(await tabs.locator('[aria-current="page"]').getAttribute('href')).searchParams.get('page'),slug);
+      }else{
+        assert.equal(await tabs.count(),0);
+        assert.equal(await workspace.locator('[aria-current="page"]').innerText(),name);
+      }
+      await checkSidebar(routes[0]);
+    }
+  }
+  // Exercise real module and section links, not just direct URLs.
+  await workspace.getByRole('link',{name:'Productos',exact:true}).click();
+  await page.getByRole('navigation',{name:'Secciones de Productos'}).getByRole('link',{name:'Captura',exact:true}).click();
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await workspace.getByRole('link',{name:'Resumen',exact:true}).click();
+  await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
   assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
   await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
@@ -220,6 +263,37 @@ try {
   await page.screenshot({path:new URL('commercial-center.png',reports).pathname,fullPage:true});
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='cleared'),page.locator('#bk_center_clear').click()]);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
+  // Capture control and telemetry reuse the existing request/status contracts;
+  // fixtures never dispatch AWS or contact the provider.
+  await page.goto(captureUrl);
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(await page.locator('#bk-capture-progress .bk-kpi').count(),3);
+  assert.equal(await page.locator('#bk-capture-reference-progress').getAttribute('max'),'9999');
+  const telemetry=page.locator('#bk-capture-telemetry');
+  await telemetry.getByRole('heading',{name:'Telemetría del coordinador'}).waitFor();
+  assert.equal(await telemetry.locator('.bk-kpi').count(),8);
+  const telemetryText=await telemetry.innerText();
+  assert(telemetryText.includes('Descubiertos'));
+  assert(telemetryText.includes('1.200 prod/h'));
+  assert(telemetryText.includes('1 h 0 min'));
+  assert(telemetryText.includes('Deshabilitado y verificado'));
+  assert(!telemetryText.includes('Sin telemetría publicada'));
+  assert.equal(await telemetry.locator('table.widefat tbody tr').count(),1);
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_census_request',bk_census_action:'start'}})).status(),403);
+  const controls=page.locator('#bk-capture-controls');
+  await controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).click()]);
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Reanudar',exact:true}).waitFor();
+  await controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Reanudar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).click()]);
+  await page.getByText(/Cancelación registrada/).waitFor();
+  assert.equal(await controls.getByRole('button').count(),0);
   // Actual local observed catalog, distinct from synthetic exports.
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();

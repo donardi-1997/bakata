@@ -2,7 +2,7 @@ name: BCI locked browser dependencies
 description: Install browser test npm dependencies from the committed lock; cache downloads only.
 inputs:
   bootstrap-store:
-    description: Run the existing isolated store bootstrap concurrently with Chromium setup.
+    description: Run isolated store startup/bootstrap concurrently with locked npm and Chromium setup.
     required: false
     default: 'false'
 outputs:
@@ -23,15 +23,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
-        key: bci-playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('qa/package-lock.json') }}
-    - shell: bash
-      env:
-        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-      run: |
-        set -euo pipefail
-        python3 scripts/bci_dependencies.py
-        npm --prefix qa ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-        git diff --exit-code -- qa/package.json qa/package-lock.json
+        key: bci-playwright-${{ runner.os }}-${{ runner.arch }}-shell-${{ hashFiles('qa/package-lock.json') }}
     - name: Record npm cache hit
       if: steps.node.outputs.cache-hit == 'true'
       shell: bash
@@ -60,7 +52,7 @@ runs:
       with:
         path: ${{ runner.temp }}/bci-apt-downloads
         key: bci-apt-noble-x64-${{ steps.apt_identity.outputs.image }}-${{ steps.apt_identity.outputs.week }}-${{ hashFiles('qa/package-lock.json', 'scripts/bci_apt_cache.py', 'scripts/bci-chromium-runtime.sh', 'scripts/bci_apt_mirror.py') }}
-    - name: Install or verify locked Chromium runtime
+    - name: Install locked npm and verify Chromium runtime
       id: chromium
       shell: bash
       env:
@@ -73,7 +65,7 @@ runs:
         if [[ "$BCI_BOOTSTRAP_STORE" == true ]]; then
           python3 scripts/bci_parallel_setup.py "$PLAYWRIGHT_CACHE_HIT"
         else
-          bash scripts/bci-chromium-runtime.sh "$PLAYWRIGHT_CACHE_HIT"
+          bash scripts/bci-browser-runtime.sh "$PLAYWRIGHT_CACHE_HIT"
         fi
     - name: Save verified APT downloads from protected main only
       if: steps.apt_identity.outputs.eligible == 'true' && steps.apt_downloads.outputs.cache-hit != 'true' && steps.chromium.outputs.apt_saved != '' && steps.chromium.outputs.apt_saved != '0' && github.ref == 'refs/heads/main' && github.ref_protected
@@ -94,4 +86,4 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
-        key: bci-playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('qa/package-lock.json') }}
+        key: ${{ steps.browsers.outputs.cache-primary-key }}
