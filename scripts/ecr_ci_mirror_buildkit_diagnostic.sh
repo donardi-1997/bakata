@@ -17,7 +17,7 @@ cid="$(docker create --network none "$base")"
 trap 'docker rm -v "$cid" >/dev/null 2>&1 || true' EXIT
 export GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org
 export GOPRIVATE= GONOSUMDB= GONOPROXY= GOWORK=off GOENV=off GOOS=linux GOARCH=amd64
-export CGO_ENABLED=0
+export CGO_ENABLED=0 GOFLAGS= LC_ALL=C
 go version | tee "$evidence/go-version.txt"
 grep -F 'go1.27.5 linux/amd64' "$evidence/go-version.txt"
 for binary in buildkit-cni-bridge buildkit-cni-firewall buildkit-cni-host-local buildkit-cni-loopback buildkit-runc buildkitd; do
@@ -59,10 +59,14 @@ checkout moby/buildkit 44bd8481ac316b532d5514834d7796cfcd1f4ec6 "$root/buildkit"
 # Static CGO build retaining upstream BuildKit runc tags, including seccomp.
 # Build dependencies installed only in the ephemeral hosted runner.
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev pkg-config
+sudo env NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev pkg-config
+# Record the actual static compiler and library inputs; do not restart hosted services.
+dpkg-query -W gcc libc6-dev libseccomp-dev pkg-config > "$evidence/runc-build-packages.txt"
 (
   cd "$root/runc"
-  go get -mod=mod golang.org/x/net@v0.62.0
+  # go get operates on modules directly; it does not accept -mod.
+  go get golang.org/x/net@v0.62.0
+  test "$(go list -mod=mod -m -f '{{.Version}}' golang.org/x/net)" = v0.62.0
   go mod download
   go mod verify
   git diff -- go.mod go.sum > "$evidence/runc-module-diff.patch"
@@ -73,7 +77,8 @@ sudo apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev pkg
 )
 (
   cd "$root/buildkit"
-  go get -mod=mod github.com/moby/go-archive@v0.3.0
+  go get github.com/moby/go-archive@v0.3.0
+  test "$(go list -mod=mod -m -f '{{.Version}}' github.com/moby/go-archive)" = v0.3.0
   go mod download
   go mod verify
   git diff -- go.mod go.sum > "$evidence/buildkit-module-diff.patch"
@@ -84,7 +89,9 @@ sudo apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev pkg
 )
 for binary in "$root/context"/buildkit*; do
   file "$binary"
-  if readelf -l "$binary" | grep -q 'INTERP'; then echo "Non-static executable: $binary" >&2; exit 1; fi
+  headers="$evidence/elf-$(basename "$binary").txt"
+  readelf -l "$binary" > "$headers"
+  if grep -q 'INTERP' "$headers"; then echo "Non-static executable: $binary" >&2; exit 1; fi
   go version -m "$binary" | tee "$evidence/new-$(basename "$binary").txt"
   grep -F 'go1.27.5' "$evidence/new-$(basename "$binary").txt"
 done

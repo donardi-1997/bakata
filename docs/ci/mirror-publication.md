@@ -240,3 +240,16 @@ Host APT and Alpine package state and transitive module changes need review;
 not an approved reproducible release. Prerequisites PASS is not proof of
 Buildx, CNI, sandbox or cache integration. No source lock, ECR or runtime
 change; no authorization to publish or deploy.
+
+### BuildKit module command correction
+
+Run 48886762054, job 150342501718, reached runc module resolution after
+original source identity checks and CNI compilation. Go 1.27.5 rejected
+`go get -mod=mod` with "flag provided but not defined: -mod". Remove that
+unsupported flag from both go get calls; retain explicit module mode on
+list/build, check the exact selected module versions, and keep module
+verification and diffs. Clear inherited GOFLAGS, record compiler package
+versions and avoid needrestart-triggered service restarts in the disposable
+runner. Capture ELF program headers before checking INTERP so readelf failure
+cannot be mistaken for a static executable. No scanner bypass or pin changes.
+New compilation, scan and functional results remain pending.
