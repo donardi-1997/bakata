@@ -11,10 +11,8 @@ original template and adds the reviewed mount and transaction label.
 No production entrypoint or activation authority. Before use the complete
 backend must verify network name-to-ID independently for stopped endpoints,
 actual image ID, both journal states, policy custody, aliases, guard ordering
-and operations lock. The original base endpoint may be dynamically configured;
-its live IP must be captured and verified before parking. Stopped original
-dynamic address is intentionally refused until a reviewed recovery strategy
-proves it. The transient env file stays root-private under /run; abnormal
+and operations lock. Initial stage-2 activation must pin both static endpoints. An active-C1
+release refuses an original with dynamic base IP before parking. The transient env file stays root-private under /run; abnormal
 termination cleanup still requires review. Do not enable the existing release
 gate or deploy this candidate until a native WordPress/MariaDB rehearsal and
 host package reconciliation succeed.

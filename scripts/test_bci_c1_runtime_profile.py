@@ -56,6 +56,15 @@ class RuntimeProfileTests(unittest.TestCase):
             with self.assertRaises(base.RuntimeAdapterError):
                 runtime._validate(value, release)
 
+    def test_original_dynamic_base_address_refused_before_swap(self):
+        row = record()
+        runtime = CommerceRuntime(row)
+        release = runtime.releases / row["old_release"]
+        value = profile(row, release)
+        value["NetworkSettings"]["Networks"][up.NETWORK]["IPAMConfig"] = None
+        with self.assertRaisesRegex(base.RuntimeAdapterError, "static-address-drift"):
+            runtime._validate(value, release)
+
     def test_stopped_deferred_endpoint_is_never_accepted_running(self):
         row = ledger.advance(record(), "candidate-recorded", ident(9))
         runtime = CommerceRuntime(row)

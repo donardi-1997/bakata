@@ -5,9 +5,7 @@ verify named network IDs, both journals, actual image ID, custody and lock
 before using these primitives. This is not a second deployment system.
 """
 import copy
-import os
 from pathlib import Path
-import re
 
 import bakata_prod_runtime_adapter as base
 import bakata_prod_upstream as up
@@ -66,14 +64,9 @@ class CommerceRuntime(base.RuntimeAdapter):
                           (not running and binding.get("NetworkID") == ""),
                           "c1-runtime-network-id-drift")
             configured = (binding.get("IPAMConfig") or {}).get("IPv4Address")
-            # The legacy original base endpoint may be dynamically configured.
-            # The captured live IP must match before parking; once reconnected
-            # the fixed address is enforced. Candidate and C1 always static.
-            if not candidate and name == up.NETWORK and configured is None:
-                base._require(running and binding.get("IPAddress") == address,
-                              "c1-original-dynamic-address-unverified")
-            else:
-                base._require(configured == address, "c1-runtime-static-address-drift")
+            # Refuse a dynamic base endpoint before any active-C1 release.
+            # Initial stage-2 activation must establish both static endpoints.
+            base._require(configured == address, "c1-runtime-static-address-drift")
             base._require(not binding.get("GlobalIPv6Address"), "c1-runtime-ipv6-drift")
             if running:
                 base._require(binding.get("IPAddress") == address, "c1-runtime-live-address-drift")
