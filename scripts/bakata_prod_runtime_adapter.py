@@ -262,6 +262,12 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         raise RuntimeAdapterError(f"{reason}-deadline:attempts={attempts}:last={last}")
 
     # -- preserve identity/config without printing or retaining secrets --
+    def _creation_labels(self, config):
+        return dict(config.get("Labels") or {})
+
+    def _extra_create_args(self, template, release):
+        return []
+
     def create(self, name, template, release, address=None):
         config, host = self._validate(template, self.release_of(template))
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -300,7 +306,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 args += ["--user", config["User"]]
             if config.get("WorkingDir"):
                 args += ["--workdir", config["WorkingDir"]]
-            for key, value in sorted((config.get("Labels") or {}).items()):
+            for key, value in sorted(self._creation_labels(config).items()):
                 if key != "bakata.release":
                     args += ["--label", key + "=" + value]
             if self.desktop_bind_translation:
@@ -320,13 +326,14 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 if (release / relative).is_dir():
                     args += ["--mount", "type=bind,source=" + str(release / relative)
                              + ",target=" + MOUNT_ROOT + "/" + relative + ",readonly"]
+            args += self._extra_create_args(template, release)
             entrypoint = config.get("Entrypoint")
             if entrypoint:
                 _require(len(entrypoint) == 1, "unsupported-entrypoint")
                 args += ["--entrypoint", entrypoint[0]]
             args.append(self.image)
             args.extend(config.get("Cmd") or [])
-            self.run(*args)
+            return self.run(*args)
         finally:
             shutil.rmtree(envdir, ignore_errors=True)
 
