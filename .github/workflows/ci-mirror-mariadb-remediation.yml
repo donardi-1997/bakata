@@ -1,0 +1,102 @@
+name: CI mirror MariaDB gosu remediation
+on:
+  pull_request:
+    paths:
+      - 'scripts/ecr_ci_mirror_derived_scan.py'
+      - '.github/workflows/ci-mirror-mariadb-remediation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-mariadb-remediation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mariadb:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/ci-mirror-trivy
+      - name: Rebuild the exact gosu release using a patched Go toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/mariadb-derived.XXXXXXXX")"
+          base=mariadb@sha256:1e6006c6d5ba9e11d067d6ec31b745cee59032bad44f151353aed0a98830e85a
+          python3 scripts/bci_image_pull.py "$base"
+          docker run --rm --network none --entrypoint gosu "$base" --version | tee "$root/old-gosu-version.txt"
+          grep -E '^1\.19 \(' "$root/old-gosu-version.txt"
+          # Source commit resolved independently from upstream release tag 1.19.
+          commit=6456aaa0f3c854d199d0f037f068eb97515b7513
+          git init -q "$root/source"
+          git -C "$root/source" -c http.sslVerify=true fetch --depth=1 https://github.com/tianon/gosu.git "$commit"
+          git -C "$root/source" checkout --detach FETCH_HEAD
+          test "$(git -C "$root/source" rev-parse HEAD)" = "$commit"
+          # Official Go toolchain download is authenticated by the Go checksum DB.
+          export GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org
+          export GOPRIVATE= GONOSUMDB= GONOPROXY= GOWORK=off GOENV=off
+          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+          go version | grep -F 'go1.27.5 linux/amd64'
+          (
+            cd "$root/source"
+            go mod download
+            go mod verify
+            go build -mod=readonly -trimpath -ldflags '-d -w' -buildvcs=true -o "$root/gosu" .
+            test -z "$(git status --porcelain)"
+          )
+          go version -m "$root/gosu" | tee "$root/new-gosu-build.txt"
+          grep -F 'go1.27.5' "$root/new-gosu-build.txt"
+          grep -F "vcs.revision=$commit" "$root/new-gosu-build.txt"
+          sha256sum "$root/gosu" | tee "$root/gosu.sha256"
+          install -d "$root/context"
+          install -m 0755 "$root/gosu" "$root/context/gosu"
+          cat > "$root/context/Dockerfile" <<'DOCKERFILE'
+          FROM mariadb@sha256:1e6006c6d5ba9e11d067d6ec31b745cee59032bad44f151353aed0a98830e85a
+          COPY --chown=0:0 --chmod=0755 gosu /usr/local/bin/gosu
+          RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          tag="bakata-ci-diagnostic-mariadb:$GITHUB_RUN_ID"
+          docker build --platform linux/amd64 --tag "$tag" "$root/context"
+          docker run --rm --network none --entrypoint gosu "$tag" --version | grep -E '^1\.19 \(go1\.27\.5 '
+          actual="$(docker run --rm --network none --entrypoint sha256sum "$tag" /usr/local/bin/gosu | cut -d' ' -f1)"
+          test "$actual" = "$(sha256sum "$root/gosu" | cut -d' ' -f1)"
+          docker run --rm --network none --entrypoint dpkg-query "$tag" -W libc6 libc-bin
+          mkdir -p "$RUNNER_TEMP/mariadb-build-evidence"
+          cp "$root"/{old-gosu-version.txt,new-gosu-build.txt,gosu.sha256} "$RUNNER_TEMP/mariadb-build-evidence/"
+          python3 scripts/ecr_ci_mirror_derived_scan.py --image "$tag" --out "$RUNNER_TEMP/mariadb-derived-scan" --trivy "$(command -v trivy)"
+      - name: Validate privilege drop and disposable MariaDB initialization
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="bakata-ci-diagnostic-mariadb:$GITHUB_RUN_ID"
+          expected="$(docker run --rm --network none --entrypoint id "$tag" -u mysql)"
+          test "$expected" != 0
+          test "$(docker run --rm --network none --entrypoint gosu "$tag" mysql id -u)" = "$expected"
+          name="bci-mirror-mariadb-$GITHUB_RUN_ID"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          export MARIADB_ROOT_PASSWORD="$password"
+          docker run -d --rm --network none --name "$name" -e MARIADB_ROOT_PASSWORD -e MARIADB_DATABASE=bci_fixture "$tag"
+          trap 'docker stop "$name" >/dev/null 2>&1 || true' EXIT
+          healthy=false
+          for i in $(seq 1 60); do
+            if docker exec "$name" healthcheck.sh --connect --innodb_initialized; then healthy=true; break; fi
+            sleep 2
+          done
+          test "$healthy" = true
+          docker exec "$name" sh -eu -c 'mariadb --protocol=socket -uroot -p"$MARIADB_ROOT_PASSWORD" --batch --skip-column-names -e "SELECT VERSION(); CREATE TABLE bci_fixture.probe(id INT PRIMARY KEY); INSERT INTO bci_fixture.probe VALUES (7); SELECT id FROM bci_fixture.probe;"' | tee "$RUNNER_TEMP/mariadb-build-evidence/db-smoke.txt"
+          grep -E '^11\.4\.14' "$RUNNER_TEMP/mariadb-build-evidence/db-smoke.txt"
+          grep -Fx 7 "$RUNNER_TEMP/mariadb-build-evidence/db-smoke.txt"
+          echo CI_MIRROR_MARIADB_COMPATIBILITY_PASS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ci-mirror-mariadb-remediation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/mariadb-derived-scan/
+            ${{ runner.temp }}/mariadb-build-evidence/
+          if-no-files-found: warn
+          retention-days: 7

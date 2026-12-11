@@ -25,27 +25,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PYTHONPATH=scripts python3 - <<'PY'
-          import json
+          root="$(mktemp -d "$RUNNER_TEMP/fpm-derived.XXXXXXXX")"
+          PYTHONPATH=scripts python3 - "$root/source.json" <<'PY'
+          import json, sys
           from pathlib import Path
           import ecr_ci_mirror_plan as plan
-          lock = json.loads(Path("infra/ecr/ci-mirror-wordpress-fpm-candidate.json").read_text())
-          assert lock["source_run"] == 48884173854 and lock["topology_change_required"] is True
-          assert lock["counts"]["high"] == 1 and lock["counts"]["critical"] == 0
-          assert lock["publication_authorized"] is False and lock["deployment_authorized"] is False
-          row = lock["candidate"]
-          top = "sha256:e326e2ccdaeee2f7fd859ba21cc3b5466dbaaf83606408b9c66530b07c657c0b"
-          leaf = "sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044"
-          assert row["platform_manifest"] == leaf and plan.resolve_metadata("wordpress-apache", "library/wordpress", top) == row
+          import ecr_ci_mirror_publish as publisher
+          prior = json.loads(Path("infra/ecr/ci-mirror-wordpress-fpm-candidate.json").read_text())
+          assert prior["source_run"] == 48884173854 and prior["topology_change_required"] is True
+          assert prior["publication_authorized"] is False and prior["deployment_authorized"] is False
+          tag = "7.1.5-php8.3-fpm-alpine"
+          raw = plan.inspect("docker.io/library/wordpress:" + tag)
+          row = plan.resolve_metadata("wordpress-apache", "library/wordpress", plan.digest(raw))
+          assert row["platform_manifest"] != prior["candidate"]["platform_manifest"]
+          publisher.write(Path(sys.argv[1]), {"source_tag": tag, "candidate": row,
+                          "topology_change_required": True, "publication_authorized": False,
+                          "deployment_authorized": False})
           PY
-          root="$(mktemp -d "$RUNNER_TEMP/fpm-derived.XXXXXXXX")"
-          base=wordpress@sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044
+          leaf="$(jq -er '.candidate.platform_manifest' "$root/source.json")"
+          [[ "$leaf" =~ ^sha256:[0-9a-f]{64}$ ]]
+          base="wordpress@$leaf"
+          cp "$root/source.json" "$RUNNER_TEMP/fpm-version-source.json"
+          echo "CI_MIRROR_FPM_VERSION_SOURCE $(jq -c . "$root/source.json")"
           python3 scripts/bci_image_pull.py "$base"
           docker run --rm --network none --entrypoint apk "$base" info -v dbus-libs
-          cat > "$root/Dockerfile" <<'DOCKERFILE'
-          FROM wordpress@sha256:684f14459d73f95d3d89db6a65fb1226450a034b4cc8c2a03eddb07bcc3f7044
-          RUN apk upgrade --no-cache dbus-libs
-          DOCKERFILE
+          docker run --rm --network none --entrypoint php "$base" -r 'require "/usr/src/wordpress/wp-includes/version.php"; if ($wp_version !== "7.1.5" || PHP_VERSION !== "8.3.37") exit(1);'
+          printf 'FROM %s\nRUN apk upgrade --no-cache dbus-libs\n' "$base" > "$root/Dockerfile"
           tag="bakata-ci-diagnostic-wordpress-fpm:$GITHUB_RUN_ID"
           docker build --platform linux/amd64 --tag "$tag" "$root"
           docker run --rm --network none --entrypoint apk "$tag" info -v dbus-libs
@@ -70,6 +75,8 @@ jobs:
         if: always()
         with:
           name: ci-mirror-fpm-derived-scan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/fpm-derived-scan/
+          path: |
+            ${{ runner.temp }}/fpm-derived-scan/
+            ${{ runner.temp }}/fpm-version-source.json
           if-no-files-found: warn
           retention-days: 7

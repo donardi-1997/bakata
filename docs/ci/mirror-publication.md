@@ -190,3 +190,23 @@ Even a clean scan and prerequisites PASS do not establish HTTP topology
 compatibility or authorize deployment. Extend the original report inventory
 with binary target names to plan targeted BuildKit/gosu rebuilds; no removal
 of files or suppression of findings. No active pin, ECR or runtime changes.
+
+## Fifth remediation step
+
+Run 48884522368 patched dbus-libs 1.16.4-r1 -> 1.16.6-r0 and passed
+strict scan. FPM config/extensions passed, but WordPress 7.2 failed the
+required 7.1.5 version check. Discover the exact 7.1.5/PHP 8.3 FPM Alpine
+upstream tag instead, freeze its leaf for the diagnostic, reject version drift,
+patch the package and rescan. Prior evidence and active pins stay unchanged.
+
+Original target inventory run 48884522196 identifies gosu as the only
+vulnerable Go executable in MariaDB, plus libc6/libc-bin. Rebuild gosu 1.19
+from upstream commit 6456aaa0f3c854d199d0f037f068eb97515b7513 using Go
+1.27.5 (security release 2026-12-08), checksum-verified module/toolchain
+resolution, CGO disabled, readonly module build and real VCS metadata.
+Verify old and new gosu identity, replace only that binary, upgrade glibc
+packages, strictly rescan, and check privilege drop and isolated DB health
+and SQL smoke. This is not a reproducible release: APT repositories and
+Go toolchain download evidence require a separately reviewed build lock.
+BuildKit inventory identifies four CNI binaries, runc, buildkitd and BusyBox;
+a coordinated source rebuild is still required. No publication, no PROD/TEST.
