@@ -15,7 +15,7 @@ try {
     const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
-      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:null,staged_count:stagedCount};
+      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:null,staged_count:stagedCount,free_range:false,editable_range:false,suggested_from:pages+1,blocked_pages:state==='reserved'?[pages+1]:[],range_done:Math.max(0,pages-(rangeStart??1)+1),last_page:pages};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
