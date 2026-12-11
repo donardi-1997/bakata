@@ -8,6 +8,7 @@ from pathlib import Path
 import bab_aggregate
 import github_app
 import release_center
+import release_request_api
 from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
 
 ROOT = Path(__file__).resolve().parent
@@ -53,6 +54,8 @@ def shell(event, context):
         if selected is None:
             return response(403,{"error":"forbidden"})
         config={"origin":selected,"authOrigin":origin,"clientId":os.environ["CLIENT_ID"]}
+        if os.environ.get("RELEASE_REQUESTS_ENABLED")=="true":
+            config["releaseRequests"]=True
         if os.environ.get("MANAGED_LOGIN_LANGUAGE")=="es":
             config["loginLanguage"]="es"
         return response(200,config)
@@ -67,7 +70,7 @@ def authorized(event):
         claims = event["requestContext"]["authorizer"]["jwt"]["claims"]
         groups = claims.get("cognito:groups")
         # API Gateway may serialize a single Cognito group as a string or array.
-        reader = groups in (GROUP, "["+GROUP+"]", '["'+GROUP+'"]', [GROUP])
+        reader = GROUP in release_request_api.groups_claim(groups)
         return (reader and claims.get("token_use")=="access"
                 and claims.get("iss")==os.environ["ISSUER"]
                 and claims.get("client_id")==os.environ["CLIENT_ID"]
@@ -679,6 +682,45 @@ def failure_reason(exc):
     return "github-" + (name or "unavailable")
 
 
+def release_operator(event):
+    if os.environ.get("RELEASE_REQUESTS_ENABLED") != "true":
+        return None
+    return release_request_api.operator(
+        event, issuer=os.environ.get("ISSUER"), client_id=os.environ.get("CLIENT_ID"),
+        owner_sub=os.environ.get("RELEASE_OWNER_SUB"))
+
+
+def release_requests(event, context):
+    """Dedicated Lambda; no execution route and no write-capable GitHub token."""
+    if release_operator(event) is None:
+        return response(403, {"error": "forbidden"})
+    if event.get("routeKey") not in (release_request_api.PREPARE,
+                                    release_request_api.CREATE, release_request_api.READ):
+        return response(404, {"error": "not_found"})
+    if (os.environ.get("AWS_ACCOUNT_ID") != release_request_api.ACCOUNT
+            or os.environ.get("P0_BUCKET") != release_request_api.BUCKET):
+        return response(503, {"error": "request_unavailable"})
+    try:
+        import boto3
+        from botocore.config import Config
+        s3 = boto3.client("s3", region_name=REGION, config=Config(
+            retries={"total_max_attempts": 1}, connect_timeout=3, read_timeout=5))
+        if not release_request_api.verify_storage_guards(s3):
+            return response(503, {"error": "request_storage_unverified"})
+        now = dt.datetime.now(dt.timezone.utc)
+        token, mode = github_auth(now)
+        if mode != "app" or not token:
+            return response(503, {"error": "github_auth_unavailable"})
+        def read_github(path):
+            return github_fetch(path, "GET", None, token)
+        return release_request_api.handle(
+            event, github=read_github, storage=release_request_api.S3Requests(s3),
+            issuer=os.environ["ISSUER"], client_id=os.environ["CLIENT_ID"],
+            owner_sub=os.environ["RELEASE_OWNER_SUB"], now=now)
+    except Exception:
+        return response(503, {"error": "request_unavailable"})
+
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
@@ -712,6 +754,8 @@ def overview(event, context):
             data["agents"]=read_agents(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["agents"]=bab_aggregate.aggregate(None)
+        if release_operator(event) is not None and data.get("github", {}).get("auth") == "app":
+            data["release_requests"] = {"state":"enabled","execution_enabled":False}
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.

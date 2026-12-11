@@ -147,6 +147,40 @@
                   "aws:SecureTransport": "false"
                 }
               }
+            },
+            {
+              "Sid": "DenyForeignReleaseRequestWriter",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*",
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::765761474007:role/BakataControlReleaseRequestIntake"
+                }
+              }
+            },
+            {
+              "Sid": "DenyNonConditionalReleaseRequestWrite",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*",
+              "Condition": {
+                "StringNotEqualsIfExists": {
+                  "s3:if-none-match": "*"
+                }
+              }
+            },
+            {
+              "Sid": "DenyReleaseRequestDeletion",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:DeleteObject",
+                "s3:DeleteObjectVersion"
+              ],
+              "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*"
             }
           ]
         }

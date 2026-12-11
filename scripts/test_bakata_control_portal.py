@@ -698,7 +698,7 @@ class PortalTests(unittest.TestCase):
         r=json.loads((ROOT/"infra/ops-control/template.json").read_text())["Resources"]
         self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationType"],"JWT")
         self.assertEqual(r["OverviewRoute"]["Properties"]["AuthorizationScopes"],["bakata-control/read"])
-        self.assertEqual({k for k,v in r.items() if v["Type"]=="AWS::ApiGatewayV2::Route"},{"HomeRoute","AppRoute","ConfigRoute","OverviewRoute"})
+        self.assertEqual({k for k,v in r.items() if v["Type"]=="AWS::ApiGatewayV2::Route"},{"HomeRoute","AppRoute","ConfigRoute","OverviewRoute","PrepareReleaseRoute","CreateReleaseRequestRoute","ReadReleaseRequestRoute"})
         self.assertTrue(r["Users"]["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"])
         self.assertEqual(r["Users"]["Properties"]["MfaConfiguration"],"ON")
         self.assertEqual(r["Client"]["Properties"]["AllowedOAuthFlows"],["code"])
@@ -846,6 +846,63 @@ class ReleaseRequestApiTests(unittest.TestCase):
             store.create(row)
         client.put_object.assert_called_once()
         client.get_object.assert_not_called()
+
+
+
+class ReleaseRequestIntegrationTests(unittest.TestCase):
+    def test_opt_in_roles_and_storage_guards(self):
+        import release_request_api as api
+        template=json.loads((ROOT/"infra/ops-control/template.json").read_text())
+        storage=json.loads((ROOT/"infra/ops-control/storage-template.json").read_text())
+        self.assertEqual(template["Parameters"]["EnableReleaseRequests"]["Default"],"false")
+        self.assertEqual(template["Parameters"]["ReleaseOwnerSub"]["Default"],"")
+        r=template["Resources"]
+        for name in ("Operators","RequestRole","RequestFunction","RequestIntegration",
+                     "PrepareReleaseRoute","CreateReleaseRequestRoute","ReadReleaseRequestRoute"):
+            self.assertEqual(r[name]["Condition"],"UseReleaseRequests")
+        for name,route in (("PrepareReleaseRoute",api.PREPARE),("CreateReleaseRequestRoute",api.CREATE),
+                           ("ReadReleaseRequestRoute",api.READ)):
+            props=r[name]["Properties"]
+            self.assertEqual(props["RouteKey"],route)
+            self.assertEqual(props["AuthorizationType"],"JWT")
+            self.assertEqual(props["AuthorizationScopes"],[api.SCOPE])
+        role=r["RequestRole"]["Properties"]
+        self.assertEqual(role["RoleName"],api.WRITER_ROLE)
+        statements=role["Policies"][0]["PolicyDocument"]["Statement"]
+        actions={a for s in statements for a in s["Action"]}
+        self.assertEqual(actions,{"logs:CreateLogStream","logs:PutLogEvents","secretsmanager:GetSecretValue",
+                                  "s3:GetBucketPolicy","s3:GetObject","s3:PutObject"})
+        write=next(s for s in statements if s["Action"]==["s3:PutObject"])
+        self.assertEqual(write["Resource"],"arn:aws:s3:::"+api.BUCKET+"/"+api.PREFIX+"*.json")
+        self.assertEqual(write["Condition"]["StringEquals"]["s3:if-none-match"],"*")
+        self.assertIn("release_request_api.py",FILES)
+        policy=storage["Resources"]["PackagePolicy"]["Properties"]["PolicyDocument"]
+        client=Mock()
+        client.get_bucket_policy.return_value={"Policy":json.dumps(policy)}
+        self.assertTrue(api.verify_storage_guards(client))
+        for guard in api.required_storage_guards():
+            broken=dict(policy,Statement=[s for s in policy["Statement"] if s["Sid"]!=guard["Sid"]])
+            client.get_bucket_policy.return_value={"Policy":json.dumps(broken)}
+            self.assertFalse(api.verify_storage_guards(client))
+
+    def test_dual_membership_owner_and_disabled_handler(self):
+        import release_request_api as api
+        owner="12345678-1234-1234-1234-123456789abc"
+        e=event(**{"sub":owner,"scope":"openid bakata-control/read bakata-control/release-request",
+                   "cognito:groups":"[bakata-control-readers, bakata-control-operators]"})
+        with patch.dict(os.environ,dict(ENV,RELEASE_REQUESTS_ENABLED="true",RELEASE_OWNER_SUB=owner),clear=True):
+            self.assertTrue(portal.authorized(e))
+            self.assertEqual(portal.release_operator(e),owner)
+            wrong=event(**{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                 "scope":"bakata-control/release-request","cognito:groups":"[bakata-control-operators]"})
+            wrong["routeKey"]=api.CREATE
+            with patch.object(portal,"github_auth") as auth:
+                self.assertEqual(portal.release_requests(wrong,None)["statusCode"],403)
+                auth.assert_not_called()
+        with patch.dict(os.environ,ENV,clear=True):
+            self.assertIsNone(portal.release_operator(e))
+            self.assertEqual(portal.release_requests(e,None)["statusCode"],403)
+        self.assertFalse(api.groups_claim("[bakata-control-readers, unknown]"))
 
 
 if __name__=="__main__":
