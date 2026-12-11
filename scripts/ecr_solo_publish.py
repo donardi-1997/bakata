@@ -368,11 +368,18 @@ def execute(work, profile, operator_role, approval_path, approval_hash):
                     # time; the ECR token itself cannot be revoked by this code.
                     remaining = int((min(expires, parse_time(approval["expires_at"])) - now()).total_seconds())
                     require(remaining > 0, "publication authorization expired")
+                    pre.write_new(out / target / "push-intent.json",
+                                  {"image": remote_tag, "image_id": image_id,
+                                   "approval_sha256": approval_hash,
+                                   "status": "push-intent-outcome-unknown", "deployment_authorized": False})
                     run_command(["docker", "--host", SOCKET, "--config", str(tools.config), "push", remote_tag],
                                 env=tools.env, cwd=root, timeout=remaining)
                     digest = lookup({"imageTag": tag})
                 require(digest and lookup({"imageDigest": digest}) == digest, "registry digest verification failed")
                 remote = f"{REGISTRY}/{repo}@{digest}"
+                pre.write_new(out / target / "digest-observed.json",
+                              {"image": remote, "image_id": image_id, "registry_manifest_digest": digest,
+                               "status": "digest-observed-not-yet-rescanned", "deployment_authorized": False})
                 tools.docker("pull", "--platform", "linux/amd64", remote)
                 tools.identity(remote, image_id)
                 scan = tools.scan(remote, "remote", out / target / "registry", image_id)

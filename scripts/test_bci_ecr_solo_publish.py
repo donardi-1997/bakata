@@ -1,6 +1,8 @@
 import copy
 from datetime import datetime, timedelta, timezone
 import json
+import tempfile
+import hashlib
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -117,6 +119,92 @@ class SoloPublishTests(unittest.TestCase):
                 self.assertEqual(tools.scan.call_count, index + 1)
                 refresh.assert_not_called()
                 aws.assert_not_called()
+
+    def test_mocked_publication_and_partial_remote_scan_failure(self):
+        # Exercise the real executor orchestration without AWS, Docker,
+        # scanner downloads, external credentials or actual publication.
+        for fail_remote in (False, True):
+            with self.subTest(fail_remote=fail_remote), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp)
+                r = receipt()
+                image_id = "sha256:" + H
+                for target in pre.TARGETS:
+                    r["images"][target] = {"image_id": image_id, "archive_sha256": H, "artifact": target}
+                a = p.approval_for(r, H, IDENTITY, OPERATOR, AT, NONCE)
+                approval_path = work / "approval.json"
+                pre.write_new(approval_path, a)
+                approval_hash = p.sha256(approval_path)
+                arn = f"arn:aws:sts::{pre.ACCOUNT}:assumed-role/{pre.ROLE_NAME}/bakata-ecr-{NONCE}"
+                tools = Mock()
+                tools.config = work / "config"
+                tools.env = {}
+                def scan(image, source, directory, expected):
+                    self.assertEqual(source, "remote")
+                    if fail_remote:
+                        raise ValueError("remote scan failed")
+                    return {"vulnerabilities_sha256": H, "sbom_sha256": H}
+                tools.scan.side_effect = scan
+                def scanned(*args):
+                    # Local scans are separately covered by scan_then_assume tests.
+                    for target in pre.TARGETS:
+                        (work / ("publication-" + NONCE) / target / "local").mkdir(parents=True)
+                    return {"AWS_SESSION_TOKEN": "mock"}, arn, AT + timedelta(hours=1)
+                pushed = set()
+                tag = p.candidate_tag(r)
+                media = "application/vnd.oci.image.manifest.v1+json"
+                manifest = json.dumps({"schemaVersion": 2, "mediaType": media,
+                                       "config": {"digest": image_id}, "layers": [{"digest": image_id}]})
+                digest = "sha256:" + hashlib.sha256(manifest.encode()).hexdigest()
+                def aws(args, env, cwd, profile=None, raw=False):
+                    if args[:2] == ("sts", "get-caller-identity"):
+                        return IDENTITY if profile else {"Account": pre.ACCOUNT, "Arn": arn}
+                    if args[:2] == ("ecr", "describe-repositories"):
+                        name = args[-1]
+                        return {"repositories": [{"registryId": pre.ACCOUNT, "repositoryName": name,
+                            "repositoryArn": f"arn:aws:ecr:{pre.REGION}:{pre.ACCOUNT}:repository/{name}",
+                            "repositoryUri": f"{p.REGISTRY}/{name}", "imageTagMutability": "IMMUTABLE",
+                            "encryptionConfiguration": {"encryptionType": "AES256"},
+                            "imageScanningConfiguration": {"scanOnPush": True}}]}
+                    if args[:2] == ("ecr", "get-login-password"):
+                        return "mock-password"
+                    if args[:2] == ("ecr", "batch-get-image"):
+                        name = args[args.index("--repository-name") + 1]
+                        key, value = args[args.index("--image-ids") + 1].split("=", 1)
+                        if name not in pushed:
+                            self.assertEqual(key, "imageTag")
+                            return {"images": [], "failures": [{"failureCode": "ImageNotFound",
+                                                                 "imageId": {key: value}}]}
+                        return {"images": [{"registryId": pre.ACCOUNT, "repositoryName": name,
+                                           "imageId": {"imageTag": tag, "imageDigest": digest},
+                                           "imageManifest": manifest, "imageManifestMediaType": media}], "failures": []}
+                    self.fail("unexpected mock AWS operation")
+                def push(args, **kwargs):
+                    self.assertEqual(args[-2], "push")
+                    name = args[-1].split(p.REGISTRY + "/", 1)[1].rsplit(":", 1)[0]
+                    self.assertNotIn(name, pushed)
+                    pushed.add(name)
+                with patch.object(p, "now", return_value=AT), patch.object(p, "require_local"), \
+                        patch.object(p, "require_outside_checkout"), patch.object(p, "reverify", return_value=(r, H)), \
+                        patch.object(p, "aws_command", side_effect=aws), patch.object(p, "LocalTools", return_value=tools), \
+                        patch.object(p, "scan_then_assume", side_effect=scanned), patch.object(p, "run_command", side_effect=push), \
+                        patch.object(p.sys.stdin, "isatty", return_value=True), \
+                        patch("builtins.input", return_value="PUBLISH " + approval_hash):
+                    if fail_remote:
+                        with self.assertRaisesRegex(ValueError, "remote scan failed"):
+                            p.execute(work, "profile", OPERATOR, approval_path, approval_hash)
+                    else:
+                        p.execute(work, "profile", OPERATOR, approval_path, approval_hash)
+                out = work / ("publication-" + NONCE)
+                self.assertEqual(len(pushed), 1 if fail_remote else len(pre.TARGETS))
+                self.assertEqual(len(list(out.glob("*/push-intent.json"))), len(pushed))
+                self.assertEqual(len(list(out.glob("*/digest-observed.json"))), len(pushed))
+                self.assertEqual((out / "publication.json").exists(), not fail_remote)
+                if not fail_remote:
+                    row = p.read(out / "publication.json")
+                    self.assertFalse(row["deployment_authorized"])
+                    self.assertFalse(row["signature_verified"])
+                    self.assertEqual(set(row["images"]), pre.TARGETS)
+                tools.docker.assert_any_call("logout", p.REGISTRY)
 
     def test_ambient_credentials_are_not_used(self):
         with patch.dict(p.os.environ, {"AWS_ACCESS_KEY_ID": "ambient", "AWS_SESSION_TOKEN": "ambient",
