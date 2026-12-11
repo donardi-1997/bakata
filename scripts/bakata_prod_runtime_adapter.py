@@ -13,6 +13,7 @@ unverifiable restoration raises, leaving the executor's durable latch in
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -127,6 +128,9 @@ class RuntimeAdapter:
         config, host = info.get("Config") or {}, info.get("HostConfig") or {}
         _require(config.get("Image") == self.image, "unexpected-container-image")
         _require(host.get("NetworkMode") == self.network, "unexpected-container-network")
+        # Reject foreign attachments, including accidental C1 without a policy.
+        networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
+        _require(set(networks) <= {self.network}, "unexpected-extra-network")
         _require(host.get("PortBindings") in ({}, None), "unexpected-published-port")
         _require(host.get("Privileged") is False and not host.get("CapAdd")
                 and not host.get("Devices") and host.get("AutoRemove") is False,
@@ -259,8 +263,14 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         raise RuntimeAdapterError(f"{reason}-deadline:attempts={attempts}:last={last}")
 
     # -- preserve identity/config without printing or retaining secrets --
-    def create(self, name, template, release, address=None):
-        config, host = self._validate(template, self.release_of(template))
+    def _creation_labels(self, config):
+        return dict(config.get("Labels") or {})
+
+    def _extra_create_args(self, template, release):
+        return []
+
+    @contextlib.contextmanager
+    def _environment_file(self, config):
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         _require(not self.state.is_symlink()
                 and self.state.stat().st_uid == getattr(os, "geteuid", lambda: 0)()
@@ -275,6 +285,13 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 stream.write(("\n".join(config["Env"]) + "\n").encode())
                 stream.flush()
                 os.fsync(stream.fileno())
+            yield envfile
+        finally:
+            shutil.rmtree(envdir, ignore_errors=True)
+
+    def create(self, name, template, release, address=None):
+        config, host = self._validate(template, self.release_of(template))
+        with self._environment_file(config) as envfile:
             args = ["create", "--name", name, "--network", self.network]
             if address is not None:
                 try:
@@ -297,7 +314,7 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 args += ["--user", config["User"]]
             if config.get("WorkingDir"):
                 args += ["--workdir", config["WorkingDir"]]
-            for key, value in sorted((config.get("Labels") or {}).items()):
+            for key, value in sorted(self._creation_labels(config).items()):
                 if key != "bakata.release":
                     args += ["--label", key + "=" + value]
             if self.desktop_bind_translation:
@@ -317,15 +334,14 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 if (release / relative).is_dir():
                     args += ["--mount", "type=bind,source=" + str(release / relative)
                              + ",target=" + MOUNT_ROOT + "/" + relative + ",readonly"]
+            args += self._extra_create_args(template, release)
             entrypoint = config.get("Entrypoint")
             if entrypoint:
                 _require(len(entrypoint) == 1, "unsupported-entrypoint")
                 args += ["--entrypoint", entrypoint[0]]
             args.append(self.image)
             args.extend(config.get("Cmd") or [])
-            self.run(*args)
-        finally:
-            shutil.rmtree(envdir, ignore_errors=True)
+            return self.run(*args)
 
     def stop(self, name, timeout=20):
         if self.inspect(name):
@@ -544,8 +560,22 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         self.verify(self.container, previous_release)
         self._free_staging_address()
 
+    def release_preflight(self):
+        # Called under the release executor lock before pointer/journal changes.
+        try:
+            self.require_commerce_inactive()
+        except RuntimeAdapterError as exc:
+            raise ValueError("commerce-runtime-swap-not-supported") from exc
+
+    def require_commerce_inactive(self):
+        # Until a reviewed multi-network swap transaction exists, refuse before
+        # reconciling, removing or recreating the canonical production consumer.
+        if self.container == CONTAINER and self.network == NETWORK and self.current == CURRENT:
+            _require(not upstream.commerce_policy_present(), "commerce-runtime-swap-not-supported")
+
     def apply(self, release):
         """Idempotent, lock-held callback: exact release or explicit failure."""
+        self.require_commerce_inactive()
         release = Path(release)
         _require(self.release() == release, "release-does-not-match-current")
         self.reconcile(release)
@@ -609,4 +639,5 @@ def install_runtime_apply(*, sha, correlation_id, **kwargs):
     from bakata_prod_release_executor import cli_install
     adapter = RuntimeAdapter(**kwargs)
     return cli_install(sha=sha, correlation_id=correlation_id,
-                       runtime_apply=adapter.apply, migration_policy="no-data-change")
+                       runtime_apply=adapter.apply, runtime_preflight=adapter.release_preflight,
+                       migration_policy="no-data-change")

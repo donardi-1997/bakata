@@ -233,9 +233,40 @@ def read_journal(path):
         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required"}
 
 
+def c1_marker_bytes(transaction):
+    if not isinstance(transaction, str) or not CID_TEXT.fullmatch(transaction):
+        raise ValueError("invalid-c1-marker-transaction")
+    return ("bakata-c1-installation-v1:" + transaction + "\n").encode("ascii")
+
+
+def read_installation_marker(path):
+    """Read only bounded, private marker bytes; never follow links."""
+    path = Path(path)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+            or info.st_size > 128):
+        raise ValueError("installation-marker-unsafe")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        actual = os.fstat(stream.fileno())
+        if (actual.st_dev, actual.st_ino, actual.st_size) != (info.st_dev, info.st_ino, info.st_size):
+            raise ValueError("installation-marker-changed")
+        raw = stream.read(129)
+    if len(raw) != info.st_size:
+        raise ValueError("installation-marker-changed")
+    return raw
+
+
+def require_c1_marker(path, transaction):
+    if read_installation_marker(path) != c1_marker_bytes(transaction):
+        raise ValueError("c1-installation-marker-transaction-drift")
+
+
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
-            migration_policy="unknown", activation=None):
+            migration_policy="unknown", activation=None, runtime_preflight=None,
+            c1_transaction=None, c1_finalize=None):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
@@ -245,6 +276,30 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                "migration_policy": migration_policy,
                "verification_scope": "runtime-callback" if runtime_apply else "pointer-only"}
     with lock_factory():
+        if c1_transaction is not None and (
+                not isinstance(c1_transaction, str) or not CID_TEXT.fullmatch(c1_transaction)
+                or runtime_apply is None or runtime_preflight is None or not callable(c1_finalize)):
+            raise ValueError("invalid-c1-release-transaction")
+        if c1_transaction is None and c1_finalize is not None:
+            raise ValueError("unbound-c1-finalizer")
+        if c1_transaction is not None and activation is not None and activation_state(activation) != "active":
+            raise ValueError("c1-requires-existing-release-activation")
+        bound = False
+        finalized = False
+        def persist(row):
+            nonlocal bound
+            if c1_transaction is not None:
+                row = dict(row, c1_transaction=c1_transaction)
+                # Conservatively retain marker if the durable write is interrupted.
+                bound = True
+            write_journal(journal, row)
+        def finalize():
+            nonlocal finalized
+            if c1_transaction is not None:
+                _finalize_c1(journal, c1_finalize, c1_transaction)
+                finalized = True
+        if runtime_preflight is not None:
+            runtime_preflight()
         if runtime_apply is not None and migration_policy not in ("no-data-change", "backward-compatible"):
             raise ValueError("migration-compatibility-unverified")
         if journal_block(journal):
@@ -253,10 +308,11 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             raise ValueError("installation-marker-present")
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with os.fdopen(fd, "wb") as stream:
+            if c1_transaction is not None:
+                stream.write(c1_marker_bytes(c1_transaction))
+            stream.flush()
+            os.fsync(stream.fileno())
         _sync_directory(marker.parent)
         try:
             backup_receipt = verify_backup(backup, now)
@@ -267,14 +323,14 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                 if previous is None or not previous.is_absolute():
                     raise ValueError("runtime-previous-release-required")
                 verify_release(previous)
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "switching",
+            persist({"schema": RECEIPT_SCHEMA, "state": "switching",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(Path(os.readlink(current))) if Path(current).is_symlink() else None,
                                     "created": now.isoformat(),
                                     "runtime_required": runtime_apply is not None,
                                     "migration_policy": migration_policy})
             previous = _point(current, Path(release))
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "verifying",
+            persist({"schema": RECEIPT_SCHEMA, "state": "verifying",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
                                     "created": now.isoformat(),
@@ -295,7 +351,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         runtime_apply(previous)
                         smoke()
                 except Exception as failure:
-                    write_journal(journal, {
+                    persist({
                         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
                         "target": str(Path(release).resolve()),
                         "previous": str(previous) if previous else None,
@@ -303,7 +359,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         "migration_policy": migration_policy,
                         "commercial_recovery_verified": False})
                     raise ValueError("runtime-rollback-unverified") from failure
-                write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "rolled-back",
+                persist({"schema": RECEIPT_SCHEMA, "state": "rolled-back",
                                         "target": str(Path(release).resolve()),
                                         "previous": str(previous) if previous else None,
                                         "created": now.isoformat(),
@@ -311,8 +367,9 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                                         "recovery_scope": "runtime-only" if runtime_apply else "pointer-only",
                                         "migration_policy": migration_policy,
                                         "commercial_recovery_verified": False})
+                finalize()
                 raise ValueError("smoke-failed-rolled-back")
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "succeeded",
+            persist({"schema": RECEIPT_SCHEMA, "state": "succeeded",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
                                     "created": now.isoformat(),
@@ -325,7 +382,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                 except OSError:
                     # The runtime change succeeded but permanent enablement
                     # could not be recorded: never report a clean success.
-                    write_journal(journal, {
+                    persist({
                         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
                         "reason": "activation-record-failed",
                         "target": str(Path(release).resolve()),
@@ -333,25 +390,71 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         "runtime_required": runtime_apply is not None,
                         "migration_policy": migration_policy})
                     raise ValueError("activation-record-failed")
+            finalize()
             receipt.update(state="succeeded", verified=True, previous=str(previous) if previous else None)
         finally:
-            if not journal_block(journal):
+            if not journal_block(journal) and (not bound or finalized):
                 marker.unlink(missing_ok=True)
                 _sync_directory(marker.parent)
     return receipt
 
 
+def _finalize_c1(journal, callback, transaction):
+    """Outer terminal receipt remains authoritative; retry rather than reverse it."""
+    row = read_journal(journal)
+    if (row is None or row.get("c1_transaction") != transaction
+            or row.get("state") not in ("succeeded", "rolled-back")):
+        raise ValueError("c1-terminal-receipt-unverified")
+    expected = "committed" if row["state"] == "succeeded" else "rolled-back"
+    try:
+        result = callback(dict(row))
+        if (type(result) is not dict or result.get("state") != expected
+                or result.get("transaction") != transaction):
+            raise ValueError("c1-finalization-evidence-unverified")
+        if read_journal(journal) != row:
+            raise ValueError("c1-outer-receipt-drift")
+    except Exception as exc:
+        # Keep the outer decision intact. In particular never mark a confirmed
+        # release rolled back merely because old-container retirement failed.
+        raise ValueError("c1-finalization-required") from exc
+    return result
+
+
 def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
-            lock_factory=None, marker=None):
+            lock_factory=None, marker=None, runtime_preflight=None, c1_finalize=None):
     """Reconcile an interrupted transaction; never promotes on ambiguity."""
     if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
         raise ValueError("runtime-recovery-lock-smoke-marker-required")
     with (lock_factory or contextlib.nullcontext)():
-        return _recover(current=current, journal=journal, smoke=smoke,
-                        runtime_apply=runtime_apply, marker=marker)
+        row = read_journal(journal)
+        transaction = row.get("c1_transaction") if row else None
+        if transaction is not None:
+            if (not isinstance(transaction, str) or not CID_TEXT.fullmatch(transaction)
+                    or not callable(c1_finalize) or runtime_apply is None
+                    or runtime_preflight is None or lock_factory is None or marker is None):
+                raise ValueError("c1-recovery-finalizer-required")
+            if Path(marker).exists() or Path(marker).is_symlink():
+                require_c1_marker(marker, transaction)
+            elif row.get("state") not in ("succeeded", "rolled-back"):
+                raise ValueError("c1-installation-marker-missing")
+        elif c1_finalize is not None:
+            raise ValueError("unbound-c1-finalizer")
+        elif marker is not None and (Path(marker).exists() or Path(marker).is_symlink()):
+            if read_installation_marker(marker) != b"":
+                raise ValueError("unbound-installation-marker")
+        if runtime_preflight is not None:
+            runtime_preflight()
+        result = _recover(current=current, journal=journal, smoke=smoke,
+                          runtime_apply=runtime_apply, marker=marker,
+                          defer_marker=transaction is not None)
+        if transaction is not None and result["state"] in ("succeeded", "rolled-back"):
+            _finalize_c1(journal, c1_finalize, transaction)
+            Path(marker).unlink(missing_ok=True)
+            _sync_directory(Path(marker).parent)
+        return result
 
 
-def _recover(*, current, journal, smoke, runtime_apply, marker):
+def _recover(*, current, journal, smoke, runtime_apply, marker, defer_marker=False):
     row = read_journal(journal)
     if row is None:
         return {"state": "nothing-to-recover"}
@@ -387,8 +490,9 @@ def _recover(*, current, journal, smoke, runtime_apply, marker):
             return {"state": "reconciliation-required"}
         write_journal(journal, dict(row, state="rolled-back", recovered=True,
                                    recovery_scope="runtime-only", commercial_recovery_verified=False))
-        Path(marker).unlink(missing_ok=True)
-        _sync_directory(Path(marker).parent)
+        if not defer_marker:
+            Path(marker).unlink(missing_ok=True)
+            _sync_directory(Path(marker).parent)
         return {"state": "rolled-back", "previous": previous, "recovery_scope": "runtime-only",
                 "commercial_recovery_verified": False}
     if pointer == previous or pointer is None:
@@ -469,7 +573,7 @@ def _append_ledger(path, row):
 
 
 def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime_apply=None,
-                migration_policy="unknown"):
+                migration_policy="unknown", runtime_preflight=None):
     """One fixed-path transaction; refuses until the runtime activation contract exists."""
     if not isinstance(sha, str) or not SHA_TEXT.fullmatch(sha):
         raise ValueError("invalid-sha")
@@ -526,7 +630,7 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
                          lock_factory=(lambda: operations_lock(root / "ops.lock")) if root else operations_lock,
                          migration_policy=policy,
                          activation=activation if runtime_apply is not None else None,
-                         runtime_apply=runtime_apply)
+                         runtime_apply=runtime_apply, runtime_preflight=runtime_preflight)
     except ValueError as exc:
         _append_ledger(ledger, dict(receipt, state="failed", reason=str(exc)[:60]))
         raise
@@ -539,7 +643,8 @@ def cli_install(*, sha, correlation_id, base=None, smoke=None, now=None, runtime
     return row
 
 
-def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=None):
+def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=None,
+         runtime_preflight=None):
     import argparse
     parser = argparse.ArgumentParser(description="Fixed production release executor; no arbitrary commands.")
     parser.add_argument("--sha", required=True)
@@ -549,7 +654,7 @@ def main(argv=None, *, runtime_apply=None, migration_policy="unknown", smoke=Non
     try:
         row = cli_install(sha=args.sha, correlation_id=args.correlation_id, base=args.base,
                           runtime_apply=runtime_apply, migration_policy=migration_policy,
-                          smoke=smoke)
+                          smoke=smoke, runtime_preflight=runtime_preflight)
     except (ValueError, OSError) as exc:
         reason = str(exc)[:60] if isinstance(exc, ValueError) else "io-error"
         print(json.dumps({"schema": CLI_SCHEMA, "state": "blocked", "reason": reason}, sort_keys=True))

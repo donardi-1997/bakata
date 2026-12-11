@@ -15,6 +15,9 @@ namespace Bakata\Core;
 
 defined('ABSPATH') || exit;
 
+require_once __DIR__ . '/src/Observability/C1SchedulerContainment.php';
+\Bakata\Core\Observability\C1SchedulerContainment::register();
+
 require_once __DIR__ . '/src/WhatsApp/Contracts.php';
 require_once __DIR__ . '/src/WhatsApp/DryRun.php';
 require_once __DIR__ . '/src/WhatsApp/Config.php';
