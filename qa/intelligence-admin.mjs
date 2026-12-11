@@ -481,14 +481,33 @@ try {
   await page.goto(campaignLink.href);
   await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   const campaign=page.locator('#bk-marketing-campaign');
-  const campaignId=await campaign.locator('option').nth(1).getAttribute('value');
-  assert(campaignId);
-  await campaign.selectOption(campaignId);
-  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId),page.getByRole('button',{name:'Filtrar creatividades'}).click()]);
+  const campaignId=campaignLink.searchParams.get('bk_campaign');
   const variants=page.locator('table').filter({has:page.locator('caption',{hasText:'Creatividades'})});
-  assert((await variants.locator('tbody tr').count())>0);
-  for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
-  await page.getByRole('link',{name:'Limpiar filtros',exact:true}).click();
+  const assertFilteredCampaign=async()=>{
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),campaignId);
+    assert((await variants.locator('tbody tr').count())>0);
+    for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
+    for(const key of ['bk_product','bk_experiment','bk_evaluation']) assert.equal(new URL(page.url()).searchParams.get(key),campaignLink.searchParams.get(key));
+  };
+  await assertFilteredCampaign();
+  const clearMarketingFilters=async()=>{
+    await Promise.all([
+      page.waitForURL(u=>!u.searchParams.has('bk_campaign')&&u.searchParams.get('bk_evaluation')===campaignLink.searchParams.get('bk_evaluation'),{waitUntil:'domcontentloaded'}),
+      page.getByRole('link',{name:'Limpiar filtros',exact:true}).click()
+    ]);
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),'');
+  };
+  // Start from the unfiltered URL so waitForURL cannot resolve on the old document.
+  await clearMarketingFilters();
+  await campaign.selectOption(campaignId);
+  await Promise.all([
+    page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId,{waitUntil:'domcontentloaded'}),
+    page.getByRole('button',{name:'Filtrar creatividades'}).click()
+  ]);
+  await assertFilteredCampaign();
+  await clearMarketingFilters();
   await page.screenshot({path:new URL('intelligence-marketing-desktop.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.locator('.bk-intel .bk-kpis').first().evaluate(el=>el.scrollWidth<=el.clientWidth+2),'marketing KPIs fit mobile');
