@@ -6,12 +6,14 @@ After=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 /usr/local/lib/bakata/bakata_prod_boot.py start
-ExecStop=/usr/bin/python3 /usr/local/lib/bakata/bakata_prod_boot.py stop
+ExecStart=/usr/bin/python3 /usr/local/lib/bakata/scripts/bakata_prod_boot.py start
+ExecStop=/usr/bin/python3 /usr/local/lib/bakata/scripts/bakata_prod_boot.py stop
 TimeoutStartSec=300
 TimeoutStopSec=100
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The shared operations lock lives here; release and PKI custody stay read-only.
+ReadWritePaths=/run/lock
 ProtectHome=yes
 PrivateTmp=yes
