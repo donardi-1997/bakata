@@ -165,5 +165,110 @@ class ProductionReceiptTests(unittest.TestCase):
                 self.match(row, binding)
 
 
+
+class ReceiptTransportTests(unittest.TestCase):
+    def setUp(self):
+        import base64
+        import hashlib
+        import io
+        from unittest.mock import Mock
+        import release_receipt_transport as transport
+        self.transport = transport
+        self.receipt, self.expected = ProductionReceiptTests().evidence()
+        self.time = dict(started_at="2026-12-11T13:20:00Z", now="2026-12-11T13:30:00Z")
+        self.raw = json.dumps(self.receipt, sort_keys=True, separators=(",", ":")).encode()
+        self.checksum = base64.b64encode(hashlib.sha256(self.raw).digest()).decode()
+        self.digest = hashlib.sha256(self.raw).hexdigest()
+        self.version = "opaque-version-1"
+        self.client = Mock()
+        self.client.put_object.return_value = {
+            "VersionId": self.version, "ChecksumSHA256": self.checksum,
+            "ServerSideEncryption": "AES256"}
+        self.client.get_object.return_value = {
+            "VersionId": self.version, "ChecksumSHA256": self.checksum,
+            "ServerSideEncryption": "AES256", "ContentType": "application/json",
+            "ContentLength": len(self.raw), "Body": io.BytesIO(self.raw)}
+
+    def publish(self):
+        return self.transport.publish(self.client, self.receipt, self.expected, **self.time)
+
+    def read(self):
+        return self.transport.read(self.client, self.expected, version_id=self.version,
+                                   receipt_sha256=self.digest, **self.time)
+
+    def test_conditional_write_and_versioned_read(self):
+        tx = self.transport
+        publication = self.publish()
+        self.assertFalse(publication["deployment_verified"])
+        self.assertEqual(publication["receipt_sha256"], self.digest)
+        args = self.client.put_object.call_args.kwargs
+        self.assertEqual(args, dict(Bucket=tx.BUCKET, Key=tx.receipt_key(self.expected["correlation_id"]),
+            Body=self.raw, ExpectedBucketOwner=tx.ACCOUNT, ContentType="application/json",
+            ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
+            ChecksumSHA256=self.checksum, IfNoneMatch="*"))
+        result = self.read()
+        self.assertEqual(result["state"], "verifying")
+        self.assertFalse(result["deployment_verified"])
+        self.client.get_object.assert_called_once_with(
+            Bucket=tx.BUCKET, Key=args["Key"], VersionId=self.version,
+            ExpectedBucketOwner=tx.ACCOUNT, ChecksumMode="ENABLED")
+        self.assertTrue(self.client.get_object.return_value["Body"].closed)
+
+    def test_invalid_receipt_never_writes(self):
+        self.receipt["observed_runtime_digest"] = "f"*64
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.client.put_object.assert_not_called()
+
+    def test_lost_response_and_missing_version_never_retry(self):
+        self.client.put_object.side_effect = TimeoutError("untrusted diagnostic")
+        with self.assertRaisesRegex(ValueError, "^receipt-publication-reconciliation-required$"):
+            self.publish()
+        self.client.put_object.assert_called_once()
+        self.client.get_object.assert_not_called()
+        self.client.put_object.reset_mock(side_effect=True)
+        self.client.put_object.return_value["VersionId"] = "null"
+        with self.assertRaisesRegex(ValueError, "reconciliation-required"):
+            self.publish()
+        self.client.put_object.assert_called_once()
+
+    def test_reject_drift_and_close_body(self):
+        import io
+        for key, value in (("VersionId", "other"), ("ChecksumSHA256", "wrong"),
+                           ("ContentLength", 9000), ("ContentType", "text/plain"),
+                           ("ServerSideEncryption", None), ("DeleteMarker", True),
+                           ("Body", None)):
+            with self.subTest(key=key):
+                self.setUp()
+                if key == "Body":
+                    value = io.BytesIO(b"x"*len(self.raw))
+                self.client.get_object.return_value[key] = value
+                body = self.client.get_object.return_value["Body"]
+                with self.assertRaises(ValueError):
+                    self.read()
+                self.assertTrue(body.closed)
+        self.setUp()
+        self.digest = "f"*64
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_exact_object_policies(self):
+        tx = self.transport
+        policies = tx.proposed_session_policies(self.expected["correlation_id"], self.version)
+        publisher = policies["publisher"]["Statement"][0]
+        reader = policies["reader"]["Statement"][0]
+        self.assertEqual(publisher["Action"], "s3:PutObject")
+        self.assertEqual(reader["Action"], "s3:GetObjectVersion")
+        self.assertEqual(publisher["Resource"], reader["Resource"])
+        self.assertNotIn("*", publisher["Resource"])
+        self.assertEqual(publisher["Condition"]["StringEquals"]["s3:if-none-match"], "*")
+        self.assertEqual(reader["Condition"]["StringEquals"]["s3:VersionId"], self.version)
+        for invalid in ("", "../other", "a"*63, "A"*64):
+            with self.assertRaises(ValueError):
+                tx.receipt_key(invalid)
+        with self.assertRaises(ValueError):
+            tx.proposed_session_policies(self.expected["correlation_id"], "null")
+
+
 if __name__ == "__main__":
     unittest.main()
