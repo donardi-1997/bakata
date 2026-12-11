@@ -472,3 +472,12 @@
 .bk-intel .bk-product-filters input, .bk-intel .bk-product-filters select { max-width: 100%; }
 .bk-intel #bk-catalog-actions, .bk-intel #bk-dossier-actions { margin: 0 0 1rem; }
 @media(max-width:782px) { .bk-intel .bk-product-filters .bk-filters label { flex: 1 1 100%; } .bk-intel .bk-product-filters .bk-filters input, .bk-intel .bk-product-filters .bk-filters select { width: 100%; } }
+
+/* Dossier: visible decision states, compact navigation and native disclosures. */
+.bk-intel #bk-product-progress .bk-dossier-status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.6rem; margin:.65rem 0 0; padding:0; list-style:none; }
+.bk-intel #bk-product-progress .bk-dossier-status-grid li { display:flex; flex-direction:column; align-items:flex-start; gap:.4rem; min-width:0; margin:0; padding:.65rem; border:1px solid var(--bk-border); border-radius:var(--bk-radius); }
+.bk-intel #bk-product-progress .bk-dossier-status-grid a { font-weight:600; }
+.bk-intel .bk-dossier-disclosure { margin:.6rem 0; padding:.55rem .7rem; border:1px solid var(--bk-border); border-radius:var(--bk-radius); overflow-wrap:anywhere; }
+.bk-intel .bk-dossier-disclosure > summary { cursor:pointer; font-weight:600; min-height:1.6rem; }
+.bk-intel .bk-dossier-disclosure[open] > summary { margin-bottom:.65rem; }
+@media(max-width:782px) { .bk-intel .bk-dossier-disclosure > summary { min-height:44px; } }

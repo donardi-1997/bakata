@@ -5,6 +5,8 @@ persistent history and audit trail of deploy requests; it never contains
 tokens, credentials or free text. The reviewed deploy adapter is its only
 writer (fixed S3 key below); the browser can never write it.
 """
+import datetime as dt
+import hashlib
 import json
 import re
 
@@ -146,3 +148,90 @@ def summary(rows):
         targets[target] = None if last is None else {"sha": last["sha"], "state": last["state"],
                                                     "verified": last["verified"]}
     return {"entries": len(rows or []), "counts": counts, "targets": targets}
+
+
+# BCO production evidence admission. This is a pure contract, not an
+# authenticated evidence transport or authority to append a success.
+PROD_RECEIPT_SCHEMA = "bakata-control-prod-receipt-v1"
+PROD_NODE = "mi-071156ed6317fad48"
+PROD_DOCUMENT = "Bakata-Prod-Deploy"
+PROD_CHECKS = frozenset(("runtime_inventory", "wordpress", "woocommerce",
+                         "mariadb", "bakata_core", "proxy", "security"))
+COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+PROD_BINDING = frozenset(("sha", "correlation_id", "target", "ci_run",
+                          "ci_attempt", "artifact_id", "github_digest",
+                          "runtime_digest", "run_id", "run_attempt",
+                          "command_id", "managed_node", "document", "document_version"))
+PROD_FIELDS = PROD_BINDING | {"schema", "state", "observed_at",
+    "backup_receipt_sha256", "restore_receipt_sha256", "previous_runtime_digest",
+    "observed_runtime_digest", "checks", "commercial_recovery_verified"}
+
+
+def _hex(value, regex):
+    return isinstance(value, str) and regex.fullmatch(value) is not None
+
+
+def _utc_stamp(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError("invalid-receipt-time")
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("invalid-receipt-time") from None
+    if stamp.tzinfo is None:
+        raise ValueError("invalid-receipt-time")
+    return stamp.astimezone(dt.timezone.utc)
+
+
+def match_production_receipt(receipt, expected, *, started_at, now):
+    """Check evidence against an independently authenticated request context.
+
+    The caller must obtain expected from the durable request and trusted run,
+    command and runtime-manifest records; receipt from a restricted host
+    evidence channel. This function does not authenticate either source,
+    verify the referenced backup/restore receipts or append to the ledger.
+    """
+    if (type(receipt) is not dict or set(receipt) != PROD_FIELDS
+            or receipt.get("schema") != PROD_RECEIPT_SCHEMA
+            or type(expected) is not dict or set(expected) != PROD_BINDING):
+        raise ValueError("invalid-production-receipt")
+    for key in ("ci_run", "ci_attempt", "artifact_id", "run_id", "run_attempt"):
+        if not _positive(receipt[key]) or not _positive(expected[key]):
+            raise ValueError("invalid-receipt-reference")
+    if any(type(receipt[k]) is not type(expected[k]) or receipt[k] != expected[k]
+           for k in PROD_BINDING):
+        raise ValueError("receipt-binding-mismatch")
+    if (receipt["target"] != "production" or receipt["managed_node"] != PROD_NODE
+            or receipt["document"] != PROD_DOCUMENT or receipt["document_version"] != "1"
+            or not _hex(receipt["sha"], SHA)
+            or not _hex(receipt["correlation_id"], CID)
+            or not _hex(receipt["command_id"], COMMAND_ID)
+            or not _hex(receipt["github_digest"], re.compile(r"sha256:[0-9a-f]{64}"))):
+        raise ValueError("invalid-receipt-reference")
+    identity = {key: receipt[key] for key in
+                ("sha", "target", "ci_run", "ci_attempt", "artifact_id")}
+    correlation = hashlib.sha256(json.dumps(identity, sort_keys=True,
+                          separators=(",", ":")).encode()).hexdigest()
+    if correlation != receipt["correlation_id"]:
+        raise ValueError("receipt-correlation-mismatch")
+    for key in ("runtime_digest", "observed_runtime_digest",
+                "previous_runtime_digest", "backup_receipt_sha256", "restore_receipt_sha256"):
+        if not _hex(receipt[key], CID):
+            raise ValueError("invalid-receipt-digest")
+    if receipt["observed_runtime_digest"] != receipt["runtime_digest"]:
+        raise ValueError("receipt-runtime-mismatch")
+    if (receipt["state"] != "succeeded"
+            or receipt["commercial_recovery_verified"] is not False
+            or type(receipt["checks"]) is not dict
+            or set(receipt["checks"]) != PROD_CHECKS
+            or any(value != "pass" for value in receipt["checks"].values())):
+        raise ValueError("receipt-success-unverified")
+    started, observed, current = map(_utc_stamp, (started_at, receipt["observed_at"], now))
+    if not started <= observed <= current:
+        raise ValueError("receipt-time-outside-request")
+    # Exact matching only. No claim of provenance or deployment success.
+    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    return {"contract_matched": True, "deployment_verified": False,
+            "receipt_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+            "correlation_id": correlation, "sha": receipt["sha"],
+            "target": "production", "state": "verifying"}
