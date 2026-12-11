@@ -10,6 +10,8 @@ on:
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketReturn.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketFixtureReceipt.php'
       - 'services/intelligence/intelligence/observed_market_return.py'
+      - 'services/intelligence/intelligence/observed_market_consumer.py'
+      - 'services/intelligence/tests/test_observed_market_consumer.py'
       - 'services/intelligence/intelligence/observed_market_journal.py'
       - 'services/intelligence/intelligence/observed_market_batch.py'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchRequest.php'
@@ -65,33 +67,62 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          packet=$(mktemp)
-          signed=$(mktemp)
-          trap 'rm -f "$packet" "$signed"; unset BAKATA_MARKET_FIXTURE_KEY_HEX' EXIT
           export BAKATA_MARKET_FIXTURE_KEY_HEX=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-          code="$(tail -n +2 scripts/test-visible-catalog-market-return-ci.php)"
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_MARKET_FIXTURE_MODE=export cli wp eval "$code" > "$packet"
-          PYTHONPATH=services/intelligence python3 - "$packet" > "$signed" <<'PY'
-          import json,os,sys,tempfile
+          trap 'unset BAKATA_MARKET_FIXTURE_KEY_HEX' EXIT
+          PYTHONPATH=services/intelligence python3 - <<'PY'
+          import json,os,subprocess,tempfile,time
           from pathlib import Path
           from intelligence.observed_market_journal import ObservedMarketJournal
-          from intelligence.observed_market_return import sign
+          from intelligence.observed_market_consumer import collect_fixture,deliver_fixture
           from intelligence.market_adapters import SearchResult,search_url
-          with open(sys.argv[1],encoding="utf-8") as f:
-              packet=json.load(f)
+          code=Path("scripts/test-visible-catalog-market-return-ci.php").read_text(encoding="utf-8").split("\n",1)[1]
+          clock=int(time.time())+30
+          def call(mode,raw=b""):
+              args=["docker","compose","run","--rm","-T","--no-deps","--pull","never",
+                    "-e","BAKATA_CI_FIXTURES=1","-e","BAKATA_MARKET_FIXTURE_MODE="+mode,
+                    "-e","BAKATA_MARKET_FIXTURE_CLOCK="+str(clock)]
+              if mode=="accept":
+                  args+=["-e","BAKATA_MARKET_FIXTURE_KEY_HEX"]
+              p=subprocess.run(args+["cli","wp","eval",code],input=raw,capture_output=True,timeout=80)
+              if p.returncode or len(p.stdout)>262144:
+                  raise RuntimeError("Fixture CLI "+mode+" refused or unconfirmed")
+              return json.loads(p.stdout)
+          packet=call("export")
           snap,now=packet["snapshot"],packet["now"]
+          searches=[]
+          writes=[]
           def fixture(source,query):
+              searches.append(source.source)
               return SearchResult(source.source,query,search_url(source,query),"ok","fixture","a"*64,())
+          def inspect(request_id):
+              return call("inspect",request_id.encode("ascii"))
+          def accept(env):
+              writes.append(True)
+              return call("accept",json.dumps(env).encode("utf-8"))
           with tempfile.TemporaryDirectory() as tmp:
               journal=ObservedMarketJournal.initialize(Path(tmp)/"journal.sqlite",budget=1)
               try:
-                  result=journal.run_fixture([snap],["easy"],now=now,search_budget=1,searcher=fixture)
-                  env=sign(journal,result["batch_id"],snap,now=now,key=bytes.fromhex(os.environ["BAKATA_MARKET_FIXTURE_KEY_HEX"]))
-                  print(json.dumps(env))
+                  result=collect_fixture(journal,[snap],["easy"],now=now,search_budget=1,searcher=fixture)
+                  batch=result["batch_id"]
+                  def deliver():
+                      return deliver_fixture(journal,batch,[snap],now=clock,
+                          key=bytes.fromhex(os.environ["BAKATA_MARKET_FIXTURE_KEY_HEX"]),
+                          inspect=inspect,accept=accept)
+                  # Share one bounded synthetic clock across this disposable rehearsal.
+                  first=deliver()
+                  assert first["delivery_state"]=="complete" and first["results"][0]["state"]=="received",first["results"][0]["state"]
+                  second=deliver()
+                  assert second["delivery_state"]=="complete" and second["results"][0]["state"]=="already-received",second["results"][0]["state"]
+                  assert searches==["easy"] and len(writes)==1
+                  r=inspect(snap["request_id"])
+                  slot=r["evidence"]["slots"][0]
+                  assert slot["state"]=="ok" and slot["returned"]==0 and slot["references"]==[]
+                  assert not r["commercial_authorized"]
               finally:
                   journal.close()
+          print("Python signed exact WordPress snapshot and durable PHP receipt PASS")
+          print("Fixture consumer verified delivery and read-only replay PASS")
           PY
-          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_MARKET_FIXTURE_MODE=receive -e BAKATA_MARKET_FIXTURE_KEY_HEX cli wp eval "$code" < "$signed"
       - name: Observed pilot read-only readiness preflight
         run: |
           set -euo pipefail
