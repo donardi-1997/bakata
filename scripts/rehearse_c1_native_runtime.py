@@ -15,12 +15,13 @@ import time
 import rehearse_c1_prod_topology as f
 from bakata_c1_runtime_profile import CommerceRuntime
 from bakata_c1_release_callbacks import ReleaseCallbacks
+from bakata_c1_descriptor import PreparedStore, require_boot_clear
 from test_bakata_prod_release_executor import backup_fixture, NOW
 from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "a6523c95208cd33d2847febe84c513bcde7dc2ee"
+f.TOPOLOGY = "c8932cbb7531bfaa2ded3c62ebf3716a3b77aab7"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 
@@ -242,23 +243,15 @@ def integrated_trial(fixture, old, new, phase):
               "phase": "prepared", "old_release": old.name, "new_release": new.name,
               "old_policy": policy, "candidate_id": None, "base_ip": "172.20.0.3",
               "base_network_id": f.one("network", up.NETWORK)["Id"], "database_id": f.row(up.DB)["id"]}
-    descriptor = root/"prepared.json"
-    with os.fdopen(os.open(descriptor, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600), "w") as stream:
-        json.dump(record, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    fd = os.open(root, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    with outer.operations_lock(root/"lock"):
+        PreparedStore(journal.Journal(root/"transaction.json")).save(record)
     backup = backup_fixture(root/"backups")
     marker = root/"installation-in-progress"
     outer._point(root/"current", old)
 
     def arguments(checkpoint=None, fail_smoke=False):
         # Reconstruct from fixture-owned durable descriptor on every process.
-        prepared = journal.validate(json.loads(descriptor.read_text()))
+        prepared = PreparedStore(journal.Journal(root/"transaction.json")).read(record["transaction"])
         backend = NativeBackend(root, prepared)
         ledger = journal.Journal(root/"transaction.json")
         callbacks = ReleaseCallbacks(prepared, ledger, backend, checkpoint)
@@ -317,6 +310,9 @@ def integrated_trial(fixture, old, new, phase):
     assert not marker.exists()
     assert not (root/"transaction.json").exists()
     assert (root/("terminal-"+record["transaction"]+".json")).is_file()
+    assert require_boot_clear(ledger=journal.Journal(root/"transaction.json"),
+                              outer_path=root/"outer.json", marker=marker,
+                              policy_present=True, current=expected) == "clear"
     assert f.row(up.DB)["id"] == record["database_id"]
     assert f.row(up.WP)["networks"][up.NETWORK]["IPAddress"] == record["base_ip"]
     assert f.one("container", policy["gateway_id"])["Id"] == policy["gateway_id"]
