@@ -59,3 +59,23 @@ del WordPress desechable, lo usa en el journal Python con respuesta vacía
 sintética, firma con clave efímera de CI, y verifica/acepta/relee el paquete
 en PHP. Los tests de persistencia ejercitan además referencia no vacía,
 retransmisión, conflicto, caducidad, corrupción y acceso no autorizado.
+
+## Presentación del expediente y separación de fixtures
+
+El expediente conserva sus secciones y referencias manuales. Añade un ancla
+"Investigación de mercado" dentro del mismo expediente (sin menú nuevo). En
+la vista normal solo indica que la integración operativa no está habilitada;
+no carga la clase ni lee la tabla de recibos de CI. Se conservan sin cambios
+los indicadores, la prioridad, la equivalencia, los cálculos y las decisiones.
+La vista previa CLI `ObservedMarketFixtureReceipt::preview` obtiene el recibo
+exacto por request_id y usa el mismo bloque de presentación bajo el gate
+fixtureOperator. Los resultados sintéticos se rotulan como SOLO PRUEBAS y
+no son enlaces externos: títulos y URLs se escapan como texto, precio COP
+usa 100 unidades menores por peso, moneda/desconocido no se inventa.
+Se distinguen recibos vigentes e históricos, respuesta vacía, bloqueo, error,
+incertidumbre y no intento. No se suman a referencias reales ni se incorporan
+al grounding. Las pruebas PHP verifican datos del recibo persistido,
+escape de títulos, historial y actor; Playwright verifica el estado
+deshabilitado y la navegación del expediente en móvil. No se registra ruta
+CLI nueva ni pantalla productiva de resultados. La admisión comercial y la
+integración real de evidencia quedan pendientes.

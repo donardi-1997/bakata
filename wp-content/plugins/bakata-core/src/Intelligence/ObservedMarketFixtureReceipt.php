@@ -117,6 +117,13 @@ final class ObservedMarketFixtureReceipt
             $wpdb->suppress_errors($prior);
         }
     }
+    /** Isolated CLI presentation rehearsal; no route or fixture table read on the web. */
+    public static function preview(string $request,int $now): string {
+        ObservedMarketReturn::fixtureOperator();
+        $receipt=self::inspect($request,$now);
+        if ($receipt===null) throw new \InvalidArgumentException('Fixture receipt missing');
+        return ObservedMarketEvidence::automatedMarketMarkup($receipt);
+    }
     /** Exact request history only. Historical evidence never becomes current again by identity alone. */
     public static function inspect(string $request,int $now): ?array {
         ObservedMarketReturn::fixtureOperator();self::hex($request);self::clock($now);

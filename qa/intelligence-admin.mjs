@@ -419,6 +419,12 @@ try {
   await researchTrace.locator('summary').click();
   assert.equal(await researchTrace.evaluate(el=>el.open),true);
   await researchTrace.locator('summary').click();
+  const autoMarket=page.locator('#bk-product-market-auto');
+  await autoMarket.getByText('Integración operativa no habilitada',{exact:true}).waitFor();
+  assert.equal(await autoMarket.locator('table,form,a').count(),0);
+  assert.doesNotMatch(await autoMarket.innerText(),/SOLO PRUEBAS|39\.900,00 COP/);
+  assert.equal(await detailNav.getByRole('link',{name:'Investigación de mercado',exact:true}).getAttribute('href'),'#bk-product-market-auto');
+  assert(await autoMarket.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'automated market status fits mobile');
   const progress=page.locator('#bk-product-progress');
   assert.equal(await progress.locator('.bk-dossier-status-grid li').count(),6);
   assert(await progress.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'dossier status fits mobile');
