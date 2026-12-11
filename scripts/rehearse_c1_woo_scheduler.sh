@@ -31,7 +31,7 @@ cat >"$temp/guard.php" <<'PHP'
 // Fixture only. Real WordPress hooks, no provider traffic.
 add_filter('pre_http_request', static fn() => new WP_Error('fixture-no-http','Fixture HTTP disabled'), PHP_INT_MAX);
 require '/fixtures/containment.php';
-if (getenv('C1_FIXTURE_CONTAINMENT') === '1') {
+if (getenv('C1_FIXTURE_CONTAINMENT') === '1' || is_file('/fixtures/enable-containment')) {
     define('BAKATA_C1_DISABLE_ASYNC_RUNNER',true);
 }
 \Bakata\Core\Observability\C1SchedulerContainment::register();
@@ -58,6 +58,11 @@ if (apply_filters('action_scheduler_allow_async_request_runner',true) !== $expec
     throw new RuntimeException('effective filter mismatch');
 if (wc_orders_count('processing') !== 0 || wp_count_posts('product')->publish !== 0)
     throw new RuntimeException('unexpected commercial mutation');
+if (!$expected) {
+    $evidence = \Bakata\Core\Observability\C1SchedulerContainment::evidence();
+    if (count($evidence) !== 6 || in_array(false, $evidence, true))
+        throw new RuntimeException('effective containment evidence mismatch');
+}
 echo 'C1_NATIVE_AS_GATE '.($expected?'DEFAULT_ALLOW':'CONTAINMENT_DENY')." PASS\n";
 PHP
 chmod 644 "$temp/"*
@@ -101,5 +106,23 @@ test "$(cli plugin get woocommerce --field=version)" = 11.3.1
 C1_FIXTURE_CONTAINMENT=1 cli plugin activate woocommerce
 cli plugin is-active woocommerce
 C1_FIXTURE_CONTAINMENT=0 cli eval-file /fixtures/probe.php
+C1_FIXTURE_CONTAINMENT=1 cli eval-file /fixtures/probe.php
+# Native route probes with the opt-in guard, confined to this synthetic WP.
+touch "$temp/enable-containment"
+chmod 644 "$temp/enable-containment"
+# A direct wp-cron.php invocation must terminate in the guard, not run jobs.
+cron_rc=0
+cron_output=$(docker exec --user 33:33 "$wp" php /var/www/html/wp-cron.php 2>&1) || cron_rc=$?
+test "$cron_rc" -eq 0 || test "$cron_rc" -eq 1
+case "$cron_output" in
+  *"Scheduler temporarily unavailable."*) ;;
+  *) echo 'C1 direct cron guard did not execute' >&2; exit 2 ;;
+esac
+# Real HTTP dispatch to the native anonymous AJAX route (loopback only).
+docker exec --user 33:33 "$wp" php -r '
+$context=stream_context_create(["http"=>["method"=>"POST","header"=>"Content-Type: application/x-www-form-urlencoded\r\nHost: localhost\r\n","content"=>"action=as_async_request_queue_runner","ignore_errors"=>true,"timeout"=>15]]);
+$body=file_get_contents("http://127.0.0.1/wp-admin/admin-ajax.php",false,$context);
+if (!isset($http_response_header[0]) || !preg_match("/^HTTP\/\d(?:\.\d)? 503(?: |$)/",$http_response_header[0]) || !is_string($body) || !str_contains($body,"Scheduler temporarily unavailable.")) exit(2);
+echo "C1_NATIVE_AS_AJAX_DENIED PASS\n";'
 C1_FIXTURE_CONTAINMENT=1 cli eval-file /fixtures/probe.php
 echo 'C1_NATIVE_AS_GATE PASS; no queue execution requested; no provider data'
