@@ -4,6 +4,7 @@ on:
     paths:
       - 'infra/ecr/**'
       - 'scripts/ecr_release_preflight.py'
+      - '.github/workflows/ecr-bootstrap-build.yml'
       - 'scripts/ecr_access_audit.py'
       - 'scripts/test_ecr_access_audit.py'
       - 'scripts/test_ecr_release_preflight.py'
@@ -11,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run:
-        description: Exact candidate workflow run ID on this protected release commit
+        description: Exact security workflow or bootstrap build run ID on this protected release commit
         required: true
         type: string
       source_attempt:
@@ -62,13 +63,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/ecr-preflight/bundles" "$RUNNER_TEMP/ecr-preflight/evidence"
+          mkdir -p "$RUNNER_TEMP/ecr-preflight/bundles" "$RUNNER_TEMP/ecr-preflight/evidence" "$RUNNER_TEMP/ecr-preflight/baseline"
           root="$RUNNER_TEMP/ecr-preflight"
           api="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$SOURCE_ATTEMPT"
           gh api "$api" > "$root/run.json"
           gh api --paginate --slurp "$api/jobs?per_page=100" > "$root/jobs.json"
           gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/bundles" \
             --pattern "*candidate-bundle-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/baseline" \
+            --pattern "supply-image-*-$SOURCE_RUN-$SOURCE_ATTEMPT"
           gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --dir "$root/evidence" \
             --name "consolidated-release-evidence-$SOURCE_RUN-$SOURCE_ATTEMPT"
       - name: Verify all 13 candidate archives and issue a non-authorizing receipt
@@ -80,7 +83,7 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/ecr-preflight"
           python3 scripts/ecr_release_preflight.py --run "$root/run.json" --jobs "$root/jobs.json" \
-            --bundles "$root/bundles" --evidence "$root/evidence" --commit "$GITHUB_SHA" \
+            --bundles "$root/bundles" --evidence "$root/evidence" --baseline "$root/baseline" --commit "$GITHUB_SHA" \
             --run-id "$SOURCE_RUN" --attempt "$SOURCE_ATTEMPT" --out "$root/receipt.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

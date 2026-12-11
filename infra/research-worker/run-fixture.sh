@@ -9,6 +9,8 @@ php -r '$db=new mysqli("127.0.0.1","fixture","ci-research-only","fixture",3306);
 wpcli() { wp --path=/opt/bakata/wp "$@"; }
 BAKATA_RESEARCH_BOOTSTRAP=1 wpcli core install --url=http://localhost --title='Isolated research fixture' --admin_user=sandbox_admin --admin_email=admin@example.invalid --admin_password=ci-research-admin-only --skip-email >&2
 wpcli eval 'if(home_url()!=="http://localhost" || site_url()!=="http://localhost" || wp_get_environment_type()!=="staging" || defined("BAKATA_DROPIFY_CATALOG_READ")) throw new RuntimeException("Invalid installed fixture identity");' >&2
+test "$(wpcli plugin get woocommerce --field=version)" = 11.3.1
+test "$(wpcli plugin get wc-dropi-integration --field=version)" = 4.7.3
 wpcli plugin activate woocommerce wc-dropi-integration >&2
 wpcli option update woocommerce_default_country CO >&2
 wpcli option update woocommerce_currency COP >&2

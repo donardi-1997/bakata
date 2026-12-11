@@ -1,0 +1,228 @@
+name: Security remediation experiments (manual only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      acknowledge_experimental_scans:
+        description: "Type EXPERIMENTAL to run the retained, non-promotable remediation probes."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-remediation-experiments-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  remediation-pilot:
+    if: github.event_name == 'workflow_dispatch' && inputs.acknowledge_experimental_scans == 'EXPERIMENTAL'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: wordpress-cli
+            base: wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
+            os: alpine
+          - target: python-slim
+            base: python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+            os: debian
+          - target: wordpress-apache
+            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+            os: debian-apache
+          - target: wordpress-research
+            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
+            os: debian-apache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build disposable patched candidate
+        env:
+          BASE: ${{ matrix.base }}
+          OS_FAMILY: ${{ matrix.os }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence" "$RUNNER_TEMP/patch-context"
+          [[ "$BASE" =~ ^(wordpress|python)@sha256:[a-f0-9]{64}$ ]]
+          case "$OS_FAMILY" in
+            alpine)
+              printf 'FROM %s\nUSER root\nRUN apk upgrade --no-cache\nUSER www-data\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
+              ;;
+            debian|debian-apache)
+              printf 'FROM %s\nRUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*\n' "$BASE" > "$RUNNER_TEMP/patch-context/Dockerfile"
+              ;;
+            *) exit 2 ;;
+          esac
+          docker build --pull --no-cache --platform linux/amd64 -t bakata-security-pilot:local "$RUNNER_TEMP/patch-context"
+          docker image inspect bakata-security-pilot:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          cp "$RUNNER_TEMP/patch-context/Dockerfile" "$RUNNER_TEMP/security-evidence/pilot.Dockerfile"
+      - name: Verify executable and original default user
+        env:
+          OS_FAMILY: ${{ matrix.os }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$OS_FAMILY" == alpine ]]; then
+            [[ "$(docker image inspect bakata-security-pilot:local --format '{{.Config.User}}')" == www-data ]]
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
+          elif [[ "$OS_FAMILY" == debian-apache ]]; then
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local --version
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-pilot:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-security-pilot:local -v
+          else
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-pilot:local --version
+          fi
+      - name: Generate patched candidate SBOM
+        shell: bash
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-pilot:local
+      - name: Scan patched candidate with original severity threshold
+        shell: bash
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-pilot:local
+      - name: Summarize vulnerability findings
+        if: always()
+        shell: bash
+        run: |
+          python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-remediation-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  upstream-alternative:
+    if: github.event_name == 'workflow_dispatch' && inputs.acknowledge_experimental_scans == 'EXPERIMENTAL'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: wordpress-cli
+            tag: wordpress:cli-3.0.1-php8.3
+          - target: python-bookworm
+            tag: python:3.12.16-slim-bookworm
+          - target: python-alpine
+            tag: python:3.12.16-alpine3.24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Resolve and test upstream candidate
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE_TAG: ${{ matrix.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-evidence"
+          docker pull --platform linux/amd64 "$SOURCE_TAG"
+          resolved="$(docker image inspect "$SOURCE_TAG" --format '{{index .RepoDigests 0}}')"
+          [[ "$resolved" =~ ^(wordpress|python)@sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$resolved" > "$RUNNER_TEMP/security-evidence/resolved-image.txt"
+          echo "Candidate: $resolved"
+          docker tag "$resolved" bakata-security-alternative:local
+          if [[ "$TARGET" == wordpress-cli ]]; then
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-security-alternative:local --version
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint wp bakata-security-alternative:local --info
+          else
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python bakata-security-alternative:local -c 'import sys, ssl, sqlite3; assert sys.version_info[:2] == (3, 12)'
+          fi
+      - name: Generate candidate SBOM
+        shell: bash
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-security-alternative:local
+      - name: Scan candidate with original severity threshold
+        shell: bash
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-security-alternative:local
+      - name: Summarize vulnerability findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-alternative-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  residual-remediation:
+    if: github.event_name == 'workflow_dispatch' && inputs.acknowledge_experimental_scans == 'EXPERIMENTAL'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - target: wordpress-apache
+            base: wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+          - target: wordpress-research
+            base: wordpress@sha256:9b46af6a41fd0dcb2e5cf85033a6350d05010356847ede1cfcac5cf94292eb26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/security-trivy
+      - name: Build minimal-package remediation candidate
+        env:
+          BASE: ${{ matrix.base }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/residual-context" "$RUNNER_TEMP/security-evidence"
+          [[ "$BASE" =~ ^(wordpress|ghcr.io/dgcosenza/mariadb)@sha256:[a-f0-9]{64}$ ]]
+          docker pull --platform linux/amd64 "$BASE"
+          original_user="$(docker image inspect "$BASE" --format '{{.Config.User}}')"
+          [[ "$original_user" =~ ^([A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?)?$ ]]
+          printf '%s\n' "$original_user" > "$RUNNER_TEMP/security-evidence/original-user.txt"
+          printf 'FROM %s\nUSER root\n' "$BASE" > "$RUNNER_TEMP/residual-context/Dockerfile"
+          cat >> "$RUNNER_TEMP/residual-context/Dockerfile" <<'EOF'
+          RUN set -eux; apt-get update; apt-get upgrade -y --no-install-recommends; \
+              apt-get -s purge linux-libc-dev > /tmp/removal-plan; cat /tmp/removal-plan; \
+              awk '$1 == "Remv" || $1 == "Purg" { if ($2 !~ /^(linux-libc-dev|libc6-dev|g[+][+]|g[+][+]-14|g[+][+]-x86-64-linux-gnu|g[+][+]-14-x86-64-linux-gnu|libstdc[+][+]-14-dev)$/) exit 1 }' /tmp/removal-plan; \
+              apt-get purge -y linux-libc-dev; \
+              rm -f /tmp/removal-plan; rm -rf /var/lib/apt/lists/*
+          EOF
+          if [[ -n "$original_user" ]]; then
+            printf 'USER %s\n' "$original_user" >> "$RUNNER_TEMP/residual-context/Dockerfile"
+          fi
+          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
+          docker build --platform linux/amd64 -t bakata-residual:local "$RUNNER_TEMP/residual-context"
+          [[ "$(docker image inspect bakata-residual:local --format '{{.Config.User}}')" == "${original_user:-root}" ]]
+          cp "$RUNNER_TEMP/residual-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
+          docker image inspect bakata-residual:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          docker run --rm --network none --entrypoint dpkg-query bakata-residual:local -W > "$RUNNER_TEMP/security-evidence/packages.txt"
+      - name: Check required runtime and removed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -Eq '^linux-libc-dev(:[^[:space:]]+)?[[:space:]]' "$RUNNER_TEMP/security-evidence/packages.txt"; then
+            echo "linux-libc-dev remains installed"
+            exit 1
+          fi
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint php bakata-residual:local -r 'foreach (["mysqli","curl","xml","mbstring","zip"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint apache2 bakata-residual:local -v
+      - name: Generate candidate SBOM
+        run: trivy image --image-src docker --format cyclonedx --output "$RUNNER_TEMP/security-evidence/sbom.cdx.json" bakata-residual:local
+      - name: Scan candidate without suppression
+        run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "$RUNNER_TEMP/security-evidence/vulnerabilities.json" bakata-residual:local
+      - name: Summarize residual findings
+        if: always()
+        run: python3 scripts/security_scan_summary.py "$RUNNER_TEMP/security-evidence/vulnerabilities.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: supply-residual-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: warn
+          retention-days: 7

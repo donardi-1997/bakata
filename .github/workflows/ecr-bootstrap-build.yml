@@ -1,0 +1,14 @@
+name: ECR bootstrap candidate build
+on:
+  push:
+    branches: [release/ecr-bootstrap]
+permissions:
+  contents: read
+concurrency:
+  group: ecr-bootstrap-build-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  bootstrap_validation:
+    name: Bootstrap security validation
+    if: ${{ github.repository == 'donardi-1997/bakata' && github.ref == 'refs/heads/release/ecr-bootstrap' && github.ref_protected }}
+    uses: ./.github/workflows/security-supply-chain.yml

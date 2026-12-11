@@ -947,9 +947,14 @@ jobs:
       - name: Clean up
         if: always()
         run: docker compose down -v
+  security_validation:
+    name: Security supply-chain validations
+    uses: ./.github/workflows/security-supply-chain.yml
+    permissions:
+      contents: read
   checks:
-    # Stable required-check name; fail closed on failed, skipped or cancelled jobs.
-    needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account]
+    # Stable required-check name; includes every functional lane and the security workflow.
+    needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account, security_validation]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2

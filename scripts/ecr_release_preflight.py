@@ -9,6 +9,8 @@ import re
 REPOSITORY = "donardi-1997/bakata"
 REF = "release/ecr-bootstrap"
 WORKFLOW = ".github/workflows/security-supply-chain.yml"
+BOOTSTRAP_WORKFLOW = ".github/workflows/ecr-bootstrap-build.yml"
+BOOTSTRAP_PREFIX = "Bootstrap security validation / "
 GROUPS = {
     "candidate-bundle": {"mariadb", "wordpress-cli", "intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"},
     "next-candidate-bundle": {"mariadb-qa", "wordpress-fpm", "nginx"},
@@ -22,7 +24,14 @@ SINGLE_JOBS = {
     "consolidated-next-candidates", "consolidated-release-evidence", "fpm-root-store-restore",
 }
 PYTHON_TARGETS = {"coordinator", "agentcore-pilot"}
-ALPINE_TARGETS = {"intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
+ALPINE_MATRIX = {
+    "intelligence": ("services/intelligence/Dockerfile", "services/intelligence"),
+    "coordinator": ("infra/research-aws/coordinator.Dockerfile", "."),
+    "proxy-aws": ("infra/research-aws/proxy-aws.Dockerfile", "."),
+    "proxy": ("infra/research-aws/proxy.Dockerfile", "."),
+    "live-proxy": ("infra/research-aws/live-proxy.Dockerfile", "."),
+}
+ALPINE_TARGETS = set(ALPINE_MATRIX)
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -54,17 +63,50 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def baseline_pins():
+    from security_promotion_plan import QA_DB, DB, PY, WP, RESEARCH_WP, CLI
+    return {f"image-{i:02d}": pin for i, pin in enumerate(
+        sorted((QA_DB, DB, PY, WP, RESEARCH_WP, CLI)), 1)}
+
+
+def matrix_label(name):
+    # GitHub truncates the local generated matrix name to 100 characters
+    # before prepending the reusable workflow caller name. Full image
+    # identity is checked separately in verify_baseline.
+    return name if len(name) <= 100 else name[:97] + "..."
+
+
+def baseline_names():
+    return {matrix_label(f"images ({key}, {pin})"): key
+            for key, pin in baseline_pins().items()}
+
+
+def alpine_name(target):
+    return matrix_label("python-alpine-compatibility (" +
+                        ", ".join((target, *ALPINE_MATRIX[target])) + ")")
+
+
 def check_run(run, jobs, commit, run_id, attempt):
     require(SHA.fullmatch(commit), "invalid commit")
+    source = (run.get("event"), run.get("path"))
+    require(source in {("workflow_dispatch", WORKFLOW), ("push", BOOTSTRAP_WORKFLOW)},
+            "unexpected candidate workflow event or path")
+    prefix = BOOTSTRAP_PREFIX if source == ("push", BOOTSTRAP_WORKFLOW) else ""
     require(str(run.get("id")) == run_id and str(run.get("run_attempt")) == attempt
             and run.get("head_sha") == commit and run.get("head_branch") == REF
-            and run.get("event") == "workflow_dispatch" and run.get("path") == WORKFLOW
             and run.get("head_repository", {}).get("full_name") == REPOSITORY
             and run.get("repository", {}).get("full_name") == REPOSITORY
-            and run.get("status") == "completed", "source run is not exact reviewed-ref dispatch")
+            and run.get("status") == "completed", "source run is not exact reviewed-ref validation")
+    return check_jobs(run, jobs, commit, run_id, attempt, prefix)
+
+
+def check_jobs(run, jobs, commit, run_id, attempt, prefix):
+    """Verify expanded security jobs after the caller checks run/ref identity."""
     names = {}
     for job in jobs:
-        name = job["name"]
+        raw_name = job["name"]
+        require(raw_name.startswith(prefix), "unexpected reusable workflow job prefix")
+        name = raw_name[len(prefix):]
         require(name not in names and job.get("status") == "completed"
                 and job.get("head_sha") == commit and str(job.get("run_id")) == run_id
                 and str(job.get("run_attempt")) == attempt, "invalid or duplicate job: " + name)
@@ -74,21 +116,22 @@ def check_run(run, jobs, commit, run_id, attempt):
     for target in PYTHON_TARGETS:
         require(names.pop(f"python ({target})", {}).get("conclusion") == "success", "Python scan failed")
     for target in ALPINE_TARGETS:
-        matching = [name for name in names if name.startswith(f"python-alpine-compatibility ({target}, ") and name.endswith(")")]
-        require(len(matching) == 1 and names.pop(matching[0]).get("conclusion") == "success", "Alpine candidate failed")
+        require(names.pop(alpine_name(target), {}).get("conclusion") == "success", "Alpine candidate failed")
     gate = names.pop("security-gate", {})
+    expected_baseline = baseline_names()
+    require(set(names) == set(expected_baseline), "baseline matrix identity mismatch")
     baseline = set()
     failures = 0
     for name, job in names.items():
-        match = re.fullmatch(r"images \((image-0[1-6]), .+\)", name)
-        require(match and match[1] not in baseline, "unexpected or duplicate baseline job: " + name)
-        baseline.add(match[1])
+        key = expected_baseline[name]
+        require(key not in baseline, "duplicate baseline job: " + name)
+        baseline.add(key)
         require(job.get("conclusion") in {"success", "failure"}, "baseline scan missing")
         if job["conclusion"] == "failure":
             failures += 1
             failed = [s["name"] for s in job.get("steps", []) if s.get("conclusion") == "failure"]
             require(failed == ["Scan pinned image for high and critical vulnerabilities"], "unexpected baseline failure")
-    require(baseline == {f"image-0{i}" for i in range(1, 7)}, "baseline matrix mismatch")
+    require(baseline == set(baseline_pins()), "baseline matrix mismatch")
     if failures:
         require(run.get("conclusion") == "failure" and gate.get("conclusion") == "failure",
                 "bootstrap must not bypass the existing security gate")
@@ -97,6 +140,43 @@ def check_run(run, jobs, commit, run_id, attempt):
     else:
         require(run.get("conclusion") == "success" and gate.get("conclusion") == "success", "security gate failed")
     return failures
+
+
+def verify_baseline(root, jobs, run_id, attempt):
+    """Prove failures are actual findings, not a crashed or missing scanner."""
+    from security_gate import _validate_report, _validate_sbom
+    pins = baseline_pins()
+    expected = {f"supply-{key}-{run_id}-{attempt}" for key in pins}
+    require(root.is_dir() and not root.is_symlink()
+            and {p.name for p in root.iterdir()} == expected, "baseline evidence set mismatch")
+    statuses = {}
+    expected_names = baseline_names()
+    for job in jobs:
+        name = job["name"].removeprefix(BOOTSTRAP_PREFIX)
+        if name.startswith("images ("):
+            require(name in expected_names, "unexpected baseline job identity")
+            key = expected_names[name]
+            require(key not in statuses, "duplicate baseline result")
+            statuses[key] = job["conclusion"]
+    require(set(statuses) == set(pins), "baseline job set mismatch")
+    totals = {}
+    for key, pin in sorted(pins.items()):
+        directory = root / f"supply-{key}-{run_id}-{attempt}"
+        require(directory.is_dir() and not directory.is_symlink(), "unsafe baseline directory")
+        expected_files = {"image.txt", "vulnerabilities.json", "sbom.cdx.json"}
+        require({p.name for p in directory.iterdir()} == expected_files
+                and all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
+                "missing or unsafe baseline files")
+        require((directory / "image.txt").read_text(encoding="utf-8").strip() == pin,
+                "baseline image identity mismatch")
+        result = _validate_report(directory / "vulnerabilities.json", pin)
+        _validate_sbom(directory / "sbom.cdx.json")
+        has_findings = bool(result["high"] or result["critical"])
+        require(statuses[key] == ("failure" if has_findings else "success"),
+                "baseline scan conclusion does not match actual findings: " + key)
+        totals[key] = {"high": result["high"], "critical": result["critical"],
+                       "report_sha256": sha256(directory / "vulnerabilities.json")}
+    return totals
 
 
 def verify_evidence(root, evidence, commit, run_id, attempt, verify_bundle):
@@ -137,7 +217,7 @@ def verify_evidence(root, evidence, commit, run_id, attempt, verify_bundle):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("run", "jobs", "bundles", "evidence", "out"):
+    for name in ("run", "jobs", "bundles", "evidence", "baseline", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("commit", "run-id", "attempt"):
         parser.add_argument("--" + name, required=True)
@@ -150,7 +230,11 @@ def main():
     failures = check_run(read(args.run), jobs, args.commit, args.run_id, args.attempt)
     from security_candidate_bundle import verify
     result = verify_evidence(args.bundles, args.evidence, args.commit, args.run_id, args.attempt, verify)
+    baseline = verify_baseline(args.baseline, jobs, args.run_id, args.attempt)
+    require(sum(bool(v["high"] or v["critical"]) for v in baseline.values()) == failures,
+            "baseline failure count mismatch")
     result["baseline_scan_failures"] = failures
+    result["baseline_scan_evidence"] = baseline
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2, sort_keys=True)
         stream.write("\n")

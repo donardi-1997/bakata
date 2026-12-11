@@ -104,15 +104,23 @@ class ReleaseCenterTests(unittest.TestCase):
         from bci_parallel import VALIDATION_JOBS
         from bpr_provenance import CI_TOPOLOGY, REQUIRED_CI_JOBS, OPTIONAL_CI_JOBS
         self.assertEqual(rc.CI_TOPOLOGY, CI_TOPOLOGY)
-        self.assertEqual(EXPECTED, VALIDATION_JOBS)
+        self.assertEqual(EXPECTED, VALIDATION_JOBS | {"security_validation"})
         self.assertEqual(rc.REQUIRED_CI_JOBS, REQUIRED_CI_JOBS)
         from bci_topology import SIX, EIGHT, V1
         self.assertEqual(CI_TOPOLOGY, V1)
         self.assertEqual(REQUIRED_CI_JOBS, set(SIX) | {"checks"})
         self.assertEqual(rc.OPTIONAL_CI_JOBS, OPTIONAL_CI_JOBS)
         self.assertEqual(OPTIONAL_CI_JOBS, {"serial_" + name for name in SIX} | {"serial_control_gate"})
-        self.assertEqual(EXPECTED, set(EIGHT))
+        self.assertEqual(VALIDATION_JOBS, set(EIGHT))
+        self.assertEqual(EXPECTED, set(EIGHT) | {"security_validation"})
         self.assertEqual(SERIAL_EXPECTED, {"serial_" + name for name in EIGHT})
+
+    def test_full_ci_rejects_unadmitted_security_candidate_even_with_green_jobs(self):
+        rows = jobs()["jobs"]
+        rows += [dict(rows[0], name=name) for name in ("intelligence_runtime", "browser_product_account")]
+        rows += [dict(rows[0], name="Security supply-chain validations / security-gate")]
+        github = full_ci_api(rows, lanes=EIGHT, marker="foundation-eight-security-candidate-v1")
+        self.assertFalse(rc.full_ci(github, SHA)["verified"])
 
     def test_full_ci_rejects_unknown_duplicate_and_incomplete_jobs(self):
         def verify(rows):

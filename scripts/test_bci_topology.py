@@ -53,11 +53,17 @@ def fixture_source(endpoint, source, lanes=SIX, marker=None):
 
 
 class SourceTopologyTests(unittest.TestCase):
-    def test_current_checked_out_workflow(self):
-        result = inspect_source(SHA, (ROOT / WORKFLOW).read_bytes(),
-                                (ROOT / MANIFEST).read_bytes())
-        self.assertEqual(result.required_jobs, EXPECTED | {"checks"})
-        self.assertEqual(result.optional_jobs, SERIAL_EXPECTED | {"serial_control_gate"})
+    def test_current_security_candidate_is_not_admitted_for_release(self):
+        raw = (ROOT / WORKFLOW).read_bytes()
+        source_manifest = (ROOT / MANIFEST).read_bytes()
+        self.assertEqual(json.loads(source_manifest)["ci_topology"], "foundation-eight-security-candidate-v1")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), json.loads(source_manifest)["ci_workflow_sha256"])
+        # Release provenance currently admits only reviewed V1/V2. Do not
+        # collapse reusable matrix jobs into an invented passing job.
+        with self.assertRaisesRegex(ValueError, "ci-topology-unsupported"):
+            inspect_source(SHA, raw, source_manifest)
+        self.assertEqual(EXPECTED, set(EIGHT) | {"security_validation"})
+        self.assertEqual(SERIAL_EXPECTED, {"serial_" + name for name in EIGHT})
 
     def test_v1_and_v2_inventories_are_explicit(self):
         for lanes, marker in ((SIX, None), (SIX, V1), (EIGHT, V2)):

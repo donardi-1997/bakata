@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sys
 
+from security_gate import EXPECTED_SECURITY_JOBS
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / ".github/workflows/ci.yml"
 NIGHTLY = ROOT / ".github/workflows/bci-nightly.yml"
@@ -91,6 +93,22 @@ def validate_pr_cancellation(workflows):
             if not re.search(r"^  cancel-in-progress:\s*false\s*$", header, re.M):
                 raise ValueError(f"{name} must not cancel non-PR validations or deployments")
     return count
+
+
+def validate_required_check_uniqueness(workflows):
+    """Ensure no other Actions job can publish the protected `checks` context."""
+    matches = []
+    for workflow_name, text in workflows.items():
+        if "jobs:\n" not in text:
+            continue
+        for job_id, block in job_blocks(text).items():
+            context = _job_setting(block, "name") or job_id
+            if context == "checks":
+                matches.append((workflow_name, job_id))
+    if matches != [("ci.yml", "checks")]:
+        raise ValueError(
+            "protected status context 'checks' must be unique to ci.yml job checks"
+        )
 
 
 def job_blocks(text):
@@ -235,9 +253,11 @@ def validate_workflow_digest(ci_text, manifest):
         )
 
 
-def validate(ci_text, nightly_text, manifest):
+def validate(ci_text, nightly_text, manifest, workflow_sources=None):
     if not isinstance(manifest, dict) or manifest.get("version") != 1:
         raise ValueError("unsupported required-step manifest")
+    if manifest.get("ci_topology") != "foundation-eight-security-candidate-v1":
+        raise ValueError("unsupported candidate CI topology")
     jobs = job_blocks(ci_text)
     expected_names = manifest.get("required_steps")
     if not isinstance(expected_names, list) or not expected_names or any(
@@ -252,7 +272,7 @@ def validate(ci_text, nightly_text, manifest):
         if re.search(r"^    runs-on:", block, re.M)
     }
     expected_runnable = VALIDATION_JOBS | set(SERIAL_JOBS) | {"checks", "serial_control_gate"}
-    if runnable != expected_runnable:
+    if set(jobs) != expected_runnable | {"security_validation"} or runnable != expected_runnable:
         raise ValueError("workflow jobs differ from the explicit Full CI and serial-control inventory")
     all_steps = [step for name, block in jobs.items() if name in VALIDATION_JOBS for step in step_names(block)]
     missing = sorted(set(expected_names) - set(all_steps))
@@ -272,11 +292,80 @@ def validate(ci_text, nightly_text, manifest):
             if command not in jobs[job_name]:
                 raise ValueError(f"consumer fixture command missing in {job_name}: {step_name}")
 
+    security_job = jobs.get("security_validation")
+    if (
+        security_job is None
+        or _job_setting(security_job, "uses")
+        != "./.github/workflows/security-supply-chain.yml"
+        or security_job.strip() != (
+            "name: Security supply-chain validations\n"
+            "    uses: ./.github/workflows/security-supply-chain.yml\n"
+            "    permissions:\n      contents: read"
+        )
+    ):
+        raise ValueError("required security workflow must be called unconditionally")
+
+    if workflow_sources is None:
+        try:
+            workflow_sources = {
+                path.name: path.read_text(encoding="utf-8")
+                for path in sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+            }
+        except OSError as exc:
+            raise ValueError("required workflow source is missing") from exc
+    validate_required_check_uniqueness(workflow_sources)
+    security_text = workflow_sources.get("security-supply-chain.yml")
+    if not isinstance(security_text, str):
+        raise ValueError("required security workflow is missing")
+    security_header = security_text.split("jobs:\n", 1)[0]
+    if (
+        re.search(r"^  workflow_call:\s*$", security_header, re.M) is None
+        or re.search(r"^  pull_request:\s*$", security_header, re.M) is not None
+        or re.search(r"^  push:\s*$", security_header, re.M) is not None
+        or re.search(r"^    paths:\s*$", security_header, re.M) is not None
+    ):
+        raise ValueError("security workflow must be reusable and cannot be path-filtered")
+    security_jobs = job_blocks(security_text)
+    if set(security_jobs) != EXPECTED_SECURITY_JOBS | {"security-gate"}:
+        raise ValueError("security workflow job inventory differs from the complete evidence contract")
+    security_gate = security_jobs.get("security-gate")
+    security_gate_if = (
+        _job_setting(_job_prefix(security_gate), "if")
+        if security_gate is not None else None
+    )
+    expected_security_gate_if = "${{ always() && github.event_name != 'schedule' }}"
+    if (
+        security_gate is None
+        or security_gate_if != expected_security_gate_if
+        or _needs(security_gate) != EXPECTED_SECURITY_JOBS
+        or "SECURITY_NEEDS_JSON: ${{ toJSON(needs) }}" not in security_gate
+        or "SECURITY_INVENTORY_JSON: ${{ needs.inventory.outputs.matrix }}" not in security_gate
+        or "python3 scripts/security_gate.py" not in security_gate
+        or "pattern: supply-*-${{ github.run_id }}-${{ github.run_attempt }}" not in security_gate
+        or "pattern: consolidated-*-${{ github.run_id }}-${{ github.run_attempt }}" not in security_gate
+    ):
+        raise ValueError("security workflow must run the complete fail-closed evidence gate")
+    expected_security_job_if = "github.event_name != 'schedule'"
+    for name in (
+        "mariadb-gosu-pilot",
+        "python-alpine-compatibility",
+        "mariadb-qa-official-alternative",
+        "wordpress-fpm-alpine-alternative",
+    ):
+        if _job_setting(security_jobs[name], "if") != expected_security_job_if:
+            raise ValueError(f"security candidate job may be skipped for a required event: {name}")
+
+    security_digest = manifest.get("security_workflow_sha256")
+    if (not isinstance(security_digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", security_digest)
+            or hashlib.sha256(security_text.encode("utf-8")).hexdigest() != security_digest):
+        raise ValueError("security workflow content changed without explicit digest review")
+
     gate = jobs.get("checks")
     if gate is None or "${{ always() }}" not in gate:
         raise ValueError("required checks aggregate must always evaluate")
-    if _needs(gate) != VALIDATION_JOBS:
-        raise ValueError("required checks aggregate must depend on every validation job and no others")
+    if _needs(gate) != VALIDATION_JOBS | {"security_validation"}:
+        raise ValueError("required checks aggregate must depend on every validation and security job and no others")
     if "BCI_NEEDS_JSON: ${{ toJSON(needs) }}" not in gate or "python3 scripts/bci_gate.py" not in gate:
         raise ValueError("required checks aggregate must call the exact-result fail-closed gate")
     for name in VALIDATION_JOBS:
@@ -303,7 +392,7 @@ def validate(ci_text, nightly_text, manifest):
         "serial_control_jobs": list(SERIAL_JOBS),
         "required_steps": len(expected_names),
         "nightly_diagnostics": nightly_names,
-        "gate": "checks (always; exact successful needs set)",
+        "gate": "checks (always; eight validation lanes plus fail-closed security workflow)",
         "deployment": "legacy Dev CD retired",
     }
 

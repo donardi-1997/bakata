@@ -1,6 +1,8 @@
 # Independent CLI-only live-candidate image. No fixture, web server, token or commercial DB.
-FROM wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5 AS wordpress-core
-FROM wordpress:cli-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
+ARG WORDPRESS_FPM_IMAGE=wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5
+ARG WORDPRESS_CLI_IMAGE=wordpress:cli-php8.3@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029
+FROM ${WORDPRESS_FPM_IMAGE} AS wordpress-core
+FROM ${WORDPRESS_CLI_IMAGE}
 USER root
 WORKDIR /opt/bakata
 COPY --from=wordpress-core /usr/src/wordpress/ /opt/bakata/wp/
