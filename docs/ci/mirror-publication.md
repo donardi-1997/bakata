@@ -108,3 +108,17 @@ not approved compatibility changes. A candidate matching the known blocked
 leaf is explicitly rejected. No source lock, consumers or deployment changes.
 A clean scan is necessary but not sufficient: require full compatibility and
 exact SHA Full BCI before promotion. No exception for HIGH/CRITICAL.
+
+## Second remediation wave
+
+Run 48878964233: WP CLI candidate source index 06b0e31e..., AMD64 leaf
+94c0df53... preserves PHP 8.3.37 and has zero HIGH/CRITICAL findings.
+All other first-wave candidates remain blocked (PHP Bookworm 396, Python
+Bookworm 87, WP Apache 330, MariaDB 28, BuildKit unchanged 31). Preserve
+that evidence, keep the six-image publication lock unchanged, and reject the
+Bookworm hypotheses. Second-wave discovery examines PHP CLI Alpine and Python
+Alpine; musl, system tools, extensions and wheel compatibility are unproven.
+The separate WP CLI diagnostic substitutes its exact clean leaf only inside
+a disposable hosted checkout, then uses existing store bootstrap and fixture
+tests. This is not the authoritative Full BCI or authorization to publish.
+No CI consumer pins, runtime Dockerfiles, or deployment manifests are changed.

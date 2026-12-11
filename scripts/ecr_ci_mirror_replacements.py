@@ -23,9 +23,21 @@ CANDIDATES = {
 }
 
 
-def resolve_candidate(name, fetch=plan.inspect):
-    plan.require(name in CANDIDATES, "unknown candidate")
-    repo, tag = CANDIDATES[name]
+ALPINE_CANDIDATES = {
+    "php": ("library/php", "8.3-cli-alpine"),
+    "python": ("library/python", "3.12-alpine"),
+}
+
+
+def discovery(name, variant):
+    plan.require(variant in {"original", "alpine"}, "unknown candidate variant")
+    options = CANDIDATES if variant == "original" else ALPINE_CANDIDATES
+    plan.require(name in options, "unknown candidate")
+    return options[name]
+
+
+def resolve_candidate(name, fetch=plan.inspect, *, variant="original"):
+    repo, tag = discovery(name, variant)
     raw = fetch("docker.io/" + repo + ":" + tag)
     digest = plan.digest(raw)
     return plan.resolve_metadata(name, repo, digest, fetch)
@@ -45,12 +57,12 @@ def version_metadata(config):
     return result
 
 
-def evaluate(name, work, trivy, commit):
+def evaluate(name, work, trivy, commit, variant="original"):
     _, original_rows = publisher.sources()
     old = next(r for r in original_rows if r["name"] == name)
-    row = resolve_candidate(name)
+    row = resolve_candidate(name, variant=variant)
     data = {"schema": "ci-mirror-replacement-diagnostic-v1", "source_commit": commit,
-            "name": name, "discovery_tag": ":".join(CANDIDATES[name]),
+            "name": name, "variant": variant, "discovery_tag": ":".join(discovery(name, variant)),
             "original_manifest": old["platform_manifest"], "candidate": row,
             "publication_authorized": False, "deployment_authorized": False,
             "compatibility_verified": False}
@@ -95,6 +107,7 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--image", choices=sorted(CANDIDATES), required=True)
+    p.add_argument("--variant", choices=["original", "alpine"], default="original")
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--trivy", type=Path, required=True)
     args = p.parse_args()
@@ -111,7 +124,7 @@ def main():
     work = args.work.resolve()
     plan.require(work.is_relative_to(Path(env["RUNNER_TEMP"]).resolve()), "runner temp required")
     work.mkdir(mode=0o700, exist_ok=False)
-    return evaluate(args.image, work, args.trivy.resolve(), commit)
+    return evaluate(args.image, work, args.trivy.resolve(), commit, args.variant)
 
 
 if __name__ == "__main__":

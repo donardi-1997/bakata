@@ -1,0 +1,83 @@
+name: CI mirror WordPress CLI compatibility
+on:
+  pull_request:
+    paths:
+      - 'infra/ecr/ci-mirror-wordpress-cli-candidate.json'
+      - '.github/workflows/ci-mirror-wordpress-cli-compatibility.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-wordpress-cli-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  store:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Select only the observed clean CLI candidate in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import ecr_ci_mirror_plan as plan
+          lock = json.loads(Path("infra/ecr/ci-mirror-wordpress-cli-candidate.json").read_text())
+          assert lock["source_run"] == 48878964233
+          assert lock["status"] == "scan-pass-compatibility-pending"
+          assert lock["publication_authorized"] is False and lock["deployment_authorized"] is False
+          assert lock["counts"]["high"] == lock["counts"]["critical"] == 0
+          row = lock["candidate"]
+          top = "sha256:06b0e31efc424ad870f9c536eb9cf9f10073d854ef8fa7f33d3702d340218df8"
+          leaf = "sha256:94c0df535acc573d91b4bc80e5ddfe44caac52f80de691cf315299a84bc58794"
+          assert row["source"] == "docker.io/library/wordpress@" + top
+          assert row["platform_manifest"] == leaf
+          assert plan.resolve_metadata("wordpress-cli", "library/wordpress", top) == row
+          path = Path("compose.yaml")
+          text = path.read_text()
+          old = "image: wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029"
+          assert text.count(old) == 1
+          path.write_text(text.replace(old, "image: wordpress@" + leaf))
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = compose.yaml
+      - name: Prepare isolated store
+        uses: ./.github/actions/bci-store-prepare
+      - name: Bootstrap local store
+        uses: ./.github/actions/bci-store-bootstrap
+      - name: Verify CLI identity, PHP, database and installed store
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose run --rm -T cli sh -eu -c '
+            test "$(id -u)" = 33
+            php -r "exit(PHP_VERSION === \"8.3.37\" ? 0 : 1);"
+            wp --version
+            wp core is-installed
+            wp plugin is-active woocommerce
+            wp plugin is-active bakata-core
+            wp theme is-active bakata
+            wp db query "SELECT 1" --skip-column-names
+          '
+          curl --fail --silent --show-error --retry 5 http://localhost:8080/ -o "$RUNNER_TEMP/cli-home.html"
+          grep -F 'bk-store-header' "$RUNNER_TEMP/cli-home.html"
+      - name: Exercise existing isolated WooCommerce fixture tests
+        env:
+          BAKATA_CI_FIXTURES: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in scripts/test-draft-import-ci.php scripts/test-order-preview-ci.php scripts/test-webhook-ledger-ci.php; do
+            php -l "$test"
+            docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 "$test")"
+          done
+          echo CI_MIRROR_WORDPRESS_CLI_COMPATIBILITY_PASS
+      - name: Clean disposable store
+        if: always()
+        run: |
+          if [[ -f .env ]]; then docker compose down -v; fi

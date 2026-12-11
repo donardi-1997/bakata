@@ -19,7 +19,9 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        image: [buildkit, mariadb, php, python, wordpress-apache, wordpress-cli]
+        # Second wave: first six results retained at run 48878964233.
+        # Only the two rejected Bookworm hypotheses are replaced here.
+        image: [php, python]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -34,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_replacements.py -v
-          python3 scripts/ecr_ci_mirror_replacements.py --image "$MIRROR_IMAGE" --work "$RUNNER_TEMP/ci-mirror-candidate" --trivy "$(command -v trivy)"
+          python3 scripts/ecr_ci_mirror_replacements.py --image "$MIRROR_IMAGE" --variant alpine --work "$RUNNER_TEMP/ci-mirror-candidate" --trivy "$(command -v trivy)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

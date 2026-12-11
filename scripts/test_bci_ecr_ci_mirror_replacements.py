@@ -28,3 +28,12 @@ class ReplacementTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.plan.resolve("php", "library/php", "sha256:" + "0"*64, fetch)
         fetch.assert_not_called()
+
+    def test_alpine_variants_only_for_php_python(self):
+        self.assertEqual(r.discovery("php", "alpine"), ("library/php", "8.3-cli-alpine"))
+        self.assertEqual(r.discovery("python", "alpine"), ("library/python", "3.12-alpine"))
+        for name in ("wordpress-cli", "buildkit", "mariadb", "wordpress-apache"):
+            with self.assertRaises(ValueError):
+                r.discovery(name, "alpine")
+        with self.assertRaises(ValueError):
+            r.discovery("php", "unknown")
