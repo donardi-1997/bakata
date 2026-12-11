@@ -14,7 +14,7 @@ def patch_model(data):
     return (text[:body]+"""
         require_once WPMU_PLUGIN_DIR . '/bakata-c1-catalog/DropifyDraftImport.php';
         return \\\\Bakata\\\\Core\\\\Commerce\\\\DropifyDraftImport::create(
-            $this, $product, $store, $productaction, $variationstoimport, $productselect, $chose_variations
+            $this, $product, $store, $productaction, $variationstoimport, $productselect, $chose_variations, $sob_images
         );
     }
 
@@ -40,3 +40,10 @@ def patch_bulk(data):
             wp_die('Usa la importación individual desde Dropify para crear un borrador.', '', ['response'=>403]);
         }
 """).encode()
+
+def patch_installed_media(data):
+    text=data.decode()
+    old="$this, $product, $store, $productaction, $variationstoimport, $productselect, $chose_variations\n"
+    if text.count(old)!=1 or "DropifyDraftImport::create(" not in text:
+        raise ValueError("unexpected installed draft adapter")
+    return text.replace(old,old.rstrip("\n")+", $sob_images\n").encode()

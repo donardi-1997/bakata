@@ -78,7 +78,7 @@ final class DropifyDraftImport
         return array_values($out);
     }
 
-    public static function create($model,$product,$store,$action,$selected,$existing,$chosen): array
+    public static function create($model,$product,$store,$action,$selected,$existing,$chosen,$saveImages=false): array
     {
         $lock = null;
         $created = 0;
@@ -220,7 +220,15 @@ final class DropifyDraftImport
             if (!update_option($receipt,['state'=>'succeeded','product_id'=>$created,'source_id'=>$id,'store_id'=>$sid],false)) {
                 throw new \RuntimeException('Receipt requires manual review');
             }
-            return ['success'=>true,'message'=>'Borrador local #'.$created.' creado. Imágenes pendientes de carga; no se notificó a Dropi.'];
+            $message='Borrador local #'.$created.' creado.';
+            if ($saveImages===true || $saveImages==='true') {
+                try {
+                    require_once __DIR__.'/DropifyDraftMedia.php';
+                    $media=DropifyDraftMedia::load($created,$photoUrls);
+                    $message.=' Imágenes: '.$media['loaded'].'/'.$media['total'].'.';
+                } catch (\Throwable $e) { $message.=' Imágenes pendientes de revisión.'; }
+            }
+            return ['success'=>true,'message'=>$message.' No se notificó a Dropi.'];
         } catch (\Throwable $e) {
             // No raw provider payloads or transport exceptions in logs/responses.
             return ['success'=>false,'message'=>$reserved?'Importación reservada; revisar borrador y no repetir. ID: '.$created:'Importación rechazada: verificar permisos, selección NEW, SKU, datos y contención.'];
