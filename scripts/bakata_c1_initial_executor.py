@@ -11,6 +11,7 @@ import os
 import bakata_c1_initial_activation as a
 import bakata_c1_swap_journal as j
 from bakata_c1_access_fence import AccessFence
+from bakata_c1_boot_handoff import require_runtime_unit_ready
 
 
 class InitialExecutor:
@@ -91,8 +92,9 @@ class InitialExecutor:
             self.checkpoint("committed")
             return self._finish(row)
 
-    def recover(self,transaction,*,cold=False):
-        """Explicit recovery; cold requires a ready gateway and fenced caller."""
+    def recover(self,transaction,*,cold=False,defer_reopen=False):
+        """Cold boot recovery may defer access; never wait on dependent units."""
+        j.require(not defer_reopen or cold,"c1-initial-defer-requires-cold")
         with self.lock_factory():
             self.ledger.custody()
             row=self.ledger.read()
@@ -101,17 +103,43 @@ class InitialExecutor:
             if row is not None:
                 j.require(row["transaction"]==transaction and (archived is None or archived==row),
                           "c1-initial-recovery-drift")
+            if defer_reopen and row is None:
+                j.require(self.fence.bound(transaction),"c1-initial-boot-unbound-archive")
             row=row or archived
             self.preflight(row)
             # Reestablish the fence even after an interruption between journal
             # creation and latch creation. No Docker mutation before this.
-            self.fence.close(transaction)
+            if defer_reopen:
+                # A runtime oneshot must not enqueue stop/start jobs on its
+                # dependents. They must already be inactive and job-free.
+                self.fence.seal(transaction)
+            else:
+                self.fence.close(transaction)
             self.guard(row)
             if cold:
                 self.backend.prepare_cold_recovery(row,archived=archived is not None)
                 self.guard(row)
             self.inventory(row)
-            return self._finish(row)
+            return self._finish(row,defer_reopen=defer_reopen)
+
+    def reopen_after_boot(self,transaction):
+        """Post-boot only: no Docker mutation, no replay, no latch recreation."""
+        with self.lock_factory():
+            self.ledger.custody()
+            require_runtime_unit_ready(self.fence)
+            self.fence.verify_closed(transaction)
+            row=self.archive(transaction).read()
+            j.require(row is not None and row["transaction"]==transaction
+                      and self.ledger.read() is None,"c1-initial-boot-terminal-required")
+            self.preflight(row)
+            def terminal():
+                require_runtime_unit_ready(self.fence)
+                j.require(self.ledger.read() is None and self.archive(transaction).read()==row,
+                          "c1-initial-terminal-archive-drift")
+                self._verify_terminal(row)
+                require_runtime_unit_ready(self.fence)
+            self.fence.reopen(transaction,validate_terminal=terminal)
+            return self._result(row,access="open")
 
     def _verify_terminal(self,row):
         self.guard(row)
@@ -130,7 +158,7 @@ class InitialExecutor:
         j.require(final==data,"c1-initial-terminal-inventory-drift")
         return selected
 
-    def _finish(self,row):
+    def _finish(self,row,*,defer_reopen=False):
         tx=row["transaction"]
         archive=self.archive(tx)
         saved=archive.read()
@@ -170,7 +198,18 @@ class InitialExecutor:
             j.require(self.ledger.read() is None and archive.read()==row,
                       "c1-initial-terminal-archive-drift")
             self._verify_terminal(row)
+        if defer_reopen:
+            terminal()
+            return self._result(row,access="closed")
         self.fence.reopen(tx,validate_terminal=terminal)
-        return {"state":"committed" if row["phase"]=="committed" else "rolled-back",
-                "transaction":tx,"wordpress_id":row["candidate_id"] if row["phase"]=="committed" else row["original_id"],
+        return self._result(row)
+
+    @staticmethod
+    def _result(row,*,access=None):
+        result={"state":"committed" if row["phase"]=="committed" else "rolled-back",
+                "transaction":row["transaction"],
+                "wordpress_id":row["candidate_id"] if row["phase"]=="committed" else row["original_id"],
                 "commercial_recovery_verified":False}
+        if access is not None:
+            result["access"]=access
+        return result

@@ -113,3 +113,9 @@ Docker-assigned address fails closed rather than pretending original recovery.
 No database/gateway stop/start or release-pointer changes. Native proof still
 required, including real Docker stopped endpoint behavior. Cold activation
 recovery and complete application containment remain outside this candidate.
+
+## Initial activation cold recovery and boot handoff
+
+CI 48776851053 passed 15/15 against initial backend 1191630a22ccc43532ab8e2ec525c0d67c662a16: eight warm scenarios, six stopped DB/WP daemon restart scenarios, and initial unit regressions. Gateway readiness was established externally by the isolated fixture; no real host boot or commercial authority was proven.
+
+The candidate initial executor now supports an explicit deferred cold recovery. It seals and verifies an already quiescent access fence without submitting systemd stop/start jobs on dependent units, validates and archives the terminal runtime, and returns with the latch intact. A distinct post-boot callable requires the fixed runtime oneshot active/exited, successful and job-free, then revalidates the terminal archive, closed latch, exact topology and containment under a fresh lock before reopening. It cannot replay pending mutations or recreate a latch for a historical archive. Live boot dispatch, cross-transaction custody, gateway startup, package installation and independent A1/application review remain unapproved.

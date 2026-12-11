@@ -3,6 +3,7 @@ import contextlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch, Mock
 
 import bakata_c1_initial_activation as a
 from bakata_c1_initial_executor import InitialExecutor
@@ -19,6 +20,12 @@ class Fence:
         self.path=ledger.path.parent/"access-fence"
     def close(self,tx):
         self.path.write_text(tx)
+    def bound(self,tx):
+        return self.path.exists() and self.path.read_text()==tx
+    def seal(self,tx):
+        if not self.path.exists():
+            self.path.write_text(tx)
+        assert self.bound(tx)
     def verify_closed(self,tx):
         if not self.path.exists() or self.path.read_text()!=tx:
             raise ValueError("fence-not-closed")
@@ -162,6 +169,56 @@ class InitialExecutorTests(unittest.TestCase):
                 self.assertEqual(recover.recover(row["transaction"])["state"],"committed")
                 self.assertEqual(b.events,events)
                 self.assertFalse(x.fence.path.exists())
+
+    def test_cold_boot_defers_reopen_then_postboot_verifies_only(self):
+        row,ledger,b,x,recover=self.fixture("verified")
+        tx=row["transaction"]
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        b.prepare_cold_recovery=Mock()
+        result=recover.recover(tx,cold=True,defer_reopen=True)
+        self.assertEqual(result["access"],"closed")
+        self.assertEqual(result["state"],"rolled-back")
+        self.assertIsNone(ledger.read())
+        self.assertTrue(recover.fence.bound(tx))
+        events=list(b.events)
+        with patch("bakata_c1_initial_executor.require_runtime_unit_ready") as ready:
+            opened=recover.reopen_after_boot(tx)
+        self.assertEqual(opened["access"],"open")
+        self.assertGreaterEqual(ready.call_count,2)
+        self.assertEqual(events,b.events)
+        self.assertFalse(recover.fence.path.exists())
+
+    def test_postboot_refuses_pending_or_unready(self):
+        row,ledger,b,x,recover=self.fixture("committed")
+        tx=row["transaction"]
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        with patch("bakata_c1_initial_executor.require_runtime_unit_ready"):
+            with self.assertRaisesRegex(ValueError,"boot-terminal-required"):
+                recover.reopen_after_boot(tx)
+        b.prepare_cold_recovery=Mock()
+        recover.recover(tx,cold=True,defer_reopen=True)
+        with patch("bakata_c1_initial_executor.require_runtime_unit_ready",
+                   side_effect=ValueError("unit-not-ready")):
+            with self.assertRaisesRegex(ValueError,"unit-not-ready"):
+                recover.reopen_after_boot(tx)
+        self.assertTrue(recover.fence.bound(tx))
+        self.assertIsNone(ledger.read())
+
+    def test_boot_does_not_recreate_latch_for_historical_archive(self):
+        row,ledger,b,x,recover=self.fixture()
+        x.activate(row)
+        b.prepare_cold_recovery=Mock()
+        with self.assertRaisesRegex(ValueError,"boot-unbound-archive"):
+            recover.recover(row["transaction"],cold=True,defer_reopen=True)
+        b.prepare_cold_recovery.assert_not_called()
+        self.assertFalse(recover.fence.path.exists())
+
+    def test_defer_requires_explicit_cold_recovery(self):
+        row,ledger,b,x,recover=self.fixture()
+        with self.assertRaisesRegex(ValueError,"defer-requires-cold"):
+            recover.recover(row["transaction"],defer_reopen=True)
 
     def test_unknown_transaction_refused(self):
         row,ledger,b,x,recover=self.fixture("prepared")
