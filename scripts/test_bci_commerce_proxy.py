@@ -1,5 +1,8 @@
 """Fast offline contracts for the independent commerce egress candidate."""
 import importlib.util
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +18,29 @@ manage_spec.loader.exec_module(manage)
 
 
 class CommerceProxyTests(unittest.TestCase):
+    def test_catalog_reader_source_parity(self):
+        canonical = ROOT / "tools/dropify-quarantine/bakata-session-catalog-pilot.php"
+        packaged = ROOT / "infra/commerce-proxy/mu-plugins/bakata-session-catalog-pilot.php"
+        self.assertEqual(canonical.read_bytes(), packaged.read_bytes(),
+                         "C1 must not overwrite the validated catalog reader with an older version")
+
+    def test_catalog_reader_synthetic_scale(self):
+        php = shutil.which("php")
+        if php is None and os.environ.get("CI") != "true":
+            self.skipTest("local PHP unavailable; required in CI")
+        self.assertIsNotNone(php, "PHP required for catalog regression in CI")
+        for fixture, args, receipt in [
+            ("test_session_catalog_pilot.php", [], "SESSION_CATALOG_PROJECTION_PASS"),
+            ("test_session_catalog_workflow.php", [], "SESSION_CATALOG_DEFAULT_DENIAL_PASS"),
+            ("test_session_catalog_workflow.php", ["authorized-synthetic"], "SESSION_CATALOG_1000_SYNTHETIC_PASS"),
+            ("test_session_catalog_workflow.php", ["full-authorized-synthetic"], "SESSION_CATALOG_10000_SYNTHETIC_PASS"),
+        ]:
+            with self.subTest(fixture=fixture, args=args):
+                result = subprocess.run([php, str(SERVICE / fixture), *args],
+                                        cwd=ROOT, text=True, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(receipt, result.stdout)
+
     def test_dns_bind_failure_closes_socket(self):
         sock = Mock()
         sock.bind.side_effect = OSError("fixture")

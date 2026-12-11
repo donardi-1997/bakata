@@ -24,6 +24,7 @@ runs:
         export COMPOSE_PROJECT_NAME="bci-${GITHUB_RUN_ID}-${GITHUB_JOB}"
         printf 'COMPOSE_PROJECT_NAME=%s\n' "$COMPOSE_PROJECT_NAME" >> "$GITHUB_ENV"
         docker compose config --quiet
+        python3 scripts/bci_image_pull.py --store
         if [[ "$BCI_START_STORE" == true ]]; then
           docker compose up -d db wordpress
         fi

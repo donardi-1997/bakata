@@ -45,63 +45,72 @@ class JPIODFW_ProductsModel {
     }
 }
 require dirname(__DIR__,2).'/infra/commerce-proxy/mu-plugins/bakata-session-catalog-pilot.php';
+$root=dirname(__DIR__,2);
+ck(hash_file('sha256',$root.'/infra/commerce-proxy/mu-plugins/bakata-session-catalog-pilot.php')===hash_file('sha256',$root.'/tools/dropify-quarantine/bakata-session-catalog-pilot.php'),'reader source parity');
 $wpdb=new FakeDB;$allowed=true;$nonce=true;$state=null;$calls=[];$saved=0;$provider_fail=false;$persist_fail=false;$repeat=false;
 $_SERVER['REQUEST_METHOD']='POST';
 function ck($x,$m){if(!$x)throw new \RuntimeException($m);}
-function op($v){$_POST=['op'=>$v];try{BakataSessionCatalogPilot::ajax();}catch(Result $r){return $r;}throw new \RuntimeException('no response');}
-$nonce=false;ck(op('step')->status===403&&$calls===[],'nonce');$nonce=true;
-$allowed=false;ck(op('step')->status===403&&$calls===[],'auth');$allowed=true;
+function op($v,$args=[]){$_POST=['op'=>$v]+$args;try{BakataSessionCatalogPilot::ajax();}catch(Result $r){return $r;}throw new \RuntimeException('no response');}
+function startRange($from,$to){return op('start',['from_page'=>(string)$from,'to_page'=>(string)$to]);}
+function step(){
+ global $state;
+ return op('step',['from_page'=>(string)($state['range_start']??1),'to_page'=>(string)($state['range_end']??3),'expected_page'=>(string)(($state['pages']??0)+1)]);
+}
+$nonce=false;ck(step()->status===403&&$calls===[],'nonce');$nonce=true;
+$allowed=false;ck(step()->status===403&&$calls===[],'auth');$allowed=true;
 ck(op('status')->data['state']==='new'&&$calls===[],'status no provider');
-$wpdb->busy=true;ck(op('step')->status===409&&$calls===[],'lock');$wpdb->busy=false;
-$r=op('step');ck($r->ok&&$r->data['unique']===10&&$calls===[0]&&$saved===10,'page one');
-ck(!op('step')->ok&&$calls===[0],'cooldown');
-$state['at']=time()-11;$r=op('step');ck($r->ok&&$r->data['unique']===20&&$calls===[0,10],'page two');
-$state['at']=time()-11;$r=op('step');ck($r->ok&&$r->data['state']==='done'&&$r->data['unique']===30&&$saved===30,'page three');
-ck(!op('step')->ok&&$calls===[0,10,20],'cap');
+$wpdb->busy=true;ck(step()->status===409&&$calls===[],'lock');$wpdb->busy=false;
+ck(!step()->ok&&$calls===[],'no implicit start');
+ck(startRange(1,3)->ok&&$calls===[],'explicit initial range');
+$r=step();ck($r->ok&&$r->data['unique']===10&&$calls===[0]&&$saved===10,'page one');
+ck(!step()->ok&&$calls===[0],'cooldown');
+$state['at']=time()-11;$r=step();ck($r->ok&&$r->data['unique']===20&&$calls===[0,10],'page two');
+$state['at']=time()-11;$r=step();ck($r->ok&&$r->data['state']==='done'&&$r->data['unique']===30&&$saved===30,'page three');
+ck(!step()->ok&&$calls===[0,10,20],'cap');
 ck(op('status')->data['can_extend']===true,'extension available');
-$r=op('extend');ck($r->ok&&$r->data['target_pages']===10&&$r->data['unique']===30&&count($calls)===3,'extension preserves prior observations and makes no provider call');
-ck(!op('extend')->ok,'no repeated extension');
+$r=startRange(4,10);ck($r->ok&&$r->data['target_pages']===10&&$r->data['unique']===30&&count($calls)===3,'extension preserves prior observations and makes no provider call');
+ck(!startRange(4,10)->ok,'no repeated extension');
 for($i=3;$i<10;$i++){
  $state['at']=time()-11;
- $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next page');
+ $r=step();ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next page');
 }
 ck($r->data['state']==='done'&&$saved===100&&count($calls)===10&&$r->data['can_extend']===$extended,'100 limit');
-ck(!op('step')->ok&&count($calls)===10,'no implicit overrun');
+ck(!step()->ok&&count($calls)===10,'no implicit overrun');
 if($extended){
- $r=op('extend');ck($r->ok&&$r->data['target_pages']===100&&$r->data['unique']===100&&count($calls)===10,'extend 1000 preserves checkpoint');
- ck(!op('extend')->ok,'extension cannot repeat');
+ $r=startRange(11,100);ck($r->ok&&$r->data['target_pages']===100&&$r->data['unique']===100&&count($calls)===10,'extend 1000 preserves checkpoint');
+ ck(!startRange(11,100)->ok,'extension cannot repeat');
  for($i=10;$i<100;$i++){
   $state['at']=time()-11;
-  $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next synthetic page');
+  $r=step();ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next synthetic page');
  }
  ck($r->data['state']==='done'&&$saved===1000&&count($calls)===100&&$r->data['can_extend']===$full,'1000 cap');
  ck(count(array_unique($state['ids']))===1000&&count($r->data['last_ids'])===10,'unique and bounded UI');
- ck(!op('step')->ok&&count($calls)===100,'no implicit 1000 overrun');
+ ck(!step()->ok&&count($calls)===100,'no implicit 1000 overrun');
  if($full){
-  $r=op('extend');ck($r->ok&&$r->data['target_pages']===1000&&$r->data['unique']===1000&&count($calls)===100,'preserve 1000');
-  ck(!op('extend')->ok,'no repeated full extension');
+  $r=startRange(101,1000);ck($r->ok&&$r->data['target_pages']===1000&&$r->data['unique']===1000&&count($calls)===100,'preserve 1000');
+  ck(!startRange(101,1000)->ok,'no repeated full extension');
   for($i=100;$i<1000;$i++){
    $state['at']=time()-11;
-   $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next full synthetic page');
+   $r=step();ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next full synthetic page');
   }
   ck($r->data['state']==='done'&&$saved===10000&&count($calls)===1000&&!$r->data['can_extend'],'10000 cap');
   ck(count(array_unique($state['ids']))===10000&&count($r->data['last_ids'])===10,'full unique bounded UI');
-  ck(!op('extend')->ok&&!op('step')->ok&&count($calls)===1000,'no full overrun');
+  ck(!startRange(1001,1001)->ok&&!step()->ok&&count($calls)===1000,'no full overrun');
  }else{
-  ck(!op('extend')->ok&&count($calls)===100,'conditional permission not activated');
-  $state['target_pages']=1000;$state['state']='ready';$state['at']=time()-11;
-  ck(!op('step')->ok&&count($calls)===100,'no unauthorized full resume');
+  ck(!startRange(101,1000)->ok&&count($calls)===100,'conditional permission not activated');
+  $state['target_pages']=1000;$state['state']='ready';$state['at']=time()-11;$state['range_start']=101;$state['range_end']=1000;
+  ck(!step()->ok&&count($calls)===100,'no unauthorized full resume');
  }
 }else{
- ck(!op('extend')->ok&&count($calls)===10,'no provider authorization');
- $state['target_pages']=100;$state['state']='ready';$state['at']=time()-11;
- ck(!op('step')->ok&&count($calls)===10,'deny unauthorized resumed checkpoint');
+ ck(!startRange(11,100)->ok&&count($calls)===10,'no provider authorization');
+ $state['target_pages']=100;$state['state']='ready';$state['at']=time()-11;$state['range_start']=11;$state['range_end']=100;
+ ck(!step()->ok&&count($calls)===10,'deny unauthorized resumed checkpoint');
 }
 
-$state=null;$provider_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===0,'provider fail');
-$provider_fail=false;$before=count($calls);ck(!op('step')->ok&&count($calls)===$before,'uncertain no retry');
-$state=null;$persist_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['ids']===[],'persist fail');
-$persist_fail=false;$state=null;ck(op('step')->ok,'repeat setup');$state['at']=time()-11;$repeat=true;
-ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===1,'repeated page stops');
+$state=null;ck(startRange(1,3)->ok,'failure range');$provider_fail=true;ck(!step()->ok&&$state['state']==='reserved'&&$state['pages']===0,'provider fail');
+$provider_fail=false;$before=count($calls);ck(!step()->ok&&count($calls)===$before,'uncertain no retry');
+$state=null;ck(startRange(1,3)->ok,'persistence range');$persist_fail=true;ck(!step()->ok&&$state['state']==='reserved'&&$state['ids']===[],'persist fail');
+$persist_fail=false;$state=null;ck(startRange(1,3)->ok,'repeat range');ck(step()->ok,'repeat setup');$state['at']=time()-11;$repeat=true;
+ck(!step()->ok&&$state['state']==='reserved'&&$state['pages']===1,'repeated page stops');
 echo $full?"SESSION_CATALOG_10000_SYNTHETIC_PASS\n":($extended?"SESSION_CATALOG_1000_SYNTHETIC_PASS\n":"SESSION_CATALOG_DEFAULT_DENIAL_PASS\n");
 }

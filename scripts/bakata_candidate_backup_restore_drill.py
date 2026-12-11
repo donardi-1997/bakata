@@ -84,20 +84,24 @@ def restore_database_ready(name):
     return result.returncode == 0 and result.stdout.strip() == b"1"
 
 
-def restore_database(dump):
+def restore_database(dump, *, bounded=False):
     token = secrets.token_hex(6)
     name = "bakata-restore-check-" + token
     volume = name + "-db"
     password = secrets.token_hex(24)
     created_volume = False
     created_container = False
+    limits = ("--memory", "512m", "--cpus", "0.5", "--pids-limit", "128") if bounded else ()
     try:
+        if subprocess.run(["docker", "container", "inspect", name],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            raise ValueError("disposable-container-already-exists")
         if subprocess.run(["docker", "volume", "inspect", volume],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
             raise ValueError("disposable-volume-already-exists")
         command("docker", "volume", "create", "--name", volume)
         created_volume = True
-        command("docker", "run", "-d", "--name", name, "--network", "none",
+        command("docker", "run", "-d", "--pull=never", "--name", name, "--network", "none", *limits,
                 "--label", "bakata.purpose=candidate-backup-restore",
                 "--mount", f"type=volume,source={volume},target=/var/lib/mysql",
                 "-e", "MARIADB_ROOT_PASSWORD=" + password,

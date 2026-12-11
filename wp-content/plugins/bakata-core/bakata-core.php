@@ -15,6 +15,9 @@ namespace Bakata\Core;
 
 defined('ABSPATH') || exit;
 
+require_once __DIR__ . '/src/Observability/C1SchedulerContainment.php';
+\Bakata\Core\Observability\C1SchedulerContainment::register();
+
 require_once __DIR__ . '/src/Commerce/CatalogProxy.php';
 add_action('plugins_loaded', [\Bakata\Core\Commerce\CatalogProxy::class, 'register'], 30);
 
