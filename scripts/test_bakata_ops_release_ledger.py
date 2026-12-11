@@ -285,31 +285,40 @@ class DispatchLatchTests(unittest.TestCase):
         self.client=Mock()
         self.store=latch.DispatchLatch(self.client)
         self.obj=None
+        self.objects={}
         self.version=0
         self.lose=False
+        self.lose_history=False
         class Missing(Exception):
             response={"Error":{"Code":"NoSuchKey"}}
         class Conflict(Exception):
             response={"Error":{"Code":"PreconditionFailed"}}
         def get(**kw):
-            if self.obj is None:
+            obj=self.obj if kw["Key"]==latch.KEY else self.objects.get(kw["Key"])
+            if obj is None or ("VersionId" in kw and kw["VersionId"]!=obj["VersionId"]):
                 raise Missing()
-            return dict(self.obj,Body=io.BytesIO(self.obj["raw"]))
+            return dict(obj,Body=io.BytesIO(obj["raw"]))
         def put(**kw):
-            if self.obj is None:
+            key=kw["Key"]
+            old=self.obj if key==latch.KEY else self.objects.get(key)
+            if old is None:
                 if kw.get("IfNoneMatch")!="*":
                     raise Conflict()
-            elif kw.get("IfMatch")!=self.obj["ETag"]:
+            elif key!=latch.KEY or kw.get("IfMatch")!=old["ETag"]:
                 raise Conflict()
             self.version+=1
             raw=kw["Body"]
-            self.obj={"raw":raw,"ETag":'"'+hashlib.md5(raw).hexdigest()+'"',
-                      "VersionId":str(self.version),"ContentLength":len(raw),
-                      "ContentType":"application/json","ServerSideEncryption":"AES256",
-                      "ChecksumSHA256":kw["ChecksumSHA256"]}
-            if self.lose:
+            obj={"raw":raw,"ETag":'"'+hashlib.md5(raw).hexdigest()+'"',
+                 "VersionId":str(self.version),"ContentLength":len(raw),
+                 "ContentType":"application/json","ServerSideEncryption":"AES256",
+                 "ChecksumSHA256":kw["ChecksumSHA256"]}
+            if key==latch.KEY:
+                self.obj=obj
+            else:
+                self.objects[key]=obj
+            if (key==latch.KEY and self.lose) or (key.startswith(latch.HISTORY_PREFIX) and self.lose_history):
                 raise TimeoutError("lost response")
-            return {k:self.obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
+            return {k:obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
         self.client.get_object.side_effect=get
         self.client.put_object.side_effect=put
 
@@ -320,8 +329,21 @@ class DispatchLatchTests(unittest.TestCase):
              "github_digest":"sha256:"+"b"*64},
             "12345678-1234-1234-1234-123456789abc", self.now)
 
+    def pins(self, sha=SHA):
+        import hashlib
+        row=self.reservation(sha)
+        cid=row["correlation_id"]
+        key=self.requests.PREFIX+cid+".json"
+        if key not in self.objects:
+            raw=self.requests._canonical(row)
+            self.objects[key]={"raw":raw,"VersionId":"intake-v1","ContentLength":len(raw),
+                               "ContentType":"application/json","ServerSideEncryption":"AES256",
+                               "ChecksumSHA256":self.requests._checksum(raw)}
+        return cid,{"version_id":"intake-v1","request_sha256":hashlib.sha256(self.objects[key]["raw"]).hexdigest()}
+
     def reserve(self, sha=SHA, run=101):
-        return self.store.reserve(self.reservation(sha),run_id=run,run_attempt=1,now=self.now)
+        cid,pins=self.pins(sha)
+        return self.store.reserve(cid,**pins,run_id=run,run_attempt=1,now=self.now)
 
     def test_target_exclusive_and_no_expiry(self):
         import datetime as dt
@@ -330,7 +352,7 @@ class DispatchLatchTests(unittest.TestCase):
         self.now+=dt.timedelta(days=30)
         with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
             self.reserve(OTHER,102)
-        self.client.put_object.assert_called_once()
+        self.assertEqual(self.client.put_object.call_count,2)
         self.assertEqual(self.store.inspect(),first)
 
     def test_stale_claim_and_intent_block_cancel_and_retry(self):
@@ -356,6 +378,33 @@ class DispatchLatchTests(unittest.TestCase):
         self.assertEqual(next_claim["row"]["generation"],2)
         self.assertNotEqual(first["row"]["nonce"],next_claim["row"]["nonce"])
 
+    def test_historical_correlation_never_reacquires_after_two_cancellations(self):
+        first=self.reserve()
+        self.store.advance(first,"cancelled-before-send",now=self.now)
+        second=self.reserve(OTHER,102)
+        self.store.advance(second,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(SHA,103)
+        self.assertEqual(self.store.inspect()["row"]["generation"],2)
+
+    def test_lost_admission_response_blocks_replay_without_target_claim(self):
+        self.lose_history=True
+        with self.assertRaisesRegex(self.latch.Blocked,"admission-reconciliation-required"):
+            self.reserve()
+        self.assertIsNone(self.store.inspect())
+        self.lose_history=False
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(SHA,102)
+        self.assertIsNone(self.store.inspect())
+        self.assertEqual(self.reserve(OTHER,103)["row"]["generation"],1)
+
+    def test_invalid_intake_version_or_digest_never_writes(self):
+        cid,pins=self.pins()
+        for changes in ({"version_id":"wrong"},{"request_sha256":"f"*64}):
+            with self.assertRaisesRegex(self.latch.Blocked,"reservation-pin-unverified"):
+                self.store.reserve(cid,**dict(pins,**changes),run_id=101,run_attempt=1,now=self.now)
+        self.client.put_object.assert_not_called()
+
     def test_lost_write_response_and_corrupt_state_are_fail_closed(self):
         self.lose=True
         with self.assertRaisesRegex(self.latch.Blocked,"reconciliation-required"):
@@ -363,11 +412,11 @@ class DispatchLatchTests(unittest.TestCase):
         self.lose=False
         with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
             self.reserve(OTHER,102)
-        self.client.put_object.assert_called_once()
+        self.assertEqual(self.client.put_object.call_count,2)
         self.obj["ChecksumSHA256"]="wrong"
         with self.assertRaisesRegex(self.latch.Blocked,"read-unverified"):
             self.reserve(OTHER,102)
-        self.client.put_object.assert_called_once()
+        self.assertEqual(self.client.put_object.call_count,2)
 
     def test_competing_conditional_write_never_grants_claim(self):
         first=self.reserve()
@@ -377,6 +426,11 @@ class DispatchLatchTests(unittest.TestCase):
             with self.assertRaisesRegex(self.latch.Blocked,"reconciliation-required"):
                 self.reserve(OTHER,102)
         self.assertEqual(self.store.inspect(),first)
+        # The CAS loser consumed its correlation; no future generation
+        # can use that request even after the current holder cancels.
+        self.store.advance(first,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(OTHER,103)
 
 
 if __name__ == "__main__":

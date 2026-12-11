@@ -46,15 +46,11 @@ def _reference(match, source):
             "equivalence": "unreviewed"}
 
 
-def sign(journal, batch_id, snapshot, *, now, key):
-    """Sign only an inspected, closed fixture journal for the exact snapshot.
-
-    Key custody is a separate gate. A valid MAC authenticates the projection,
-    not the merchant, transport, price, equivalence, demand or authorization.
-    """
+def project_fixture(journal, batch_id, snapshot, *, now):
+    """Read and validate a closed fixture projection without signing or delivery."""
     timestamp(now)
-    if type(journal) is not ObservedMarketJournal or type(key) is not bytes or len(key) != 32:
-        raise ValueError("fixture journal and dedicated key required")
+    if type(journal) is not ObservedMarketJournal:
+        raise ValueError("fixture journal required")
     validate(snapshot, now)
     binding = {k: snapshot[k] for k in BINDING}
     report = journal.inspect(batch_id)
@@ -99,6 +95,14 @@ def sign(journal, batch_id, snapshot, *, now, key):
                "issued_at":now,"slots":slots,"fixture_only":True,
                "transport_verified":False,"coverage_verified":False,"commercial_authorized":False,
                "dispatch_authorized":False,"spend_authorized":False,"persistence_authorized":False}
+    return payload
+
+
+def sign(journal, batch_id, snapshot, *, now, key):
+    """Authenticate a closed fixture projection; no commercial authority."""
+    if type(key) is not bytes or len(key) != 32:
+        raise ValueError("dedicated key required")
+    payload = project_fixture(journal,batch_id,snapshot,now=now)
     raw = json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
     if len(raw.encode("utf-8")) > MAX_PAYLOAD:
         raise ValueError("payload cap")
