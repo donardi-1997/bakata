@@ -79,3 +79,31 @@ escape de títulos, historial y actor; Playwright verifica el estado
 deshabilitado y la navegación del expediente en móvil. No se registra ruta
 CLI nueva ni pantalla productiva de resultados. La admisión comercial y la
 integración real de evidencia quedan pendientes.
+
+## Consumidor de extremo a extremo (solo fixtures)
+
+El módulo `observed_market_consumer` separa collect_fixture y deliver_fixture.
+La colección reutiliza el journal existente y nunca entrega implícitamente.
+La entrega exige lote cerrado, selección completa en orden original y cinco
+campos exactos por solicitud. Valida y firma todos los paquetes antes del
+primer callback receptor. Lee primero el recibo exacto: si coincide con la
+proyección esperada, no escribe; si es histórico, distinto o ilegible,
+detiene la entrega. Solo cuando no existe recibo invoca accept una vez y
+exige relectura coincidente. Una excepción, confirmación ausente o estado
+inesperado después del intento queda write-unconfirmed; no se reintenta ni
+se procesa la siguiente solicitud. Un lote detenido por la colección
+conserva sus estados (incluidos no intentados); entrega completa no significa
+investigación exitosa. No se imprimen payloads ni mensajes de excepción en
+el resumen.
+
+Una nueva invocación explícita de entrega relee el receptor antes de decidir
+si escribe, sin relanzar colección. Ausencia de recibo no prueba ausencia
+de escritura; el receptor idempotente limita duplicados, pero no hay lock
+distribuido ni ledger durable separado de intentos de entrega. No ejecutar
+consumidores concurrentes ni convertirlo en un retry programado. El reloj
+es explícito de prueba, no autorización operativa. CI ejecuta el consumidor
+con una solicitud exportada de WordPress desechable, una respuesta vacía
+sintética y clave efímera, verifica recepción y que una segunda entrega
+no vuelve a escribir ni consultar. Los tests unitarios cubren dos solicitudes,
+ack perdido, conflicto, readback ausente, interrupción y selección incorrecta.
+No se añade scheduler, transporte HTTP, clave real ni importador comercial.
