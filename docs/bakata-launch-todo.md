@@ -60,3 +60,6 @@ Auditoría SSM b95a6eb4-84e9-4b47-880b-24e753c6125e: COP, 0 zonas de envío, 0 g
 
 ## Fase 2 — datos de proveedor en la ficha
 Se añade captura de sale_price por variante si existe y una sección de solo lectura en el editor nativo. No se hereda costo del padre ni se inventan medidas/fletes. Pendiente verificar el dato de costo individual en respuesta real y cotización Dropi. No se activa venta, no se modifica Nginx. Ver [observaciones comerciales](dropify-commercial-observations.md).
+
+## Actualización de observaciones sin reimportar
+La acción normal Guardar borrador, dentro de una sesión autorizada y con el recibo de origen correcto, solicita un único detalle del proveedor. Construye una instantánea privada de precio y stock del padre y variantes, verificando IDs, SKU, opciones y estado local. No cambia precios ni cantidades de venta, categorías, descripción o imágenes existentes. Si falta una variante o cambia la identidad no se sustituye la observación previa; la fecha visible permite comprobar el éxito. No es sincronización periódica ni inventario comercial. Pendiente prueba real desde navegador. No se modifica Nginx.

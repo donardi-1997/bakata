@@ -121,6 +121,65 @@ final class DropifyDraftImport
         return [(string)$total,'warehouse_sum'];
     }
 
+    /** Build one complete observation before any local metadata is written. */
+    public static function observationSnapshot(object $source,$parent,array $children,string $at): array
+    {
+        $parentId=self::id($parent->get_id());
+        $sourceId=self::id($parent->get_meta('_bakata_dropi_source_id',true));
+        $storeId=self::id($parent->get_meta('_bakata_dropi_store_id',true));
+        $type=$parent->is_type('variable')?'VARIABLE':'SIMPLE';
+        if (self::id($source->id??'')!==$sourceId || ($source->type??'')!==$type
+            || self::text($source->sku??'',100)!==$parent->get_sku()
+            || ($type==='SIMPLE' && $children) || ($type==='VARIABLE' && (!$children || count($children)>100))) {
+            throw new \RuntimeException('Observation identity mismatch');
+        }
+        $row=static function($product,object $item,int $remoteId,string $field,string $type) use($at): array {
+            [$stock,$basis]=$type==='VARIABLE'?['','variant_only']:self::stockObservation($item,$field);
+            return [
+                'source_id'=>(string)$remoteId,'sku'=>$product->get_sku(),
+                'observed_price'=>self::price($item->sale_price??null),
+                'suggested_price'=>self::price($item->suggested_price??null),
+                'observed_stock'=>$stock,'observed_stock_basis'=>$basis,'observed_at'=>$at,
+            ];
+        };
+        $rows=[$parentId=>$row($parent,$source,$sourceId,'warehouse_product',$type)];
+        if ($type==='VARIABLE') {
+            $wanted=[];
+            foreach ($children as $child) {
+                if (!$child || !$child->is_type('variation') || (int)$child->get_parent_id()!==$parentId
+                    || $child->get_status()!=='private' || $child->is_purchasable()) {
+                    throw new \RuntimeException('Observation child not eligible');
+                }
+                $vid=self::id($child->get_meta('_bakata_dropi_variation_id',true));
+                if (isset($wanted[$vid])) { throw new \RuntimeException('Duplicate local mapping'); }
+                $wanted[$vid]=$child;
+            }
+            foreach ((array)($source->variations??[]) as $variant) {
+                if (!is_object($variant)) { throw new \RuntimeException('Invalid variant observation'); }
+                $vid=self::id($variant->id??'');
+                if (!isset($wanted[$vid])) { continue; }
+                $child=$wanted[$vid]; $localId=self::id($child->get_id());
+                if (isset($rows[$localId]) || self::text($variant->sku??'',100)!==$child->get_sku()) {
+                    throw new \RuntimeException('Observation variant identity mismatch');
+                }
+                // Preserve the exact provider option values; never infer new attributes.
+                $remoteValues=[];
+                foreach ((array)($variant->attribute_values??[]) as $attr) {
+                    if (!is_object($attr)) { throw new \RuntimeException('Invalid variant attribute'); }
+                    $remoteValues[]=self::text($attr->value??'',100);
+                }
+                $localValues=array_values($child->get_attributes('edit'));
+                sort($remoteValues,SORT_STRING); sort($localValues,SORT_STRING);
+                if (!$remoteValues || $remoteValues!==$localValues) {
+                    throw new \RuntimeException('Observation variant options changed');
+                }
+                $rows[$localId]=$row($child,$variant,$vid,'warehouse_product_variation','VARIATION');
+            }
+            if (count($rows)!==count($wanted)+1) { throw new \RuntimeException('Observation missing variant'); }
+        }
+        return ['version'=>1,'product_id'=>$parentId,'source_id'=>(string)$sourceId,'store_id'=>(string)$storeId,'observed_at'=>$at,'rows'=>$rows];
+    }
+
     private static function inert(\WC_Product $p): void
     {
         $p->set_regular_price('');
