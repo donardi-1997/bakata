@@ -12,6 +12,8 @@ import secrets
 import release_request_api as requests
 
 KEY = "observability/releases/production/dispatch-latch.json"
+HISTORY_PREFIX = "observability/releases/production/dispatch-history/"
+HISTORY_SCHEMA = "bakata-control-dispatch-admission-v1"
 SCHEMA = "bakata-control-prod-dispatch-latch-v1"
 COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ETAG = re.compile(r'"[0-9a-f]{32}"')
@@ -127,15 +129,72 @@ class DispatchLatch:
             raise Blocked("latch-reconciliation-required") from None
         return {"row": row, "etag": etag, "version_id": version}
 
-    def reserve(self, reservation, *, run_id, run_attempt, now):
-        if type(reservation) is not dict:
-            raise Blocked("invalid-reservation")
+    def read_reservation(self, correlation_id, *, version_id, request_sha256):
+        """Read only an independently pinned immutable intake object."""
+        if not _hex(correlation_id) or not _hex(request_sha256):
+            raise Blocked("invalid-reservation-pin")
+        version = _version(version_id)
+        body = None
         try:
-            requests._validate_stored(reservation, reservation.get("correlation_id"))
-        except ValueError:
-            raise Blocked("invalid-reservation") from None
+            obj = self.client.get_object(Bucket=requests.BUCKET,
+                        Key=requests.PREFIX+correlation_id+".json", VersionId=version,
+                        ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            if (obj.get("VersionId") != version or obj.get("DeleteMarker") is True
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or type(size) is not int or not 0 < size <= requests.MAX_BYTES):
+                raise ValueError("invalid-object")
+            raw = body.read(requests.MAX_BYTES+1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)
+                    or hashlib.sha256(raw).hexdigest() != request_sha256):
+                raise ValueError("invalid-object")
+            row = requests._validate_stored(requests._json(raw), correlation_id)
+            if requests._canonical(row) != raw:
+                raise ValueError("invalid-object")
+            return row
+        except Exception:
+            raise Blocked("reservation-pin-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def _admit_once(self, row, request_version):
+        """Consume this correlation permanently before attempting target CAS.
+
+        A crash after admission but before the target write burns the request.
+        Reconciliation is required; neither an exact replay nor a newer run
+        may acquire the target on the basis of an ambiguous admission.
+        """
+        record = {"schema": HISTORY_SCHEMA, "claim": _validate(row),
+                  "request_version": _version(request_version)}
+        raw = requests._canonical(record)
+        checksum = requests._checksum(raw)
+        try:
+            result = self.client.put_object(Bucket=requests.BUCKET,
+                         Key=HISTORY_PREFIX+row["correlation_id"]+".json",
+                         Body=raw, ExpectedBucketOwner=requests.ACCOUNT,
+                         ContentType="application/json", ServerSideEncryption="AES256",
+                         ChecksumAlgorithm="SHA256", ChecksumSHA256=checksum,
+                         IfNoneMatch="*")
+            _version(result.get("VersionId"))
+            if (result.get("ChecksumSHA256") != checksum
+                    or result.get("ServerSideEncryption") != "AES256"):
+                raise ValueError("invalid-admission")
+        except Exception as exc:
+            if requests._error_code(exc) == "PreconditionFailed":
+                raise Blocked("request-already-seen") from None
+            raise Blocked("admission-reconciliation-required") from None
+
+    def reserve(self, correlation_id, *, version_id, request_sha256,
+                run_id, run_attempt, now):
+        # No caller-supplied reservation bytes or latest-version substitution.
         if not all(requests._positive(x) for x in (run_id, run_attempt)):
             raise Blocked("invalid-run")
+        reservation = self.read_reservation(correlation_id, version_id=version_id,
+                                            request_sha256=request_sha256)
         previous = self.inspect()
         if previous is not None:
             old = previous["row"]
@@ -151,6 +210,9 @@ class DispatchLatch:
                "nonce": secrets.token_hex(32), "run_id": run_id, "run_attempt": run_attempt,
                "phase": "reserved", "command_id": None, "updated_at": _stamp(now),
                "execution_authorized": False}
+        # Persist the one-time admission before the target CAS. Both writes
+        # are independently conditional; a loser cannot claim the target.
+        self._admit_once(row, version_id)
         return self._write(row, previous)
 
     def advance(self, claim, phase, *, now, command_id=None):
