@@ -203,9 +203,8 @@ add_action('admin_enqueue_scripts', static function (): void {
 // Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-    // BCC WhatsApp reuses the Intelligence design system but has its own submenu slug.
-    if ((!Intelligence\AdminNavigation::contains($page) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
-        || !current_user_can(\Bakata\Core\WhatsApp\Admin::CAP)) {
+    $capability = Intelligence\AdminNavigation::capability($page);
+    if ($capability === null || !current_user_can($capability)) {
         return;
     }
     $css = __DIR__ . '/assets/intelligence-admin.css';
