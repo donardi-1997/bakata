@@ -169,6 +169,18 @@ final class BakataSessionCatalogPilot {
         $s['attempt_phase']=$phase;self::saveState($s);
         return $s;
     }
+    // A separately reviewed, short-lived server grant for the historical legacy reservation only.
+    // No grant is shipped; configuration requires archive reconciliation and transport/provider approval.
+    private static function canRecover(?array $s): bool {
+        if ($s===null||$s['state']!=='reserved'||isset($s['attempt_phase'])||isset($s['range_end'])
+            ||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)||time()<$s['at']+self::COOLDOWN
+            ||!defined('BAKATA_DROPI_CATALOG_LEGACY_RECOVERY')) return false;
+        $grant=BAKATA_DROPI_CATALOG_LEGACY_RECOVERY;
+        return is_array($grant)&&is_int($grant['page']??null)&&$grant['page']===$s['pages']+1
+            &&is_int($grant['expires_at']??null)&&$grant['expires_at']>time()&&$grant['expires_at']<=time()+86400
+            &&is_string($grant['checkpoint_sha256']??null)
+            &&hash_equals(hash('sha256',serialize($s)),$grant['checkpoint_sha256']);
+    }
     private static function publicState(?array $s): array {
         $target=$s['target_pages']??self::INITIAL_PAGES;
         $active=self::activeRange($s);
@@ -182,12 +194,12 @@ final class BakataSessionCatalogPilot {
             'range_start'=>$s['range_start']??null,'range_end'=>$s['range_end']??null,'paused'=>$s['paused']??false,
             'attempt_phase'=>($s['state']??null)==='reserved'?($s['attempt_phase']??'legacy-unknown'):null,
             'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null,
-            'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false)];
+            'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false),'can_recover'=>self::canRecover($s)];
     }
     public static function ajax(): void {
         if (!self::allowed()||($_SERVER['REQUEST_METHOD']??'')!=='POST'||!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error(['message'=>'Acceso denegado.'],403);
         $op=$_POST['op']??null;
-        if (!in_array($op,['status','start','pause','resume','step'],true)) wp_send_json_error(['message'=>'Operación inválida.'],400);
+        if (!in_array($op,['status','start','pause','resume','step','recover'],true)) wp_send_json_error(['message'=>'Operación inválida.'],400);
         global $wpdb;
         $lock='bk_session_catalog_'.substr(hash('sha256',DB_NAME.':'.$wpdb->prefix),0,40);
         if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,0)',$lock))!=='1') wp_send_json_error(['message'=>'Captura ocupada.'],409);
@@ -217,12 +229,16 @@ final class BakataSessionCatalogPilot {
                 $out=self::publicState($s);
             }
             else {
-                if (!self::activeRange($s)||$s['paused']||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)
-                    ||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
-                self::assertRangeBinding($s);
+                if ($op==='recover') {
+                    if (!self::canRecover($s)||($_POST['confirm']??null)!=='repeat-once') throw new RuntimeException('Recovery not eligible');
+                } else {
+                    if (!self::activeRange($s)||$s['paused']||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)
+                        ||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
+                    self::assertRangeBinding($s);
+                }
                 if (self::rangePage($_POST['expected_page']??null)!==$s['pages']+1) throw new RuntimeException('Checkpoint changed');
                 if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
-                // Reserve before remote I/O; an uncertain failure is never retried.
+                // Reserve before remote I/O; recording the phase also consumes the legacy grant.
                 $s['state']='reserved';$s['at']=time();$s['attempt_phase']='provider-unconfirmed';self::saveState($s);
                 $r=JPIODFW_ProductsModel::GetInstance()->getProducts(self::PAGE_SIZE,$s['pages']*self::PAGE_SIZE,'','id','asc',null,null,null,null,null,self::STORE,[]);
                 if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) throw new RuntimeException('Provider');
@@ -301,7 +317,7 @@ final class BakataSessionCatalogPilot {
   div.innerHTML='<div class="bk-head"><div><h2>Lectura del catálogo Dropi</h2><span class="bk-sub">BAKATÁ · Tienda 2</span></div><span class="bk-state"><span class="bk-dot" aria-hidden="true"></span><span data-bk="state">Consultando</span></span></div>'+
     '<div class="bk-fields"><div><label for="bk-catalog-from">Desde página</label><input id="bk-catalog-from" type="number" min="1" step="1" readonly></div><div><label for="bk-catalog-to">Hasta página</label><input id="bk-catalog-to" type="number" min="1" step="1" disabled></div></div>'+
     '<p class="bk-note">Rango inclusivo desde el próximo checkpoint. No permite saltar páginas.</p>'+
-    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
+    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
     '<div class="bk-progress"><div class="bk-between"><div><strong>Progreso de lectura</strong><br><small data-bk="range">Sin datos</small></div><span class="bk-percent" data-bk="percent">—</span></div><div class="bk-track" data-bk="track" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100"><div class="bk-bar" data-bk="bar"></div></div><div class="bk-between"><span data-bk="pages">—</span><small data-bk="remaining">—</small></div></div>'+
     '<div class="bk-stats"><div class="bk-stat"><small>Productos únicos registrados</small><strong class="bk-number" data-bk="unique">—</strong></div><div class="bk-stat"><small>Última página procesada</small><strong class="bk-number" data-bk="last">—</strong></div></div>'+
     '<p class="bk-message" role="status" aria-live="polite"><span class="bk-spinner" aria-hidden="true"></span><span data-bk="message">Consultando checkpoint local…</span></p><p class="bk-note">Conserva esta pestaña abierta durante la lectura. No importa productos ni certifica cobertura del proveedor.</p>';
@@ -313,7 +329,7 @@ final class BakataSessionCatalogPilot {
     const response=await fetch(url.href,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({action:cfg.action,nonce:cfg.nonce,op,...extra})});
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
     const d=result.data;
-    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean')throw Error('Estado incompatible.');
+    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.attempt_phase!=='legacy-unknown'||d.range_end!==null)))throw Error('Estado incompatible.');
     const hasRange=d.range_start!==null||d.range_end!==null;
     if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
     if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>d.pages*10||d.next_page!==d.pages+1
@@ -327,6 +343,7 @@ final class BakataSessionCatalogPilot {
     el('start').disabled=!(available&&s.can_start);
     el('resume').disabled=!(available&&s.can_resume);
     el('pause').disabled=stop||uncertain||!(running||(available&&s.can_resume&&!s.paused));
+    el('recover').hidden=!s?.can_recover;el('recover').disabled=!(available&&s.can_recover);
     el('refresh').disabled=busy;
     to.disabled=!(available&&s.can_start);
   };
@@ -354,7 +371,7 @@ final class BakataSessionCatalogPilot {
   const explain=()=>{
     if(s.state==='reserved'){
       const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.'})[s.attempt_phase]||'Etapa del intento no disponible.';
-      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+' No se puede reintentar automáticamente.');
+      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+(s.can_recover?' Recuperación manual autorizada para una consulta.':' No se puede reintentar automáticamente.'));
     }
     else if(s.authorization_required)msg('Ampliación o continuación pendiente de autorización.');
     else if(s.paused)msg('Lectura pausada. Checkpoint conservado.');
@@ -391,6 +408,13 @@ final class BakataSessionCatalogPilot {
     if(running){stop=true;controls();el('state').textContent='Pausando';msg('Pausa solicitada; se conserva la última página confirmada.');if(wake)wake();return;}
     if(busy||uncertain||!s?.can_resume)return;
     busy=true;controls();try{render(await call('pause',binding()));explain();}catch(_){failure();}finally{busy=false;controls();}
+  };
+  el('recover').onclick=async()=>{
+    if(busy||uncertain||!s?.can_recover)return;
+    if(!window.confirm('Repetir solo la página '+fmt(s.next_page)+' (la consulta anterior pudo llegar a Dropi). ¿Continuar?'))return;
+    busy=true;controls();
+    try{render(await call('recover',{expected_page:String(s.next_page),confirm:'repeat-once'}));explain();}
+    catch(_){failure();}finally{busy=false;controls();}
   };
   el('refresh').onclick=refresh;
   refresh();
