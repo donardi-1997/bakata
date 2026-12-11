@@ -321,6 +321,9 @@ class DispatchLatchTests(unittest.TestCase):
             return {k:obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
         self.client.get_object.side_effect=get
         self.client.put_object.side_effect=put
+        self.client.list_object_versions.side_effect=lambda **kw: {
+            "Prefix":kw["Prefix"],"IsTruncated":False,
+            "Versions":[] if self.obj is None else [{"Key":latch.KEY,"VersionId":self.obj["VersionId"]}]}
 
     def reservation(self, sha=SHA):
         return self.requests.reservation(
@@ -344,6 +347,59 @@ class DispatchLatchTests(unittest.TestCase):
     def reserve(self, sha=SHA, run=101):
         cid,pins=self.pins(sha)
         return self.store.reserve(cid,**pins,run_id=run,run_attempt=1,now=self.now)
+
+    def test_exact_absence_listing_and_403(self):
+        class Denied(Exception):
+            response={"Error":{"Code":"AccessDenied"}}
+        self.client.get_object.side_effect=Denied()
+        self.assertIsNone(self.store.inspect())
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=self.requests.BUCKET,Prefix=self.latch.KEY,MaxKeys=1,
+            ExpectedBucketOwner=self.requests.ACCOUNT)
+        self.client.put_object.assert_not_called()
+
+    def test_tombstones_truncation_and_uncertainty_block_absence(self):
+        for changes in ({"Versions":[{"Key":self.latch.KEY}]},
+                        {"DeleteMarkers":[{"Key":self.latch.KEY}]},
+                        {"IsTruncated":True},{"Prefix":""},{"NextKeyMarker":"x"},
+                        {"CommonPrefixes":[{"Prefix":"x"}]},{"Versions":None}):
+            with self.subTest(changes=changes):
+                self.client.list_object_versions.side_effect=None
+                self.client.list_object_versions.return_value=dict(
+                    {"Prefix":self.latch.KEY,"IsTruncated":False},**changes)
+                with self.assertRaisesRegex(self.latch.Blocked,"absence-unverified"):
+                    self.store.inspect()
+        self.client.list_object_versions.side_effect=TimeoutError()
+        with self.assertRaisesRegex(self.latch.Blocked,"absence-unverified"):
+            self.store.inspect()
+        self.client.put_object.assert_not_called()
+
+    def test_dispatcher_proposed_policy_isolated(self):
+        proposed=json.loads((ROOT/"infra/iam/bakata-prod-dispatcher.proposed.json").read_text())
+        self.assertIsNone(proposed["trust_policy"])
+        self.assertFalse(proposed["activation"])
+        self.assertFalse(proposed["execution_authority"])
+        statements=proposed["inline_policy"]["Statement"]
+        arn="arn:aws:s3:::"+self.requests.BUCKET
+        latch=arn+"/"+self.latch.KEY
+        history=arn+"/"+self.latch.HISTORY_PREFIX+"*.json"
+        requests=arn+"/"+self.requests.PREFIX+"*.json"
+        owner={"s3:ResourceAccount":self.requests.ACCOUNT}
+        def allow(sid, action, resource, condition):
+            return {"Sid":sid,"Effect":"Allow","Action":action,
+                    "Resource":resource,"Condition":condition}
+        self.assertEqual(statements,[
+            allow("ReadPinnedIntake","s3:GetObjectVersion",requests,{"StringEquals":owner}),
+            allow("ReadCurrentLatch","s3:GetObject",latch,{"StringEquals":owner}),
+            allow("ProveLatchAbsence","s3:ListBucketVersions",arn,
+                  {"StringEquals":dict(owner,**{"s3:prefix":self.latch.KEY}),"NumericLessThanEquals":{"s3:max-keys":"1"}}),
+            allow("CreateDispatchHistory","s3:PutObject",history,
+                  {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"})}),
+            allow("CreateLatch","s3:PutObject",latch,
+                  {"StringEquals":dict(owner,**{"s3:if-none-match":"*","s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"true"}}),
+            allow("CompareAndSwapLatch","s3:PutObject",latch,
+                  {"StringEquals":dict(owner,**{"s3:x-amz-server-side-encryption":"AES256"}),"Null":{"s3:if-match":"false","s3:if-none-match":"true"},"StringNotEquals":{"s3:if-match":"*"}}),
+        ])
 
     def test_target_exclusive_and_no_expiry(self):
         import datetime as dt

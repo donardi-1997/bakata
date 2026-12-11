@@ -74,6 +74,24 @@ class DispatchLatch:
     def __init__(self, client):
         self.client = client
 
+    def _prove_absence(self):
+        # No broad ListBucket permission. The trusted dispatcher may list
+        # versions only under the exact latch-key prefix. A tombstone, any
+        # object (including a suffix key), truncation or uncertainty blocks.
+        try:
+            result = self.client.list_object_versions(
+                Bucket=requests.BUCKET, Prefix=KEY, MaxKeys=1,
+                ExpectedBucketOwner=requests.ACCOUNT)
+            if (type(result) is not dict or result.get("IsTruncated") is not False
+                    or result.get("Prefix") != KEY
+                    or any(type(result.get(k, [])) is not list or result.get(k)
+                           for k in ("Versions", "DeleteMarkers", "CommonPrefixes"))
+                    or result.get("NextKeyMarker") or result.get("NextVersionIdMarker")):
+                raise ValueError("absence-unverified")
+        except Exception:
+            raise Blocked("latch-absence-unverified") from None
+        return None
+
     def inspect(self):
         body = None
         try:
@@ -98,9 +116,10 @@ class DispatchLatch:
                 raise Blocked("latch-invalid")
             return {"row": row, "etag": etag, "version_id": version}
         except Exception as exc:
-            # A 403 or generic 404 is not proof of absence.
-            if requests._error_code(exc) == "NoSuchKey":
-                return None
+            # NoSuchKey or AccessDenied alone never establishes absence.
+            # An explicit complete empty version listing is also required.
+            if body is None and requests._error_code(exc) in ("NoSuchKey", "AccessDenied"):
+                return self._prove_absence()
             raise Blocked("latch-read-unverified") from None
         finally:
             if body is not None:
