@@ -4,7 +4,8 @@ Exercises exact InitialExecutor/InitialBackend, real Docker, WP, MariaDB,
 and real systemd fence units. Only the fixture endpoint resolver, fixture
 release/backup authority and containment callbacks are substituted.
 No production credentials, provider requests, production entrypoint or
-commercial traffic authority. Cold daemon recovery is a separate gate.
+commercial traffic authority. Cold trials restart Docker with DB and WP
+stopped; gateway readiness remains an explicit fixture precondition.
 """
 import contextlib
 import hashlib
@@ -25,8 +26,11 @@ from bakata_c1_access_fence import AccessFence, UNITS, SOCKET
 from bakata_prod_release_executor import operations_lock, verify_release
 
 f, up, outer = native.f, native.up, native.outer
+f.TOPOLOGY = "1191630a22ccc43532ab8e2ec525c0d67c662a16"
 SCENARIOS = ("success", "after-park", "after-policy-before-record", "verified",
-             "committed", "archive-cleared", "after-create-before-record", "dynamic-rollback")
+             "committed", "archive-cleared", "after-create-before-record", "dynamic-rollback",
+             "cold-after-park", "cold-verified", "cold-committed", "cold-archive-cleared",
+             "cold-after-create-before-record", "cold-dynamic-rollback")
 
 
 def mark(message):
@@ -81,7 +85,42 @@ def http_probe():
         conn.close()
 
 
+def cold_restart(record, fence):
+    # Only the exclusive fixture owns these containers. Keep the actual
+    # upstream fence closed across the daemon restart and readiness checks.
+    tx=record["transaction"]
+    fence.verify_closed(tx)
+    identities=[]
+    backend=InitialBackend()
+    for name in (up.WP,f.PREVIOUS,f.NEXT):
+        info=backend.inspect(name)
+        if info:
+            identities.append(info["Id"])
+            if info["State"]["Running"]:
+                f.docker("stop",info["Id"])
+    f.docker("stop",record["database_id"])
+    before=f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+    f.run("systemctl","restart","docker.service",timeout=120)
+    after=f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+    assert before and after and before!=after
+    fence.verify_closed(tx)
+    for identity in identities+[record["database_id"]]:
+        assert not f.one("container",identity)["State"]["Running"]
+    # Gateway startup is external to this recovery candidate. Reestablish
+    # only the known fixture gateway if the daemon stopped it.
+    gateway=record["gateway_id"]
+    assert f.one("container",gateway)["Image"]==record["gateway_image"]
+    if not f.one("container",gateway)["State"]["Running"]:
+        f.docker("start",gateway)
+    native.retry(lambda: f.one("container",gateway)["State"].get("Health",{}).get("Status")=="healthy")
+    fence.verify_closed(tx)
+    mark("daemon_restarted_db_wp_stopped")
+
+
 def run_trial(root, release, gateway, scenario):
+    cold=scenario.startswith("cold-")
+    label=scenario
+    scenario=scenario.removeprefix("cold-")
     old = native.create_native(root, release, legacy=True, dynamic=scenario == "dynamic-rollback")
     f.validate(release, active=False)
     native.verify_marker(old, release)
@@ -150,13 +189,15 @@ def run_trial(root, release, gateway, scenario):
             _, status = os.waitpid(pid, 0)
             assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, scenario
             fence.verify_closed(tx)
-            mark("SIGKILL_" + scenario)
+            mark("SIGKILL_" + label)
+            if cold:
+                cold_restart(record,fence)
             if scenario == "after-create-before-record":
                 # No recorded exact candidate ID: deliberately fail closed;
                 # never auto-adopt or remove the unrecorded container.
                 unrecorded = f.one("container", f.NEXT)["Id"]
                 try:
-                    executor().recover(tx)
+                    executor().recover(tx,cold=cold)
                 except ValueError as exc:
                     assert "unknown-container" in str(exc)
                 else:
@@ -166,9 +207,12 @@ def run_trial(root, release, gateway, scenario):
                 assert ledger.read()["candidate_id"] is None
                 assert up.read_commerce_policy() is None
                 fence.verify_closed(tx)
-                mark("unrecorded_candidate_preserved_fail_closed_PASS")
+                if cold:
+                    assert not f.one("container",record["database_id"])["State"]["Running"]
+                    assert not f.one("container",unrecorded)["State"]["Running"]
+                mark(label+"_unrecorded_candidate_preserved_fail_closed_PASS")
                 return
-            result = executor().recover(tx)
+            result = executor().recover(tx,cold=cold)
 
         committed = scenario in ("success", "committed")
         # archive-cleared is reached after a successful commit in the child.
@@ -198,7 +242,7 @@ def run_trial(root, release, gateway, scenario):
         assert http_probe()
         assert executor().recover(tx) == result
         assert http_probe()
-        mark(scenario + "_PASS")
+        mark(label + "_PASS")
 
 
 def main(scenario):
