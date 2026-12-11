@@ -57,3 +57,6 @@ Se añade una prueba aislada con archivos y usuarios ficticios para comprobar no
 
 ## Fase 2 — cotización y precios iniciados
 Auditoría SSM b95a6eb4-84e9-4b47-880b-24e753c6125e: COP, 0 zonas de envío, 0 gateways habilitados, plugins instalados, sin peso/dimensiones del producto 26 ni costo individual de variante. Ver [validación inicial](bakata-shipping-first-sale.md) con tarifas públicas Checkout, economía unitaria y plantilla de cotización. Falta cotización real sin recaudo y con recaudo si se ofrece; no se configuran precios o envíos con supuestos. No se mutó producción.
+
+## Fase 2 — datos de proveedor en la ficha
+Se añade captura de sale_price por variante si existe y una sección de solo lectura en el editor nativo. No se hereda costo del padre ni se inventan medidas/fletes. Pendiente verificar el dato de costo individual en respuesta real y cotización Dropi. No se activa venta, no se modifica Nginx. Ver [observaciones comerciales](dropify-commercial-observations.md).

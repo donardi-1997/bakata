@@ -360,7 +360,7 @@ final class DropifyDraftImport
                     if (isset($tuples[$tuple])) { throw new \RuntimeException('Duplicate variation attributes'); }
                     $tuples[$tuple]=true;
                     [$stock,$stockBasis]=self::stockObservation($variant,'warehouse_product_variation');
-                    $rows[$vid]=[$vsku,$values,self::price($variant->suggested_price ?? null),$stock,$stockBasis];
+                    $rows[$vid]=[$vsku,$values,self::price($variant->suggested_price ?? null),$stock,$stockBasis,self::price($variant->sale_price ?? null)];
                 }
                 if (count($rows)!==count($wanted)) { throw new \RuntimeException('Unknown selected variation'); }
                 foreach ($rows as $row) {
@@ -403,11 +403,12 @@ final class DropifyDraftImport
             }
             $created=(int)$p->save();
             if ($created<1) { throw new \RuntimeException('Draft save failed'); }
-            foreach ($rows as $vid=>[$vsku,$values,$price,$stock,$stockBasis]) {
+            foreach ($rows as $vid=>[$vsku,$values,$price,$stock,$stockBasis,$providerPrice]) {
                 $v=new \WC_Product_Variation(); $v->set_parent_id($created); $v->set_sku($vsku);
                 $v->set_status('private'); $v->set_attributes($values); self::inert($v);
                 $v->update_meta_data('_bakata_dropi_variation_id',(string)$vid);
                 $v->update_meta_data('_bakata_dropi_suggested_price',$price);
+                $v->update_meta_data('_bakata_dropi_observed_price',$providerPrice);
                 $v->update_meta_data('_bakata_dropi_observed_stock',$stock);
                 $v->update_meta_data('_bakata_dropi_observed_stock_basis',$stockBasis);
                 $v->update_meta_data('_bakata_dropi_observed_at',$p->get_meta('_bakata_dropi_observed_at'));
