@@ -156,6 +156,32 @@ docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health
 test "$(sudo systemctl is-active "$service")" = active
 test "$before" = "$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
 receipt systemd_restart_pass
+# Only this ephemeral hosted runner: verify the unit follows docker.service,
+# rather than simulating a restart by merely restarting a container.
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "${GITHUB_ACTIONS:-}" = true
+docker_before="$(sudo systemctl show docker.service -p InvocationID --value)"
+sudo systemctl restart docker.service
+test "$(sudo systemctl is-active docker.service)" = active
+test "$docker_before" != "$(sudo systemctl show docker.service -p InvocationID --value)"
+for i in $(seq 1 60); do
+  gateway="$(docker ps -q --filter label=com.docker.compose.project=bakata-commerce-proxy --filter label=com.docker.compose.service=gateway)"
+  if test -n "$gateway" && docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+test "$(sudo systemctl is-active "$service")" = active
+test -n "$gateway"
+docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health
+docker exec "$gateway" nft list table inet commerce >/dev/null
+test "$(docker inspect "$gateway" --format '{{.Image}}')" = "$image_id"
+test "$(docker inspect "$gateway" --format '{{.HostConfig.RestartPolicy.Name}}')" = no
+# Recovery fixture has no restart policy, just like PROD. Start it explicitly;
+# this is NOT evidence that the existing PROD boot coordinator works.
+if test "$(docker inspect "$client" --format '{{.State.Running}}')" != true; then
+  docker start "$client" >/dev/null
+fi
+test "$before" = "$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
+receipt docker_daemon_restart_pass
 sudo python3 "$installer" rollback
 sudo test -f "$state/rollback.json"
 sudo test -f "$state/pki/authority/ca.key"
