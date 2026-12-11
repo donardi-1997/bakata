@@ -50,7 +50,12 @@ class InitialActivationTests(unittest.TestCase):
         result=plan(row,slots,a.expected_policy(row))
         self.assertEqual(result["state"],"rollback-required")
         self.assertEqual(result["actions"][0]["id"],self.new)
-        self.assertIn({"action":"remove-exact-initial-policy"},result["actions"])
+        self.assertEqual([x["action"] for x in result["actions"][:3]],
+            ["stop-verified-candidate","remove-exact-initial-policy","remove-stopped-verified-candidate"])
+        # Replan after policy removal and after candidate removal.
+        self.assertEqual(plan(row,slots)["state"],"rollback-required")
+        self.assertEqual(plan(row,dict(canonical=None,previous=self.old,next=None))["state"],
+                         "rollback-required")
 
     def test_durable_commit_preserves_candidate(self):
         row=a.advance(self.r,"candidate-recorded",self.new)
@@ -78,7 +83,11 @@ class InitialActivationTests(unittest.TestCase):
             self.assertEqual(ledger.read(),row)
             self.assertEqual(ledger.path.stat().st_mode & 0o777,0o600)
             with self.assertRaisesRegex(ValueError,"cas"):
-                ledger.transition(self.r,"candidate-recorded",ident(8))
+                ledger.transition(self.r,"candidate-recorded",ident(10))
+            self.assertEqual(ledger.read(),row)
+            with self.assertRaisesRegex(ValueError,"candidate-invalid"):
+                ledger.transition(self.r,"candidate-recorded",self.r["database_id"])
+            self.assertEqual(ledger.read(),row)
             with self.assertRaisesRegex(ValueError,"initial-activation-pending"):
                 require_boot_clear(ledger=a.j.Journal(root/"transaction.json"),
                     outer_path=root/"outer",marker=root/"marker",policy_present=False)

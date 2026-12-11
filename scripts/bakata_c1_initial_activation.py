@@ -124,8 +124,11 @@ def recovery_plan(row, *, slots, policy, pointer_release, database_id,
     if policy is not None and (slots["canonical"]!=new or slots["previous"]!=old):
         return blocked("policy-topology-conflict")
     return {"state":"rollback-required","actions":[
-        *([{"action":"stop-remove-verified-candidate","id":new}] if new in found else []),
+        *([{"action":"stop-verified-candidate","id":new}] if new in found else []),
+        # Clear the exact policy only after the candidate is stopped, and
+        # before deleting it. A crash after either step remains recoverable.
         *([{"action":"remove-exact-initial-policy"}] if policy is not None else []),
+        *([{"action":"remove-stopped-verified-candidate","id":new}] if new in found else []),
         {"action":"restore-legacy-original","id":old},
         {"action":"verify-legacy-runtime","id":old},
         {"action":"archive-terminal"}]}
