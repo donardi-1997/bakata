@@ -27,3 +27,13 @@ pull/inspect bytes at destination. Preserve source index binding separately;
 a platform digest differs from the index digest. No signature removal or
 silent conversion. Do not change CI consumers until receipts exist and
 separate read-only access is reviewed. No PR credentials or runtime promotions.
+
+## Public observation in GitHub Actions
+
+The dedicated PR workflow uses anonymous TLS Skopeo inspection only, no AWS
+credentials, no deployment permissions, and no image publication. It records
+the observed BuildKit tag digest, then verifies all six source manifest and
+config blobs against exact digests. The artifact binds the exact checkout SHA;
+its status is observed-not-approved. A reviewed local plan and separate
+publication authorization are still required. Any network or integrity error
+fails the job; an absent receipt is not a success.

@@ -118,3 +118,26 @@ class MirrorAccessTests(unittest.TestCase):
                 ["skopeo", "--override-os", "linux", "--override-arch", "amd64",
                  "inspect", "--tls-verify=true", "--no-creds", "--raw", "--config",
                  "docker://" + source], timeout=120)
+
+
+class MirrorObservationTests(unittest.TestCase):
+    def test_discovery_is_not_approval(self):
+        import ecr_ci_mirror_observe as observer
+        from unittest.mock import patch
+        raw_manifest = raw(dict(schemaVersion=2, mediaType=sorted(p.INDEX)[0]))
+        fetch = Mock(return_value=raw_manifest)
+        with patch.object(p, "resolve", side_effect=lambda name, *a, **kw: {"name": name}) as resolve:
+            result = observer.collect("b" * 40, fetch)
+        fetch.assert_called_once_with("docker.io/moby/buildkit:buildx-stable-1")
+        self.assertEqual(result["observed_buildkit_digest"], p.digest(raw_manifest))
+        self.assertFalse(result["publication_authorized"])
+        self.assertFalse(result["deployment_authorized"])
+        self.assertEqual(result["status"], "observed-not-approved")
+        self.assertEqual(resolve.call_count, 6)
+        self.assertIn(("buildkit", "moby/buildkit", p.digest(raw_manifest)),
+                      [c.args for c in resolve.call_args_list])
+
+    def test_discovery_rejects_non_manifest(self):
+        import ecr_ci_mirror_observe as observer
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            observer.discover(Mock(return_value=b'{"schemaVersion": 1}'))
