@@ -33,7 +33,7 @@ The audit checks exact repository IDs, release branch HEAD and classic protectio
 
 GitHub manual dispatch requires the workflow file on the default branch. Land the independently green #274 foundation on main only after review, so the manual publisher is discoverable. Do not merge #246 or the combined integration into main with a red required security check. Create and protect the exact `release/ecr-bootstrap` ref, review the integrated source and arrange a reviewed update on that branch. The read-only `ecr-bootstrap-build.yml` runs on a push to that exact protected branch and invokes the same reusable strict security workflow; no OIDC or publication permission. Candidate preflight accepts either this exact push workflow with its exact reusable-job prefix or the original standalone manual security dispatch. All other paths/events/refs, missing candidates and unexpected failures remain rejected. Baseline scans and the aggregate security gate retain their genuine failed status until remediated. Verify live protections and OIDC subject before deploying IAM. Do not treat the integration branch itself as a trusted release. See https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows.
 
-## Solo-operator proposal (NOT adopted; no change to the access contract)
+## Solo-operator contract (owner approved 2026-12-11; staged implementation)
 
 The owner CLI audit on 2026-12-11 returned `protected=false` for the bootstrap ref,
 404 for both environments, and default immutable OIDC prefix
@@ -41,14 +41,15 @@ The owner CLI audit on 2026-12-11 returned `protected=false` for the bootstrap r
 token observation. No IAM role, environment, branch protection or publication
 was changed. The independent-review contract above remains binding.
 
-For a single operator, prefer a separately reviewed **local, short-lived
-AWS role session** for the first unsigned candidate publication if independent
-review is unavailable. This is a proposal, not an executable publication path.
+The owner approved a separate **local, short-lived AWS role session** model for
+unsigned candidate publication, without deployment authority. The independent-review
+GitHub route stays unchanged. This approval is governance only; no specific role
+principal, source build, artifact set or upload has been approved.
 Do not simulate GitHub environment variables to run the current publisher
 locally, disable self-review protection, use an administrator identity to publish,
 or introduce a broad OIDC trust policy. No long-lived access keys.
 
-Required design before owner approval:
+Required controls for each publication:
 
 1. Use the exact reviewed source SHA and an authenticated, complete GitHub
    run/attempt record, full job inventory, immutable artifact IDs/digests, the
@@ -74,11 +75,9 @@ Required design before owner approval:
    candidate is not an approved release. Never weaken the HIGH/CRITICAL gate.
 
 If independent reviewers are actually available, retain the existing
-protected GitHub route instead. The single-operator proposal removes the
-organizational independence guarantee and therefore requires an explicit
-owner governance decision and reviewed implementation. It is not a workaround
-for any existing protection. Do not modify IAM or GitHub settings on the basis
-of this proposal.
+protected GitHub route instead. The single-operator contract removes organizational independence for this
+separate local route only. It is not a workaround for the protected GitHub
+route. IAM deployment and actual uploads require their own reviewed inputs.
 
 ### Bootstrap preflight matrix identity correction
 
@@ -89,3 +88,12 @@ baseline image digest identity remains checked against `image.txt`, Trivy
 report and SBOM. Tests cover reusable caller prefixes and incorrect matrix
 labels. No change to allowed source refs/events, baseline gate failures,
 publication authorization, IAM or deployment.
+
+## Solo publication stage 1: exact source and least-privilege template
+
+- `ecr-solo-candidate-build.yml` is a credential-free push workflow on the distinct `release/ecr-solo-candidate` ref. It never grants AWS credentials, uses the same strict security workflow and keeps legacy findings red. The owner must review the exact source and intentionally update the build ref; a PR run is not accepted. No protected bootstrap ref changes.
+- `scripts/ecr_solo_preflight.py` reads authenticated GitHub metadata, requires the current reviewed build-ref SHA and newest run/attempt, checks all expanded jobs, downloads exactly 13 bundle ZIPs + six baseline ZIPs + the final index by artifact ID and verifies GitHub ZIP digests, flat safe members, archive checksums, report/SBOM/config identity and the full promotion ledger. It repeats the metadata checks before writing a non-authorizing receipt. Run in a clean reviewed checkout; output outside the checkout; plan for multiple GB of temporary storage. This is read-only with respect to GitHub and AWS.
+- `infra/ecr/solo-publisher-access.json` is a separate unprovisioned IAM template: exact reviewed same-account human federation role principal, no default, max one-hour session, only 13 ECR repository ARNs, no OIDC trust, no runtime attachment or deployment, explicit deny of unrelated operations/outside repositories/region. ECR login requires the AWS wildcard resource. The source principal must be independently identified; do not trust the current CLI profile blindly. IAM does not itself enforce local approval files or restrict arbitrary new tags; immutable repositories and the reviewed publisher must enforce the candidate contract.
+- No publication executor or approval receipt issuer is enabled in this stage. Next implementation must reverify this preflight and live metadata, bind a time-limited explicit approval to the exact hashes, assume only the dedicated role, verify ECR repository properties and all local scans before upload, then record immutable digest and remote scan results. No signature or deployment authority from the unsigned receipt. Do not run the existing GitHub publisher with simulated environment variables.
+
+The existing access audit, environment reviewers, OIDC trust and protected bootstrap workflow remain unchanged. Stage 1 requires local tests and reviewed source before build or IAM changes.

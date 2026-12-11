@@ -97,6 +97,11 @@ def check_run(run, jobs, commit, run_id, attempt):
             and run.get("head_repository", {}).get("full_name") == REPOSITORY
             and run.get("repository", {}).get("full_name") == REPOSITORY
             and run.get("status") == "completed", "source run is not exact reviewed-ref validation")
+    return check_jobs(run, jobs, commit, run_id, attempt, prefix)
+
+
+def check_jobs(run, jobs, commit, run_id, attempt, prefix):
+    """Verify expanded security jobs after the caller checks run/ref identity."""
     names = {}
     for job in jobs:
         raw_name = job["name"]
