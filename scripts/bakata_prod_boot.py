@@ -8,6 +8,8 @@ import sys
 import time
 
 import bakata_prod_upstream as upstream
+from bakata_prod_release_executor import operations_lock
+from bakata_c1_descriptor import require_boot_clear
 
 FORMAT = upstream.FORMAT[:-1] + ',"restart":{{json .HostConfig.RestartPolicy.Name}}}'
 DOCKER = "/usr/bin/docker"
@@ -106,7 +108,15 @@ def wordpress_ready():
     return code == b"200"
 
 
-def start():
+def start(*, lock_factory=operations_lock, boot_gate=require_boot_clear):
+    # Lock spans eligibility, inventory, readiness and rollback. A competing
+    # release cannot move the pointer or change the topology during startup.
+    with lock_factory():
+        boot_gate()
+        _start_locked()
+
+
+def _start_locked():
     release = upstream.resolve_release()
     wp_running, db_running = inventory(release)
     started = []
@@ -129,7 +139,14 @@ def start():
         raise
 
 
-def stop():
+def stop(*, lock_factory=operations_lock):
+    # Shutdown must not race a release. Do not require a terminal receipt here:
+    # the existing strict inventory still decides what may safely be stopped.
+    with lock_factory():
+        _stop_locked()
+
+
+def _stop_locked():
     wp_running, db_running = inventory()
     if wp_running:
         command(DOCKER, "stop", "--time", "20", upstream.WP, timeout=35)

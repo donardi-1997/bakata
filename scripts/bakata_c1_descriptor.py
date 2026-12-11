@@ -80,8 +80,9 @@ def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
                        policy_present=None, current=None):
     """Fail closed on pending C1; never mutate state from a boot check.
 
-    Caller must still verify actual topology and serialize startup against
-    release operations. The production path is not yet wired to systemd.
+    Normal startup holds the existing release operations lock across this
+    check and actual runtime readiness. Pending transactions need a separate
+    reviewed recovery path; this check never reconciles them.
     """
     ledger = ledger or j.Journal()
     outer_path, marker = Path(outer_path), Path(marker)

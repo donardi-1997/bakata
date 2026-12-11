@@ -13,5 +13,7 @@ TimeoutStopSec=100
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The shared operations lock lives here; release and PKI custody stay read-only.
+ReadWritePaths=/run/lock
 ProtectHome=yes
 PrivateTmp=yes
