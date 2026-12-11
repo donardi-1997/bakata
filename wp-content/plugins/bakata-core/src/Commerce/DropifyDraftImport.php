@@ -126,6 +126,22 @@ final class DropifyDraftImport
         }
     }
 
+    private static function matchesVariation($stored,int $parent,int $sourceId,string $sku,array $values): bool
+    {
+        $attrs=$stored->get_attributes('edit');
+        ksort($attrs);
+        ksort($values);
+        return $stored->is_type('variation')
+            && (int)$stored->get_parent_id('edit')===$parent
+            && $stored->get_status('edit')==='private'
+            && $stored->get_sku('edit')===$sku
+            && (string)$stored->get_meta('_bakata_dropi_variation_id',true,'edit')===(string)$sourceId
+            && $attrs===$values
+            && !$stored->is_purchasable()
+            && $stored->get_price('edit')===''
+            && (int)$stored->get_stock_quantity('edit')===0;
+    }
+
     public static function create($model,$product,$store,$action,$selected,$existing,$chosen,$saveImages=false): array
     {
         $lock = null;
@@ -235,6 +251,9 @@ final class DropifyDraftImport
             $p->update_meta_data('_bakata_dropi_suggested_price',self::price($source->suggested_price ?? null));
             $p->update_meta_data('_bakata_dropi_observed_stock',self::stock($source->stock ?? null));
             $p->update_meta_data('_bakata_dropi_source_categories',wp_json_encode($categories));
+            require_once __DIR__.'/DropifyDraftCategories.php';
+            $categoryIds=DropifyDraftCategories::resolve($categories);
+            if ($categoryIds) { $p->set_category_ids($categoryIds); }
             $p->update_meta_data('_bakata_dropi_photo_urls',wp_json_encode($photoUrls));
             $p->update_meta_data('_bakata_dropi_observed_at',gmdate(DATE_ATOM));
             if ($attributes) {
@@ -255,8 +274,7 @@ final class DropifyDraftImport
                 $v->update_meta_data('_bakata_dropi_suggested_price',$price);
                 $v->update_meta_data('_bakata_dropi_observed_stock',$stock);
                 $child=(int)$v->save(); $stored=wc_get_product($child);
-                if (!$stored || $stored->get_parent_id()!==$created || $stored->get_status()!=='private'
-                    || $stored->is_purchasable() || $stored->get_price()!=='' || (int)$stored->get_stock_quantity()!==0) {
+                if (!$stored || !self::matchesVariation($stored,$created,$vid,$vsku,$values)) {
                     throw new \RuntimeException('Variation requires manual review');
                 }
             }
@@ -266,10 +284,15 @@ final class DropifyDraftImport
                 || $q->get_meta('_dropi_token') || $q->get_meta('_dropi_product')) {
                 throw new \RuntimeException('Draft requires manual review');
             }
+            if ($categoryIds && array_diff($categoryIds,array_map('intval',$q->get_category_ids('edit')))) {
+                throw new \RuntimeException('Assigned categories require review');
+            }
             if (!update_option($receipt,['state'=>'succeeded','product_id'=>$created,'source_id'=>$id,'store_id'=>$sid],false)) {
                 throw new \RuntimeException('Receipt requires manual review');
             }
             $message='Borrador local #'.$created.' creado.';
+            $message.=$categoryIds?' Categorías: '.count($categoryIds).'.':' Categoría pendiente de revisión.';
+            if ($rows) { $message.=' Variantes: '.count($rows).'.'; }
             if ($saveImages===true || $saveImages==='true') {
                 try {
                     require_once __DIR__.'/DropifyDraftMedia.php';
