@@ -24,7 +24,8 @@ class StoppedRecoveryTests(unittest.TestCase):
         self.ledger = j.Journal(self.root/"transaction.json")
         PreparedStore(self.ledger).save(self.row)
         self.marker = self.root/"marker"
-        self.marker.touch(mode=0o600)
+        self.marker.write_bytes(outer.c1_marker_bytes(self.row["transaction"]))
+        self.marker.chmod(0o600)
         self.receipt = self.root/"outer.json"
         self.current = self.root/"current"
         self.backend = Backend(self.row)
@@ -73,6 +74,18 @@ class StoppedRecoveryTests(unittest.TestCase):
     def test_unknown_candidate_never_starts_anything(self):
         self.backend.slots["next"] = ident(99)
         with self.assertRaisesRegex(ValueError, "recovery-ambiguous"):
+            self.run_recovery()
+        self.backend.prepare_recovery.assert_not_called()
+
+    def test_wrong_marker_never_starts_anything(self):
+        self.marker.write_bytes(outer.c1_marker_bytes(ident(99)))
+        with self.assertRaisesRegex(ValueError, "marker-transaction-drift"):
+            self.run_recovery()
+        self.backend.prepare_recovery.assert_not_called()
+
+    def test_empty_legacy_marker_never_starts_c1(self):
+        self.marker.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "marker-transaction-drift"):
             self.run_recovery()
         self.backend.prepare_recovery.assert_not_called()
 

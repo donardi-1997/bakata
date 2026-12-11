@@ -45,6 +45,7 @@ class ReleaseFinalization(unittest.TestCase):
         self.calls.append(("finalize", row["state"]))
         self.assertEqual(ex.read_journal(self.journal), row)
         self.assertTrue(self.marker.exists())
+        self.assertEqual(self.marker.read_bytes(), ex.c1_marker_bytes(row["c1_transaction"]))
         with self.assertRaisesRegex(ValueError, "operations-lock-busy"):
             with ex.operations_lock(self.lock):
                 self.fail("finalization must hold outer lock")
@@ -112,6 +113,19 @@ class ReleaseFinalization(unittest.TestCase):
         self.assertEqual(ex.recover(**self.common())["state"], "succeeded")
         self.assertEqual(self.current.resolve(), self.new)
         self.assertFalse(self.marker.exists())
+
+    def test_mismatched_marker_refuses_before_recovery(self):
+        self.kill_apply = True
+        with self.assertRaises(Interrupted):
+            self.install()
+        self.marker.write_bytes(ex.c1_marker_bytes(ident(99)))
+        self.kill_apply = False
+        before = list(self.calls)
+        with self.assertRaisesRegex(ValueError, "marker-transaction-drift"):
+            ex.recover(**self.common())
+        self.assertEqual(self.calls, before)
+        self.assertEqual(self.current.resolve(), self.new)
+        self.assertTrue(self.marker.exists())
 
     def test_missing_finalizer_refuses_before_mutations(self):
         with self.assertRaisesRegex(ValueError, "invalid-c1-release-transaction"):

@@ -6,14 +6,12 @@ external application access. Never use this as a live entrypoint until the
 host backend and marker transaction binding are independently reviewed.
 """
 import contextlib
-import os
 from pathlib import Path
-import stat
 
 import bakata_c1_swap_journal as j
 from bakata_c1_descriptor import PreparedStore, read_outer, require_boot_clear
 from bakata_c1_release_callbacks import ReleaseCallbacks
-from bakata_prod_release_executor import recover, verify_release
+from bakata_prod_release_executor import recover, verify_release, require_c1_marker
 
 
 def recover_pending(*, ledger, outer_path, marker, current, lock_factory,
@@ -29,13 +27,10 @@ def recover_pending(*, ledger, outer_path, marker, current, lock_factory,
     marker, current, outer_path = Path(marker), Path(current), Path(outer_path)
     with lock_factory():
         ledger.custody()
-        info = marker.lstat()
-        j.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
-                  and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
-                  "c1-boot-marker-unsafe")
         receipt = read_outer(outer_path)
         j.require(receipt is not None and j.is_id(receipt.get("c1_transaction")),
                   "c1-boot-transaction-unbound")
+        require_c1_marker(marker, receipt["c1_transaction"])
         prepared = PreparedStore(ledger).read(receipt["c1_transaction"])
         callbacks = ReleaseCallbacks(prepared, ledger, backend_factory(prepared))
         row = callbacks._record()

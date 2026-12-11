@@ -233,6 +233,36 @@ def read_journal(path):
         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required"}
 
 
+def c1_marker_bytes(transaction):
+    if not isinstance(transaction, str) or not CID_TEXT.fullmatch(transaction):
+        raise ValueError("invalid-c1-marker-transaction")
+    return ("bakata-c1-installation-v1:" + transaction + "\n").encode("ascii")
+
+
+def read_installation_marker(path):
+    """Read only bounded, private marker bytes; never follow links."""
+    path = Path(path)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+            or info.st_size > 128):
+        raise ValueError("installation-marker-unsafe")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        actual = os.fstat(stream.fileno())
+        if (actual.st_dev, actual.st_ino, actual.st_size) != (info.st_dev, info.st_ino, info.st_size):
+            raise ValueError("installation-marker-changed")
+        raw = stream.read(129)
+    if len(raw) != info.st_size:
+        raise ValueError("installation-marker-changed")
+    return raw
+
+
+def require_c1_marker(path, transaction):
+    if read_installation_marker(path) != c1_marker_bytes(transaction):
+        raise ValueError("c1-installation-marker-transaction-drift")
+
+
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
             migration_policy="unknown", activation=None, runtime_preflight=None,
@@ -278,10 +308,11 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             raise ValueError("installation-marker-present")
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with os.fdopen(fd, "wb") as stream:
+            if c1_transaction is not None:
+                stream.write(c1_marker_bytes(c1_transaction))
+            stream.flush()
+            os.fsync(stream.fileno())
         _sync_directory(marker.parent)
         try:
             backup_receipt = verify_backup(backup, now)
@@ -395,8 +426,6 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
     if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
         raise ValueError("runtime-recovery-lock-smoke-marker-required")
     with (lock_factory or contextlib.nullcontext)():
-        if runtime_preflight is not None:
-            runtime_preflight()
         row = read_journal(journal)
         transaction = row.get("c1_transaction") if row else None
         if transaction is not None:
@@ -404,8 +433,17 @@ def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
                     or not callable(c1_finalize) or runtime_apply is None
                     or runtime_preflight is None or lock_factory is None or marker is None):
                 raise ValueError("c1-recovery-finalizer-required")
+            if Path(marker).exists() or Path(marker).is_symlink():
+                require_c1_marker(marker, transaction)
+            elif row.get("state") not in ("succeeded", "rolled-back"):
+                raise ValueError("c1-installation-marker-missing")
         elif c1_finalize is not None:
             raise ValueError("unbound-c1-finalizer")
+        elif marker is not None and (Path(marker).exists() or Path(marker).is_symlink()):
+            if read_installation_marker(marker) != b"":
+                raise ValueError("unbound-installation-marker")
+        if runtime_preflight is not None:
+            runtime_preflight()
         result = _recover(current=current, journal=journal, smoke=smoke,
                           runtime_apply=runtime_apply, marker=marker,
                           defer_marker=transaction is not None)
