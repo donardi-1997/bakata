@@ -21,6 +21,7 @@ final class VisibleCatalogPanel
         add_action('admin_menu',[self::class,'menu'],20);
         add_action('wp_ajax_'.self::ACTION,[self::class,'save']);
         add_action('admin_post_bakata_catalog_census_request',[self::class,'submitCensusRequest']);
+        add_action('admin_post_bakata_visible_catalog_export',[self::class,'exportLatest']);
     }
     public static function menu(): void
     {
@@ -790,6 +791,49 @@ final class VisibleCatalogPanel
         echo AdminCharts::bars('Motivos de filtro',$bars);
     }
 
+    public static function exportLatest(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
+        check_admin_referer('bakata_visible_catalog_export');
+        require_once __DIR__.'/VisibleCatalogExport.php';
+        global $wpdb;
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $table=self::table();
+            if (!self::exists($table)) throw new \RuntimeException('Missing table');
+            // One consistent SELECT. Bound bytes before returning payloads to PHP.
+            // Oversize snapshots return metadata only, never silently truncate.
+            $rows=$wpdb->get_results("SET STATEMENT max_statement_time=5 FOR
+                SELECT identity,observed_at,digest,
+                    CASE WHEN n<=10000 AND total_bytes<=8388608 AND largest<=16384 THEN payload ELSE NULL END payload,
+                    n,total_bytes,largest
+                FROM (SELECT b.*,COUNT(*) OVER () n,SUM(OCTET_LENGTH(payload)) OVER () total_bytes,
+                    MAX(OCTET_LENGTH(payload)) OVER () largest
+                    FROM (SELECT t.identity,t.observed_at,t.digest,t.payload
+                    FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+                    ON l.identity=t.identity AND l.latest_at=t.observed_at
+                    ORDER BY t.identity LIMIT 10001) b) bounded ORDER BY identity",ARRAY_A);
+            if (!is_array($rows)||$wpdb->last_error!==''||count($rows)>VisibleCatalogExport::LIMIT
+                ||($rows&&((int)$rows[0]['n']!==count($rows)||(int)$rows[0]['total_bytes']>VisibleCatalogExport::RAW_LIMIT||(int)$rows[0]['largest']>16384)))
+                throw new \RuntimeException('Export scope');
+            $body=VisibleCatalogExport::encode($rows,time());
+            unset($rows);
+        } catch (\Throwable) {
+            wp_die('No se pudo preparar la exportación íntegra dentro de los límites. No se descargaron datos parciales.','',['response'=>503]);
+        } finally {
+            $wpdb->suppress_errors($prior);
+        }
+        if (headers_sent()) wp_die('No se pudo iniciar la descarga.','',['response'=>503]);
+        nocache_headers();
+        header('Cache-Control: private, no-store, max-age=0',true);
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Disposition: attachment; filename="bakata-catalogo-'.gmdate('Ymd-His').'.json"');
+        echo $body;
+        exit;
+    }
+
     private static function renderQuality(string $table): void
     {
         global $wpdb;
@@ -871,6 +915,8 @@ final class VisibleCatalogPanel
                 self::renderQuality($table);
                 return;
             }
+            require_once __DIR__.'/VisibleCatalogExport.php';
+            VisibleCatalogExport::form();
             $f=self::filters();
             $id=self::param('bk_history');
             $page=max(1,min(2000,(int)self::param('bk_page')));
