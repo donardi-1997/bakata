@@ -175,7 +175,8 @@ if(!is_blog_installed()){wp_install('C1 fixture','proof','proof@example.invalid'
 update_option('siteurl','http://localhost'); update_option('home','http://localhost');
 update_option('bakata_c1_fixture','c1-native-data-preserved');
 echo get_option('bakata_c1_fixture');"""
-    assert php(identity, code).decode().endswith(MARKER)
+    assert php(identity, code).strip().endswith(MARKER)
+    mark("native_install_marker_written")
     return identity
 
 
