@@ -156,31 +156,50 @@ docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health
 test "$(sudo systemctl is-active "$service")" = active
 test "$before" = "$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
 receipt systemd_restart_pass
-# Only this ephemeral hosted runner: verify the unit follows docker.service,
-# rather than simulating a restart by merely restarting a container.
+# Only this ephemeral hosted runner: verify the unit follows docker.service.
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${GITHUB_ACTIONS:-}" = true
+# Compare stable network properties, not EndpointID/SandboxID or dynamic IP.
+client_topology() {
+  docker inspect "$client" | python3 -c 'import json,sys; w=json.load(sys.stdin)[0]; print(json.dumps({"id":w["Id"],"image":w["Image"],"restart":w["HostConfig"]["RestartPolicy"]["Name"],"networks":{k:{"id":v["NetworkID"],"aliases":sorted(v.get("Aliases") or [])} for k,v in w["NetworkSettings"]["Networks"].items()}},sort_keys=True))'
+}
+stable_before="$(client_topology)"
 docker_before="$(sudo systemctl show docker.service -p InvocationID --value)"
+gateway_started_before="$(docker inspect "$gateway" --format '{{.State.StartedAt}}')"
 sudo systemctl restart docker.service
 test "$(sudo systemctl is-active docker.service)" = active
-test "$docker_before" != "$(sudo systemctl show docker.service -p InvocationID --value)"
+docker_after="$(sudo systemctl show docker.service -p InvocationID --value)"
+printf 'daemon invocation before=%s after=%s\n' "$docker_before" "$docker_after"
+test -n "$docker_before" && test -n "$docker_after" && test "$docker_before" != "$docker_after"
+receipt docker_daemon_invocation_changed
 for i in $(seq 1 60); do
   gateway="$(docker ps -q --filter label=com.docker.compose.project=bakata-commerce-proxy --filter label=com.docker.compose.service=gateway)"
-  if test -n "$gateway" && docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health >/dev/null 2>&1; then break; fi
+  if test -n "$gateway" && docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health >/dev/null 2>&1 &&
+     test "$(docker inspect "$gateway" --format '{{.State.Health.Status}}')" = healthy; then break; fi
   sleep 2
 done
 test "$(sudo systemctl is-active "$service")" = active
 test -n "$gateway"
+test "$(docker inspect "$gateway" --format '{{.State.Health.Status}}')" = healthy
 docker exec "$gateway" /usr/bin/python3 /opt/commerce/gateway.py --health
 docker exec "$gateway" nft list table inet commerce >/dev/null
 test "$(docker inspect "$gateway" --format '{{.Image}}')" = "$image_id"
 test "$(docker inspect "$gateway" --format '{{.HostConfig.RestartPolicy.Name}}')" = no
-# Recovery fixture has no restart policy, just like PROD. Start it explicitly;
-# this is NOT evidence that the existing PROD boot coordinator works.
+test "$gateway_started_before" != "$(docker inspect "$gateway" --format '{{.State.StartedAt}}')"
+receipt gateway_recovered_after_daemon
+# Fixture has restart=no, so explicitly restore the same container if stopped.
+# This does not prove the PROD WordPress boot coordinator.
 if test "$(docker inspect "$client" --format '{{.State.Running}}')" != true; then
   docker start "$client" >/dev/null
 fi
-test "$before" = "$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
+stable_after="$(client_topology)"
+printf 'client topology before=%s\nafter=%s\n' "$stable_before" "$stable_after"
+test "$stable_before" = "$stable_after"
+test "$(docker network inspect "$net" --format '{{.Internal}}')" = true
+test "$(docker inspect "$client" --format '{{.State.Running}}')" = true
+# Update only the ephemeral full snapshot used by the subsequent rollback test.
+before="$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
+receipt client_isolation_preserved_after_daemon
 receipt docker_daemon_restart_pass
 sudo python3 "$installer" rollback
 sudo test -f "$state/rollback.json"
