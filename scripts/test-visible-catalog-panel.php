@@ -22,6 +22,12 @@ $bad=$data;$bad['captured_at']='2099-01-01T00:00:00.000Z';
 try {$decode($bad);throw new RuntimeException('accepted future');} catch(InvalidArgumentException) {}
 echo "Visible catalog decode PASS\n";
 
+// Cross-view navigation carries only bounded, compatible GET filters.
+ck(Panel::sharedFilters(['bk_q'=>'025216','bk_category'=>'Hogar','bk_warehouse'=>'Bodega','bk_stock'=>'positive','bk_sort'=>'price_low','bk_status'=>'review','bk_history'=>str_repeat('a',64),'bk_page'=>5,'page'=>'external'])===['bk_q'=>'025216','bk_category'=>'Hogar','bk_warehouse'=>'Bodega','bk_stock'=>'positive','bk_sort'=>'price_low']);
+ck(Panel::sharedFilters(['bk_q'=>str_repeat('x',481),'bk_category'=>['bad'],'bk_warehouse'=>'','bk_stock'=>'invalid','bk_sort'=>'stock_low','redirect'=>'https://example.invalid'])===[]);
+ck(Panel::sharedFilters([])===[]);
+echo "Observed product shared filter contract PASS\n";
+
 $req=['schema'=>'bakata-catalog-census-request-v1','request_id'=>'catalog-'.str_repeat('a',32),
  'operator_id'=>1,'requested_at'=>$now,'expires_at'=>$now+604800];
 ck(Panel::censusRequestValid($req,$now));
