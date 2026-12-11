@@ -37,3 +37,38 @@ config blobs against exact digests. The artifact binds the exact checkout SHA;
 its status is observed-not-approved. A reviewed local plan and separate
 publication authorization are still required. Any network or integrity error
 fails the job; an absent receipt is not a success.
+
+## Frozen observation and staged publication candidate
+
+Observation run 48873625163 attempt 1, artifact 16569111455, exact source
+672d0732a95f9cf5da101f4c155aacaf11f9f923. The source lock contains the
+six observed platform manifests and all 70 ordered layer descriptors.
+Compressed layer total 788582578 bytes (788.58 MB / 752.05 MiB), before dedup.
+Both AWS stacks are CREATE_COMPLETE; only the dedicated human publisher role
+has been created, not a CI reader.
+
+Use reviewed local Linux/WSL, trusted Skopeo/AWS CLI and independently
+verified Trivy executable and SHA-256. The prepare phase makes no AWS calls.
+It copies each leaf into a private directory using preserve-digests, checks
+the manifest and every compressed layer/config hash and size, and scans the
+same immutable remote leaf with strict HIGH/CRITICAL rejection and an
+identity-bound CycloneDX SBOM. A single failure prevents a complete prepared
+receipt. A scan may block existing baseline images; do not waive this gate.
+The source observation itself is not a vulnerability scan or signature proof.
+
+    python3 scripts/ecr_ci_mirror_publish.py prepare --work "$HOME/ci-mirror-stage" --trivy /path/to/reviewed/trivy --trivy-sha256 <verified-executable-sha256>
+
+Review all reports and exact prepared.json SHA-256; separate explicit human
+publication approval is required. The publish command must only be used
+from the same clean reviewed checkout with the same prepared directory:
+
+    python3 scripts/ecr_ci_mirror_publish.py publish --work "$HOME/ci-mirror-stage" --profile bakata --approved-receipt-sha256 <approved-hash> --execute-ci-mirror-publication
+
+The publisher revalidates all blobs and scan evidence before assuming the
+dedicated role, uses an isolated temporary registry auth file, refuses an
+immutable tag mismatch, and independently re-downloads each destination
+digest with full blob verification. Existing exact tags are reverified, not
+overwritten. A partial failure may leave immutable images and partial receipts;
+no deletion or rollback of registry content. This is a CI mirror, not a
+release or a production deployment. Local receipt hashes are not signatures.
+No live publication or consumer migration performed by this commit.
