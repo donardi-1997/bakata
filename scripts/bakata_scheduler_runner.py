@@ -236,24 +236,40 @@ def publish(document):
             os.unlink(staging)
 
 
+def receipt(document):
+    """Contender output only: never touches the authoritative STATUS file."""
+    sys.stdout.write(json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def publish_unless_locked(document):
+    """Emergency path must not overwrite another run's write-ahead status."""
+    try:
+        descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        receipt(document)
+        return False
+    with os.fdopen(descriptor, "r+b") as lock:
+        info = os.fstat(lock.fileno())
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                and stat.S_IMODE(info.st_mode) == 0o600):
+            receipt(document)
+            return False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            receipt(document)
+            return False
+        publish(document)
+        return True
+
+
 def main():
     require(fcntl is not None and os.geteuid() == 0
             and Path("/proc/sys/kernel/hostname").read_text().strip() == HOST,
             "wrong-host")
     base = {"schema": SCHEMA, "host": HOST, "synthetic": False,
              "runner_invoked": False, "error_code": None, "effects_uncertain": False}
-    if outcome_unreconciled():
-        publish({**base, "decision": "reconciliation-required",
-                 "error_code": "previous-outcome-unreconciled", "effects_uncertain": True})
-        return 2
-    if stop_requested():
-        publish({**base, "decision": "stopped"})
-        return 0
-    found = inventory()
-    decision, unknown, review = decide(found)
-    base.update(pending=sum(found["pending"].values()), failed=sum(found["failed"].values()),
-                past_due=found["past_due"], in_progress=found["in_progress"],
-                decision=decision, unknown_hooks=unknown, review_required_hooks=review)
     descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r+b") as lock:
         info = os.fstat(lock.fileno())
@@ -262,7 +278,8 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            publish({**base, "decision": "skipped-lock-busy"})
+            # A contender observes; it must not overwrite the holder's status.
+            receipt({**base, "decision": "skipped-lock-busy"})
             return 0
         if outcome_unreconciled():
             publish({**base, "decision": "reconciliation-required",
@@ -288,9 +305,9 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception:
         try:
-            publish({"schema": SCHEMA, "host": HOST, "synthetic": False,
-                     "decision": "error", "error_code": "runner-unavailable",
-                     "runner_invoked": False})
+            publish_unless_locked({"schema": SCHEMA, "host": HOST, "synthetic": False,
+                                   "decision": "error", "error_code": "runner-unavailable",
+                                   "runner_invoked": False})
         except Exception:
             pass
         sys.exit(2)

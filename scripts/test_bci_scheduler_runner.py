@@ -6,6 +6,13 @@ from unittest.mock import patch
 
 import bakata_scheduler_runner as runner
 
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
+POSIX_ONLY = unittest.skipUnless(
+    _fcntl is not None and hasattr(__import__("os"), "O_NOFOLLOW"), "POSIX-only")
+
 
 class SchedulerPolicyTests(unittest.TestCase):
     def found(self, *hooks, failed=()):
@@ -145,6 +152,74 @@ class SchedulerStatusTests(unittest.TestCase):
                 patch.object(runner, "publish") as publish:
             self.assertEqual(runner.invoke({}), 0)
         self.assertEqual(publish.call_args.args[0]["processed"], 5)
+
+    @POSIX_ONLY
+    def test_contender_never_overwrites_a_write_ahead_status(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            lock, status = Path(tmp) / "lock", Path(tmp) / "status.json"
+            lock.write_bytes(b"")
+            lock.chmod(0o600)
+            write_ahead = json.dumps({"schema": runner.SCHEMA, "host": runner.HOST,
+                                      "decision": "running", "effects_uncertain": True})
+            status.write_text(write_ahead)
+            status.chmod(0o600)
+            holder = open(lock, "r+b")
+            try:
+                import fcntl
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                output = io.StringIO()
+                with patch.object(runner, "LOCK", lock), \
+                        patch.object(runner, "STATUS", status), \
+                        patch.object(runner, "require"), \
+                        contextlib.redirect_stdout(output):
+                    self.assertEqual(runner.main(), 0)
+            finally:
+                holder.close()
+            self.assertEqual(status.read_text(), write_ahead)
+            self.assertEqual(json.loads(output.getvalue())["decision"], "skipped-lock-busy")
+
+    @POSIX_ONLY
+    def test_unreconciled_prior_status_is_latched_under_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock, status = Path(tmp) / "lock", Path(tmp) / "status.json"
+            lock.write_bytes(b"")
+            lock.chmod(0o600)
+            status.write_text(json.dumps({"schema": runner.SCHEMA, "host": runner.HOST,
+                                          "decision": "running", "effects_uncertain": True}))
+            status.chmod(0o600)
+            with patch.object(runner, "LOCK", lock), \
+                    patch.object(runner, "STATUS", status), \
+                    patch.object(runner, "require"):
+                self.assertEqual(runner.main(), 2)
+            document = json.loads(status.read_text())
+            self.assertEqual(document["decision"], "reconciliation-required")
+            self.assertTrue(document["effects_uncertain"])
+
+    @POSIX_ONLY
+    def test_emergency_publish_respects_held_lock(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            lock, status = Path(tmp) / "lock", Path(tmp) / "status.json"
+            lock.write_bytes(b"")
+            lock.chmod(0o600)
+            status.write_text("holder-write-ahead")
+            status.chmod(0o600)
+            holder = open(lock, "r+b")
+            try:
+                import fcntl
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                output = io.StringIO()
+                with patch.object(runner, "LOCK", lock), \
+                        patch.object(runner, "STATUS", status), \
+                        contextlib.redirect_stdout(output):
+                    self.assertFalse(runner.publish_unless_locked({"decision": "error"}))
+            finally:
+                holder.close()
+            self.assertEqual(status.read_text(), "holder-write-ahead")
+            self.assertEqual(json.loads(output.getvalue())["decision"], "error")
 
     def test_status_is_atomic_private_and_aggregate_only(self):
         with tempfile.TemporaryDirectory() as tmp:
