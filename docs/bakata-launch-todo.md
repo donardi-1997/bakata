@@ -54,3 +54,6 @@ SSM a689931b-a774-4300-bf5a-39ab213bcea5 SUCCESS. Fuente Dropi 314656, producto 
 
 ## P0 — pruebas adicionales de autorización multimedia
 Se añade una prueba aislada con archivos y usuarios ficticios para comprobar no solo el nombre del JPEG, sino permisos, identidad del producto, registro del adjunto, miniaturas, archivos inválidos y GET/HEAD. No altera el candidato de Nginx, su guard ni las pruebas de frontera existentes. Pendiente revisión/aprobación y despliegue autorizado; no se relaja el bloqueo del entorno activo. La prueba offline no sustituye el navegador autenticado real.
+
+## Fase 2 — cotización y precios iniciados
+Auditoría SSM b95a6eb4-84e9-4b47-880b-24e753c6125e: COP, 0 zonas de envío, 0 gateways habilitados, plugins instalados, sin peso/dimensiones del producto 26 ni costo individual de variante. Ver [validación inicial](bakata-shipping-first-sale.md) con tarifas públicas Checkout, economía unitaria y plantilla de cotización. Falta cotización real sin recaudo y con recaudo si se ofrece; no se configuran precios o envíos con supuestos. No se mutó producción.
