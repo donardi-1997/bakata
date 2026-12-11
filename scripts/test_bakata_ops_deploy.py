@@ -115,5 +115,78 @@ class DeployRequestTests(unittest.TestCase):
             self.assertEqual(request["sha"], SHA)
 
 
+class SsmRehearsalTests(unittest.TestCase):
+    def fixture(self):
+        p = plan()
+        p.update(component="store", decision="NO-GO", artifact_receipt={
+            "source_commit": SHA, "ci_run_id": 5, "ci_run_attempt": 2,
+            "github_artifact_id": 11, "github_artifact_sha256": "b"*64,
+            "deployment_authorized": False, "deployment_performed": False},
+            selected_artifact_pin={"github_artifact_id": 11,
+                                   "github_artifact_sha256": "sha256:"+"b"*64},
+            checks=[{"name": name, "state": "verified"} for name in
+                    ("main-ancestry", "exact-main-foundation", "immutable-artifact-and-provenance")])
+        b = p["preparation_binding"]
+        b.update(target_ref_sha256=deploy.target_digest("production"),
+                 receipt_sha256=deploy.digest(p["artifact_receipt"]))
+        b["binding_sha256"] = deploy.digest({k:v for k,v in b.items() if k!="binding_sha256"})
+        return p, deploy.build(p, deploy.AUTHORIZATION["production"])
+
+    def rehearse(self, p, r):
+        return deploy.rehearsal(p, r, root=Path(__file__).resolve().parents[1])
+
+    def test_payload_is_exact_and_blocked(self):
+        p, r = self.fixture()
+        result = self.rehearse(p, r)
+        self.assertEqual(result["state"], "blocked")
+        self.assertFalse(result["deployment_authorized"])
+        self.assertFalse(result["deployment_performed"])
+        self.assertFalse(result["oidc_verified"])
+        self.assertEqual(result["ssm_payload"], {
+            "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "1",
+            "DocumentHash": "5fe93a634504e74681e19afef99518e5ce3c2f78c46d130a152e5ac580922949",
+            "DocumentHashType": "Sha256", "InstanceIds": ["mi-071156ed6317fad48"],
+            "Parameters": {"Sha": [SHA], "CorrelationId": [r["correlation_id"]]},
+            "TimeoutSeconds": 120, "MaxConcurrency": "1", "MaxErrors": "0"})
+
+    def test_request_drift_and_unverified_plan_rejected(self):
+        for key, value in (("target", "qa"), ("sha", OTHER), ("state", "queued"),
+                           ("deployment_authorized", True), ("artifact_id", 12),
+                           ("correlation_id", "f"*64), ("adapter", {})):
+            p, r = self.fixture()
+            r[key] = value
+            with self.assertRaises(ValueError):
+                self.rehearse(p, r)
+        for key, value in (("decision", "GO"), ("component", "intelligence-census"),
+                           ("checks", []), ("selected_artifact_pin", None),
+                           ("artifact_receipt", None), ("preparation_binding", None)):
+            p, r = self.fixture()
+            p[key] = value
+            with self.assertRaises(ValueError):
+                self.rehearse(p, r)
+        p, r = self.fixture()
+        p["artifact_receipt"]["deployment_performed"] = True
+        with self.assertRaises(ValueError):
+            self.rehearse(p, r)
+
+    def test_success_never_means_deployed(self):
+        cid = "12345678-1234-1234-1234-123456789abc"
+        row = {"CommandId": cid, "InstanceId": "mi-071156ed6317fad48",
+               "DocumentName": "Bakata-Prod-Deploy", "DocumentVersion": "1",
+               "PluginName": "installProdRelease", "Status": "Success", "ResponseCode": 0}
+        for status, state in (("Pending", "running"), ("InProgress", "running"),
+                              ("Success", "verifying"), ("Failed", "reconciliation-required"),
+                              ("TimedOut", "reconciliation-required"),
+                              ("Cancelled", "reconciliation-required"),
+                              ("Unknown", "reconciliation-required")):
+            result = deploy.classify_ssm_invocation(dict(row, Status=status), command_id=cid)
+            self.assertEqual(result, {"state": state, "deployment_verified": False})
+        for key, value in (("CommandId", "wrong"), ("InstanceId", "mi-other"),
+                           ("DocumentVersion", "$LATEST"), ("PluginName", "other"),
+                           ("ResponseCode", 1), ("ResponseCode", False)):
+            result = deploy.classify_ssm_invocation(dict(row, **{key: value}), command_id=cid)
+            self.assertEqual(result["state"], "reconciliation-required")
+
+
 if __name__ == "__main__":
     unittest.main()
