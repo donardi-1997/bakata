@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
@@ -30,6 +31,9 @@ try {
   await gp.goto(url);
   assert(!gp.url().includes('page=bakata-intelligence') || gp.url().includes('wp-login.php'));
   assert.equal(await gp.getByRole('heading',{name:'Bakatá Intelligence',exact:true}).count(),0);
+  const guestExport=await guest.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_visible_catalog_export'},maxRedirects:0});
+  assert([400,401,403].includes(guestExport.status()),'Guest export must be denied');
+  assert(!guestExport.headers()['content-disposition'],'Guest receives no download');
   await guest.close();
   const restricted=await context();
   const rp=await login(restricted,'ci-bakata-intelligence-reader',password);
@@ -67,6 +71,9 @@ try {
   const connectionUrl=base+'/wp-admin/admin.php?page=bakata-dropi-connection';
   assert.equal((await rp.goto(connectionUrl))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_dropi_credential',bk_op:'status',bk_store:'bakata.store'}})).status(),403);
+  const restrictedExport=await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_visible_catalog_export'},maxRedirects:0});
+  assert.equal(restrictedExport.status(),403,'Subscriber cannot export observed catalog');
+  assert(!restrictedExport.headers()['content-disposition']);
   await restricted.close();
   const admin=await context();
   const page=await login(admin,env.WP_ADMIN_USER,env.WP_ADMIN_PASSWORD);
@@ -341,6 +348,67 @@ try {
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
+  // Private persistent catalog export, independent of visible-page filters.
+  // Only synthetic data in the existing disposable browser_admin lane.
+  const exportButton=page.getByRole('button',{name:'Exportar catálogo local para Intelligence',exact:true});
+  const exportForm=page.locator('form').filter({has:exportButton});
+  assert.equal(await exportForm.count(),1);
+  assert.equal(await exportForm.getAttribute('method'),'post');
+  const exportEndpoint=new URL(await exportForm.getAttribute('action'));
+  assert.equal(exportEndpoint.origin,base);
+  assert.equal(exportEndpoint.pathname,'/wp-admin/admin-post.php');
+  const exportAction='bakata_visible_catalog_export';
+  assert.equal(await exportForm.locator('input[name="action"]').inputValue(),exportAction);
+  const exportNonce=await exportForm.locator('input[name="_wpnonce"]').inputValue();
+  assert(exportNonce.length>0);
+  for(const form of [{action:exportAction},{action:exportAction,_wpnonce:'invalid-ci-nonce'}]){
+    const denied=await admin.request.post(exportEndpoint.href,{form,maxRedirects:0});
+    assert.equal(denied.status(),403,'Export requires a valid nonce');
+    assert(!denied.headers()['content-disposition']);
+  }
+  const wrongMethod=await admin.request.get(exportEndpoint.href,{params:{action:exportAction,_wpnonce:exportNonce},maxRedirects:0});
+  assert.equal(wrongMethod.status(),405,'Export is POST-only');
+  assert(!wrongMethod.headers()['content-disposition']);
+  const response=await admin.request.post(exportEndpoint.href,{form:{action:exportAction,_wpnonce:exportNonce},maxRedirects:0});
+  assert.equal(response.status(),200);
+  const exportHeaders=response.headers();
+  assert.match(exportHeaders['content-type'],/^application\/json\b/i);
+  assert.match(exportHeaders['content-disposition'],/^attachment; filename="bakata-catalogo-\d{8}-\d{6}\.json"$/);
+  assert.match(exportHeaders['cache-control'],/\bprivate\b/i);
+  assert.match(exportHeaders['cache-control'],/\bno-store\b/i);
+  assert.equal(exportHeaders['x-content-type-options'],'nosniff');
+  const exported=await response.json();
+  assert.deepEqual(Object.keys(exported).sort(),['schema','exported_at','rows','coverage_verified','commercial_authorized','dispatch_authorized'].sort());
+  assert.equal(exported.schema,'bakata-visible-catalog-export-v1');
+  assert(Number.isInteger(exported.exported_at));
+  assert(Math.abs(Date.now()/1000-exported.exported_at)<=300);
+  for(const key of ['coverage_verified','commercial_authorized','dispatch_authorized']) assert.equal(exported[key],false);
+  assert(Array.isArray(exported.rows)&&exported.rows.length>=4&&exported.rows.length<=10000);
+  assert.equal(new Set(exported.rows.map(r=>r.identity)).size,exported.rows.length);
+  const fixtureRows=new Map();
+  for(const row of exported.rows){
+    assert.deepEqual(Object.keys(row).sort(),['identity','observed_at','digest','payload'].sort());
+    assert.match(row.identity,/^[a-f0-9]{64}$/);
+    assert.equal(createHash('sha256').update(row.payload,'utf8').digest('hex'),row.digest);
+    const v=JSON.parse(row.payload);
+    assert.deepEqual(Object.keys(v).filter(k=>k!=='supplier_store_id').sort(),['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store'].sort());
+    if(v.store==='CI fixture'){
+      assert.equal(createHash('sha256').update(JSON.stringify([v.store,v.external_id])).digest('hex'),row.identity);
+      fixtureRows.set(v.external_id,v);
+    }
+  }
+  assert.deepEqual([...fixtureRows.keys()].sort(),['961','962','963','964']);
+  assert.equal(fixtureRows.get('961').sku,'UX-CI-961');
+  assert.equal(fixtureRows.get('962').display_stock,0);
+  // Actual click/download: no exported payload is uploaded as a CI artifact.
+  const [catalogDownload]=await Promise.all([page.waitForEvent('download'),exportButton.click()]);
+  assert.match(catalogDownload.suggestedFilename(),/^bakata-catalogo-\d{8}-\d{6}\.json$/);
+  const downloaded=JSON.parse(await readFile(await catalogDownload.path(),'utf8'));
+  assert.deepEqual(downloaded.rows,exported.rows,'Browser downloads the full persistent snapshot, not filtered rows');
+  for(const key of ['coverage_verified','commercial_authorized','dispatch_authorized']) assert.equal(downloaded[key],false);
+  await catalogDownload.delete();
+  console.log('Private persistent catalog export: capability, method, nonce, headers, digests and browser download PASS.');
+
   const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
   assert.equal(new URL(catalogDossier).searchParams.get('bk_q'),'UX-CI-961');
   assert.equal(new URL(await page.getByRole('link',{name:'Ver candidatos en el embudo'}).getAttribute('href')).searchParams.get('bk_q'),'UX-CI-961');

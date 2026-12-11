@@ -6,6 +6,20 @@ on:
   pull_request:
     paths:
       - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogExport.php'
+      - 'services/intelligence/intelligence/catalog_export_input.py'
+      - 'services/intelligence/intelligence/international_product_match.py'
+      - 'services/intelligence/intelligence/international_semantic_match.py'
+      - 'services/intelligence/intelligence/semantic_vector_cache.py'
+      - 'services/intelligence/intelligence/local_onnx_e5.py'
+      - 'services/intelligence/tests/test_catalog_export_input.py'
+      - 'services/intelligence/tests/test_semantic_vector_cache.py'
+      - 'services/intelligence/intelligence/semantic_relevance_review.py'
+      - 'services/intelligence/intelligence/semantic_review_ui.py'
+      - 'services/intelligence/tests/test_semantic_relevance_review.py'
+      - 'services/intelligence/tests/test_semantic_review_ui.py'
+      - 'services/intelligence/examples/semantic-review-exploratory-queries.json'
+      - 'qa/semantic-review-ui.mjs'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketReturn.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketFixtureReceipt.php'
@@ -59,6 +73,22 @@ jobs:
           persist-credentials: false
       - name: Decode contracts
         run: php scripts/test-visible-catalog-panel.php
+      - name: Private catalog export and local retrieval contracts
+        env:
+          PYTHONPATH: services/intelligence
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          php scripts/test-visible-catalog-export.php
+          for fixture in test_visible_catalog_quality.php test_visible_catalog_research.php test_visible_catalog_simulation.php test_visible_trend_radar.php test_trend_radar_view.php; do
+            php "services/commerce-proxy/$fixture"
+          done
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_international_ad*.py' -v
+          for pattern in test_catalog_export_input.py test_semantic_vector_cache.py test_international_semantic_match.py test_local_onnx_e5.py test_international_product_match.py; do
+            python3 -m unittest discover -s services/intelligence/tests -p "$pattern" -v
+          done
+          php scripts/test-visible-catalog-export.php fixture | python3 -c 'import json,sys,datetime; from intelligence.catalog_export_input import combine; raw=sys.stdin.buffer.read(); now=int(datetime.datetime(2026,12,11,18,tzinfo=datetime.timezone.utc).timestamp()); q=json.dumps([{"query_ref":"fixture","title":"Bomba de vacío portátil","aliases":[]}]).encode(); result=json.loads(combine(raw,q,now=now)); assert len(result["rows"])==2 and len(result["queries"])==1; print("PRIVATE_EXPORT_PHP_PYTHON_PASS")'
+
       - uses: ./.github/actions/bci-store-prepare
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
@@ -301,3 +331,21 @@ jobs:
         if: always()
         run: |
           if [[ -f .env ]]; then docker compose down -v; fi
+  semantic-review-browser:
+    # Standalone HTML fixture; no WordPress, database or provider calls.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/bci-qa-dependencies
+      - name: Validate blind projection and offline browser review
+        env:
+          PYTHONPATH: services/intelligence
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s services/intelligence/tests -p test_semantic_review_ui.py -v
+          node --check qa/semantic-review-ui.mjs
+          node qa/semantic-review-ui.mjs
