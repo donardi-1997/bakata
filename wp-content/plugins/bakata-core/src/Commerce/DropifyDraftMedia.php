@@ -84,6 +84,16 @@ final class DropifyDraftMedia
         return (int)$id;
     }
 
+    private static function matchesSavedMedia($product,array $ids): bool
+    {
+        // WooCommerce may hydrate attachment IDs as numeric strings.
+        return $product->get_status()==='draft'
+            && $product->get_catalog_visibility()==='hidden'
+            && !$product->is_purchasable()
+            && (int)$product->get_image_id()===$ids[0]
+            && array_map('intval',$product->get_gallery_image_ids())===array_slice($ids,1);
+    }
+
     public static function load(int $id,array $refs): array
     {
         $p=wc_get_product($id);
@@ -104,8 +114,7 @@ final class DropifyDraftMedia
         if ($ids) {
             $p->set_image_id($ids[0]); $p->set_gallery_image_ids(array_slice($ids,1)); $p->save();
             $check=wc_get_product($id);
-            if (!$check || $check->get_status()!=='draft' || $check->get_image_id()!==$ids[0]
-                || $check->get_gallery_image_ids()!==array_slice($ids,1)) { throw new \RuntimeException('Media verification failed'); }
+            if (!$check || !self::matchesSavedMedia($check,$ids)) { throw new \RuntimeException('Media verification failed'); }
         }
         return ['loaded'=>count($ids),'total'=>count($refs)];
     }
