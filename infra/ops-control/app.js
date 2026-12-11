@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
 let planningBudget="", selectedRelease=null, selectedArtifact=null, releasePage=1;
+let requestState={busy:false, pins:null, cid:null, row:null, message:"", confirmation:"", uncertain:false};
 function status(value){$("status").textContent=value;}
 const colombia=new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"medium"});
 function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(ms)?colombia.format(ms)+" (Colombia)":"Sin verificar";}
@@ -41,8 +42,8 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
-function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
+function clearSession(){requestState={busy:false,pins:null,cid:null,row:null,message:"",confirmation:"",uncertain:false};planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es")&&(c.releaseRequests===undefined||typeof c.releaseRequests==="boolean");}
 async function login(){
   if(!config)return;
   $("login").disabled=true;
@@ -51,7 +52,7 @@ async function login(){
     const challenge=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
     sessionStorage.setItem(STORE,JSON.stringify({verifier,state,at:Date.now()}));
     const url=new URL("/oauth2/authorize",config.authOrigin);
-    url.search=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid bakata-control/read",redirect_uri:config.origin+"/",state,code_challenge:challenge,code_challenge_method:"S256"});
+    url.search=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid bakata-control/read"+(config.releaseRequests===true?" bakata-control/release-request":""),redirect_uri:config.origin+"/",state,code_challenge:challenge,code_challenge_method:"S256"});
     if(config.loginLanguage==="es")url.searchParams.set("lang","es");
     location.assign(url.href);
   }catch{status("No fue posible iniciar el acceso.");$("login").disabled=false;}
@@ -251,6 +252,135 @@ function renderReleaseCenter(panel,data){
   const auth={app:"GitHub: autenticación temporal de la App verificada.",public:"GitHub: acceso público sin credencial (solo lectura anónima).",failed:"GitHub: falló la autenticación de la App ("+(typeof gh.auth_error==="string"&&/^[a-z0-9-]{3,40}$/.test(gh.auth_error)?gh.auth_error:"sin código")+"); no se muestran datos públicos como autenticados."}[gh.auth];
   panel.append(element("p",auth||"GitHub: modo de acceso sin verificar.","note"));
 }
+// BCO-08: request intake only. Both server flags must be explicit.
+// A UI flag is not an authorization boundary; API Gateway and the handler
+// must independently verify the operator token and exact owner.
+const REQUEST_PINS=["sha","target","ci_run","ci_attempt","publisher_run","publisher_attempt","artifact_id","github_digest"];
+const REQUEST_CONFIRMATION="AUTORIZO DESPLEGAR EN PRODUCCION";
+function requestsAvailable(data){
+  return config?.releaseRequests===true&&data?.release_requests?.state==="enabled"
+    &&data.release_requests.execution_enabled===false&&data.deploy_enabled===false
+    &&data.github?.auth==="app";
+}
+function validRequestPins(p){
+  return p&&validSha(p.sha)&&p.target==="production"
+    &&REQUEST_PINS.slice(2,7).every(k=>Number.isSafeInteger(p[k])&&p[k]>0)
+    &&typeof p.github_digest==="string"&&/^sha256:[a-f0-9]{64}$/.test(p.github_digest);
+}
+function samePins(a,b){return validRequestPins(a)&&validRequestPins(b)&&REQUEST_PINS.every(k=>a[k]===b[k]);}
+function pickPins(chosen,ci,pinned){
+  if(!chosen||ci?.status!=="completed"||ci.conclusion!=="success"||!pinned)return null;
+  const p={sha:chosen,target:"production",ci_run:ci.run_id,ci_attempt:ci.run_attempt,
+    publisher_run:pinned.run_id,publisher_attempt:pinned.attempt,artifact_id:pinned.artifact_id,github_digest:pinned.github_digest};
+  return validRequestPins(p)?p:null;
+}
+async function requestCorrelation(p){
+  // Keys sorted identically to Python correlation_id; ASCII and safe integers only.
+  const raw=JSON.stringify({artifact_id:p.artifact_id,ci_attempt:p.ci_attempt,ci_run:p.ci_run,sha:p.sha,target:p.target});
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw))),v=>v.toString(16).padStart(2,"0")).join("");
+}
+function validReservation(row,cid,pins){
+  return validRequestPins(row)&&row.schema==="bakata-control-request-reservation-v1"
+    &&row.correlation_id===cid&&(!pins||samePins(row,pins))
+    &&row.state==="blocked"&&row.reason==="execution-not-enabled"
+    &&row.deployment_authorized===false&&row.deployment_performed===false
+    &&typeof row.created==="string"&&Number.isFinite(Date.parse(row.created));
+}
+async function requestFetch(path,method,body,token){
+  const headers={Authorization:"Bearer "+token};
+  const options={method,headers,credentials:"omit",cache:"no-store",redirect:"error"};
+  if(body!==undefined){headers["Content-Type"]="application/json";options.body=JSON.stringify(body);}
+  const r=await fetch(path,options);
+  if(!r.ok)return {status:r.status,row:null};
+  const raw=await r.text();
+  if(raw.length>8192)throw Error("response too large");
+  return {status:r.status,row:JSON.parse(raw)};
+}
+function redrawRequests(){if(evidence&&access&&Date.now()<expires)renderReleases(evidence);}
+async function releaseRequestAction(action,selection,confirmation){
+  const state=requestState,token=access;
+  if(state.busy||!token||Date.now()>=expires||!requestsAvailable(evidence))return;
+  if(action==="prepare"&&(!validRequestPins(selection)||state.uncertain))return;
+  if(action==="create"&&(!samePins(selection,state.pins)||confirmation!==REQUEST_CONFIRMATION||state.uncertain||state.cid))return;
+  if(action==="read"&&!/^[a-f0-9]{64}$/.test(state.cid||""))return;
+  const alive=()=>requestState===state&&access===token&&Date.now()<expires;
+  state.busy=true;state.confirmation="";state.message="Consultando…";redrawRequests();
+  try{
+    if(action==="prepare"){
+      state.pins=null;state.cid=null;state.row=null;
+      const {status,row}=await requestFetch("/api/releases/prepare","POST",{sha:selection.sha,target:"production"},token);
+      if(!alive())return;
+      if(status!==200||!samePins(row,selection)||row.deployment_authorized!==false
+          ||row.artifact_bytes_verified!==false||row.execution_enabled!==false){
+        state.message="Preparación no verificada o referencias cambiaron. Actualiza el inventario.";return;
+      }
+      state.pins=Object.fromEntries(REQUEST_PINS.map(k=>[k,row[k]]));
+      state.message="Referencias revalidadas. Falta confirmar la solicitud; no autoriza instalación.";
+    }else if(action==="create"){
+      const pins=state.pins,cid=await requestCorrelation(pins);
+      if(!alive()||!requestsAvailable(evidence))return;
+      state.cid=cid;state.uncertain=true;state.row=null;
+      const {status,row}=await requestFetch("/api/releases/requests","POST",{...pins,authorization:confirmation},token);
+      if(!alive())return;
+      if([200,201].includes(status)&&validReservation(row,cid,pins)){
+        state.row=row;state.uncertain=false;
+        state.message="Solicitud registrada · ejecución bloqueada.";
+      }else{
+        state.message="Registro sin confirmar. Consulta el identificador antes de repetir.";
+      }
+    }else{
+      const cid=state.cid;
+      const {status,row}=await requestFetch("/api/releases/requests/"+cid,"GET",undefined,token);
+      if(!alive())return;
+      if(status===200&&validReservation(row,cid,state.pins)){
+        state.row=row;state.uncertain=false;state.message="Solicitud consultada · ejecución bloqueada.";
+      }else{
+        state.row=null;state.uncertain=true;state.message="Registro no verificable. No se repetirá el envío automáticamente.";
+      }
+    }
+  }catch{
+    if(alive()){state.message=action==="create"||action==="read"?"Resultado incierto. Consulta el identificador; no se reenvía automáticamente.":"No se pudo preparar la solicitud.";}
+  }finally{if(alive()){state.busy=false;redrawRequests();}}
+}
+function renderRequestIntake(panel,data,selection){
+  const box=element("section",null,"card request-intake");box.id="release-request-intake";
+  box.append(element("h3","Solicitud de producción"));
+  if(!requestsAvailable(data)){
+    box.append(element("p","API de solicitudes aún no habilitada. Continúa con la preparación manual; no se enviarán solicitudes desde esta vista.","note"));
+    panel.append(box);return;
+  }
+  const state=requestState;
+  const ready=samePins(selection,state.pins)&&!state.cid&&!state.uncertain&&!state.busy;
+  const prepare=element("button","Revalidar solicitud","secondary");prepare.type="button";
+  prepare.disabled=!selection||state.busy||state.uncertain;
+  prepare.addEventListener("click",()=>void releaseRequestAction("prepare",selection));
+  const detail=element("dl");
+  detail.append(element("dt","SHA seleccionado"),element("dd",selection?.sha||"Sin selección"),
+    element("dt","Artefacto"),element("dd",selection?String(selection.artifact_id):"Sin verificar"),
+    element("dt","Autorización de ejecución"),element("dd","NO-GO"));
+  box.append(detail,prepare);
+  if(ready){
+    const label=element("label","Confirmación de solicitud");label.htmlFor="release-confirmation";
+    const input=element("input");input.id="release-confirmation";input.type="text";input.autocomplete="off";input.maxLength=64;
+    input.value=state.confirmation;
+    const create=element("button","Registrar solicitud (sin desplegar)");create.type="button";
+    create.disabled=input.value!==REQUEST_CONFIRMATION;
+    input.addEventListener("input",()=>{state.confirmation=input.value;create.disabled=input.value!==REQUEST_CONFIRMATION;});
+    create.addEventListener("click",()=>void releaseRequestAction("create",selection,input.value));
+    box.append(element("p","Escribe exactamente: "+REQUEST_CONFIRMATION,"note"),label,input,create);
+  }
+  if(state.cid){
+    box.append(element("p","Identificador de solicitud: "+state.cid,"note"));
+    const check=element("button","Consultar solicitud","secondary");check.type="button";check.disabled=state.busy;
+    check.addEventListener("click",()=>void releaseRequestAction("read",null));box.append(check);
+    if(state.row)box.append(element("p","SHA registrado: "+state.row.sha+" · estado: bloqueada · "+localDate(state.row.created),"note"));
+  }
+  const message=element("p",state.message||"El registro no ejecuta un despliegue.","note");
+  message.id="release-request-message";message.setAttribute("aria-live","polite");box.append(message);
+  box.append(element("p","Backup, instalación, smoke y rollback siguen pendientes de evidencia del ejecutor.","note"));
+  panel.append(box);
+}
+
 // BCO-09a: observation only. Each environment is an independent destination.
 function renderReleases(data){
   const panel=$("releases");panel.replaceChildren();
@@ -296,7 +426,7 @@ function renderReleases(data){
   picker.value=selectedRelease;
   picker.addEventListener("change",()=>{
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
-    selectedRelease=candidates.has(picker.value)?picker.value:"";selectedArtifact=null;
+    selectedRelease=candidates.has(picker.value)?picker.value:"";selectedArtifact=null;requestState.confirmation="";
     renderReleases(data);
     $("release-version").focus();
   });
@@ -339,7 +469,7 @@ function renderReleases(data){
       artifactPicker.value=selectedArtifact;
       artifactPicker.addEventListener("change",()=>{
         if(!access||Date.now()>=expires){expireIfNeeded();return;}
-        selectedArtifact=selectable.has(artifactPicker.value)?artifactPicker.value:"";
+        selectedArtifact=selectable.has(artifactPicker.value)?artifactPicker.value:"";requestState.confirmation="";
         renderReleases(data);$("release-artifact")?.focus();
       });
       summary.append(artifactLabel,artifactPicker);
@@ -354,6 +484,7 @@ function renderReleases(data){
   }
   if(!chosen)selectedArtifact=null;
   panel.append(summary);
+  renderRequestIntake(panel,data,pickPins(chosen,selected,pinned));
   const destinations=element("div",null,"grid");
   for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
     const card=element("article",null,"card");card.dataset.target=id;

@@ -16,7 +16,7 @@ const browser=await chromium.launch({headless:true});
 const errors=[];
 try{
   const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
-  let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[];
+  let challenge=null,mode="ok",ttl=900,exchangeCount=0,overviewCount=0,logoutCount=0,unexpected=[],requestCapability=false,requestPosts=0,requestReads=0,prepareCalls=0,requestFault=false,storedRequest=null;
   const data={
     captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
@@ -52,14 +52,14 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
     const req=route.request(),u=new URL(req.url());
     if(u.origin===origin&&u.pathname==="/"&&req.method()==="GET")return route.fulfill({status:200,contentType:"text/html; charset=utf-8",headers:{"content-security-policy":csp,"cache-control":"no-store","referrer-policy":"no-referrer"},body:html});
     if(u.href===origin+"/app.js"&&req.method()==="GET")return route.fulfill({status:200,contentType:"application/javascript",body:js});
-    if(u.href===origin+"/config.json"&&req.method()==="GET")return json(route,{origin,authOrigin:auth,clientId,loginLanguage:"es"});
+    if(u.href===origin+"/config.json"&&req.method()==="GET")return json(route,{origin,authOrigin:auth,clientId,loginLanguage:"es",...(requestCapability?{releaseRequests:true}:{})});
     if(u.origin===auth&&u.pathname==="/oauth2/authorize"&&req.method()==="GET"){
       assert.equal(u.searchParams.get("client_id"),clientId);
       assert.equal(u.searchParams.get("response_type"),"code");
       assert.equal(u.searchParams.get("redirect_uri"),origin+"/");
       assert.equal(u.searchParams.get("code_challenge_method"),"S256");
       assert.equal(u.searchParams.get("lang"),"es");
-      assert.equal(u.searchParams.get("scope"),"openid bakata-control/read");
+      assert.equal(u.searchParams.get("scope"),"openid bakata-control/read"+(requestCapability?" bakata-control/release-request":""));
       challenge=u.searchParams.get("code_challenge");
       assert.match(challenge,/^[A-Za-z0-9_-]{43}$/);
       const state=u.searchParams.get("state");assert.match(state,/^[A-Za-z0-9_-]{43}$/);
@@ -75,6 +75,23 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
       assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),challenge);
       return json(route,{access_token:fakeToken,token_type:"Bearer",expires_in:ttl},200,{"access-control-allow-origin":origin});
     }
+    if(requestCapability&&u.origin===origin&&u.pathname.startsWith("/api/releases/")){
+      assert.equal(req.headers().authorization,"Bearer "+fakeToken);
+      const pins={sha:"b".repeat(40),target:"production",ci_run:42,ci_attempt:1,publisher_run:55,publisher_attempt:2,artifact_id:56,github_digest:"sha256:"+"e".repeat(64)};
+      if(u.pathname==="/api/releases/prepare"&&req.method()==="POST"){
+        prepareCalls++;assert.deepEqual(req.postDataJSON(),{sha:pins.sha,target:"production"});
+        return json(route,{...pins,deployment_authorized:false,artifact_bytes_verified:false,execution_enabled:false});
+      }
+      if(u.pathname==="/api/releases/requests"&&req.method()==="POST"){
+        requestPosts++;assert.deepEqual(req.postDataJSON(),{...pins,authorization:"AUTORIZO DESPLEGAR EN PRODUCCION"});
+        const cid=createHash("sha256").update(JSON.stringify({artifact_id:56,ci_attempt:1,ci_run:42,sha:pins.sha,target:"production"})).digest("hex");
+        storedRequest={...pins,schema:"bakata-control-request-reservation-v1",correlation_id:cid,state:"blocked",reason:"execution-not-enabled",created:new Date().toISOString(),deployment_authorized:false,deployment_performed:false};
+        return requestFault?json(route,{error:"request_reconciliation_required"},503):json(route,storedRequest,201);
+      }
+      if(storedRequest&&u.pathname==="/api/releases/requests/"+storedRequest.correlation_id&&req.method()==="GET"){
+        requestReads++;return json(route,storedRequest);
+      }
+    }
     if(u.href===origin+"/api/overview"&&req.method()==="GET"){
       overviewCount++;
       assert.equal(req.headers().authorization,"Bearer "+fakeToken);
@@ -82,7 +99,7 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
+      return json(route,{...data,...(requestCapability?{release_requests:{state:"enabled",execution_enabled:false},github:{...data.github,auth:"app"}}:{}),p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -174,6 +191,8 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   assert.match(await releases.locator('[data-target="qa"]').innerText(),/QA sigue en pausa/);
   assert.match(await releases.locator('[data-target="production"]').innerText(),/SHA distinto/);
   assert.equal(await releases.getByRole("button").count(),4);
+  assert.match(await releases.locator("#release-request-intake").innerText(),/API de solicitudes aún no habilitada/);
+  assert.equal(requestPosts+prepareCalls+requestReads,0);
   for(const button of await releases.getByRole("button").all()) assert.equal(await button.isDisabled(),true);
   const version=releases.getByLabel("Versión candidata");
   assert.equal(await version.inputValue(),"b".repeat(40));
@@ -354,6 +373,26 @@ const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; con
   await page.getByRole("button",{name:"Cerrar sesión"}).click();
   await waitStatus("Acceso requerido.");
   assert.equal(logoutCount,1);assert.equal(await cards.count(),0);assert.equal(await metrics.count(),0);
+  assert.equal(await releases.locator("*").count(),0);
+  assert.deepEqual(await storage(),{session:[],local:[],url:""});
+  requestCapability=true;requestFault=true;
+  await page.reload();await waitStatus("Acceso requerido.");await signIn();
+  const intake=releases.locator("#release-request-intake");
+  await intake.getByRole("button",{name:"Revalidar solicitud"}).click();
+  const confirm=intake.getByLabel("Confirmación de solicitud");await confirm.waitFor();
+  const register=intake.getByRole("button",{name:"Registrar solicitud (sin desplegar)"});
+  assert.equal(await register.isDisabled(),true);
+  await confirm.fill("incorrecta");assert.equal(await register.isDisabled(),true);
+  await confirm.fill("AUTORIZO DESPLEGAR EN PRODUCCION");await register.click();
+  await intake.getByText("Registro sin confirmar.",{exact:false}).waitFor();
+  assert.equal(requestPosts,1);assert.equal(prepareCalls,1);
+  assert.equal(await intake.getByRole("button",{name:"Revalidar solicitud"}).isDisabled(),true);
+  assert.equal(await register.count(),0);
+  await intake.getByRole("button",{name:"Consultar solicitud"}).click();
+  await intake.getByText("Solicitud consultada · ejecución bloqueada.",{exact:true}).waitFor();
+  assert.equal(requestReads,1);assert.equal(requestPosts,1);
+  assert.equal(await releases.getByRole("button",{name:"Desplegar a Producción"}).isDisabled(),true);
+  await page.getByRole("button",{name:"Cerrar sesión"}).click();await waitStatus("Acceso requerido.");
   assert.equal(await releases.locator("*").count(),0);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   assert.deepEqual(unexpected,[]);

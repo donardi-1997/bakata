@@ -1,0 +1,7 @@
+# BCO-08 — Release request UI (disabled by default)
+
+Reuse the existing main/observed CI/BPR selectors and manual preparation command. The new production request panel stays read-only unless config.json explicitly includes releaseRequests: true AND the overview returns release_requests: {state: "enabled", execution_enabled: false}, authenticated GitHub App inventory, and deploy_enabled: false. Current portal intentionally publishes neither capability. OAuth only requests the additional scope under explicit config opt-in. API authorization remains server-side; the browser flags are not an authorization mechanism.
+
+The request UI calls only the three fixed BCO-06 routes. Compare all exact pins to fresh preparation, require the explicit confirmation, derive the correlation from the same canonical fields, and record uncertainty before POST. A lost or malformed response does not trigger another POST; consult the exact correlation. Clear sensitive session state on logout. Keep deployment and rollback controls disabled. A reservation is blocked, not a deployed release. QA remains paused.
+
+Browser fixtures cover default no-traffic behavior and an opt-in simulated lost response followed by retrieval. No real API or OAuth scope is enabled. Before live exposure, provision the dedicated Cognito operator, API route/identity and storage guardrails, implement durable reconciliation and resume across browser sessions (current reference is memory only), and test the full flow. No AWS or host changes.
