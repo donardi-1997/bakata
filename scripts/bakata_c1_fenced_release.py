@@ -14,7 +14,8 @@ from bakata_c1_terminal_archive import digest
 
 def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
                    migration_policy, lock_factory, verify_containment, smoke,
-                   now=None, fence_factory=AccessFence, checkpoint=None, verify_live=None):
+                   now=None, fence_factory=AccessFence, checkpoint=None, verify_live=None,
+                   preclosed=False):
     """Hold the same operations lock across fence, release and reopening.
 
     The reviewed caller must establish host identity and writer containment.
@@ -24,6 +25,11 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
     only for earlier isolated coordinator callers; the reviewed release entry
     supplies it. It is never invoked on a stopped intermediate topology.
     """
+    # The first-release maintenance path may hand off an already closed
+    # fence. It must retain the exact durable descriptor and a real live
+    # verifier. Ordinary release entrypoints never request this option.
+    j.require(type(preclosed) is bool and (not preclosed or callable(verify_live)),
+              "c1-preclosed-live-verifier-required")
     prepared = j.validate(prepared)
     tx = prepared["transaction"]
     current, journal = backend.current, backend.outer_path
@@ -47,14 +53,25 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
         outer.verify_release(previous)
         outer.verify_release(release)
         fence = fence_factory(ledger)
-        j.require(not fence.path.exists() and not fence.path.is_symlink(),
-                  "c1-access-fence-present")
+        store = PreparedStore(ledger)
+        if preclosed:
+            j.require(store.read(tx) == prepared, "c1-preclosed-descriptor-drift")
+            fence.verify_closed(tx)
+            prior = read_outer(journal)
+            j.require(prior is None or prior.get("c1_transaction") != tx,
+                      "c1-preclosed-transaction-already-used")
+        else:
+            j.require(not fence.path.exists() and not fence.path.is_symlink(),
+                      "c1-access-fence-present")
         callbacks = ReleaseCallbacks(prepared, ledger, backend, checkpoint)
         j.require(callbacks.archive.read() is None, "c1-terminal-transaction-already-archived")
         callbacks.preflight()
         verify_containment()
-        PreparedStore(ledger).save(prepared)
-        fence.close(tx)
+        if preclosed:
+            fence.verify_closed(tx)
+        else:
+            store.save(prepared)
+            fence.close(tx)
         if verify_live is not None:
             fence.verify_closed(tx)
             verify_containment()
