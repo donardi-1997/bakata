@@ -162,7 +162,7 @@ def plan(root, source, target, api, *, now=None, publisher_run=None, publisher_a
                         "ci_run_id": result["ci"]["run_id"], "ci_run_attempt": result["ci"]["run_attempt"],
                         "publisher_run_id": publisher_run, "publisher_run_attempt": publisher_attempt,
                         "github_artifact_id": pin["github_artifact_id"],
-                        "github_artifact_sha256": pin["github_artifact_sha256"],
+                        "github_artifact_sha256": pin["github_artifact_sha256"].split(":", 1)[1],
                         "receipt_sha256": digest(receipt),
                         "deployment_authorized": False,
                     }

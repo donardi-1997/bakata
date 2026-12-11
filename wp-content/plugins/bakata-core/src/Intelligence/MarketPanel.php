@@ -20,6 +20,49 @@ final class MarketPanel
         'no_price'=>'muted','no_evidence'=>'muted','negative_margin'=>'error'];
     private const COMPETITION_TONES=['alta'=>'error','media'=>'warning','baja'=>'success','sin_evidencia'=>'muted'];
 
+    /** Bounded display filters; never change publication totals or candidate ranking. */
+    public static function filters(array $input): array
+    {
+        $query=$input['bk_q']??'';
+        $query=is_string($query)&&strlen($query)<=480&&preg_match('//u',$query)===1&&preg_match('/[\\x00-\\x1f\\x7f]/',$query)===0?trim($query):'';
+        $out=['bk_q'=>$query];
+        foreach (['bk_market_status'=>MarketSnapshot::STATUS,'bk_competition'=>MarketSnapshot::COMPETITION,'bk_availability'=>['positive'=>'','zero'=>'','unknown'=>'']] as $key=>$allowed) {
+            $value=$input[$key]??'';
+            $out[$key]=is_string($value)&&isset($allowed[$value])?$value:'';
+        }
+        return $out;
+    }
+    public static function filterCandidates(array $candidates,array $input): array
+    {
+        $f=self::filters($input);
+        return array_values(array_filter($candidates,static function(array $c) use ($f): bool {
+            $stock=$c['dropi_status']==='fresh'?$c['dropi_stock']:null;
+            $availability=$stock===null?'unknown':($stock===0?'zero':'positive');
+            return ($f['bk_q']===''||mb_stripos($c['id'].' '.$c['name'].' '.($c['dropi_sku']??''),$f['bk_q'],0,'UTF-8')!==false)
+                && ($f['bk_market_status']===''||$f['bk_market_status']===$c['status'])
+                && ($f['bk_competition']===''||$f['bk_competition']===$c['competition'])
+                && ($f['bk_availability']===''||$f['bk_availability']===$availability);
+        }));
+    }
+    private static function filterForm(array $f): void
+    {
+        echo '<form class="bk-card bk-market-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<label for="bk-market-query">Producto, ID o SKU<input id="bk-market-query" name="bk_q" maxlength="120" value="'.esc_attr($f['bk_q']).'"></label>';
+        foreach (['bk_market_status'=>['Estado de evaluación',MarketSnapshot::STATUS],'bk_competition'=>['Competencia',MarketSnapshot::COMPETITION],'bk_availability'=>['Stock Dropi de captura vigente',['positive'=>'Positivo','zero'=>'Cero','unknown'=>'Desconocido o sin captura vigente']]] as $key=>[$label,$choices]) {
+            echo '<label for="'.esc_attr($key).'">'.esc_html($label).'<select id="'.esc_attr($key).'" name="'.esc_attr($key).'"><option value="">Todos</option>';
+            foreach ($choices as $value=>$text) echo '<option value="'.esc_attr($value).'"'.selected($f[$key],$value,false).'>'.esc_html($text).'</option>';
+            echo '</select></label>';
+        }
+        echo '<div class="bk-product__actions">';
+        submit_button('Filtrar candidatos','primary','bk_market_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar filtros</a></div></div></form>';
+    }
+    private static function searchLink(string $sku,string $page,string $label): string
+    {
+        if ($sku==='' || strlen($sku)>120) return '';
+        return '<a href="'.esc_url(add_query_arg(['page'=>$page,'bk_q'=>$sku],admin_url('admin.php'))).'">'.esc_html($label).'</a>';
+    }
+
     /** KPIs, distributions and price ranges for one published run. */
     private static function charts(array $d): void
     {
@@ -54,7 +97,7 @@ final class MarketPanel
 
     private static function acquisitionCharts(array $a): void
     {
-        echo '<section class="bk-card"><h2>Adquisición determinista</h2>'
+        echo '<details class="bk-card bk-collapsible"><summary>Adquisición determinista · telemetría de fuentes</summary>'
             .'<p>Solo mercado estructurado y enriquecimiento JSON-LD. No incluye Dropi ni AgentCore. '
             .'Cobertura no verificada; costos y tokens del proveedor no medidos.</p>';
         echo AdminCharts::kpis([
@@ -65,7 +108,7 @@ final class MarketPanel
             ['label'=>'Solicitudes lógicas','value'=>(string)$a['logical_gets'],'hint'=>'Intentos del transporte: '.($a['budgeted_opener_attempts']===null?'Desconocido':(string)$a['budgeted_opener_attempts']),'tone'=>'accent'],
             ['label'=>'Duración medida','value'=>number_format($a['elapsed_ms']/1000,2,',','.').' s','hint'=>'Invocaciones al modelo en este flujo: 0','tone'=>'muted'],
         ]);
-        echo '</section>';
+        echo '</details>';
     }
 
     public static function render(): void
@@ -87,20 +130,20 @@ final class MarketPanel
         echo '</p>';
         $d=$p['data'];
         if ($d===null) { echo '</div>'; return; }
+        echo '<p class="bk-muted">Indicadores de toda la ejecución publicada; los filtros solo modifican la lista de candidatos.</p>';
         self::charts($d);
-        if (isset($d['acquisition'])) { self::acquisitionCharts($d['acquisition']); }
-        $priced=count(array_filter($d['candidates'],static fn($c)=>$c['market']!==null));
-        echo '<p>Ejecución '.esc_html((string)$d['run_id']).' · '.esc_html($d['generated_at']).' · Fuentes: '
-            .esc_html(implode(', ',$d['sources'])).' · Candidatos: '.esc_html((string)count($d['candidates']))
-            .' · Con precio de mercado: '.esc_html((string)$priced).'</p>';
+        $f=self::filters(wp_unslash($_GET));
+        $rows=self::filterCandidates($d['candidates'],$f);
+        self::filterForm($f);
+        echo '<p role="status">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($d['candidates'])).' candidatos de esta ejecución.</p>';
         echo '<h2>Candidatos</h2><div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Candidatos</caption><thead><tr>';
         foreach (['Candidato','Estado','Precio de mercado (mín · mediana · máx)','Competencia','Dropi (precio base reportado · stock · múltiplo de mercado)','Precio mínimo viable','Margen a mediana','CPA máx.','ROAS equilibrio','Evidencia'] as $h) {
             echo '<th scope="col">'.esc_html($h).'</th>';
         }
         echo '</tr></thead><tbody>';
-        $evidence=array_values(array_filter($d['candidates'],static fn($x)=>$x['matched']>0));
-        $without=array_values(array_filter($d['candidates'],static fn($x)=>$x['matched']===0));
-        if ($evidence===[]) { echo '<tr><td colspan="10">Ningún candidato tiene coincidencias en esta ejecución.</td></tr>'; }
+        $evidence=array_values(array_filter($rows,static fn($x)=>$x['matched']>0));
+        $without=array_values(array_filter($rows,static fn($x)=>$x['matched']===0));
+        if ($evidence===[]) { echo '<tr><td colspan="10">Ningún candidato con coincidencias para estos filtros.</td></tr>'; }
         foreach ($evidence as $c) {
             $m=$c['market'];
             echo '<tr><th scope="row">'.esc_html($c['id'].' · '.$c['name']).'</th>';
@@ -132,6 +175,10 @@ final class MarketPanel
             echo self::cell(MarketSnapshot::money($c['max_cpa_minor']));
             echo self::cell($c['breakeven_roas']===null?'Desconocido':str_replace('.',',',$c['breakeven_roas']).'x');
             echo '<td>';
+            $sku=$c['dropi_sku']??'';
+            if ($sku!=='') {
+                echo '<p class="bk-market-search-links">'.self::searchLink($sku,'bakata-visible-catalog','Buscar en catálogo').' · '.self::searchLink($sku,'bakata-alert-dashboard','Buscar alertas').'</p><p class="bk-muted">Búsqueda por SKU; no acredita identidad ni equivalencia.</p>';
+            }
             $inputs=['supplier_cost_minor'=>'costo de proveedor revisado','shipping_minor'=>'costo de envío'];
             if ($c['missing_inputs']!==[]) {
                 echo '<p>'.AdminCharts::badge('Falta: '.implode(' y ',array_map(static fn($k)=>$inputs[$k]??$k,$c['missing_inputs'])),'warning').'</p>';
@@ -160,12 +207,14 @@ final class MarketPanel
             }
             echo '</ul></details>';
         }
+        echo '<details class="bk-card bk-collapsible"><summary>Procedencia de la publicación</summary><p>Ejecución '.esc_html((string)$d['run_id']).' · '.esc_html($d['generated_at']).' · Fuentes: '.esc_html(implode(', ',$d['sources'])).'</p></details>';
+        if (isset($d['acquisition'])) self::acquisitionCharts($d['acquisition']);
         if ($d['blocked']!==[]) {
-            echo '<section class="bk-card"><h2>Fuentes no utilizadas</h2><ul class="bk-sources">';
+            echo '<details class="bk-card bk-collapsible"><summary>Fuentes no utilizadas ('.esc_html((string)count($d['blocked'])).')</summary><ul class="bk-sources">';
             foreach ($d['blocked'] as $b) {
                 echo '<li>'.AdminCharts::badge($b['source'],'error').' <span>'.esc_html($b['reason']).'</span></li>';
             }
-            echo '</ul></section>';
+            echo '</ul></details>';
         }
         echo '</div>';
     }

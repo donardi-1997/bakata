@@ -57,5 +57,12 @@ ck($paid['retained_revenue_minor']===array_sum(array_column($d['variants'],'reta
 ck(P::paidSummary([])===['ad_spend_minor'=>0,'placed_orders'=>0,'retained_orders'=>0,'retained_revenue_minor'=>0]);
 ck(P::filterVariants($d['variants'],'missing','')===[]);
 ck(P::filterVariants($d['variants'],'','')===$d['variants']);
+$selection=['bk_product'=>$d['product_ref'],'bk_experiment'=>$d['experiment_ref'],'bk_evaluation'=>$d['evaluation_sha256']];
+ck(P::matchesSelection($d,$selection));
+foreach ($selection as $key=>$value) {
+    $bad=$selection;unset($bad[$key]);ck(!P::matchesSelection($d,$bad));
+    $bad=$selection;$bad[$key]='different';ck(!P::matchesSelection($d,$bad));
+    $bad=$selection;$bad[$key]=[$value];ck(!P::matchesSelection($d,$bad));
+}
 ck(P::reviewTone('suspend-review')==='error'&&P::reviewTone('invalid')==='muted');
 echo "Marketing center contract passed\n";
