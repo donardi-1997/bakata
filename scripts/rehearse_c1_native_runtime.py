@@ -14,7 +14,7 @@ import tempfile
 import time
 
 import rehearse_c1_prod_topology as f
-from bakata_c1_runtime_profile import CommerceRuntime
+from bakata_c1_native_backend import NativeBackend as ProductionBackend
 from bakata_c1_release_callbacks import ReleaseCallbacks
 from bakata_c1_descriptor import PreparedStore, require_boot_clear
 from bakata_c1_stopped_recovery import recover_pending
@@ -23,7 +23,7 @@ from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "6f72e53e56e41cfcfdba915173badbed99b0184d"
+f.TOPOLOGY = "83e20ec3ef950ca54e3c1e49eafe7cc2e96f67bf"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 BOOT_LOCK = Path("/run/lock/bakata-c1-native-boot-proof.lock")
@@ -57,76 +57,10 @@ def verify_marker(identity, release):
     assert json.loads(php(identity, code)) == [MARKER, expected]
 
 
-class NativeBackend(f.RealFixtureBackend):
-    def __init__(self, root, record):
-        super().__init__(root, record)
-        self.captured = None
-
-    def runtime(self, record):
-        return CommerceRuntime(record, releases=up.RELEASES, current=self.current,
-                               state=self.root/"unused-env-state")
-
-    def profile(self, info, record, role):
-        actual = self.runtime(record)
-        release = up.RELEASES / record["new_release" if role == "candidate" else "old_release"]
-        actual._validate(info, release)
-        assert info["Image"] == f.one("image", WP)["Id"]
-        for name, nid in ((up.NETWORK, record["base_network_id"]),
-                          (up.C1_APP, record["old_policy"]["app_network_id"])):
-            assert f.one("network", name)["Id"] == nid
-
-    def prepare_recovery(self, record, database_id, start_wordpress_id):
-        # This fixture covers stable canonical slots after daemon restart.
-        # The reviewed boot validator checks exact images, immutable mounts,
-        # DB volume, gateway profile and stopped endpoints before any start.
-        policy = up.read_commerce_policy()
-        canonical = f.row(up.WP)
-        db = f.row(up.DB)
-        assert db["id"] == database_id
-        assert not canonical["running"] and not db["running"]
-        assert canonical["id"] == policy["wordpress_id"]
-        assert canonical["id"] in (record["old_policy"]["wordpress_id"], record["candidate_id"])
-        release = up.RELEASES / record["new_release" if canonical["id"] == record["candidate_id"] else "old_release"]
-        assert f.boot.validate_pinned(f.one("network",up.NETWORK),canonical,db,release,
-                                      commerce=up.commerce_context()) == (False,False)
-        self.profile(f.one("container",canonical["id"]),record,
-                     "candidate" if canonical["id"] == record["candidate_id"] else "original")
-        if start_wordpress_id is not None:
-            assert start_wordpress_id == canonical["id"]
-        f.docker("start", database_id)
-        retry(lambda: f.docker("exec", database_id, "healthcheck.sh", "--connect", "--innodb_initialized",
-                               check=False).returncode == 0)
-        if start_wordpress_id is not None:
-            f.docker("start", start_wordpress_id)
-            retry(lambda: f.docker("exec",start_wordpress_id,"php","-r",
-                                  'if(!@fsockopen("127.0.0.1",80))exit(1);',
-                                  check=False).returncode == 0)
-
-    def verify_original(self, record):
-        identity = record["old_policy"]["wordpress_id"]
-        release = up.RELEASES / record["old_release"]
-        f.validate(release, active=True)
-        assert self.runtime(record).verify_runtime(identity, release) == identity
-        verify_marker(identity, release)
-        self.captured = f.one("container", identity)
-
-    def create_candidate(self, record):
-        assert self.captured is not None
-        candidate = self.runtime(record).create_candidate(
-            self.captured, up.RELEASES / record["new_release"])
-        assert not (self.root/"unused-env-state").exists()
-        info = f.one("container", candidate)
-        assert not info["State"]["Running"]
-        assert up.C1_APP not in info["NetworkSettings"]["Networks"]
-        self.captured = None
-        return candidate
-
-    def verify_candidate(self, record):
-        identity = record["candidate_id"]
-        release = up.RELEASES / record["new_release"]
-        f.validate(release, active=True)
-        assert self.runtime(record).verify_runtime(identity, release) == identity
-        verify_marker(identity, release)
+def NativeBackend(root, record):
+    # Instantiate the exact candidate module. All runtime and recovery
+    # operations use production-source code; only paths and fixture data vary.
+    return ProductionBackend(current=root/"current", outer_path=root/"outer.json")
 
 
 def setup_gateway(fixture):

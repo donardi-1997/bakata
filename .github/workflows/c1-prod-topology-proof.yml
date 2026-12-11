@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 6f72e53e56e41cfcfdba915173badbed99b0184d
-          test "$(git rev-parse HEAD)" = 6f72e53e56e41cfcfdba915173badbed99b0184d
+          git checkout --detach 83e20ec3ef950ca54e3c1e49eafe7cc2e96f67bf
+          test "$(git rev-parse HEAD)" = 83e20ec3ef950ca54e3c1e49eafe7cc2e96f67bf
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
@@ -44,6 +44,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_bci_c1_descriptor.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_locked_boot.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_stopped_recovery.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_native_backend.py' -v
           python3 -m unittest discover -s scripts -p 'test_bakata_prod_release_executor.py' -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
@@ -100,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 6f72e53e56e41cfcfdba915173badbed99b0184d
+          git checkout --detach 83e20ec3ef950ca54e3c1e49eafe7cc2e96f67bf
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
 
@@ -123,6 +124,6 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 6f72e53e56e41cfcfdba915173badbed99b0184d
+          git checkout --detach 83e20ec3ef950ca54e3c1e49eafe7cc2e96f67bf
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_COLD_PHASE python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
