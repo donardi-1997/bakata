@@ -1,0 +1,27 @@
+name: C1 exact live collector native proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-live-application-collector]
+    paths:
+      - 'scripts/rehearse_c1_live_collector.sh'
+      - '.github/workflows/c1-live-collector-proof.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact PHP probe and read-only AS count on synthetic native WP
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_live_collector.sh "$RUNNER_TEMP/"
+          git checkout --detach 7d95d6f1d789027a40cabb7852bc3604ea894228
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$RUNNER_TEMP/woocommerce.zip"
+          echo "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  $RUNNER_TEMP/woocommerce.zip" | sha256sum -c -
+          bash "$RUNNER_TEMP/rehearse_c1_live_collector.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/woocommerce.zip"
