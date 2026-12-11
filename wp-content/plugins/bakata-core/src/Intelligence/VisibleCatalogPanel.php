@@ -155,6 +155,17 @@ final class VisibleCatalogPanel
         return [gmdate('Y-m-d\TH:i:s',$now-86400).'.000Z',gmdate('Y-m-d\TH:i:s',$now).'.999Z'];
     }
 
+    /** Fixed reason predicates, shared by aggregate and drill-down. */
+    private const RETENTION_REASONS=[
+        'stale'=>'observed_at < %s','future'=>'observed_at > %s',
+        'stock_zero'=>'stock = 0','stock_unknown'=>'(stock IS NULL OR stock < 0)',
+        'price_missing'=>'price IS NULL',
+    ];
+    public static function retentionReason(mixed $value):string
+    {
+        return is_string($value)&&isset(self::RETENTION_REASONS[$value])?$value:'';
+    }
+
     /** Owner-side summary of latest observations, independent of pagination and filters.
      * Internal application method; no public endpoint, external request or commercial write.
      * A missing ledger is unknown, not a verified zero. */
@@ -186,6 +197,9 @@ final class VisibleCatalogPanel
                 $extra.=",COALESCE(SUM(EXISTS(SELECT 1 FROM `$m` m WHERE m.identity=v.identity AND m.observed_at=v.observed_at AND m.observation_digest=v.digest)),0) manual";
             }
             $eligible=self::OBSERVED_ELIGIBLE;
+            $reasonSql=[];
+            foreach (self::RETENTION_REASONS as $key=>$predicate) $reasonSql[]="COALESCE(SUM($predicate),0) $key";
+            $reasonColumns=implode(',',$reasonSql);
             $sql="SET STATEMENT max_statement_time=1 FOR WITH latest AS (
                 SELECT t.identity,t.observed_at,t.digest,t.payload FROM `$table` t
                 JOIN (SELECT identity,MAX(observed_at) latest_at FROM `$table` GROUP BY identity) l
@@ -195,9 +209,7 @@ final class VisibleCatalogPanel
                     CAST(JSON_VALUE(payload,'$.display_stock') AS SIGNED) stock,
                     CAST(JSON_VALUE(payload,'$.display_price') AS SIGNED) price FROM latest
             ) SELECT COUNT(*) products,COALESCE(SUM(CASE WHEN $eligible THEN 1 ELSE 0 END),0) review,
-                COALESCE(SUM(observed_at < %s),0) stale,COALESCE(SUM(observed_at > %s),0) future,
-                COALESCE(SUM(stock=0),0) stock_zero,COALESCE(SUM(stock IS NULL OR stock<0),0) stock_unknown,
-                COALESCE(SUM(price IS NULL),0) price_missing $extra FROM vals v";
+                $reasonColumns $extra FROM vals v";
             $bounds=self::observationBounds($now);
             $row=$wpdb->get_row($wpdb->prepare($sql,...array_merge($bounds,$bounds)),ARRAY_A);
             if (!is_array($row) || $wpdb->last_error!=='') throw new \RuntimeException('Read');
@@ -253,6 +265,11 @@ final class VisibleCatalogPanel
                 $eligible=self::OBSERVED_ELIGIBLE;
                 $where[]=$status==='review'?$eligible:'NOT '.$eligible;
                 array_push($args,...self::observationBounds($now));
+            }
+            $reason=self::retentionReason($filters['bk_reason']??null);
+            if ($reason!=='') {
+                $where[]=self::RETENTION_REASONS[$reason];
+                if ($reason==='stale'||$reason==='future') $args[]=self::observationBounds($now)[$reason==='stale'?0:1];
             }
         }
         $sort=$filters['bk_sort']??'recent';

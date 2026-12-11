@@ -73,6 +73,16 @@ $ck($overview['products']===2 && $overview['review']===1 && $overview['retained'
 $ck($overview['reasons']===['stale'=>0,'future'=>0,'stock_zero'=>0,'stock_unknown'=>1,'price_missing'=>1]);
 $ck($overview['review']===$panel::observedSearch(['bk_status'=>'review'],1,$now+3)['total']);
 $ck($overview['retained']===$panel::observedSearch(['bk_status'=>'blocked'],1,$now+3)['total']);
+foreach ([$now+3,$now+86410,$now-60] as $clock) {
+    $reasonOverview=$panel::observedOverview($clock);
+    foreach ($reasonOverview['reasons'] as $reason=>$count) {
+        $ck($panel::observedSearch(['bk_status'=>'blocked','bk_reason'=>$reason],1,$clock)['total']===$count);
+    }
+}
+$ck($panel::retentionReason('stock_unknown')==='stock_unknown');
+$ck($panel::retentionReason(['stock_zero'])==='');
+$ck($panel::retentionReason('price IS NULL OR 1=1')==='');
+$ck($panel::observedSearch(['bk_reason'=>'unknown'],1,$now+3)['total']===$overview['products']);
 $ck($panel::observedOverview($now+86410)['reasons']['stale']===2);
 $ck($panel::observedOverview($now-60)['reasons']['future']===2);
 echo "Observed funnel evidence separation and blockers PASS\n";

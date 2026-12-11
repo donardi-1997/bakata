@@ -27,7 +27,7 @@ final class FunnelPanel
         $status='review';
         if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
         elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
-        if ($v['display_stock']===null) { $flags[]='stock-unknown';$status='blocked'; }
+        if ($v['display_stock']===null||$v['display_stock']<0) { $flags[]='stock-unknown';$status='blocked'; }
         elseif ($v['display_stock']===0) { $flags[]='stock-reported-zero';$status='blocked'; }
         if ($v['display_price']===null) { $flags[]='display-price-unknown';$status='blocked'; }
         if ($v['category']==='') $flags[]='category-missing';
@@ -46,12 +46,13 @@ final class FunnelPanel
     public static function observedFilters(): array
     {
         $f=[];
-        foreach (['bk_q','bk_category','bk_warehouse','bk_status','bk_stock','bk_sort'] as $k) {
+        foreach (['bk_q','bk_category','bk_warehouse','bk_status','bk_stock','bk_sort','bk_reason'] as $k) {
             $v=isset($_GET[$k])&&is_string($_GET[$k])?sanitize_text_field(wp_unslash($_GET[$k])):'';
             $f[$k]=strlen($v)<=480?$v:'';
         }
         if (!in_array($f['bk_status'],['review','blocked'],true)) $f['bk_status']='';
         if (!in_array($f['bk_stock'],['positive','zero','unknown'],true)) $f['bk_stock']='';
+        $f['bk_reason']=VisibleCatalogPanel::retentionReason($f['bk_reason']);
         if (!isset(self::OBSERVED_SORTS[$f['bk_sort']])) $f['bk_sort']='recent';
         return $f;
     }
@@ -76,14 +77,15 @@ final class FunnelPanel
         };
     }
     private const OBSERVED_SORTS=['recent'=>'Más recientes','price_low'=>'Precio: menor a mayor','price_high'=>'Precio: mayor a menor','stock'=>'Mayor stock','stock_low'=>'Menor stock','spread'=>'Mayor diferencia de precios','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock'];
+    private const RETENTION_LABELS=['stale'=>'Observación mayor a 24 horas','stock_zero'=>'Stock reportado en cero','stock_unknown'=>'Stock desconocido o inválido','price_missing'=>'Precio visible ausente','future'=>'Observación con fecha futura'];
     private static function observedFilterForm(array $f): void
     {
         echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
         foreach (['bk_q'=>'Producto, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
             echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
         }
-        $choices=['bk_status'=>[''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'],'bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::OBSERVED_SORTS];
-        foreach (['bk_status'=>'Estado','bk_stock'=>'Disponibilidad','bk_sort'=>'Orden'] as $k=>$label) {
+        $choices=['bk_status'=>[''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'],'bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::OBSERVED_SORTS,'bk_reason'=>[''=>'Todos los motivos']+self::RETENTION_LABELS];
+        foreach (['bk_status'=>'Estado','bk_stock'=>'Disponibilidad','bk_sort'=>'Orden','bk_reason'=>'Motivo de retención'] as $k=>$label) {
             echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<select id="'.esc_attr($k).'" name="'.esc_attr($k).'">';
             foreach ($choices[$k] as $value=>$text) echo '<option value="'.esc_attr($value).'"'.selected($f[$k],$value,false).'>'.esc_html($text).'</option>';
             echo '</select></label>';
@@ -103,10 +105,14 @@ final class FunnelPanel
                 ['label'=>'Por investigar','value'=>(string)$summary['review'],'hint'=>'Filtro inicial','tone'=>'primary'],
                 ['label'=>'Retenidos','value'=>(string)$summary['retained'],'hint'=>'No son descartes definitivos','tone'=>'warning'],
             ]);
-            echo '<h4>Motivos de retención</h4><p class="bk-muted">Los motivos se solapan; no se suman como productos distintos.</p><ul>';
-            foreach (['stale'=>'Observación mayor a 24 horas','stock_zero'=>'Stock reportado en cero','stock_unknown'=>'Stock desconocido o inválido','price_missing'=>'Precio visible ausente','future'=>'Observación con fecha futura'] as $key=>$label)
-                echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$summary['reasons'][$key]).'</strong></li>';
-            echo '</ul><h4>Investigación de mercado</h4>';
+            echo '<h4>Motivos de retención</h4><p class="bk-muted">Los motivos se solapan; no se suman como productos distintos. Abrir una cola sustituye los filtros actuales y consulta todo el catálogo local.</p>';
+            $queues=[];
+            foreach (self::RETENTION_LABELS as $key=>$label) {
+                $queues[]=['label'=>$label,'value'=>(string)$summary['reasons'][$key],'hint'=>'Consultar identidades retenidas','tone'=>'warning',
+                    'url'=>add_query_arg(['page'=>self::SLUG,'bk_status'=>'blocked','bk_reason'=>$key],admin_url('admin.php'))];
+            }
+            echo AdminCharts::queueLinks('Colas por motivo de retención',$queues);
+            echo '<h4>Investigación de mercado</h4>';
             if ($summary['research']===null) echo '<p role="status">Registro de investigación sin evidencia completa.</p>';
             else {
                 echo '<ul>';
@@ -270,7 +276,7 @@ final class FunnelPanel
             $base=array_merge($filters,['page'=>self::SLUG,'bk_observed_page'=>1]);
             echo '<nav class="bk-detail-nav" aria-label="Colas de candidatos">';
             foreach ([''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'] as $key=>$label) {
-                echo '<a'.($filters['bk_status']===$key?' aria-current="page"':'').' href="'.esc_url(add_query_arg(array_merge($base,['bk_status'=>$key]),admin_url('admin.php'))).'">'.esc_html($label).'</a>';
+                echo '<a'.($filters['bk_status']===$key?' aria-current="page"':'').' href="'.esc_url(add_query_arg(array_merge($base,['bk_status'=>$key,'bk_reason'=>$key==='blocked'?$filters['bk_reason']:'']),admin_url('admin.php'))).'">'.esc_html($label).'</a>';
             }
             echo '</nav><p class="bk-muted">Investigación vinculada a la observación actual · solo esta página. Un intento finalizado no valida mercado ni autoriza ventas.</p>';
             if (!$available) echo '<p role="status">No se pudo confirmar el estado de investigación.</p>';
