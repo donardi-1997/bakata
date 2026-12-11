@@ -1,0 +1,26 @@
+name: C1 checksum restore native proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-checksum-restore-drill]
+    paths:
+      - 'scripts/rehearse_c1_checksum_restore.py'
+      - '.github/workflows/c1-checksum-restore-proof.yml'
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exercise exact reviewed restore candidate with synthetic data
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_checksum_restore.py "$RUNNER_TEMP/"
+          git checkout --detach d7a4bffbf12e4ec2c2d4b6576b6b09d5ddc1bd28
+          docker pull mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B "$RUNNER_TEMP/rehearse_c1_checksum_restore.py" "$GITHUB_WORKSPACE"
