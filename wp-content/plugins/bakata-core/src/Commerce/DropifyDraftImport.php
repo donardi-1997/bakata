@@ -78,6 +78,54 @@ final class DropifyDraftImport
         return array_values($out);
     }
 
+    /**
+     * Caller holds the per-store/product database lock. Only a completed
+     * receipt for a trashed or absent product can be retired. Never expire
+     * pending/ambiguous imports automatically.
+     */
+    private static function retireDeletedReceipt(string $receipt,int $sid,int $id): void
+    {
+        global $wpdb;
+        $r=get_option($receipt,null);
+        if ($r===null) { return; }
+        if (!is_array($r) || ($r['state']??null)!=='succeeded'
+            || self::id($r['store_id']??'')!==$sid || self::id($r['source_id']??'')!==$id) {
+            throw new \RuntimeException('Import receipt pending or invalid');
+        }
+        $previous=self::id($r['product_id']??'');
+        // A failed DB lookup must not be mistaken for permanent deletion.
+        $post=$wpdb->get_row($wpdb->prepare("SELECT ID, post_type, post_status FROM {$wpdb->posts} WHERE ID=%d",$previous));
+        if ($wpdb->last_error) { throw new \RuntimeException('Previous product lookup failed'); }
+        if ($post!==null) {
+            if ((int)$post->ID!==$previous || $post->post_type!=='product' || $post->post_status!=='trash'
+                || (string)get_post_meta($previous,'_bakata_dropi_source_id',true)!==(string)$id
+                || (string)get_post_meta($previous,'_bakata_dropi_store_id',true)!==(string)$sid) {
+                throw new \RuntimeException('Existing product or identity mismatch');
+            }
+        }
+        $archive='bk_dropify_archived_receipt_'.$sid.'_'.$id.'_'.$previous;
+        if (!add_option($archive,$r,'',false) && get_option($archive,null)!==$r) {
+            throw new \RuntimeException('Cannot archive prior receipt');
+        }
+        if (get_option($receipt,null)!==$r || !delete_option($receipt) || get_option($receipt,null)!==null) {
+            throw new \RuntimeException('Cannot retire prior receipt');
+        }
+    }
+
+    private static function requireNoActiveSource(int $sid,int $id): void
+    {
+        global $wpdb;
+        $count=$wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(DISTINCT p.ID) FROM {$wpdb->posts} p
+             JOIN {$wpdb->postmeta} s ON s.post_id=p.ID AND s.meta_key=%s AND s.meta_value=%s
+             JOIN {$wpdb->postmeta} i ON i.post_id=p.ID AND i.meta_key=%s AND i.meta_value=%s
+             WHERE p.post_type='product' AND p.post_status<>'trash'",
+            '_bakata_dropi_store_id',(string)$sid,'_bakata_dropi_source_id',(string)$id));
+        if ($wpdb->last_error || $count===null || (string)$count!=='0') {
+            throw new \RuntimeException('Active source exists or cannot be verified');
+        }
+    }
+
     public static function create($model,$product,$store,$action,$selected,$existing,$chosen,$saveImages=false): array
     {
         $lock = null;
@@ -114,7 +162,8 @@ final class DropifyDraftImport
                 throw new \RuntimeException('Local draft containment not ready');
             }
             $receipt='bk_dropify_draft_'.$sid.'_'.$id;
-            if (get_option($receipt,null)!==null) { throw new \RuntimeException('Existing import receipt; review WooCommerce drafts'); }
+            self::requireNoActiveSource($sid,$id);
+            self::retireDeletedReceipt($receipt,$sid,$id);
             $source=$model->getProduct($id,$store[0]->token);
             if (!is_object($source) || self::id($source->id ?? '')!==$id) { throw new \RuntimeException('Provider detail unavailable'); }
             $name=self::text($source->name ?? '');
