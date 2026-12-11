@@ -84,7 +84,15 @@ def groups_claim(value):
             try:
                 value = json.loads(value)
             except ValueError:
-                value = [part.strip() for part in value[1:-1].split(",")]
+                # HTTP API JWT authorizers can stringify arrays as a
+                # bracketed, space-separated sequence (rather than JSON).
+                # Split only recognized serialization forms; exact names,
+                # uniqueness and the maximum group count are checked below.
+                inner = value[1:-1]
+                if "," in inner:
+                    value = [part.strip() for part in inner.split(",")]
+                else:
+                    value = inner.split(" ")
         else:
             value = [value]
     if (type(value) is not list or not value or len(value) > 2
