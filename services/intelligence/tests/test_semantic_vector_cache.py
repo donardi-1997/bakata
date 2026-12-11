@@ -62,6 +62,24 @@ class CacheTests(unittest.TestCase):
                     c.db.execute("UPDATE vectors SET digest='bad'")
                     c.encode(["passage: vacío"])
 
+    def test_full_catalog_cache_scale(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"vectors.sqlite"
+            e=Encoder()
+            original=[f"passage: producto {i}" for i in range(10000)]
+            changed=[t+" modificado" if i<100 else t for i,t in enumerate(original)]
+            for texts,expected in ((original,(0,10000)),(original,(10000,0)),(changed,(9900,100))):
+                with CachedPassages(p,e) as c:
+                    for start in range(0,len(texts),32):
+                        batch=texts[start:start+32]
+                        self.assertEqual(len(c.encode(batch)),len(batch))
+                    self.assertEqual((c.hits,c.misses),expected)
+                with sqlite3.connect(p) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM vectors").fetchone()[0],10000)
+                self.assertLessEqual(p.stat().st_size,64*1024*1024)
+            self.assertEqual(sum(map(len,e.calls)),10100)
+
     def test_vectorized_parity(self):
         try: import numpy
         except ImportError: self.skipTest("Optional numpy")
