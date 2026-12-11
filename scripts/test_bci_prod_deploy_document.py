@@ -63,5 +63,24 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertFalse(self.binding["commercial_activation_authorized"])
 
 
+    def test_cloud_inventory_is_observation_not_authority(self):
+        inventory = self.binding["cloud_inventory"]
+        self.assertRegex(inventory["source_commit"], r"^[a-f0-9]{40}$")
+        self.assertEqual(inventory["document"]["name"], self.binding["document"]["name"])
+        self.assertEqual(inventory["document"]["version"], "1")
+        self.assertTrue(inventory["document"]["matches_source"])
+        self.assertEqual(inventory["managed_node"]["id"], self.binding["managed_node"])
+        role = inventory["dispatch_role"]
+        self.assertTrue(role["exists"])
+        self.assertFalse(role["assumption_verified"])
+        self.assertFalse(role["effective_permissions_verified"])
+        self.assertFalse(inventory["host_wrapper_verified"])
+        self.assertFalse(inventory["workflow_connected"])
+        self.assertFalse(inventory["activation_authorized"])
+        self.assertFalse(self.binding["document"]["installed"])
+        self.assertFalse(self.binding["dispatch_identity"]["configured"])
+        self.assertEqual(self.binding["activation"], "blocked")
+        self.assertFalse(self.binding["commercial_activation_authorized"])
+
 if __name__ == "__main__":
     unittest.main()
