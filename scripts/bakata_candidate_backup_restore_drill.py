@@ -97,7 +97,7 @@ def restore_database(dump):
             raise ValueError("disposable-volume-already-exists")
         command("docker", "volume", "create", "--name", volume)
         created_volume = True
-        command("docker", "run", "-d", "--name", name, "--network", "none",
+        command("docker", "run", "-d", "--pull=never", "--name", name, "--network", "none",
                 "--label", "bakata.purpose=candidate-backup-restore",
                 "--mount", f"type=volume,source={volume},target=/var/lib/mysql",
                 "-e", "MARIADB_ROOT_PASSWORD=" + password,
