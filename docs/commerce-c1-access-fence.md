@@ -36,3 +36,24 @@ oneshot active/exited, Result=success, ExecMainStatus=0, and no pending job;
 under a fresh lock it revalidates the archive and containment before opening.
 The live boot script/unit is deliberately unchanged until the host-specific
 containment verifier and actual systemd dependency rehearsal are available.
+
+## Read-only PROD route/writer audit (2026-12-11)
+
+SSM 0d168130-93e7-45c2-a178-18ba5f7e8dd5 and
+1fbaf5e2-017d-4a72-a451-3b46816cf240 both Success/0. All six active Nginx
+proxy_pass directives point to loopback 8080; no FastCGI or stream directives
+matched. WP has no published ports, restart=no; config env contains true
+DISABLE_WP_CRON and WP_HTTP_BLOCK_EXTERNAL. Scheduler runner/service/timer
+absent, no per-user crontabs, system cron files match no WP/Docker/DB writer
+patterns. Only installed MU plugin observed is bakata-mvp-admin-guard.php;
+no AS async-disable filter reference was detected there. These are point-in-time
+observations, not proof of all writers or of effective runtime constants.
+The candidate bounded runner now takes the shared lock before inventory,
+refuses persistent access/installation/inner markers and existing in-progress
+actions; its service also has marker conditions. Core gains an explicitly
+opt-in AS async dispatch filter (BAKATA_C1_DISABLE_ASYNC_RUNNER=true), default
+unchanged. This is not proof of actual Action Scheduler endpoint suppression,
+complete writer containment, or zero application-side migration effects.
+Require A4/A5 review, effective native Woo/AS proof, immutable release binding
+and production package reconciliation before any enablement. No scheduler or
+production changes were made by the audit.

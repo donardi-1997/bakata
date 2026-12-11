@@ -21,6 +21,9 @@ HOST = "ip-172-26-0-229"
 WP = "bakata-recovery-wp-v3-20261208"
 DB = "bakata-recovery-db-v3-20261208"
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
+FENCE = Path("/var/lib/bakata-c1-swap/access-fence")
+INSTALL_MARKER = Path("/var/lib/bakata/production/installation-in-progress")
+INNER_JOURNAL = Path("/var/lib/bakata-c1-swap/transaction.json")
 STATUS = Path("/var/lib/bakata/production/scheduler-status.json")
 DOCKER = "/usr/bin/docker"
 SCHEMA = "bakata-scheduler-status-v1"
@@ -140,11 +143,10 @@ def main():
             "wrong-host")
     base = {"schema": SCHEMA, "host": HOST, "synthetic": False,
             "runner_invoked": False, "error_code": None}
-    found = inventory()
-    decision, unknown, review = decide(found)
-    base.update(pending=sum(found["pending"].values()), failed=sum(found["failed"].values()),
-                past_due=found["past_due"], in_progress=found["in_progress"],
-                decision=decision, unknown_hooks=unknown, review_required_hooks=review)
+    return run_locked(base)
+
+
+def run_locked(base):
     descriptor = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "r+b") as lock:
         info = os.fstat(lock.fileno())
@@ -154,6 +156,23 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             publish({**base, "decision": "skipped-lock-busy"})
+            return 0
+        # The same nonblocking release lock is held before any WP/DB
+        # inventory. A persistent latch also survives an interrupted owner.
+        if any(path.exists() or path.is_symlink()
+               for path in (FENCE, INSTALL_MARKER, INNER_JOURNAL)):
+            publish({**base, "decision": "policy-hold",
+                     "error_code": "release-fenced",
+                     "unknown_hooks": 0, "review_required_hooks": 0})
+            return 0
+        found = inventory()
+        decision, unknown, review = decide(found)
+        base.update(pending=sum(found["pending"].values()), failed=sum(found["failed"].values()),
+                    past_due=found["past_due"], in_progress=found["in_progress"],
+                    decision=decision, unknown_hooks=unknown, review_required_hooks=review)
+        if found["in_progress"] != 0:
+            publish({**base, "decision": "policy-hold",
+                     "error_code": "existing-action-in-progress"})
             return 0
         if decision != "maintenance":
             publish(base)

@@ -1,8 +1,10 @@
+import contextlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bakata_scheduler_runner as runner
 
@@ -43,6 +45,66 @@ class SchedulerPolicyTests(unittest.TestCase):
                 with patch.object(runner, "docker", return_value=raw):
                     with self.assertRaises(ValueError):
                         runner.database()
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX lock")
+class ReleaseFenceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.lock = self.root / "lock"
+        self.lock.touch(mode=0o600)
+        self.lock.chmod(0o600)
+        self.fence = self.root / "access-fence"
+        self.marker = self.root / "install-marker"
+        self.inner = self.root / "transaction"
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for key, value in (("LOCK",self.lock),("FENCE",self.fence),
+                           ("INSTALL_MARKER",self.marker),("INNER_JOURNAL",self.inner)):
+            stack.enter_context(patch.object(runner,key,value))
+        # Root custody remains a live requirement; emulate host owner on nonroot CI.
+        real_fstat = os.fstat
+        def fixture_fstat(fd):
+            info = real_fstat(fd)
+            return Mock(st_mode=info.st_mode,st_uid=0)
+        stack.enter_context(patch.object(runner.os,"fstat",side_effect=fixture_fstat))
+        self.inventory = stack.enter_context(patch.object(runner,"inventory"))
+        self.publish = stack.enter_context(patch.object(runner,"publish"))
+        self.docker = stack.enter_context(patch.object(runner,"docker"))
+        self.base = {"runner_invoked":False}
+
+    def assert_held(self):
+        self.assertEqual(runner.run_locked(self.base),0)
+        self.inventory.assert_not_called()
+        self.docker.assert_not_called()
+        self.assertEqual(self.publish.call_args.args[0]["decision"],"policy-hold")
+
+    def test_each_durable_marker_blocks_before_inventory(self):
+        for path in (self.fence,self.marker,self.inner):
+            with self.subTest(path=path.name):
+                path.touch()
+                self.assert_held()
+                path.unlink()
+
+    def test_dangling_symlink_is_not_treated_as_absent(self):
+        self.fence.symlink_to(self.root/"missing")
+        self.assert_held()
+
+    def test_busy_lock_skips_before_inventory(self):
+        with self.lock.open("r+b") as lock:
+            runner.fcntl.flock(lock,runner.fcntl.LOCK_EX)
+            self.assertEqual(runner.run_locked(self.base),0)
+        self.inventory.assert_not_called()
+        self.docker.assert_not_called()
+        self.assertEqual(self.publish.call_args.args[0]["decision"],"skipped-lock-busy")
+
+    def test_existing_action_in_progress_never_invokes_php_runner(self):
+        self.inventory.return_value={"pending":{},"failed":{},"past_due":0,"in_progress":1}
+        self.assertEqual(runner.run_locked(self.base),0)
+        self.docker.assert_not_called()
+        self.assertEqual(self.publish.call_args.args[0]["error_code"],"existing-action-in-progress")
 
 
 class SchedulerStatusTests(unittest.TestCase):
