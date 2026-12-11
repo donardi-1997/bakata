@@ -14,6 +14,7 @@ final class BakataSessionCatalogPilot {
     private const INITIAL_PAGES=3;
     private const PAGES=10;
     private const EXTENDED_PAGES=100;
+    private const FULL_PAGES=1000;
     private const COOLDOWN=10;
 
     public static function allowed(): bool {
@@ -92,11 +93,11 @@ final class BakataSessionCatalogPilot {
         $s=get_option(self::OPTION,null);
         if ($s===null) return null;
         if (!is_array($s)||($s['version']??null)!==1||!is_int($s['owner']??null)||$s['owner']!==get_current_user_id()
-            ||!is_int($s['pages']??null)||$s['pages']<0||$s['pages']>self::EXTENDED_PAGES
-            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>1000
+            ||!is_int($s['pages']??null)||$s['pages']<0||$s['pages']>self::FULL_PAGES
+            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>10000
             ||!is_int($s['at']??null)||!in_array($s['state']??null,['ready','reserved','done'],true)) throw new RuntimeException('Checkpoint invalid');
         $target=$s['target_pages']??self::INITIAL_PAGES;
-        if (!in_array($target,[self::INITIAL_PAGES,self::PAGES,self::EXTENDED_PAGES],true)||$s['pages']>$target||count($s['ids'])>$s['pages']*self::PAGE_SIZE) throw new RuntimeException('Checkpoint target');
+        if (!in_array($target,[self::INITIAL_PAGES,self::PAGES,self::EXTENDED_PAGES,self::FULL_PAGES],true)||$s['pages']>$target||count($s['ids'])>$s['pages']*self::PAGE_SIZE) throw new RuntimeException('Checkpoint target');
         $prior=0;
         foreach ($s['ids'] as $id) {
             if (!is_string($id)||!preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)||(int)$id<=$prior) throw new RuntimeException('Checkpoint order');
@@ -110,17 +111,23 @@ final class BakataSessionCatalogPilot {
     private static function extendedAuthorized(): bool {
         return defined('BAKATA_DROPI_CATALOG_1000_AUTHORIZED') && BAKATA_DROPI_CATALOG_1000_AUTHORIZED===true;
     }
+    // Separate approval: the 1000-product trial must finish without provider issues.
+    private static function fullAuthorized(): bool {
+        return self::extendedAuthorized() && defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED')
+            && BAKATA_DROPI_CATALOG_10000_AUTHORIZED===true;
+    }
     private static function nextTarget(?array $s): ?int {
         if ($s===null||$s['state']!=='done') return null;
         $target=$s['target_pages']??self::INITIAL_PAGES;
         if ($s['pages']!==$target||count($s['ids'])!==$target*self::PAGE_SIZE) return null;
         if ($target===self::INITIAL_PAGES) return self::PAGES;
         if ($target===self::PAGES&&self::extendedAuthorized()) return self::EXTENDED_PAGES;
+        if ($target===self::EXTENDED_PAGES&&self::fullAuthorized()) return self::FULL_PAGES;
         return null;
     }
     private static function publicState(?array $s): array {
         return ['state'=>$s['state']??'new','pages'=>$s['pages']??0,'unique'=>count($s['ids']??[]),
-            'target_pages'=>$s['target_pages']??self::INITIAL_PAGES,'can_extend'=>self::nextTarget($s)!==null,'next_target'=>self::nextTarget($s),'last_ids'=>array_slice($s['ids']??[],-10),'authorization_required'=>($s['target_pages']??0)===self::PAGES&&($s['pages']??0)===self::PAGES&&!self::extendedAuthorized(),'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0)))];
+            'target_pages'=>$s['target_pages']??self::INITIAL_PAGES,'can_extend'=>self::nextTarget($s)!==null,'next_target'=>self::nextTarget($s),'last_ids'=>array_slice($s['ids']??[],-10),'authorization_required'=>(($s['target_pages']??0)===self::PAGES&&($s['pages']??0)===self::PAGES&&!self::extendedAuthorized())||(($s['target_pages']??0)===self::EXTENDED_PAGES&&($s['pages']??0)===self::EXTENDED_PAGES&&!self::fullAuthorized()),'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0)))];
     }
     public static function ajax(): void {
         if (!self::allowed()||($_SERVER['REQUEST_METHOD']??'')!=='POST'||!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error(['message'=>'Acceso denegado.'],403);
@@ -145,6 +152,7 @@ final class BakataSessionCatalogPilot {
                     if (!add_option(self::OPTION,$s,'','no')) throw new RuntimeException('Initialize');
                 }
                 if (($s['target_pages']??0)===self::EXTENDED_PAGES&&!self::extendedAuthorized()) throw new RuntimeException('Provider authorization required');
+                if (($s['target_pages']??0)===self::FULL_PAGES&&!self::fullAuthorized()) throw new RuntimeException('Provider authorization required');
                 if ($s['state']!=='ready'||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
                 if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
                 // Reserve before remote I/O; an uncertain failure is never retried.
@@ -183,9 +191,9 @@ final class BakataSessionCatalogPilot {
   if(!cfg||!root||document.getElementById('bk-session-catalog-pilot'))return;
   const url=new URL(cfg.url,location.href);if(url.origin!==location.origin)return;
   const div=document.createElement('div');div.id='bk-session-catalog-pilot';div.style.margin='12px 0';
-  const start=document.createElement('button');start.type='button';start.className='button button-primary';start.textContent='Actualizar catálogo Dropi (piloto hasta 100)';
+  const start=document.createElement('button');start.type='button';start.className='button button-primary';start.textContent='Actualizar catálogo Dropi';
   const pause=document.createElement('button');pause.type='button';pause.className='button';pause.textContent='Pausar';pause.disabled=true;pause.style.marginLeft='8px';
-  const status=document.createElement('p');status.setAttribute('role','status');status.textContent='Captura por etapas de 30 y 100 productos, desde tu sesión. No importa productos en WooCommerce.';
+  const status=document.createElement('p');status.setAttribute('role','status');status.textContent='Captura por etapas, desde tu sesión. No importa productos en WooCommerce.';
   div.append(start,pause,status);const header=root.querySelector('h1');if(header)header.after(div);else root.prepend(div);
   let running=false,stop=false;
   const call=async op=>{

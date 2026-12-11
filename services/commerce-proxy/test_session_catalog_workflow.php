@@ -11,7 +11,9 @@ namespace Bakata\Core\Intelligence {
 }
 namespace {
 define('ABSPATH','/fixture/');define('DB_NAME','fixture');
-$extended=($argv[1]??'')==='authorized-synthetic';
+$full=($argv[1]??'')==='full-authorized-synthetic';
+$extended=$full||($argv[1]??'')==='authorized-synthetic';
+if($full)define('BAKATA_DROPI_CATALOG_10000_AUTHORIZED',true);
 if($extended)define('BAKATA_DROPI_CATALOG_1000_AUTHORIZED',true);
 function add_action(...$args){}
 function is_user_logged_in(){return $GLOBALS['allowed'];}
@@ -72,9 +74,24 @@ if($extended){
   $state['at']=time()-11;
   $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next synthetic page');
  }
- ck($r->data['state']==='done'&&$saved===1000&&count($calls)===100&&!$r->data['can_extend'],'1000 cap');
+ ck($r->data['state']==='done'&&$saved===1000&&count($calls)===100&&$r->data['can_extend']===$full,'1000 cap');
  ck(count(array_unique($state['ids']))===1000&&count($r->data['last_ids'])===10,'unique and bounded UI');
- ck(!op('extend')->ok&&!op('step')->ok&&count($calls)===100,'no overrun');
+ ck(!op('step')->ok&&count($calls)===100,'no implicit 1000 overrun');
+ if($full){
+  $r=op('extend');ck($r->ok&&$r->data['target_pages']===1000&&$r->data['unique']===1000&&count($calls)===100,'preserve 1000');
+  ck(!op('extend')->ok,'no repeated full extension');
+  for($i=100;$i<1000;$i++){
+   $state['at']=time()-11;
+   $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next full synthetic page');
+  }
+  ck($r->data['state']==='done'&&$saved===10000&&count($calls)===1000&&!$r->data['can_extend'],'10000 cap');
+  ck(count(array_unique($state['ids']))===10000&&count($r->data['last_ids'])===10,'full unique bounded UI');
+  ck(!op('extend')->ok&&!op('step')->ok&&count($calls)===1000,'no full overrun');
+ }else{
+  ck(!op('extend')->ok&&count($calls)===100,'conditional permission not activated');
+  $state['target_pages']=1000;$state['state']='ready';$state['at']=time()-11;
+  ck(!op('step')->ok&&count($calls)===100,'no unauthorized full resume');
+ }
 }else{
  ck(!op('extend')->ok&&count($calls)===10,'no provider authorization');
  $state['target_pages']=100;$state['state']='ready';$state['at']=time()-11;
@@ -86,5 +103,5 @@ $provider_fail=false;$before=count($calls);ck(!op('step')->ok&&count($calls)===$
 $state=null;$persist_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['ids']===[],'persist fail');
 $persist_fail=false;$state=null;ck(op('step')->ok,'repeat setup');$state['at']=time()-11;$repeat=true;
 ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===1,'repeated page stops');
-echo $extended?"SESSION_CATALOG_1000_SYNTHETIC_PASS\n":"SESSION_CATALOG_DEFAULT_DENIAL_PASS\n";
+echo $full?"SESSION_CATALOG_10000_SYNTHETIC_PASS\n":($extended?"SESSION_CATALOG_1000_SYNTHETIC_PASS\n":"SESSION_CATALOG_DEFAULT_DENIAL_PASS\n");
 }
