@@ -116,3 +116,78 @@ def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
               evidence["state"] == ("committed" if receipt["state"] == "succeeded" else "rolled-back"),
               "c1-boot-terminal-release-drift")
     return "clear"
+
+
+def select_boot_route(*, ledger=None, outer_path=OUTER, marker=MARKER,
+                      policy_present=None, current=None):
+    """Read-only dispatch selection under the shared operations lock.
+
+    Never infer authority from a historical archive alone. A selected route
+    still requires the corresponding authorized recovery executor. Pending
+    legacy transactions and unknown/mixed C1 evidence require reconciliation.
+    """
+    from bakata_c1_initial_activation import ActivationJournal
+    from bakata_prod_release_executor import read_installation_marker, c1_marker_bytes
+
+    ledger = ledger or j.Journal()
+    marker = Path(marker)
+    active = j.up.commerce_policy_present() if policy_present is None else policy_present
+    exists = os.path.lexists(ledger.path.parent)
+    if not exists:
+        j.require(not active and not os.path.lexists(marker), "c1-boot-unbound-state")
+        receipt = read_outer(outer_path)
+        j.require(receipt is None or (receipt.get("state") in ("succeeded","rolled-back")
+                  and receipt.get("c1_transaction") is None), "c1-boot-outer-pending")
+        return {"route":"normal","transaction":None}
+    ledger.custody()
+    inner = ledger.read()
+    receipt = read_outer(outer_path)
+    initial = ActivationJournal(ledger.path.parent/"initial-activation.json").read()
+    latch = ledger.path.parent/"access-fence"
+    tx = None
+    if os.path.lexists(latch):
+        raw = read_installation_marker(latch)
+        prefix = b"bakata-c1-installation-v1:"
+        j.require(raw.startswith(prefix) and raw.endswith(b"\n"),
+                  "c1-boot-fence-invalid")
+        try:
+            tx = raw[len(prefix):-1].decode("ascii")
+        except UnicodeError:
+            raise ValueError("c1-boot-fence-invalid") from None
+        j.require(j.is_id(tx) and raw==c1_marker_bytes(tx), "c1-boot-fence-invalid")
+    pending = os.path.lexists(marker)
+    outer_tx = receipt.get("c1_transaction") if receipt else None
+    outer_pending = receipt is not None and receipt.get("state") not in ("succeeded","rolled-back")
+    if initial is not None:
+        j.require(inner is None and not pending and not outer_pending
+                  and (tx==initial["transaction"] or (tx is None and initial["phase"]=="prepared")),
+                  "c1-boot-initial-conflict")
+        return {"route":"initial-recovery","transaction":initial["transaction"]}
+    if tx is not None:
+        initial_archive = ActivationJournal(ledger.path.parent/("terminal-initial-"+tx+".json")).read()
+        if initial_archive is not None:
+            j.require(initial_archive["transaction"]==tx and inner is None and not pending
+                      and not outer_pending and outer_tx!=tx, "c1-boot-initial-archive-conflict")
+            return {"route":"initial-recovery","transaction":tx}
+        j.require(active and outer_tx==tx and (inner is None or inner["transaction"]==tx),
+                  "c1-boot-release-unbound")
+        prepared = PreparedStore(ledger).read(tx)
+        if pending:
+            j.require(read_installation_marker(marker)==c1_marker_bytes(tx),
+                      "c1-boot-marker-drift")
+        else:
+            evidence = TerminalArchive(ledger,prepared).read()
+            j.require(inner is None and not outer_pending and evidence is not None
+                      and evidence["outer_sha256"]==digest(receipt),
+                      "c1-boot-terminal-unverified")
+        return {"route":"release-recovery","transaction":tx}
+    j.require(inner is None and not pending and not outer_pending, "c1-boot-recovery-unbound")
+    require_boot_clear(ledger=ledger,outer_path=outer_path,marker=marker,
+                       policy_present=active,current=current)
+    return {"route":"normal","transaction":None}
+
+
+def require_normal_boot():
+    """Ordinary startup must never consume a recovery selection."""
+    selection = select_boot_route()
+    j.require(selection["route"]=="normal", "c1-boot-recovery-required")
