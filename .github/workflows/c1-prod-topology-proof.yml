@@ -34,11 +34,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 9158e27b7fb9967db5c580c69370fb249ba2533d
-          test "$(git rev-parse HEAD)" = 9158e27b7fb9967db5c580c69370fb249ba2533d
+          git checkout --detach 6b2c0ea943418e1fcd6f5b5215ab7b9b3aa13f72
+          test "$(git rev-parse HEAD)" = 6b2c0ea943418e1fcd6f5b5215ab7b9b3aa13f72
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_release_finalization.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bakata_prod_release_executor.py' -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
           from pathlib import Path
