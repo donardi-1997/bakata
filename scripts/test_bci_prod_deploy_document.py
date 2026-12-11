@@ -63,5 +63,40 @@ class ProdDeployDocumentTests(unittest.TestCase):
         self.assertFalse(self.binding["commercial_activation_authorized"])
 
 
+    def test_cloud_inventory_is_observation_not_authority(self):
+        inventory = self.binding["cloud_inventory"]
+        self.assertRegex(inventory["source_commit"], r"^[a-f0-9]{40}$")
+        self.assertEqual(inventory["document"]["name"], self.binding["document"]["name"])
+        self.assertEqual(inventory["document"]["version"], "1")
+        self.assertTrue(inventory["document"]["matches_source"])
+        self.assertEqual(inventory["managed_node"]["id"], self.binding["managed_node"])
+        role = inventory["dispatch_role"]
+        self.assertTrue(role["exists"])
+        self.assertFalse(role["assumption_verified"])
+        self.assertFalse(role["effective_permissions_verified"])
+        self.assertTrue(inventory["host_wrapper_verified"])
+        audit = inventory["host_package_audit"]
+        self.assertEqual(audit["files_present"], 14)
+        self.assertEqual(audit["files_matching"], 13)
+        self.assertTrue(audit["root_ownership_and_modes_verified"])
+        self.assertFalse(audit["package_integrity_verified"])
+        drift = audit["divergent_entrypoint"]
+        self.assertNotEqual(drift["expected_sha256"], drift["observed_sha256"])
+        self.assertEqual(drift["import_root"], "/opt/bakata/c1-runtime/scripts")
+        self.assertFalse(drift["provenance_verified"])
+        self.assertFalse(drift["effective_imports_verified"])
+        self.assertTrue(audit["current_target_exists"])
+        self.assertTrue(audit["runtime_marker_present"])
+        self.assertTrue(audit["installation_marker_absent"])
+        self.assertEqual(audit["journal_state"], "succeeded")
+        self.assertFalse(audit["runtime_mounts_verified"])
+        self.assertFalse(audit["dispatch_authorized"])
+        self.assertFalse(inventory["workflow_connected"])
+        self.assertFalse(inventory["activation_authorized"])
+        self.assertFalse(self.binding["document"]["installed"])
+        self.assertFalse(self.binding["dispatch_identity"]["configured"])
+        self.assertEqual(self.binding["activation"], "blocked")
+        self.assertFalse(self.binding["commercial_activation_authorized"])
+
 if __name__ == "__main__":
     unittest.main()

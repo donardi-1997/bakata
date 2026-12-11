@@ -30,5 +30,62 @@
   },
   "activation": "blocked",
   "activation_reason": "host-adapter-not-provisioned",
-  "commercial_activation_authorized": false
+  "commercial_activation_authorized": false,
+  "cloud_inventory": {
+    "observed_on": "2026-12-11",
+    "source_commit": "47ee9f0f13048beae5b4dcb0c9bf8a5edae7d24a",
+    "scope": "point-in-time read-only AWS observations; not activation evidence",
+    "document": {
+      "name": "Bakata-Prod-Deploy",
+      "version": "1",
+      "status": "Active",
+      "matches_source": true
+    },
+    "managed_node": {
+      "id": "mi-071156ed6317fad48",
+      "ping": "Online",
+      "source_type": "AWS::SSM::ManagedInstance",
+      "role": "BakataProdSSMRole"
+    },
+    "dispatch_role": {
+      "arn": "arn:aws:iam::765761474007:role/BakataReleaseProductionDeploy",
+      "exists": true,
+      "assumption_verified": false,
+      "effective_permissions_verified": false,
+      "additional_ec2_reference": "i-04f32e2a1ed50a915",
+      "additional_ec2_lookup": "InvalidInstanceID.NotFound"
+    },
+    "host_wrapper_verified": true,
+    "workflow_connected": false,
+    "activation_authorized": false,
+    "legacy_readiness_flags": "document.installed and dispatch_identity.configured remain fail-closed until host and execution custody are verified; inventory is not readiness",
+    "host_package_audit": {
+      "observed_on": "2026-12-11",
+      "command_id": "ea4a27d0-ce0d-4d75-b518-773ba8d001a0",
+      "comparison_command_id": "efb24673-4741-4e5f-9968-d2f35e92ed6f",
+      "manifest_source": "5cd02995282bd1dc3cb18222a74bff502fbdb2cf",
+      "files_present": 14,
+      "files_matching": 13,
+      "root_ownership_and_modes_verified": true,
+      "package_integrity_verified": false,
+      "divergent_entrypoint": {
+        "path": "/usr/local/lib/bakata/release_executor.py",
+        "expected_sha256": "466794ca992769f02d08feebc86c34dda0e4f3fe6ff49196c086ef6fe82b237f",
+        "observed_sha256": "6cfaa8dca457a50b700ce1a5f11cf6445ada312c30642a8c089d73b8284d85c8",
+        "observed_bytes": 3101,
+        "import_root": "/opt/bakata/c1-runtime/scripts",
+        "c1_boot_guard_present_in_source": true,
+        "c1_access_fence_guard_present_in_source": true,
+        "provenance_verified": false,
+        "effective_imports_verified": false
+      },
+      "current_target": "/srv/bakata/releases/389985347c93658fc083a8c86bd67904b5294eac-ba9677ab07fd6652a09de654c13170d0304db955e97c5d29145d46a6f0610c7d",
+      "current_target_exists": true,
+      "runtime_marker_present": true,
+      "installation_marker_absent": true,
+      "journal_state": "succeeded",
+      "runtime_mounts_verified": false,
+      "dispatch_authorized": false
+    }
+  }
 }
