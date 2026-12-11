@@ -253,3 +253,25 @@ versions and avoid needrestart-triggered service restarts in the disposable
 runner. Capture ELF program headers before checking INTERP so readelf failure
 cannot be mistaken for a static executable. No scanner bypass or pin changes.
 New compilation, scan and functional results remain pending.
+
+### BuildKit runc source tag and compiler correction
+
+Run 48887291478 artifact 16573379877: all six binaries compiled and matched
+in-image hashes; BusyBox was upgraded to 1.37.0-r32. Exact image ID
+sha256:da696a63a32594d439ce0f6247a305a66825920bf05cf6066f847ea14bcb927e
+was rejected with five HIGH findings on the runc main module, reported as
+v0.0.0-20260924211222-29dd3dc2b13b+dirty (CVE-2016-3697,
+CVE-2019-16884, CVE-2021-30465, CVE-2025-31133, CVE-2025-52881).
+The commit is the upstream v1.5.2 release, but the shallow checkout lacked
+its authentic annotated tag. Fetch and verify tag object
+b622a5992f0ba88fda05f2fd037d151b4fc5cc88 and its peeled exact commit;
+require real v1.5.2+dirty metadata with VCS modified=true and preserve the
+reviewable go.mod/go.sum diff. No synthetic tag, metadata rewrite, ignore,
+or vulnerability exception. The old image reports libseccomp 2.6.2 but the
+Ubuntu compiler installed 2.5.5. Resolve the Go 1.27.5 Alpine 3.24 builder
+by verified AMD64 leaf, install and record build packages inside the ephemeral
+builder, require libseccomp 2.6.2 at compilation and in the executable,
+use readonly module build with the actual modified checkout. Host packages
+are no longer upgraded. Diagnostic source discovery and APK package state
+are not release approval or reproducible build locks. Full strict scan and
+integration remain mandatory. No active pins, registry or runtime writes.

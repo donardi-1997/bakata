@@ -28,6 +28,7 @@ docker run --rm --network none --entrypoint buildkitd "$base" --version | tee "$
 grep -F 'v0.35.2' "$evidence/old-buildkitd-version.txt"
 docker run --rm --network none --entrypoint buildkit-runc "$base" --version | tee "$evidence/old-runc-version.txt"
 grep -Fx 'runc version 1.5.2' "$evidence/old-runc-version.txt"
+grep -Fx 'libseccomp: 2.6.2' "$evidence/old-runc-version.txt"
 for name in bridge firewall host-local loopback; do
   grep -F 'github.com/containernetworking/plugins' "$evidence/old-buildkit-cni-$name.txt"
   grep -Eq 'v1\.9\.1|vcs.revision=adc3e6b5b581638afbd194cf2e9319ecbb0151a1' "$evidence/old-buildkit-cni-$name.txt"
@@ -46,6 +47,14 @@ checkout() {
 }
 checkout containernetworking/plugins adc3e6b5b581638afbd194cf2e9319ecbb0151a1 "$root/cni"
 checkout opencontainers/runc 29dd3dc2b13b4123162e5fe132504bb4b15569f1 "$root/runc"
+# Fetch the authentic upstream annotated tag, not a locally fabricated tag.
+# GitHub verified this tag object; verify its object ID and peeled commit again.
+git -C "$root/runc" -c http.sslVerify=true fetch --depth=1 --no-tags https://github.com/opencontainers/runc.git refs/tags/v1.5.2:refs/tags/v1.5.2
+test "$(git -C "$root/runc" rev-parse refs/tags/v1.5.2)" = b622a5992f0ba88fda05f2fd037d151b4fc5cc88
+test "$(git -C "$root/runc" cat-file -t refs/tags/v1.5.2)" = tag
+test "$(git -C "$root/runc" rev-parse 'refs/tags/v1.5.2^{commit}')" = 29dd3dc2b13b4123162e5fe132504bb4b15569f1
+test "$(git -C "$root/runc" describe --tags --exact-match HEAD)" = v1.5.2
+git -C "$root/runc" cat-file -p refs/tags/v1.5.2 > "$evidence/runc-upstream-tag.txt"
 checkout moby/buildkit 44bd8481ac316b532d5514834d7796cfcd1f4ec6 "$root/buildkit"
 # Build CNI from its unchanged vendored source with the updated compiler.
 (
@@ -56,25 +65,82 @@ checkout moby/buildkit 44bd8481ac316b532d5514834d7796cfcd1f4ec6 "$root/buildkit"
   done
   test -z "$(git status --porcelain)"
 )
-# Static CGO build retaining upstream BuildKit runc tags, including seccomp.
-# Build dependencies installed only in the ephemeral hosted runner.
-sudo apt-get update
-sudo env NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev pkg-config
-# Record the actual static compiler and library inputs; do not restart hosted services.
-dpkg-query -W gcc libc6-dev libseccomp-dev pkg-config > "$evidence/runc-build-packages.txt"
+# Resolve modules on the host without installing or changing host packages.
 (
   cd "$root/runc"
-  # go get operates on modules directly; it does not accept -mod.
   go get golang.org/x/net@v0.62.0
   test "$(go list -mod=mod -m -f '{{.Version}}' golang.org/x/net)" = v0.62.0
+  test "$(go list -mod=mod -m -f '{{.Version}}' golang.org/x/sys)" = v0.49.0
   go mod download
   go mod verify
+  test "$(git status --porcelain)" = "$(printf ' M go.mod\n M go.sum')"
   git diff -- go.mod go.sum > "$evidence/runc-module-diff.patch"
   go list -mod=mod -m all > "$evidence/runc-modules.txt"
-  CGO_ENABLED=1 go build -mod=mod -trimpath -buildvcs=true \
-    -ldflags "-extldflags -static -X main.gitCommit=29dd3dc2b13b4123162e5fe132504bb4b15569f1 -X main.extraVersion=bakata-diagnostic" \
-    -tags 'apparmor seccomp netgo cgo static_build osusergo' -o "$root/context/buildkit-runc" .
 )
+# Reproduce the upstream musl/static-seccomp build environment instead of
+# downgrading libseccomp to the hosted Ubuntu runner's 2.5.5.
+# Discovery tag is only used for metadata; pull the verified AMD64 leaf.
+skopeo inspect --tls-verify=true --no-creds --raw docker://docker.io/library/golang:1.27.5-alpine3.24 > "$evidence/runc-builder-index.json"
+index_digest="sha256:$(sha256sum "$evidence/runc-builder-index.json" | cut -d' ' -f1)"
+skopeo inspect --tls-verify=true --no-creds --raw "docker://docker.io/library/golang@$index_digest" > "$root/builder-index-confirmed.json"
+cmp "$evidence/runc-builder-index.json" "$root/builder-index-confirmed.json"
+leaf="$(python3 - "$evidence/runc-builder-index.json" "$index_digest" <<'PY'
+import json, re, sys
+data = json.load(open(sys.argv[1]))
+assert data["schemaVersion"] == 2
+if "manifests" in data:
+    matches = [x for x in data["manifests"] if x.get("platform", {}).get("os") == "linux"
+               and x.get("platform", {}).get("architecture") == "amd64"
+               and not x.get("platform", {}).get("variant")]
+    assert len(matches) == 1
+    digest = matches[0]["digest"]
+else:
+    assert "config" in data and "layers" in data
+    digest = sys.argv[2]
+assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+print(digest)
+PY
+)"
+builder="docker.io/library/golang@$leaf"
+skopeo inspect --tls-verify=true --no-creds --raw "docker://$builder" > "$evidence/runc-builder-manifest.json"
+test "sha256:$(sha256sum "$evidence/runc-builder-manifest.json" | cut -d' ' -f1)" = "$leaf"
+config="$(jq -er '.config.digest' "$evidence/runc-builder-manifest.json")"
+docker pull --platform linux/amd64 "$builder"
+test "$(docker image inspect "$builder" --format '{{.Id}}')" = "$config"
+test "$(docker image inspect "$builder" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+printf '%s\n%s\n%s\n' "$index_digest" "$builder" "$config" > "$evidence/runc-builder-identity.txt"
+mkdir "$root/runc-output"
+docker run --rm --platform linux/amd64 \
+  -v "$root/runc:/src:ro" -v "$root/runc-output:/out" \
+  -w /src -e "OUTPUT_UID=$(id -u)" -e "OUTPUT_GID=$(id -g)" \
+  -e GOTOOLCHAIN=local -e GOSUMDB=sum.golang.org -e GOPROXY=https://proxy.golang.org \
+  -e GOPRIVATE= -e GONOSUMDB= -e GONOPROXY= -e GOWORK=off -e GOENV=off -e GOFLAGS= \
+  -e GOOS=linux -e GOARCH=amd64 -e CGO_ENABLED=1 \
+  --entrypoint sh "$builder" -eu -c '
+    apk add --no-cache gcc musl-dev libseccomp-dev libseccomp-static pkgconf git
+    apk info -v > /out/runc-builder-packages.txt
+    go version | grep -F "go1.27.5 linux/amd64"
+    test "$(pkg-config --modversion libseccomp)" = 2.6.2
+    pkg-config --modversion libseccomp > /out/runc-libseccomp-version.txt
+    git config --global --add safe.directory /src
+    test "$(git rev-parse HEAD)" = 29dd3dc2b13b4123162e5fe132504bb4b15569f1
+    test "$(git describe --tags --exact-match HEAD)" = v1.5.2
+    go mod download
+    go mod verify
+    go build -mod=readonly -trimpath -buildvcs=true \
+      -ldflags "-extldflags -static -X main.gitCommit=29dd3dc2b13b4123162e5fe132504bb4b15569f1 -X main.extraVersion=bakata-diagnostic" \
+      -tags "apparmor seccomp netgo cgo static_build osusergo" -o /out/buildkit-runc .
+    chown "$OUTPUT_UID:$OUTPUT_GID" /out/*
+  '
+install -m 0755 "$root/runc-output/buildkit-runc" "$root/context/buildkit-runc"
+cp "$root/runc-output"/runc-*.txt "$evidence/"
+# Preserve the honest dirty marker. A missing tag or a clean/older version
+# is not acceptable evidence for this modified build.
+go version -m "$root/context/buildkit-runc" > "$evidence/new-buildkit-runc.txt"
+grep -E '^[[:space:]]*mod[[:space:]]+github.com/opencontainers/runc[[:space:]]+v1\.5\.2\+dirty([[:space:]]|$)' "$evidence/new-buildkit-runc.txt"
+grep -F 'vcs.revision=29dd3dc2b13b4123162e5fe132504bb4b15569f1' "$evidence/new-buildkit-runc.txt"
+grep -F 'vcs.modified=true' "$evidence/new-buildkit-runc.txt"
+grep -E '^[[:space:]]*dep[[:space:]]+golang.org/x/net[[:space:]]+v0\.62\.0([[:space:]]|$)' "$evidence/new-buildkit-runc.txt"
 (
   cd "$root/buildkit"
   go get github.com/moby/go-archive@v0.3.0
@@ -105,8 +171,8 @@ tag="bakata-ci-diagnostic-buildkit:$GITHUB_RUN_ID"
 docker build --platform linux/amd64 --tag "$tag" "$root/context"
 docker run --rm --network none --entrypoint sh "$tag" -c 'cd /usr/bin; sha256sum buildkit-cni-bridge buildkit-cni-firewall buildkit-cni-host-local buildkit-cni-loopback buildkit-runc buildkitd' > "$evidence/image-binaries.sha256"
 diff -u "$evidence/binaries.sha256" "$evidence/image-binaries.sha256"
-python3 scripts/ecr_ci_mirror_derived_scan.py --image "$tag" --out "$RUNNER_TEMP/buildkit-derived-scan" --trivy "$(command -v trivy)"
 docker run --rm --network none --entrypoint buildkitd "$tag" --version
 docker run --rm --network none --entrypoint buildkit-runc "$tag" --version | tee "$evidence/new-runc-version.txt"
-grep -E '^libseccomp:' "$evidence/new-runc-version.txt"
+grep -Fx 'libseccomp: 2.6.2' "$evidence/new-runc-version.txt"
+python3 scripts/ecr_ci_mirror_derived_scan.py --image "$tag" --out "$RUNNER_TEMP/buildkit-derived-scan" --trivy "$(command -v trivy)"
 echo CI_MIRROR_BUILDKIT_PREREQUISITES_PASS
