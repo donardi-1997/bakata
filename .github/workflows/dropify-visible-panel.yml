@@ -6,6 +6,14 @@ on:
   pull_request:
     paths:
       - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogExport.php'
+      - 'services/intelligence/intelligence/catalog_export_input.py'
+      - 'services/intelligence/intelligence/international_product_match.py'
+      - 'services/intelligence/intelligence/international_semantic_match.py'
+      - 'services/intelligence/intelligence/semantic_vector_cache.py'
+      - 'services/intelligence/intelligence/local_onnx_e5.py'
+      - 'services/intelligence/tests/test_catalog_export_input.py'
+      - 'services/intelligence/tests/test_semantic_vector_cache.py'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchRequest.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchAttempt.php'
@@ -52,6 +60,18 @@ jobs:
           persist-credentials: false
       - name: Decode contracts
         run: php scripts/test-visible-catalog-panel.php
+      - name: Private catalog export and local retrieval contracts
+        env:
+          PYTHONPATH: services/intelligence
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          php scripts/test-visible-catalog-export.php
+          for pattern in test_catalog_export_input.py test_semantic_vector_cache.py test_international_semantic_match.py test_local_onnx_e5.py test_international_product_match.py; do
+            python3 -m unittest discover -s services/intelligence/tests -p "$pattern" -v
+          done
+          php scripts/test-visible-catalog-export.php fixture | python3 -c 'import json,sys,datetime; from intelligence.catalog_export_input import combine; raw=sys.stdin.buffer.read(); now=int(datetime.datetime(2026,12,11,18,tzinfo=datetime.timezone.utc).timestamp()); q=json.dumps([{"query_ref":"fixture","title":"Bomba de vacío portátil","aliases":[]}]).encode(); result=json.loads(combine(raw,q,now=now)); assert len(result["rows"])==2 and len(result["queries"])==1; print("PRIVATE_EXPORT_PHP_PYTHON_PASS")'
+
       - uses: ./.github/actions/bci-store-prepare
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
