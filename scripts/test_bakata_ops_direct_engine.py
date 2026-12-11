@@ -30,7 +30,7 @@ def packet(root, target):
                "target_ref_sha256":target_digest(target),"ci_run_id":ci["run_id"],
                "ci_run_attempt":ci["run_attempt"],"publisher_run_id":receipt["builder_run_id"],
                "publisher_run_attempt":receipt["builder_run_attempt"],"github_artifact_id":receipt["github_artifact_id"],
-               "github_artifact_sha256":"sha256:"+receipt["github_artifact_sha256"],
+               "github_artifact_sha256":receipt["github_artifact_sha256"],
                "receipt_sha256":digest(receipt),"deployment_authorized":False}
     return m,ci,receipt,dict(binding,binding_sha256=digest(binding))
 

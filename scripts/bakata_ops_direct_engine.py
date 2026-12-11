@@ -47,7 +47,7 @@ def _check_binding(manifest, ci, receipt, preparation):
         "publisher_run_id": receipt["builder_run_id"],
         "publisher_run_attempt": receipt["builder_run_attempt"],
         "github_artifact_id": receipt["github_artifact_id"],
-        "github_artifact_sha256": "sha256:" + outer,
+        "github_artifact_sha256": outer,
         "receipt_sha256": digest(receipt), "deployment_authorized": False,
     }
     if preparation != dict(expected, binding_sha256=digest(expected)):
