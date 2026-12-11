@@ -83,5 +83,87 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(result["counts"]["succeeded"], 1)
 
 
+
+class ProductionReceiptTests(unittest.TestCase):
+    def evidence(self):
+        import hashlib
+        binding = {"sha": SHA, "target": "production", "ci_run": 5,
+                   "ci_attempt": 2, "artifact_id": 9}
+        cid = hashlib.sha256(json.dumps(binding, sort_keys=True,
+                             separators=(",", ":")).encode()).hexdigest()
+        binding.update(correlation_id=cid, github_digest="sha256:" + "d"*64,
+                       runtime_digest="e"*64, run_id=71, run_attempt=1,
+                       command_id="12345678-1234-1234-1234-123456789abc",
+                       managed_node=ledger.PROD_NODE, document=ledger.PROD_DOCUMENT,
+                       document_version="1")
+        receipt = dict(binding, schema=ledger.PROD_RECEIPT_SCHEMA, state="succeeded",
+                       observed_at="2026-12-11T13:25:00Z",
+                       backup_receipt_sha256="1"*64, restore_receipt_sha256="2"*64,
+                       previous_runtime_digest="3"*64, observed_runtime_digest="e"*64,
+                       checks=dict.fromkeys(ledger.PROD_CHECKS, "pass"),
+                       commercial_recovery_verified=False)
+        return receipt, binding
+
+    def match(self, receipt, binding):
+        return ledger.match_production_receipt(receipt, binding,
+                    started_at="2026-12-11T13:20:00Z", now="2026-12-11T13:30:00Z")
+
+    def test_exact_receipt_is_not_authority(self):
+        receipt, binding = self.evidence()
+        result = self.match(receipt, binding)
+        self.assertTrue(result["contract_matched"])
+        self.assertFalse(result["deployment_verified"])
+        self.assertEqual(result["state"], "verifying")
+        self.assertEqual(len(result["receipt_sha256"]), 64)
+
+    def test_reject_mismatched_and_incomplete_evidence(self):
+        for key, value in (("sha", OTHER), ("correlation_id", CID), ("ci_run", True),
+                           ("run_id", 72), ("run_attempt", 2), ("artifact_id", 8),
+                           ("command_id", "wrong"), ("github_digest", "sha256:"+"f"*64),
+                           ("managed_node", "mi-other"), ("document_version", "$LATEST"),
+                           ("observed_runtime_digest", "f"*64),
+                           ("backup_receipt_sha256", None),
+                           ("restore_receipt_sha256", None),
+                           ("commercial_recovery_verified", True),
+                           ("state", "rolled-back"),
+                           ("observed_at", "2026-12-11T13:19:59Z"),
+                           ("observed_at", "2026-12-11T13:30:01Z"),
+                           ("observed_at", "2026-12-11T13:25:00")):
+            with self.subTest(key=key, value=value):
+                receipt, binding = self.evidence()
+                receipt[key] = value
+                with self.assertRaises(ValueError):
+                    self.match(receipt, binding)
+        receipt, binding = self.evidence()
+        del receipt["checks"]["woocommerce"]
+        with self.assertRaises(ValueError):
+            self.match(receipt, binding)
+        receipt, binding = self.evidence()
+        receipt["checks"]["mariadb"] = "fail"
+        with self.assertRaises(ValueError):
+            self.match(receipt, binding)
+        receipt, binding = self.evidence()
+        receipt["raw_log"] = "not admitted"
+        with self.assertRaises(ValueError):
+            self.match(receipt, binding)
+
+    def test_agreeing_but_wrong_target_or_correlation_is_rejected(self):
+        for key, value in (("target", "qa"), ("managed_node", "mi-other"),
+                           ("document", "AWS-RunShellScript"),
+                           ("document_version", "$LATEST"), ("correlation_id", CID)):
+            receipt, binding = self.evidence()
+            receipt[key] = binding[key] = value
+            with self.assertRaises(ValueError):
+                self.match(receipt, binding)
+
+    def test_legacy_cli_success_and_green_ci_are_not_receipts(self):
+        _, binding = self.evidence()
+        for row in ({"schema": "bakata-prod-release-cli-v1", "state": "succeeded",
+                     "verified": True, "sha": SHA},
+                    {"conclusion": "success", "head_sha": SHA}):
+            with self.assertRaises(ValueError):
+                self.match(row, binding)
+
+
 if __name__ == "__main__":
     unittest.main()
