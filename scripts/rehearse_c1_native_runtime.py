@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import shutil
 import tempfile
 import time
 
@@ -21,9 +22,12 @@ from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "c8932cbb7531bfaa2ded3c62ebf3716a3b77aab7"
+f.TOPOLOGY = "204e4703df1455efce2cf23175df9028c1ed7a96"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
+BOOT_LOCK = Path("/run/lock/bakata-c1-native-boot-proof.lock")
+BOOT_UNIT = "bakata-c1-native-boot-proof.service"
+BOOT_UNIT_PATH = Path("/run/systemd/system") / BOOT_UNIT
 
 
 def mark(value):
@@ -204,7 +208,7 @@ def trial(fixture, old, new, phase):
     pid = os.fork()
     if pid == 0:
         try:
-            with outer.operations_lock(root/"lock"):
+            with outer.operations_lock(BOOT_LOCK):
                 swap = f.Swap(ledger, backend, kill_here)
                 swap.stage(record)
                 if phase == "committed":
@@ -219,7 +223,7 @@ def trial(fixture, old, new, phase):
     assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, phase
     backend = NativeBackend(root, record)
     ledger = journal.Journal(root/"transaction.json")
-    with outer.operations_lock(root/"lock"):
+    with outer.operations_lock(BOOT_LOCK):
         if phase != "committed":
             outer._point(backend.current, old)
         swap = f.Swap(ledger, backend)
@@ -243,7 +247,7 @@ def integrated_trial(fixture, old, new, phase):
               "phase": "prepared", "old_release": old.name, "new_release": new.name,
               "old_policy": policy, "candidate_id": None, "base_ip": "172.20.0.3",
               "base_network_id": f.one("network", up.NETWORK)["Id"], "database_id": f.row(up.DB)["id"]}
-    with outer.operations_lock(root/"lock"):
+    with outer.operations_lock(BOOT_LOCK):
         PreparedStore(journal.Journal(root/"transaction.json")).save(record)
     backup = backup_fixture(root/"backups")
     marker = root/"installation-in-progress"
@@ -263,7 +267,7 @@ def integrated_trial(fixture, old, new, phase):
             if fail_smoke and release == new:
                 raise ValueError("injected-native-smoke-failure")
         return dict(current=backend.current, journal=backend.outer_path, marker=marker,
-                    lock_factory=lambda: outer.operations_lock(root/"lock"),
+                    lock_factory=lambda: outer.operations_lock(BOOT_LOCK),
                     smoke=smoke, runtime_apply=callbacks.apply,
                     runtime_preflight=callbacks.preflight, c1_finalize=callbacks.finalize)
 
@@ -322,8 +326,94 @@ def integrated_trial(fixture, old, new, phase):
     return expected
 
 
+def prove_systemd_boot(fixture, release):
+    root = fixture/"integrated-success"
+    ids = (f.row(up.WP)["id"], f.row(up.DB)["id"])
+    policy = up.read_commerce_policy()
+    before_network = f.one("network",up.NETWORK)["Id"]
+    # Match production's Host and forwarded-protocol headers, but never
+    # contact the public domain. WP HTTP egress remains blocked.
+    php(ids[0], "require '/var/www/html/wp-load.php'; update_option('siteurl','https://bakata.store'); update_option('home','https://bakata.store');")
+    scripts = fixture/"boot-code"
+    scripts.mkdir(mode=0o700)
+    for name in ("bakata_prod_boot.py", "bakata_prod_upstream.py",
+                 "bakata_prod_release_executor.py", "bakata_c1_descriptor.py",
+                 "bakata_c1_swap_journal.py", "bakata_c1_terminal_archive.py"):
+        shutil.copy2(f.ROOT/"scripts"/name, scripts/name)
+    wrapper = scripts/"fixture_entrypoint.py"
+    wrapper.write_text(
+        "import sys, os, functools\n"
+        "from pathlib import Path\n"
+        "import bakata_prod_boot as boot\n"
+        "import bakata_prod_upstream as up\n"
+        "from bakata_prod_release_executor import operations_lock\n"
+        "from bakata_c1_descriptor import require_boot_clear\n"
+        "from bakata_c1_swap_journal import Journal\n"
+        "assert os.geteuid() == 0 and len(sys.argv) == 2\n"
+        + "root = Path(" + repr(str(root)) + ")\n"
+        + "up.RELEASES = Path(" + repr(str(up.RELEASES)) + ")\n"
+        + "resolve = up.resolve_release\n"
+        + "up.resolve_release = functools.partial(resolve, root/'current', up.RELEASES)\n"
+        + "lock = lambda: operations_lock(Path(" + repr(str(BOOT_LOCK)) + "))\n"
+        + "gate = lambda: require_boot_clear(ledger=Journal(root/'transaction.json'), outer_path=root/'outer.json', marker=root/'installation-in-progress')\n"
+        + "if sys.argv[1] == 'start': boot.start(lock_factory=lock, boot_gate=gate)\n"
+        + "elif sys.argv[1] == 'stop': boot.stop(lock_factory=lock)\n"
+        + "else: raise ValueError('fixture-operation')\n"
+    )
+    source = (f.ROOT/"infra/nginx/systemd/bakata-prod-runtime.service").read_text()
+    unit = source.replace("/usr/local/lib/bakata/bakata_prod_boot.py", str(wrapper))
+    assert unit != source and "ProtectSystem=strict" in unit
+    assert not BOOT_UNIT_PATH.exists() and not BOOT_UNIT_PATH.is_symlink()
+    with os.fdopen(os.open(BOOT_UNIT_PATH, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o644), "w") as stream:
+        stream.write(unit)
+    try:
+        f.run("systemd-analyze", "verify", str(BOOT_UNIT_PATH))
+        f.run("systemctl","daemon-reload")
+        f.docker("stop", up.WP, up.DB)
+        before = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+        f.run("systemctl","restart","docker.service", timeout=120)
+        after = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
+        assert before and after and before != after
+        assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
+        mark("docker_daemon_restarted_runtime_stopped")
+        marker = root/"installation-in-progress"
+        with os.fdopen(os.open(marker, os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW, 0o600), "w"):
+            pass
+        try:
+            assert f.run("systemctl","start",BOOT_UNIT,check=False,timeout=90).returncode != 0
+            assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
+            mark("systemd_pending_transaction_refused")
+        finally:
+            marker.unlink()
+        f.run("systemctl","reset-failed",BOOT_UNIT)
+        with outer.operations_lock(BOOT_LOCK):
+            assert f.run("systemctl","start",BOOT_UNIT,check=False,timeout=90).returncode != 0
+            assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
+            mark("systemd_busy_release_lock_refused")
+        f.run("systemctl","reset-failed",BOOT_UNIT)
+        result = f.run("systemctl","start",BOOT_UNIT,check=False,timeout=300)
+        if result.returncode:
+            # Diagnostic from service only; no docker inspect/env/log dump.
+            print(f.run("journalctl","-u",BOOT_UNIT,"-n","25","--no-pager",check=False).stdout[-4000:])
+            raise RuntimeError("native-systemd-boot-failed")
+        assert f.run("systemctl","is-active",BOOT_UNIT).stdout.strip() == "active"
+        f.validate(release, active=True)
+        assert (f.row(up.WP)["id"], f.row(up.DB)["id"]) == ids
+        assert f.one("network",up.NETWORK)["Id"] == before_network
+        assert up.read_commerce_policy() == policy
+        verify_marker(ids[0], release)
+        mark("systemd_native_restart_data_preserved")
+        f.run("systemctl","stop",BOOT_UNIT,timeout=100)
+        assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
+        mark("systemd_ordered_stop_pass")
+    finally:
+        f.run("systemctl","stop",BOOT_UNIT,check=False,timeout=100)
+        BOOT_UNIT_PATH.unlink(missing_ok=True)
+        f.run("systemctl","daemon-reload",check=False)
+
+
 def main():
-    with tempfile.TemporaryDirectory(prefix="c1-native-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="c1-native-", dir="/var/lib") as tmp:
         fixture = Path(tmp)
         releases = fixture/"releases"
         releases.mkdir(mode=0o700)
@@ -357,12 +447,18 @@ def main():
                 old, new = new, old
         mark("native_runtime_data_preserved")
         mark("real_release_executor_callbacks_PASS")
+        prove_systemd_boot(fixture, old)
 
 
 if __name__ == "__main__":
     f.safe_preflight()
+    assert not BOOT_LOCK.exists() and not BOOT_LOCK.is_symlink()
+    assert not BOOT_UNIT_PATH.exists() and not BOOT_UNIT_PATH.is_symlink()
     try:
         main()
     finally:
-        f.cleanup()
+        try:
+            f.cleanup()
+        finally:
+            BOOT_LOCK.unlink(missing_ok=True)
     mark("PASS")
