@@ -376,3 +376,37 @@ $rejectMarket(static fn()=>$return::verify($sign($bad),$key,$now+10));
 $ck($attempt::pilotQuota()===$quota);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Authenticated fixture market return read-only verification PASS\n";
+
+/* Isolated fixture receipt: no write to the real market evidence ledger. */
+require_once WP_PLUGIN_DIR.'/bakata-core/src/Intelligence/ObservedMarketFixtureReceipt.php';
+$receipt=\Bakata\Core\Intelligence\ObservedMarketFixtureReceipt::class;
+$rt=$wpdb->prefix.'bakata_fixture_market_receipt';
+$ck($receipt::inspect($binding['request_id'],$now+10)===null);
+$rejectMarket(static fn()=>$receipt::accept($envelope,str_repeat('x',32),$now+10));
+$ck($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s',$wpdb->esc_like($rt)))===null);
+wp_set_current_user(0);
+$rejectMarket(static fn()=>$receipt::accept($envelope,$key,$now+10));
+$rejectMarket(static fn()=>$receipt::inspect($binding['request_id'],$now+10));
+wp_set_current_user(1);
+$ck($receipt::accept($envelope,$key,$now+10)==='saved');
+$record=$receipt::inspect($binding['request_id'],$now+10);
+$ck($record['state']==='current-fixture'&&$record['fixture_only']&&!$record['commercial_authorized']);
+$ck($record['evidence']['slots'][0]['references'][0]['price_minor']===3990000);
+$ck($receipt::accept($envelope,$key,$now+10)==='replay');
+$again=$body;$again['issued_at']=$now+11;
+$ck($receipt::accept($sign($again),$key,$now+11)==='replay');
+$ck($receipt::inspect($binding['request_id'],$now+11)===$record);
+$bad=$again;$bad['slots'][0]['references'][0]['price_minor']=4000000;
+$rejectMarket(static fn()=>$receipt::accept($sign($bad),$key,$now+11));
+$bad=$again;$bad['batch_id']=str_repeat('d',64);
+$rejectMarket(static fn()=>$receipt::accept($sign($bad),$key,$now+11));
+$rejectMarket(static fn()=>$receipt::accept($envelope,$key,$now+71));
+$ck($receipt::inspect($binding['request_id'],$now+86410)['state']==='historical-fixture');
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $rt")===1);
+$wpdb->query($wpdb->prepare("UPDATE $rt SET payload_sha256=%s WHERE request_id=%s",str_repeat('0',64),$binding['request_id']));
+try {$receipt::inspect($binding['request_id'],$now+11);throw new LogicException('Corrupt fixture accepted');} catch(RuntimeException) {}
+$wpdb->query($wpdb->prepare("UPDATE $rt SET payload_sha256=%s WHERE request_id=%s",$record['payload_sha256'],$binding['request_id']));
+$ck($receipt::inspect($binding['request_id'],$now+11)===$record);
+$ck($attempt::pilotQuota()===$quota);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Durable isolated fixture market receipt and reissued replay PASS\n";
