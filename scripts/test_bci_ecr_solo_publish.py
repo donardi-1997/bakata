@@ -9,8 +9,8 @@ import ecr_solo_publish as p
 import ecr_solo_preflight as pre
 
 AT = datetime(2026, 12, 11, 16, 0, tzinfo=timezone.utc)
-OPERATOR = f"arn:aws:iam::{pre.ACCOUNT}:role/federation/Operator"
-IDENTITY = {"Account": pre.ACCOUNT, "Arn": f"arn:aws:sts::{pre.ACCOUNT}:assumed-role/Operator/session",
+OPERATOR = f"arn:aws:iam::{pre.ACCOUNT}:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_Operator_0123456789abcdef"
+IDENTITY = {"Account": pre.ACCOUNT, "Arn": f"arn:aws:sts::{pre.ACCOUNT}:assumed-role/AWSReservedSSO_Operator_0123456789abcdef/session",
             "UserId": "AROAEXAMPLE:session"}
 H = "a"*64
 NONCE = "b"*32

@@ -32,7 +32,9 @@ TRIVY_ARCHIVE_SHA = "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883
 TRIVY_URL = ("https://github.com/aquasecurity/trivy/releases/download/v" +
              TRIVY_VERSION + "/trivy_" + TRIVY_VERSION + "_Linux-64bit.tar.gz")
 SOCKET = "unix:///var/run/docker.sock"
-OPERATOR = re.compile(r"arn:aws:iam::" + pre.ACCOUNT + r":role/[A-Za-z0-9+=,.@_/-]+")
+OPERATOR = re.compile(r"arn:aws:iam::" + pre.ACCOUNT +
+                      r":role/aws-reserved/sso\.amazonaws\.com/(?:[a-z0-9-]+/)?"
+                      r"AWSReservedSSO_[A-Za-z0-9_]+_[a-f0-9]{16}")
 NONCE = re.compile(r"[0-9a-f]{32}")
 PROFILE = re.compile(r"[A-Za-z0-9_.@+-]{1,128}")
 

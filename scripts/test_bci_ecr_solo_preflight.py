@@ -119,6 +119,14 @@ class SoloPreflightTests(unittest.TestCase):
         self.assertEqual(trust[0]["Principal"], {"AWS": {"Ref": "TrustedOperatorRoleArn"}})
         self.assertEqual(trust[0]["Action"], "sts:AssumeRole")
         self.assertNotIn("Default", template["Parameters"]["TrustedOperatorRoleArn"])
+        self.assertNotIn("Default", template["Parameters"]["TrustedOperatorUserId"])
+        self.assertEqual(trust[0]["Condition"]["StringEquals"],
+                         {"aws:userid": {"Ref": "TrustedOperatorUserId"}})
+        import re
+        pattern = template["Parameters"]["TrustedOperatorRoleArn"]["AllowedPattern"]
+        self.assertTrue(re.fullmatch(pattern, "arn:aws:iam::765761474007:role/aws-reserved/sso.amazonaws.com/us-east-2/AWSReservedSSO_CodexAdmin_417a2623f73c16e0"))
+        self.assertFalse(re.fullmatch(pattern, "arn:aws:iam::765761474007:role/Other"))
+        self.assertFalse(re.fullmatch(template["Parameters"]["TrustedOperatorUserId"]["AllowedPattern"], "AROAEXAMPLE:*"))
         statements = props["Policies"][0]["PolicyDocument"]["Statement"]
         allow = [row for row in statements if row["Effect"] == "Allow"]
         self.assertEqual(len(allow), 2)
