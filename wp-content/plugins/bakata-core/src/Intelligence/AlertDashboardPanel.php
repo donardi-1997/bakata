@@ -73,7 +73,7 @@ final class AlertDashboardPanel
                 try { $data=AlertDashboardSnapshot::decode($raw,time()); } catch (\Throwable $e) { $data=null; }
             }
         }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Radar comercial','Alertas históricas de precio, stock y calidad de captura. Independientes de los comparables de mercado. Solo lectura, sin notificaciones ni cambios comerciales.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Alertas de mercado','Alertas históricas de precio, stock y calidad de captura. Independientes de los comparables de mercado. Solo lectura, sin notificaciones ni cambios comerciales.');
         if ($auto) {
             $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
             echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';

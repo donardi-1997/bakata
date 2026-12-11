@@ -48,7 +48,7 @@ final class OperationalCenterPanel
         self::guard(); $d=null; $auto=OperationalPublishedView::enabled();
         if ($auto) { $published=OperationalPublishedView::read(); $d=$published['data']; }
         else { $raw=get_transient(self::key()); if (is_string($raw)) try { $d=OperationalCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro operativo Bakatá','Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Operaciones comerciales','Solo revisión offline. No autoriza inversión, ejecución ni publicación. No es una conexión en vivo al ledger.');
         $notices=['loaded'=>'Vista operativa cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista operativa eliminada.'];
         $notice=self::param('bk_operational_notice');
         if (isset($notices[$notice])) echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>';

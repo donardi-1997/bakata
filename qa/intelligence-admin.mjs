@@ -160,7 +160,16 @@ try {
         assert.equal(await tabs.count(),0);
         assert.equal(await workspace.locator('[aria-current="page"]').innerText(),name);
       }
+      assert.equal(await page.locator('.bk-intel__header h1').count(),1,'one workspace heading: '+slug);
+      assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1,'one shared stylesheet: '+slug);
+      assert.equal(await page.locator('.bk-workspace-nav [aria-current="page"]').count(),1,'one current navigation destination: '+slug);
       await checkSidebar(routes[0]);
+      await page.setViewportSize({width:390,height:844});
+      for(const nav of await page.locator('.bk-workspace-nav').all()) {
+        assert(await nav.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'navigation fits mobile: '+slug);
+        for(const link of await nav.getByRole('link').all()) assert(await link.evaluate(el=>el.getBoundingClientRect().height>=43),'mobile tap target: '+slug);
+      }
+      await page.setViewportSize({width:1440,height:900});
     }
   }
   // Exercise real module and section links, not just direct URLs.
@@ -581,7 +590,8 @@ try {
   await page.screenshot({path:new URL('intelligence-bba-desktop.png',reports).pathname,fullPage:true});
   const subscriber=await context();
   const sp=await login(subscriber,'ci-bakata-intelligence-reader',password);
-  for(const target of [marketingUrl,portfolioUrl,bbaUrl]) assert.equal((await sp.goto(target))?.status(),403);
+  for(const slug of allRoutes) assert.equal((await sp.goto(base+'/wp-admin/admin.php?page='+slug))?.status(),403,'subscriber denied: '+slug);
+  assert.equal((await sp.goto(bbaUrl))?.status(),403);
   await subscriber.close();
   await admin.close();
   console.log('Intelligence administrator preview, observed UX and publication journeys passed.');
