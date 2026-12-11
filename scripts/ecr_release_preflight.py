@@ -24,7 +24,14 @@ SINGLE_JOBS = {
     "consolidated-next-candidates", "consolidated-release-evidence", "fpm-root-store-restore",
 }
 PYTHON_TARGETS = {"coordinator", "agentcore-pilot"}
-ALPINE_TARGETS = {"intelligence", "coordinator", "proxy-aws", "proxy", "live-proxy"}
+ALPINE_MATRIX = {
+    "intelligence": ("services/intelligence/Dockerfile", "services/intelligence"),
+    "coordinator": ("infra/research-aws/coordinator.Dockerfile", "."),
+    "proxy-aws": ("infra/research-aws/proxy-aws.Dockerfile", "."),
+    "proxy": ("infra/research-aws/proxy.Dockerfile", "."),
+    "live-proxy": ("infra/research-aws/live-proxy.Dockerfile", "."),
+}
+ALPINE_TARGETS = set(ALPINE_MATRIX)
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -56,6 +63,29 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def baseline_pins():
+    from security_promotion_plan import QA_DB, DB, PY, WP, RESEARCH_WP, CLI
+    return {f"image-{i:02d}": pin for i, pin in enumerate(
+        sorted((QA_DB, DB, PY, WP, RESEARCH_WP, CLI)), 1)}
+
+
+def matrix_label(name):
+    # GitHub truncates the local generated matrix name to 100 characters
+    # before prepending the reusable workflow caller name. Full image
+    # identity is checked separately in verify_baseline.
+    return name if len(name) <= 100 else name[:97] + "..."
+
+
+def baseline_names():
+    return {matrix_label(f"images ({key}, {pin})"): key
+            for key, pin in baseline_pins().items()}
+
+
+def alpine_name(target):
+    return matrix_label("python-alpine-compatibility (" +
+                        ", ".join((target, *ALPINE_MATRIX[target])) + ")")
+
+
 def check_run(run, jobs, commit, run_id, attempt):
     require(SHA.fullmatch(commit), "invalid commit")
     source = (run.get("event"), run.get("path"))
@@ -81,21 +111,22 @@ def check_run(run, jobs, commit, run_id, attempt):
     for target in PYTHON_TARGETS:
         require(names.pop(f"python ({target})", {}).get("conclusion") == "success", "Python scan failed")
     for target in ALPINE_TARGETS:
-        matching = [name for name in names if name.startswith(f"python-alpine-compatibility ({target}, ") and name.endswith(")")]
-        require(len(matching) == 1 and names.pop(matching[0]).get("conclusion") == "success", "Alpine candidate failed")
+        require(names.pop(alpine_name(target), {}).get("conclusion") == "success", "Alpine candidate failed")
     gate = names.pop("security-gate", {})
+    expected_baseline = baseline_names()
+    require(set(names) == set(expected_baseline), "baseline matrix identity mismatch")
     baseline = set()
     failures = 0
     for name, job in names.items():
-        match = re.fullmatch(r"images \((image-0[1-6]), .+\)", name)
-        require(match and match[1] not in baseline, "unexpected or duplicate baseline job: " + name)
-        baseline.add(match[1])
+        key = expected_baseline[name]
+        require(key not in baseline, "duplicate baseline job: " + name)
+        baseline.add(key)
         require(job.get("conclusion") in {"success", "failure"}, "baseline scan missing")
         if job["conclusion"] == "failure":
             failures += 1
             failed = [s["name"] for s in job.get("steps", []) if s.get("conclusion") == "failure"]
             require(failed == ["Scan pinned image for high and critical vulnerabilities"], "unexpected baseline failure")
-    require(baseline == {f"image-0{i}" for i in range(1, 7)}, "baseline matrix mismatch")
+    require(baseline == set(baseline_pins()), "baseline matrix mismatch")
     if failures:
         require(run.get("conclusion") == "failure" and gate.get("conclusion") == "failure",
                 "bootstrap must not bypass the existing security gate")
@@ -109,18 +140,19 @@ def check_run(run, jobs, commit, run_id, attempt):
 def verify_baseline(root, jobs, run_id, attempt):
     """Prove failures are actual findings, not a crashed or missing scanner."""
     from security_gate import _validate_report, _validate_sbom
-    from security_promotion_plan import QA_DB, DB, PY, WP, RESEARCH_WP, CLI
-    pins = dict(zip((f"image-0{i}" for i in range(1, 7)),
-                    (QA_DB, DB, PY, WP, RESEARCH_WP, CLI)))
+    pins = baseline_pins()
     expected = {f"supply-{key}-{run_id}-{attempt}" for key in pins}
     require(root.is_dir() and not root.is_symlink()
             and {p.name for p in root.iterdir()} == expected, "baseline evidence set mismatch")
     statuses = {}
+    expected_names = baseline_names()
     for job in jobs:
-        match = re.search(r"(?:^| / )images \((image-0[1-6]), .+\)$", job["name"])
-        if match:
-            require(match[1] not in statuses, "duplicate baseline result")
-            statuses[match[1]] = job["conclusion"]
+        name = job["name"].removeprefix(BOOTSTRAP_PREFIX)
+        if name.startswith("images ("):
+            require(name in expected_names, "unexpected baseline job identity")
+            key = expected_names[name]
+            require(key not in statuses, "duplicate baseline result")
+            statuses[key] = job["conclusion"]
     require(set(statuses) == set(pins), "baseline job set mismatch")
     totals = {}
     for key, pin in sorted(pins.items()):

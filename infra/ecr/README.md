@@ -32,3 +32,60 @@ The audit checks exact repository IDs, release branch HEAD and classic protectio
 ## Bootstrap without bypassing the main security gate
 
 GitHub manual dispatch requires the workflow file on the default branch. Land the independently green #274 foundation on main only after review, so the manual publisher is discoverable. Do not merge #246 or the combined integration into main with a red required security check. Create and protect the exact `release/ecr-bootstrap` ref, review the integrated source and arrange a reviewed update on that branch. The read-only `ecr-bootstrap-build.yml` runs on a push to that exact protected branch and invokes the same reusable strict security workflow; no OIDC or publication permission. Candidate preflight accepts either this exact push workflow with its exact reusable-job prefix or the original standalone manual security dispatch. All other paths/events/refs, missing candidates and unexpected failures remain rejected. Baseline scans and the aggregate security gate retain their genuine failed status until remediated. Verify live protections and OIDC subject before deploying IAM. Do not treat the integration branch itself as a trusted release. See https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows.
+
+## Solo-operator proposal (NOT adopted; no change to the access contract)
+
+The owner CLI audit on 2026-12-11 returned `protected=false` for the bootstrap ref,
+404 for both environments, and default immutable OIDC prefix
+`repo:donardi-1997@306037785/bakata@1472601840`. Configuration is not a live
+token observation. No IAM role, environment, branch protection or publication
+was changed. The independent-review contract above remains binding.
+
+For a single operator, prefer a separately reviewed **local, short-lived
+AWS role session** for the first unsigned candidate publication if independent
+review is unavailable. This is a proposal, not an executable publication path.
+Do not simulate GitHub environment variables to run the current publisher
+locally, disable self-review protection, use an administrator identity to publish,
+or introduce a broad OIDC trust policy. No long-lived access keys.
+
+Required design before owner approval:
+
+1. Use the exact reviewed source SHA and an authenticated, complete GitHub
+   run/attempt record, full job inventory, immutable artifact IDs/digests, the
+   thirteen sealed archives and complete consolidated index. Distinguish
+   a PR build from a trusted release build; never reinterpret PR evidence
+   as a protected release. Define the reviewed local source/build process
+   explicitly if the protected bootstrap route cannot be used.
+2. Bind the operator approval to the source SHA, run, attempt, index SHA-256,
+   account, region, exact targets and expiration. Record a separate immutable
+   authorization receipt. A preflight receipt is non-authorizing.
+3. Use an explicitly approved dedicated temporary publisher role scoped to the
+   thirteen repository ARNs, with no deployment, policy modification, delete,
+   signing or runtime attachment privileges. Establish the exact trusted
+   human federation principal through a separate IAM review; never assume
+   the current CLI profile is such a principal. No GitHub OIDC trust for
+   this proposed local role.
+4. Verify the role/session identity, archive and image config identities,
+   strictly rescan before any upload, preserve immutable tags and verify
+   pulled digest/config and strict remote scan. Partial publication stays
+   non-deployable; record per-target outcomes and do not overwrite.
+5. Keep signature and provenance verification, operational pin migration,
+   Full CI and environment deployment approval separate. A first unsigned
+   candidate is not an approved release. Never weaken the HIGH/CRITICAL gate.
+
+If independent reviewers are actually available, retain the existing
+protected GitHub route instead. The single-operator proposal removes the
+organizational independence guarantee and therefore requires an explicit
+owner governance decision and reviewed implementation. It is not a workaround
+for any existing protection. Do not modify IAM or GitHub settings on the basis
+of this proposal.
+
+### Bootstrap preflight matrix identity correction
+
+The preflight now compares the exact observed generated matrix labels,
+including GitHub's 100-character local label truncation, rather than a regex
+requiring a final parenthesis or arbitrary recipe/context suffix. Full
+baseline image digest identity remains checked against `image.txt`, Trivy
+report and SBOM. Tests cover reusable caller prefixes and incorrect matrix
+labels. No change to allowed source refs/events, baseline gate failures,
+publication authorization, IAM or deployment.
