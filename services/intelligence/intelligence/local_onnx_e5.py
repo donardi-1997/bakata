@@ -36,6 +36,9 @@ class LocalOnnxE5:
         import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
+        self.cache_namespace="e5-int8-v1-"+hashlib.sha256(
+            ("|".join([MODEL_SHA,TOKENIZER_SHA,str(MAX_TOKENS),str(MICROBATCH),ort.__version__,np.__version__,
+                       __import__("tokenizers").__version__,"masked-mean-l2-f32"])).encode()).hexdigest()
         self.np=np
         opts=ort.SessionOptions()
         opts.intra_op_num_threads=1

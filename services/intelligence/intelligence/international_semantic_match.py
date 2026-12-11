@@ -15,7 +15,7 @@ import sys
 
 from .demand_trends import fields, unique_object
 from .international_product_match import MAX_ROWS, MAX_BYTES, MAX_RESULTS, observation, prepare, search
-from .market_matching import measures
+from .market_matching import measures, tokens
 from .references import ref
 
 DIM=384
@@ -70,7 +70,7 @@ class LocalE5:
 
 
 class SemanticIndex:
-    def __init__(self,rows,encoder,*,now):
+    def __init__(self,rows,encoder,*,now,vectorized=False):
         time_checked(now)
         self.model_ref=ref(encoder.model_ref)
         self._encoder=encoder
@@ -92,6 +92,8 @@ class SemanticIndex:
                 self._docs.append((dict(row),v,observed.timestamp(),measures(v["title"])))
         self._docs.sort(key=lambda d:d[0]["identity"])
         self.scanned=scanned
+        self._token_sets=[set(tokens(d[1]["title"])) for d in self._docs] if vectorized else None
+        self._matrix=None
         self.snapshot_sha256=hashlib.sha256(json.dumps(
             [[d[0]["identity"],d[0]["observed_at"],d[0]["digest"]] for d in self._docs],
             separators=(",",":")).encode()).hexdigest()
@@ -102,13 +104,19 @@ class SemanticIndex:
                 raise ValueError("Embedding count")
             self._vectors.extend(unit_vector(v) for v in encoded)
 
+        if vectorized:
+            import numpy as np
+            self._matrix=np.empty((len(self._vectors),DIM),dtype=np.float32)
+            for i,v in enumerate(self._vectors):
+                self._matrix[i]=np.frombuffer(v,dtype=np.float32)
+
     def retrieve(self,query,*,now,min_cosine,limit=MAX_RESULTS):
         time_checked(now)
         if (now<self.built_at or type(limit) is not int or not 1<=limit<=MAX_RESULTS
                 or type(min_cosine) not in (float,int) or not math.isfinite(min_cosine)
                 or not 0<=min_cosine<=1 or self._encoder.model_ref!=self.model_ref):
             raise ValueError("Search policy")
-        original,_=prepare(query)
+        original,hints=prepare(query)
         raw_measures=measures(original)
         live=[];conflicts=0
         for i,(row,v,at,cm) in enumerate(self._docs):
@@ -121,7 +129,22 @@ class SemanticIndex:
                 continue
             live.append(i)
         # Existing lexical matcher still applies its own alias and variant controls.
-        lex=search(query,(self._docs[i][0] for i in live),now=now,limit=MAX_RESULTS)
+        lex_live=live
+        if self._token_sets is not None:
+            wanted=[tokens(hint) for _,hint in hints]
+            def possible(i):
+                offered=self._token_sets[i]
+                # Necessary coverage condition of market_matching.match; full
+                # matcher still decides. No GTIN/brand supplied to this path.
+                for words in wanted:
+                    if words:
+                        covered=sum(1 for t in words if t in offered or
+                                    (len(t)>4 and any(o.startswith(t[:5]) for o in offered)))
+                        if covered/len(words)>=(1.0 if len(words)<=4 else .8):
+                            return True
+                return False
+            lex_live=[i for i in live if possible(i)]
+        lex=search(query,(self._docs[i][0] for i in lex_live),now=now,limit=MAX_RESULTS)
         lexical={x["identity"]:(rank,x["similarity"]) for rank,x in enumerate(lex["candidates"],1)}
         semantic={}
         if live:
@@ -130,8 +153,13 @@ class SemanticIndex:
                 raise ValueError("Query embedding count")
             q=unit_vector(encoded[0])
             ranked=[]
+            scores=None
+            if self._matrix is not None:
+                import numpy as np
+                scores=self._matrix @ np.frombuffer(q,dtype=np.float32)
             for i in live:
-                cosine=max(-1.0,min(1.0,math.fsum(a*b for a,b in zip(q,self._vectors[i]))))
+                value=float(scores[i]) if scores is not None else math.fsum(a*b for a,b in zip(q,self._vectors[i]))
+                cosine=max(-1.0,min(1.0,value))
                 if cosine>=min_cosine:
                     ranked.append((cosine,self._docs[i][0]["identity"]))
             ranked.sort(key=lambda pair:(-pair[0],pair[1]))
@@ -165,6 +193,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--backend",choices=["torch","onnx"],default="torch")
     p.add_argument("--model-dir",required=True)
+    p.add_argument("--cache-db",help="Private ONNX passage cache")
+    p.add_argument("--vectorized",action="store_true")
     p.add_argument("--model-ref",required=True,help="Operator reference to reviewed artifact/revision")
     p.add_argument("--min-cosine",required=True,type=float,help="Explicit provisional threshold")
     args=p.parse_args()
@@ -190,7 +220,14 @@ def main():
             encoder=LocalOnnxE5(args.model_dir)
         else:
             encoder=LocalE5(args.model_dir,args.model_ref)
-        index=SemanticIndex(data["rows"],encoder,now=now)
+        if args.cache_db:
+            if args.backend!="onnx":
+                raise ValueError("Cache requires pinned ONNX backend")
+            from .semantic_vector_cache import CachedPassages
+            with CachedPassages(args.cache_db,encoder) as cached:
+                index=SemanticIndex(data["rows"],cached,now=now,vectorized=args.vectorized)
+        else:
+            index=SemanticIndex(data["rows"],encoder,now=now,vectorized=args.vectorized)
         result=[index.retrieve(q,now=int(datetime.now(timezone.utc).timestamp()),min_cosine=args.min_cosine)
                 for q in data["queries"]]
         print(json.dumps(result,ensure_ascii=False,sort_keys=True,allow_nan=False))
