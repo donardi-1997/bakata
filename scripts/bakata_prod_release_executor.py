@@ -236,7 +236,7 @@ def read_journal(path):
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
             migration_policy="unknown", activation=None, runtime_preflight=None,
-            c1_transaction=None):
+            c1_transaction=None, c1_finalize=None):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
@@ -248,12 +248,26 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
     with lock_factory():
         if c1_transaction is not None and (
                 not isinstance(c1_transaction, str) or not CID_TEXT.fullmatch(c1_transaction)
-                or runtime_apply is None or runtime_preflight is None):
+                or runtime_apply is None or runtime_preflight is None or not callable(c1_finalize)):
             raise ValueError("invalid-c1-release-transaction")
+        if c1_transaction is None and c1_finalize is not None:
+            raise ValueError("unbound-c1-finalizer")
+        if c1_transaction is not None and activation is not None and activation_state(activation) != "active":
+            raise ValueError("c1-requires-existing-release-activation")
+        bound = False
+        finalized = False
         def persist(row):
+            nonlocal bound
             if c1_transaction is not None:
                 row = dict(row, c1_transaction=c1_transaction)
+                # Conservatively retain marker if the durable write is interrupted.
+                bound = True
             write_journal(journal, row)
+        def finalize():
+            nonlocal finalized
+            if c1_transaction is not None:
+                _finalize_c1(journal, c1_finalize, c1_transaction)
+                finalized = True
         if runtime_preflight is not None:
             runtime_preflight()
         if runtime_apply is not None and migration_policy not in ("no-data-change", "backward-compatible"):
@@ -322,6 +336,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                                         "recovery_scope": "runtime-only" if runtime_apply else "pointer-only",
                                         "migration_policy": migration_policy,
                                         "commercial_recovery_verified": False})
+                finalize()
                 raise ValueError("smoke-failed-rolled-back")
             persist({"schema": RECEIPT_SCHEMA, "state": "succeeded",
                                     "target": str(Path(release).resolve()),
@@ -344,27 +359,64 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         "runtime_required": runtime_apply is not None,
                         "migration_policy": migration_policy})
                     raise ValueError("activation-record-failed")
+            finalize()
             receipt.update(state="succeeded", verified=True, previous=str(previous) if previous else None)
         finally:
-            if not journal_block(journal):
+            if not journal_block(journal) and (not bound or finalized):
                 marker.unlink(missing_ok=True)
                 _sync_directory(marker.parent)
     return receipt
 
 
+def _finalize_c1(journal, callback, transaction):
+    """Outer terminal receipt remains authoritative; retry rather than reverse it."""
+    row = read_journal(journal)
+    if (row is None or row.get("c1_transaction") != transaction
+            or row.get("state") not in ("succeeded", "rolled-back")):
+        raise ValueError("c1-terminal-receipt-unverified")
+    expected = "committed" if row["state"] == "succeeded" else "rolled-back"
+    try:
+        result = callback(dict(row))
+        if (type(result) is not dict or result.get("state") != expected
+                or result.get("transaction") != transaction):
+            raise ValueError("c1-finalization-evidence-unverified")
+        if read_journal(journal) != row:
+            raise ValueError("c1-outer-receipt-drift")
+    except Exception as exc:
+        # Keep the outer decision intact. In particular never mark a confirmed
+        # release rolled back merely because old-container retirement failed.
+        raise ValueError("c1-finalization-required") from exc
+    return result
+
+
 def recover(*, current=CURRENT, journal=JOURNAL, smoke=None, runtime_apply=None,
-            lock_factory=None, marker=None, runtime_preflight=None):
+            lock_factory=None, marker=None, runtime_preflight=None, c1_finalize=None):
     """Reconcile an interrupted transaction; never promotes on ambiguity."""
     if runtime_apply is not None and (lock_factory is None or smoke is None or marker is None):
         raise ValueError("runtime-recovery-lock-smoke-marker-required")
     with (lock_factory or contextlib.nullcontext)():
         if runtime_preflight is not None:
             runtime_preflight()
-        return _recover(current=current, journal=journal, smoke=smoke,
-                        runtime_apply=runtime_apply, marker=marker)
+        row = read_journal(journal)
+        transaction = row.get("c1_transaction") if row else None
+        if transaction is not None:
+            if (not isinstance(transaction, str) or not CID_TEXT.fullmatch(transaction)
+                    or not callable(c1_finalize) or runtime_apply is None
+                    or runtime_preflight is None or lock_factory is None or marker is None):
+                raise ValueError("c1-recovery-finalizer-required")
+        elif c1_finalize is not None:
+            raise ValueError("unbound-c1-finalizer")
+        result = _recover(current=current, journal=journal, smoke=smoke,
+                          runtime_apply=runtime_apply, marker=marker,
+                          defer_marker=transaction is not None)
+        if transaction is not None and result["state"] in ("succeeded", "rolled-back"):
+            _finalize_c1(journal, c1_finalize, transaction)
+            Path(marker).unlink(missing_ok=True)
+            _sync_directory(Path(marker).parent)
+        return result
 
 
-def _recover(*, current, journal, smoke, runtime_apply, marker):
+def _recover(*, current, journal, smoke, runtime_apply, marker, defer_marker=False):
     row = read_journal(journal)
     if row is None:
         return {"state": "nothing-to-recover"}
@@ -400,8 +452,9 @@ def _recover(*, current, journal, smoke, runtime_apply, marker):
             return {"state": "reconciliation-required"}
         write_journal(journal, dict(row, state="rolled-back", recovered=True,
                                    recovery_scope="runtime-only", commercial_recovery_verified=False))
-        Path(marker).unlink(missing_ok=True)
-        _sync_directory(Path(marker).parent)
+        if not defer_marker:
+            Path(marker).unlink(missing_ok=True)
+            _sync_directory(Path(marker).parent)
         return {"state": "rolled-back", "previous": previous, "recovery_scope": "runtime-only",
                 "commercial_recovery_verified": False}
     if pointer == previous or pointer is None:

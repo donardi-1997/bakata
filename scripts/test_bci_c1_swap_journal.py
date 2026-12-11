@@ -164,7 +164,9 @@ class OuterJournalTests(unittest.TestCase):
                             marker=marker, lock_factory=lambda: executor.operations_lock(root/"lock"),
                             smoke=lambda: None, now=NOW, runtime_apply=apply,
                             runtime_preflight=lambda: None, migration_policy="no-data-change",
-                            c1_transaction=ident(1))
+                            c1_transaction=ident(1),
+                            c1_finalize=lambda row: {"state": "committed" if row["state"] == "succeeded" else "rolled-back",
+                                                     "transaction": row["c1_transaction"]})
                 if fail:
                     with self.assertRaisesRegex(ValueError, "smoke-failed-rolled-back"):
                         executor.install(**args)
