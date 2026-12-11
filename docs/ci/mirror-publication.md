@@ -72,3 +72,13 @@ overwritten. A partial failure may leave immutable images and partial receipts;
 no deletion or rollback of registry content. This is a CI mirror, not a
 release or a production deployment. Local receipt hashes are not signatures.
 No live publication or consumer migration performed by this commit.
+
+## Hosted full-blob diagnostic
+
+A separate PR-only matrix checks the six frozen leaves using the same stage_image
+function as the local publisher, with anonymous public source access and the
+existing hash-verified Trivy 0.77.0 archive. No AWS/OIDC permissions, no image
+uploads and no publication receipt. Each shard is independent so a failing scan
+or transport does not cancel the others. Only diagnostic reports are uploaded,
+never the image blobs. HIGH/CRITICAL remains a blocking gate. The local operator
+must independently prepare and approve the exact publication receipt.

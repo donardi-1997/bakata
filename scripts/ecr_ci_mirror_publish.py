@@ -141,6 +141,28 @@ def private_work(path):
     return path
 
 
+def stage_image(work, row, trivy, env):
+    repo, top = row["source"][len("docker.io/"):].split("@")
+    require(plan.resolve(row["name"], repo, top) == row, "source lock changed")
+    stage = work / row["name"]
+    stage.mkdir(mode=0o700)
+    blobs = stage / "blobs"
+    run(["skopeo", "copy", "--src-no-creds", "--src-tls-verify=true", "--preserve-digests",
+         "docker://" + leaf(row), "dir:" + str(blobs)], env)
+    verify_dir(blobs, row)
+    report = stage / "vulnerabilities.json"
+    sbom = stage / "sbom.cdx.json"
+    # Remote scan is of the same exact immutable leaf; verify report image ID.
+    base = [str(trivy), "image", "--image-src", "remote", "--platform", "linux/amd64",
+            "--no-progress"]
+    run(base + ["--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--exit-code", "0",
+                "--format", "json", "--output", str(report), leaf(row)], env)
+    run(base + ["--format", "cyclonedx", "--output", str(sbom), leaf(row)], env)
+    verify_reports(read(report), read(sbom), row)
+    return {"name": row["name"], "manifest": row["platform_manifest"],
+            "report_sha256": hash_file(report), "sbom_sha256": hash_file(sbom)}
+
+
 def prepare(work, trivy, scanner_sha):
     commit = plan.check_checkout()
     require(SHA.fullmatch(scanner_sha) and hash_file(trivy) == scanner_sha, "unreviewed scanner binary")
@@ -149,25 +171,7 @@ def prepare(work, trivy, scanner_sha):
     env = clean_env()
     entries = []
     for row in rows:
-        repo, top = row["source"][len("docker.io/"):].split("@")
-        require(plan.resolve(row["name"], repo, top) == row, "source lock changed")
-        stage = work / row["name"]
-        stage.mkdir(mode=0o700)
-        blobs = stage / "blobs"
-        run(["skopeo", "copy", "--src-no-creds", "--src-tls-verify=true", "--preserve-digests",
-             "docker://" + leaf(row), "dir:" + str(blobs)], env)
-        verify_dir(blobs, row)
-        report = stage / "vulnerabilities.json"
-        sbom = stage / "sbom.cdx.json"
-        # Remote scan is of the same exact immutable leaf; verify report image ID.
-        base = [str(trivy), "image", "--image-src", "remote", "--platform", "linux/amd64",
-                "--no-progress"]
-        run(base + ["--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--exit-code", "0",
-                    "--format", "json", "--output", str(report), leaf(row)], env)
-        run(base + ["--format", "cyclonedx", "--output", str(sbom), leaf(row)], env)
-        verify_reports(read(report), read(sbom), row)
-        entries.append({"name": row["name"], "manifest": row["platform_manifest"],
-                        "report_sha256": hash_file(report), "sbom_sha256": hash_file(sbom)})
+        entries.append(stage_image(work, row, trivy, env))
     receipt = {"schema": "bakata-ci-mirror-prepared-v1", "source_commit": commit,
                "lock_sha256": hash_file(LOCK), "scanner_sha256": scanner_sha,
                "images": entries, "status": "verified-not-authorized",

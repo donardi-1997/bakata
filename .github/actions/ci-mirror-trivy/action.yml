@@ -1,0 +1,17 @@
+name: Verified Trivy installation
+description: Install the fixed upstream Linux amd64 release after SHA-256 verification.
+runs:
+  using: composite
+  steps:
+    - name: Download and verify scanner
+      shell: bash
+      run: |
+        set -euo pipefail
+        target="$(mktemp -d "$RUNNER_TEMP/trivy.XXXXXXXX")"
+        archive="$target/trivy.tar.gz"
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --retry 2 \
+          https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$archive"
+        printf '%s  %s\n' c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$archive" | sha256sum -c -
+        tar -xzf "$archive" -C "$target" trivy
+        "$target/trivy" --version
+        echo "$target" >> "$GITHUB_PATH"
