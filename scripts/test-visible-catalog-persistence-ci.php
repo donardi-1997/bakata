@@ -342,7 +342,7 @@ $body=['schema'=>'bakata-fixture-market-return-v1','batch_id'=>str_repeat('b',64
     'closed_at'=>$now+10,'issued_at'=>$now+10,'fixture_only'=>true,'transport_verified'=>false,'coverage_verified'=>false,
     'commercial_authorized'=>false,'dispatch_authorized'=>false,'spend_authorized'=>false,'persistence_authorized'=>false,
     'slots'=>[['source'=>'easy','state'=>'ok','journal_receipt_sha256'=>str_repeat('a',64),'response_sha256'=>str_repeat('c',64),
-        'returned'=>1,'references'=>[['external_id'=>'fixture-1','title'=>'Termo acero 500 ml','url'=>'https://www.easy.com.co/termo/p',
+        'returned'=>1,'references'=>[['external_id'=>'fixture-1','title'=>'Termo acero <script>fixture</script>','url'=>'https://www.easy.com.co/termo/p',
             'price_minor'=>3990000,'currency'=>'COP','available'=>true,'equivalence'=>'unreviewed']]]]];
 $sign=static function(array $value,string $domain="bakata-fixture-market-return-v1\0") use ($key):string {
     $raw=json_encode($value,JSON_THROW_ON_ERROR);
@@ -410,3 +410,23 @@ $ck($receipt::inspect($binding['request_id'],$now+11)===$record);
 $ck($attempt::pilotQuota()===$quota);
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Durable isolated fixture market receipt and reissued replay PASS\n";
+
+/* Actual receipt presentation, never loaded from a production dossier. */
+$evidence=\Bakata\Core\Intelligence\ObservedMarketEvidence::class;
+$preview=$receipt::preview($binding['request_id'],$now+11);
+$ck(str_contains($preview,'SOLO PRUEBAS · NO ES EVIDENCIA COMERCIAL'));
+$ck(str_contains($preview,'39.900,00 COP')&&str_contains($preview,'Disponible (declarada)'));
+$ck(str_contains($preview,'Termo acero &lt;script&gt;fixture&lt;/script&gt;')&&!str_contains($preview,'<script>'));
+$ck(str_contains($preview,'Sin confirmar')&&!str_contains($preview,'href='));
+$ck(str_contains($preview,'Vinculada a la observación actual de prueba.'));
+$historical=$receipt::preview($binding['request_id'],$now+86410);
+$ck(str_contains($historical,'Histórica · no corresponde a la observación vigente de prueba.'));
+$normal=$evidence::automatedMarketMarkup();
+$ck(str_contains($normal,'Integración operativa no habilitada')&&!str_contains($normal,'39.900,00 COP')&&!str_contains($normal,'fixture'));
+wp_set_current_user(0);
+$rejectMarket(static fn()=>$receipt::preview($binding['request_id'],$now+11));
+$rejectMarket(static fn()=>$evidence::automatedMarketMarkup($record));
+wp_set_current_user(1);
+$ck((int)$wpdb->get_var("SELECT COUNT(*) FROM $rt")===1);
+$ck($attempt::pilotQuota()===$quota);
+echo "Isolated dossier receipt presentation and production fence PASS\n";
