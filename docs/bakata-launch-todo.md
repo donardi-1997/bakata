@@ -45,3 +45,6 @@ P1 iniciado en paralelo: SSM de solo lectura 96e47e56-e6a0-4c0f-a361-6296650379a
 Próximos pasos: resolver el acceso multimedia con la revisión y aceptación requerida; en paralelo seleccionar candidatos y recopilar costos de despacho reales antes de fijar precios. No añadir arquitectura o agentes innecesarios. Mantener autenticación, aislamiento, secretos, no publicación/pagos/pedidos hasta aceptación correspondiente.
 
 Progreso de tareas: 6/27, no porcentaje de preparación ni probabilidad de éxito comercial. Las verificaciones pendientes se conservan explícitamente.
+
+## Avance posterior — stock
+Se inspeccionó el código instalado del cálculo de stock (SSM f634ae9a-62e6-4bd3-99f0-85b8735f0808, SUCCESS): los simples pueden traer existencias por bodega en warehouse_product y las variantes en warehouse_product_variation. El importador anterior solo leía stock directo. Se añadió normalización conservadora y metadato de procedencia, con fixtures offline. Pendiente validar CI y respuesta real; no se activa inventario local ni se modifica el producto 21 con datos antiguos. P0 sigue bloqueado; no se cambian las restricciones ni su prueba de CI.

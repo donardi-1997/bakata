@@ -33,9 +33,45 @@ final class DropifyDraftImport
         return wc_format_decimal($value);
     }
 
-    private static function stock($value): string
+    private static function stock($value): ?int
     {
-        return is_numeric($value) && (float)$value>=0 && (float)$value<=1000000000 ? (string)(int)$value : '';
+        if (is_string($value)) {
+            if (strlen($value)>24 || !preg_match('/\A[0-9]+(?:\.0+)?\z/D',$value)) { return null; }
+        } elseif (!is_int($value) && !is_float($value)) { return null; }
+        $n=(float)$value;
+        return is_finite($n) && $n>=0 && $n<=1000000000 && floor($n)===$n ? (int)$n : null;
+    }
+
+    /**
+     * Provider-observed quantity, not a reservation or sellable local stock.
+     * Dropify's simple catalog prefers warehouse rows; never sum that value
+     * again with the direct total. Invalid/incomplete warehouse data is unknown.
+     */
+    private static function stockObservation(object $source,string $warehouseField): array
+    {
+        $unknown=['','unknown'];
+        $direct=self::stock($source->stock??null);
+        $warehouses=$source->$warehouseField??null;
+        if ($warehouses===null || $warehouses===[]) {
+            return $direct===null?$unknown:[(string)$direct,'direct'];
+        }
+        if (!is_array($warehouses) || !array_is_list($warehouses) || count($warehouses)>1000) {
+            return $unknown;
+        }
+        $total=0; $seen=[];
+        foreach ($warehouses as $row) {
+            if (!is_object($row)) { return $unknown; }
+            $quantity=self::stock($row->stock??null);
+            if ($quantity===null || $quantity>1000000000-$total) { return $unknown; }
+            if (isset($row->warehouse_id)) {
+                $wid=$row->warehouse_id;
+                if ((!is_int($wid) && !is_string($wid)) || !preg_match('/\A[1-9][0-9]{0,11}\z/D',(string)$wid)
+                    || isset($seen[(string)$wid])) { return $unknown; }
+                $seen[(string)$wid]=true;
+            }
+            $total+=$quantity;
+        }
+        return [(string)$total,'warehouse_sum'];
     }
 
     private static function inert(\WC_Product $p): void
@@ -226,7 +262,8 @@ final class DropifyDraftImport
                     $tuple=wp_json_encode($values);
                     if (isset($tuples[$tuple])) { throw new \RuntimeException('Duplicate variation attributes'); }
                     $tuples[$tuple]=true;
-                    $rows[$vid]=[$vsku,$values,self::price($variant->suggested_price ?? null),self::stock($variant->stock ?? null)];
+                    [$stock,$stockBasis]=self::stockObservation($variant,'warehouse_product_variation');
+                    $rows[$vid]=[$vsku,$values,self::price($variant->suggested_price ?? null),$stock,$stockBasis];
                 }
                 if (count($rows)!==count($wanted)) { throw new \RuntimeException('Unknown selected variation'); }
                 foreach ($rows as $row) {
@@ -249,7 +286,9 @@ final class DropifyDraftImport
             $p->update_meta_data('_bakata_dropi_store',$storeName);
             $p->update_meta_data('_bakata_dropi_observed_price',self::price($source->sale_price ?? null));
             $p->update_meta_data('_bakata_dropi_suggested_price',self::price($source->suggested_price ?? null));
-            $p->update_meta_data('_bakata_dropi_observed_stock',self::stock($source->stock ?? null));
+            [$observedStock,$stockBasis]=$type==='SIMPLE'?self::stockObservation($source,'warehouse_product'):['','variant_only'];
+            $p->update_meta_data('_bakata_dropi_observed_stock',$observedStock);
+            $p->update_meta_data('_bakata_dropi_observed_stock_basis',$stockBasis);
             $p->update_meta_data('_bakata_dropi_source_categories',wp_json_encode($categories));
             require_once __DIR__.'/DropifyDraftCategories.php';
             $categoryIds=DropifyDraftCategories::resolve($categories);
@@ -267,12 +306,14 @@ final class DropifyDraftImport
             }
             $created=(int)$p->save();
             if ($created<1) { throw new \RuntimeException('Draft save failed'); }
-            foreach ($rows as $vid=>[$vsku,$values,$price,$stock]) {
+            foreach ($rows as $vid=>[$vsku,$values,$price,$stock,$stockBasis]) {
                 $v=new \WC_Product_Variation(); $v->set_parent_id($created); $v->set_sku($vsku);
                 $v->set_status('private'); $v->set_attributes($values); self::inert($v);
                 $v->update_meta_data('_bakata_dropi_variation_id',(string)$vid);
                 $v->update_meta_data('_bakata_dropi_suggested_price',$price);
                 $v->update_meta_data('_bakata_dropi_observed_stock',$stock);
+                $v->update_meta_data('_bakata_dropi_observed_stock_basis',$stockBasis);
+                $v->update_meta_data('_bakata_dropi_observed_at',$p->get_meta('_bakata_dropi_observed_at'));
                 $child=(int)$v->save(); $stored=wc_get_product($child);
                 if (!$stored || !self::matchesVariation($stored,$created,$vid,$vsku,$values)) {
                     throw new \RuntimeException('Variation requires manual review');
