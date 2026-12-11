@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { assertNoCheckoutErrors } from './funnel-errors.mjs';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES, '1');
 const base = new URL(process.env.BAKATA_QA_BASE_URL || 'http://localhost:8080/');
@@ -134,7 +135,7 @@ try {
   await page.waitForFunction(() => /order received|pedido recibido|thank you\. your order/i
     .test(document.querySelector('main')?.innerText || ''), { timeout: 30000 });
   const error = page.locator('.wc-block-components-notice-banner.is-error, .woocommerce-error');
-  assert.equal(await error.count(), 0, await error.first().innerText().catch(() => 'checkout error'));
+  await assertNoCheckoutErrors(error);
   const text = await page.locator('main').first().innerText();
   report.orderId = orderIdFrom(page.url(), text);
   assert(Number.isInteger(report.orderId) && report.orderId > 0, 'Order id from confirmation');

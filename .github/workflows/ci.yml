@@ -848,6 +848,7 @@ jobs:
           php -l scripts/funnel-order-verify.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
           node --check qa/funnel-e2e.mjs
+          node --test qa/funnel-errors.test.mjs
           node qa/funnel-e2e.mjs
           order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
           test -n "$order"
@@ -1805,6 +1806,7 @@ jobs:
           php -l scripts/funnel-order-verify.php
           docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/funnel-fixtures-ci.php)"
           node --check qa/funnel-e2e.mjs
+          node --test qa/funnel-errors.test.mjs
           node qa/funnel-e2e.mjs
           order="$(node -e "console.log(JSON.parse(require('fs').readFileSync('qa/reports/funnel-e2e.json','utf8')).orderId)")"
           test -n "$order"

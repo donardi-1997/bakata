@@ -15,6 +15,8 @@ const BAKATA_MP_SANDBOX_SKUS = ['QA-SYN-001', 'QA-SYN-002', 'QA-SYN-003'];
 const BAKATA_MP_SANDBOX_MAX_QUANTITY = 3;
 const BAKATA_MP_SANDBOX_MAX_TOTAL = 300000;
 const BAKATA_MP_SANDBOX_LINKING_TRANSIENT = 'bakata_mp_sandbox_linking';
+const BAKATA_MP_SANDBOX_SELLER_PROOF = 'bakata_mp_sandbox_seller_proof';
+const BAKATA_MP_SANDBOX_SELLER_PROOF_TTL = 900;
 
 function bakata_mp_sandbox_host_is_local(): bool
 {
@@ -49,7 +51,7 @@ function bakata_mp_sandbox_identity(): array
     ];
 }
 
-function bakata_mp_sandbox_ready(): bool
+function bakata_mp_sandbox_configured(): bool
 {
     $identity = bakata_mp_sandbox_identity();
     return bakata_mp_sandbox_host_is_local()
@@ -57,6 +59,38 @@ function bakata_mp_sandbox_ready(): bool
         && $identity['test_user']
         && $identity['has_test_token']
         && !$identity['token_collision'];
+}
+
+/** A proof is bound to the selected token and application configuration. */
+function bakata_mp_sandbox_proof_binding(): string
+{
+    return hash_hmac('sha256', serialize([
+        get_option('_mp_access_token_test', ''),
+        get_option('_mp_client_id', ''),
+        (string) getenv('BAKATA_MP_EXPECTED_SELLER_ID'),
+    ]), wp_salt('auth'));
+}
+
+function bakata_mp_sandbox_seller_valid(array $seller): bool
+{
+    $id = (string) ($seller['id'] ?? '');
+    $tags = $seller['tags'] ?? [];
+    $expected = (string) getenv('BAKATA_MP_EXPECTED_SELLER_ID');
+    return preg_match('/\A[1-9][0-9]{0,31}\z/D', $id) === 1
+        && ($seller['site_id'] ?? '') === 'MCO'
+        && is_array($tags) && in_array('test_user', $tags, true)
+        && ($expected === '' || hash_equals($expected, $id));
+}
+
+function bakata_mp_sandbox_ready(): bool
+{
+    if (!bakata_mp_sandbox_configured()) {
+        return false;
+    }
+    $proof = get_transient(BAKATA_MP_SANDBOX_SELLER_PROOF);
+    return is_array($proof) && is_string($proof['binding'] ?? null)
+        && is_int($proof['expires_at'] ?? null) && $proof['expires_at'] > time()
+        && hash_equals(bakata_mp_sandbox_proof_binding(), $proof['binding']);
 }
 
 /** Extract a single bearer value for the egress contract; never log it. */
@@ -125,12 +159,14 @@ function bakata_mp_sandbox_http_allowed(array $args, string $url): bool
     if ($method === 'POST'
         && $query === ''
         && $path === '/ppcore/prod/configurations-api/onboarding/v1/integration') {
+        delete_transient(BAKATA_MP_SANDBOX_SELLER_PROOF);
         set_transient(BAKATA_MP_SANDBOX_LINKING_TRANSIENT, 1, 10 * MINUTE_IN_SECONDS);
         return true;
     }
     if ($method === 'GET'
         && preg_match('#\A/ppcore/prod/configurations-api/onboarding/v1/integration/[A-Za-z0-9_-]{1,64}\z#D', $path) === 1
         && preg_match('/\Acode_verifier=[A-Za-z0-9._~-]{16,128}\z/D', $query) === 1) {
+        delete_transient(BAKATA_MP_SANDBOX_SELLER_PROOF);
         set_transient(BAKATA_MP_SANDBOX_LINKING_TRANSIENT, 1, 10 * MINUTE_IN_SECONDS);
         return true;
     }
@@ -147,16 +183,20 @@ function bakata_mp_sandbox_http_allowed(array $args, string $url): bool
         }
     }
 
-    if (!bakata_mp_sandbox_ready() || !bakata_mp_sandbox_token_is_test($bearer)) {
+    if (!bakata_mp_sandbox_configured() || !bakata_mp_sandbox_token_is_test($bearer)) {
+        return false;
+    }
+    // Read-only verification must remain possible before payment admission.
+    if ($method === 'GET' && $query === '' && $path === '/users/me') {
+        return true;
+    }
+    if (!bakata_mp_sandbox_ready()) {
         return false;
     }
 
     if ($method === 'GET'
         && $path === '/plugins-credentials-wrapper/credentials'
         && preg_match('/\Apublic_key=(?:APP_USR|TEST)-[A-Za-z0-9_-]{8,256}\z/D', $query) === 1) {
-        return true;
-    }
-    if ($method === 'GET' && $query === '' && $path === '/users/me') {
         return true;
     }
     if ($method === 'POST' && $query === '' && $path === '/v1/asgard/preferences') {
@@ -300,14 +340,14 @@ add_action('admin_notices', static function () {
     $identity = bakata_mp_sandbox_identity();
     $ready = bakata_mp_sandbox_ready();
     $class = $ready ? 'notice notice-success' : 'notice notice-error';
-    $seller = $identity['test_user'] ? 'test_user confirmado' : 'vendedor de prueba NO confirmado';
+    $seller = $ready ? 'test_user verificado por API' : 'vendedor de prueba NO verificado por API';
     $message = sprintf(
         'Mercado Pago sandbox local: %s; modo prueba %s; token de prueba %s; colisión con producción %s. %s',
         $seller,
         $identity['test_mode'] ? 'forzado' : 'NO',
         $identity['has_test_token'] ? 'presente' : 'ausente',
         $identity['token_collision'] ? 'SÍ' : 'no',
-        $ready ? 'Pagos sandbox habilitados solo para productos QA-SYN.' : 'Pagos deshabilitados hasta vincular y verificar la cuenta de prueba.'
+        $ready ? 'Pagos sandbox habilitados solo para productos QA-SYN.' : 'Pagos deshabilitados hasta vincular y ejecutar verify-seller (vigencia 15 minutos).'
     );
     echo '<div class="' . esc_attr($class) . '"><p>' . esc_html($message) . '</p></div>';
 });
@@ -333,9 +373,11 @@ if (defined('WP_CLI') && WP_CLI) {
     });
 
     WP_CLI::add_command('mp-sandbox-verify-seller', static function () {
-        if (!bakata_mp_sandbox_ready()) {
-            WP_CLI::error('Sandbox identity is not ready (test mode, test user or test token missing).');
+        delete_transient(BAKATA_MP_SANDBOX_SELLER_PROOF);
+        if (!bakata_mp_sandbox_configured()) {
+            WP_CLI::error('Sandbox identity is not configured (test mode, test user or test token missing).');
         }
+        $binding = bakata_mp_sandbox_proof_binding();
         $response = wp_remote_get('https://api.mercadopago.com/users/me', [
             'timeout' => 20,
             'redirection' => 0,
@@ -363,11 +405,17 @@ if (defined('WP_CLI') && WP_CLI) {
             'test_user' => in_array('test_user', $tags, true),
             'expected_match' => $expected === '' ? null : hash_equals($expected, $observed),
         ], JSON_UNESCAPED_SLASHES));
-        if (!in_array('test_user', $tags, true)) {
-            WP_CLI::error('The linked seller is not a Mercado Pago test user; checkout stays disabled.');
+        if (!bakata_mp_sandbox_seller_valid($data)) {
+            WP_CLI::error('Seller is not a verified Colombian test identity or expected seller does not match.');
         }
-        if ($expected !== '' && !hash_equals($expected, $observed)) {
-            WP_CLI::error('The linked seller does not match BAKATA_MP_EXPECTED_SELLER_ID.');
+        if (!bakata_mp_sandbox_configured() || !hash_equals($binding, bakata_mp_sandbox_proof_binding())) {
+            WP_CLI::error('Seller configuration changed during verification.');
+        }
+        if (!set_transient(BAKATA_MP_SANDBOX_SELLER_PROOF, [
+            'binding' => $binding,
+            'expires_at' => time() + BAKATA_MP_SANDBOX_SELLER_PROOF_TTL,
+        ], BAKATA_MP_SANDBOX_SELLER_PROOF_TTL)) {
+            WP_CLI::error('Seller verification proof could not be persisted.');
         }
     });
 }
