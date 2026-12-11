@@ -17,6 +17,53 @@ final class DropifyDraftImport
         return $value;
     }
 
+    private static function optionalText($value,int $limit=200): string
+    {
+        try { return self::text($value,$limit); }
+        catch (\RuntimeException $e) { return ''; }
+    }
+
+    private static function sourceCategories(object $source): array
+    {
+        $names=[];
+        foreach (array_slice((array)($source->categories??[]),0,100) as $cat) {
+            $name=self::optionalText(is_object($cat)?($cat->name??null):$cat);
+            if ($name!=='') { $names[$name]=$name; }
+        }
+        return array_values($names);
+    }
+
+    /**
+     * Resolve unlabeled single-option variants from the declared parent
+     * attribute or the consistent labels of other selected variants.
+     * If all single options are unlabeled, preserve the original values
+     * under the neutral local label Opción. Never guess multi-axis labels.
+     */
+    private static function singleOptionLabel(object $source,array $wanted): string
+    {
+        $labels=[]; $count=0;
+        foreach ((array)($source->variations??[]) as $variant) {
+            if (!is_object($variant) || !in_array(self::id($variant->id??''),$wanted,true)) { continue; }
+            $attrs=(array)($variant->attribute_values??[]);
+            if (count($attrs)!==1) { return ''; }
+            $attr=reset($attrs);
+            if (!is_object($attr)) { return ''; }
+            $label=self::optionalText($attr->attribute_name??null,100);
+            if ($label!=='') { $labels[$label]=$label; }
+            ++$count;
+        }
+        if ($count!==count($wanted) || count($labels)>1) { return ''; }
+        $declared=(array)($source->attributes??[]);
+        if (count($declared)>1) { return ''; }
+        if (count($declared)===1) {
+            $attr=reset($declared);
+            $name=self::optionalText(is_object($attr)?($attr->description??null):null,100);
+            if ($name!=='') { $labels[$name]=$name; }
+        }
+        if (count($labels)>1) { return ''; }
+        return $labels?reset($labels):'Opción';
+    }
+
     private static function id($value): int
     {
         if (!is_scalar($value) || !preg_match('/\A[1-9][0-9]{0,11}\z/D', (string)$value)) {
@@ -217,6 +264,10 @@ final class DropifyDraftImport
             'Incomplete variation attributes'=>'Una variante tiene atributos incompletos (D30).',
             'Simple product has no variants'=>'El producto simple no admite variantes (D31).',
             'Cannot reserve import'=>'No se pudo reservar la importación (D32).',
+            'Invalid store name'=>'Nombre de tienda inválido (D33).',
+            'Invalid product name'=>'Nombre de producto inválido (D34).',
+            'Invalid variation attribute name'=>'Falta el nombre de un atributo y no se puede determinar con certeza (D35).',
+            'Invalid variation attribute value'=>'Una variante tiene un valor de atributo vacío o inválido (D36).',
         ][$e->getMessage()]??'Error interno de importación (D00).';
     }
 
@@ -244,7 +295,8 @@ final class DropifyDraftImport
             $id=self::id($product);
             $sid=self::id($store[0]->id ?? '');
             if ($sid!==self::id($_REQUEST['store'] ?? '')) { throw new \RuntimeException('Store mismatch'); }
-            $storeName=self::text($store[0]->store ?? '');
+            try { $storeName=self::text($store[0]->store ?? ''); }
+            catch (\RuntimeException $e) { throw new \RuntimeException('Invalid store name'); }
             $lock='bk_draft_'.substr(hash('sha256',DB_NAME.':'.$wpdb->prefix.':'.$sid.':'.$id),0,48);
             if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,0)',$lock))!=='1') {
                 $lock=null; throw new \RuntimeException('Import already running');
@@ -260,7 +312,8 @@ final class DropifyDraftImport
             self::retireDeletedReceipt($receipt,$sid,$id);
             $source=$model->getProduct($id,$store[0]->token);
             if (!is_object($source) || self::id($source->id ?? '')!==$id) { throw new \RuntimeException('Provider detail unavailable'); }
-            $name=self::text($source->name ?? '');
+            try { $name=self::text($source->name ?? ''); }
+            catch (\RuntimeException $e) { throw new \RuntimeException('Invalid product name'); }
             try { $sku=self::text($source->sku ?? '',100); }
             catch (\RuntimeException $e) { throw new \RuntimeException('Parent SKU missing or invalid'); }
             $type=$source->type ?? '';
@@ -268,16 +321,14 @@ final class DropifyDraftImport
             if (wc_get_product_id_by_sku($sku)) { throw new \RuntimeException('Parent SKU already exists locally'); }
             $description=$source->description ?? '';
             if (!is_string($description) || strlen($description)>200000) { throw new \RuntimeException('Invalid description'); }
-            $categories=[];
-            foreach ((array)($source->categories ?? []) as $cat) {
-                if (is_object($cat) && isset($cat->name)) { $categories[]=self::text($cat->name); }
-            }
+            $categories=self::sourceCategories($source);
             $photoUrls=self::imageReferences($source);
             $rows=[]; $attributes=[]; $seen=[]; $tuples=[];
             if ($type==='VARIABLE') {
                 if (!is_array($selected) || count($selected)<1 || count($selected)>100) { throw new \RuntimeException('Select 1–100 variants'); }
                 $wanted=array_map([self::class,'id'],$selected);
                 if (count(array_unique($wanted))!==count($wanted)) { throw new \RuntimeException('Duplicate selection'); }
+                $singleLabel=self::singleOptionLabel($source,$wanted);
                 foreach ((array)($source->variations ?? []) as $variant) {
                     $vid=self::id($variant->id ?? '');
                     if (!in_array($vid,$wanted,true)) { continue; }
@@ -290,9 +341,12 @@ final class DropifyDraftImport
                     if (wc_get_product_id_by_sku($vsku)) { throw new \RuntimeException('Variation SKU already exists locally'); }
                     $seen[$key]=true; $values=[];
                     foreach ((array)($variant->attribute_values ?? []) as $attr) {
-                        $label=self::text($attr->attribute_name ?? '',100);
+                        $label=self::optionalText($attr->attribute_name??null,100);
+                        if ($label==='') { $label=$singleLabel; }
+                        if ($label==='') { throw new \RuntimeException('Invalid variation attribute name'); }
                         $slug=sanitize_title($label);
-                        $value=self::text($attr->value ?? '',100);
+                        $value=self::optionalText($attr->value??null,100);
+                        if ($value==='') { throw new \RuntimeException('Invalid variation attribute value'); }
                         if (!$slug || isset($values[$slug]) || (isset($attributes[$slug]) && $attributes[$slug]['name']!==$label)) {
                             throw new \RuntimeException('Ambiguous variation attributes');
                         }
