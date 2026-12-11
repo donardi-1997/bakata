@@ -165,6 +165,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(receive.call_args.kwargs["pin"],result["selected_artifact_pin"])
             binding=result["preparation_binding"]
             self.assertEqual(binding["receipt_sha256"],release.digest(receipt))
+            self.assertEqual(binding["github_artifact_sha256"], "a"*64)
+            import bakata_ops_deploy as deploy
+            request = deploy.build(result, deploy.AUTHORIZATION[target])
+            self.assertEqual(request["artifact_sha256"], "a"*64)
+            self.assertFalse(request["deployment_authorized"])
             self.assertEqual(binding["binding_sha256"],release.digest({k:v for k,v in binding.items() if k!="binding_sha256"}))
             self.assertEqual(binding["target"],target)
             self.assertFalse(binding["deployment_authorized"])
