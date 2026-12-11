@@ -80,6 +80,13 @@ final class CatalogProxy
         if (!is_string($body) || strlen($body) > 65536) {
             return $denied();
         }
+        // Preserve WordPress HTTP API's actual caller identity and Requests transport.
+        // Never fabricate a browser identity or forward cookies.
+        $userAgent = $args['user-agent'] ?? ('WordPress/' . get_bloginfo('version') . '; ' . get_bloginfo('url'));
+        if (!is_string($userAgent) || $userAgent === '' || strlen($userAgent) > 512
+            || preg_match('/[\x00-\x1f\x7f]/', $userAgent)) {
+            return $denied();
+        }
         $responseBody = '';
         $responseHeaders = [];
         $headerBytes = 0;
@@ -108,6 +115,9 @@ final class CatalogProxy
                 CURLOPT_TIMEOUT => 20,
                 CURLOPT_CUSTOMREQUEST => $method,
                 CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_USERAGENT => $userAgent,
+                CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+                CURLOPT_ENCODING => '',
                 CURLOPT_SUPPRESS_CONNECT_HEADERS => true,
                 CURLOPT_WRITEFUNCTION => static function ($curl, string $data) use (&$responseBody): int {
                     if (strlen($responseBody) + strlen($data) > 524288) {
