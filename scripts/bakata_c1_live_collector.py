@@ -119,6 +119,9 @@ def file_hashes(identity):
 
 
 def active_actions(database_id, policy):
+    j.require(j.is_id(database_id) and isinstance(policy.get("database"),str)
+              and TOKEN.fullmatch(policy["database"]) and isinstance(policy.get("prefix"),str)
+              and PREFIX.fullmatch(policy["prefix"]),"c1-live-count-binding-invalid")
     # Schema/table identifiers have been validated; shell expands only the
     # existing DB password inside the exact DB container, never in output.
     sql=("SET SESSION TRANSACTION READ ONLY;START TRANSACTION;"
@@ -137,7 +140,10 @@ def collect(*, transaction, identity, database_id, release, releases):
     """Return a verified observation; never a deployment/activation decision."""
     j.require(os.geteuid()==0 and Path("/proc/sys/kernel/hostname").read_text().strip()==up.HOST,
               "wrong-host")
-    j.require(all(j.is_id(v) for v in (transaction,identity,database_id))
+    j.require(type(releases) in (tuple,list) and 1<=len(releases)<=2
+              and all(isinstance(n,str) and up.RELEASE_NAME.fullmatch(n) for n in releases)
+              and len(set(releases))==len(releases)
+              and all(j.is_id(v) for v in (transaction,identity,database_id))
               and len({transaction,identity,database_id})==3
               and isinstance(release,str) and up.RELEASE_NAME.fullmatch(release)
               and release in releases,"c1-live-input-invalid")
