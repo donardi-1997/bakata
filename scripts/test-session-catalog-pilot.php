@@ -4,8 +4,10 @@ namespace Bakata\Core\Intelligence {
     final class VisibleCatalogPanel {
         public static function decode(string $json,int $now): array { return json_decode($json,true,12,JSON_THROW_ON_ERROR)['rows']; }
         public static bool $fail=false;
+        public static array $writes=[];
         public static function persist(array $rows,int $owner): array {
             if (self::$fail) throw new \RuntimeException('Synthetic archive failure');
+            self::$writes[]=array_column($rows,'external_id');
             return ['inserted'=>count($rows),'replayed'=>0];
         }
     }
@@ -39,15 +41,18 @@ namespace {
     }
     final class JPIODFW_ProductsModel {
         public static array $offsets=[];
+        public static array $sizes=[];
+        public static ?string $failure=null;
         public static bool $fail=false;
         public static bool $bad_projection=false;
         public static function GetInstance(): self {return new self();}
-        public function getProducts(...$args): array {
-            self::$offsets[]=$args[1];
+        public function getProducts(...$args): array|string {
+            self::$offsets[]=$args[1];self::$sizes[]=$args[0];
+            if(self::$failure!==null)return self::$failure;
             if(self::$fail)return ['isSuccess'=>false];
             if(self::$bad_projection)return ['isSuccess'=>true,'objects'=>[(object)['id'=>'1']]];
             $rows=[];
-            for($i=1;$i<=10;$i++)$rows[]=(object)['id'=>(string)($args[1]+$i),'name'=>'Synthetic','store'=>(object)['id'=>2,'store'=>'bakata.store']];
+            for($i=1;$i<=$args[0];$i++)$rows[]=(object)['id'=>(string)($args[1]+$i),'name'=>'Synthetic','store'=>(object)['id'=>2,'store'=>'bakata.store']];
             return ['isSuccess'=>true,'objects'=>$rows];
         }
     }
@@ -150,5 +155,38 @@ namespace {
     ck(!request('status')['can_recover']&&$GLOBALS['checkpoint']['attempt_phase']==='provider-unconfirmed','Failure consumes grant');
     request('recover',['expected_page'=>'3','confirm'=>'repeat-once'],false);
     ck(count(JPIODFW_ProductsModel::$offsets)===$count+2,'No second call after success or failure');
-    echo "Session catalog pilot range, diagnostic and manual recovery tests PASS\n";
+    // A new grant is bound to a failed legacy recovery, never the old grant.
+    $failed=checkpoint(2,10,'reserved')+['attempt_phase'=>'provider-unconfirmed'];
+    define('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY',['page'=>3,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($failed))]);
+    $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$fail=false;
+    $n=count(JPIODFW_ProductsModel::$offsets);$writes=count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes);
+    ck(request('status')['recovery_part']===1,'First half authorized');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    $s=request('recover',['expected_page'=>'3','confirm'=>'split-1']);
+    ck($s['pages']===2&&$s['unique']===20&&$s['staged_count']===5&&$s['attempt_phase']==='split-first-confirmed'&&!$s['can_recover'],'First half staged without advancing');
+    ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===$writes,'First half not archived');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    $GLOBALS['checkpoint']['at']=0; // synthetic passage of cooldown
+    ck(request('status')['recovery_part']===2,'Second half authorized');
+    request('recover',['expected_page'=>'3','confirm'=>'split-1'],false);
+    $s=request('recover',['expected_page'=>'3','confirm'=>'split-2']);
+    ck($s['pages']===3&&$s['unique']===30&&$s['can_start']&&!$s['can_recover']&&!isset($GLOBALS['checkpoint']['split_stage']),'Both halves committed');
+    ck(array_slice(JPIODFW_ProductsModel::$offsets,$n)===[20,25]&&array_slice(JPIODFW_ProductsModel::$sizes,$n)===[5,5],'Exact split offsets and sizes');
+    ck(count(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===$writes+1&&end(\Bakata\Core\Intelligence\VisibleCatalogPanel::$writes)===array_map('strval',range(21,30)),'Single archive batch');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    // Independent failure fixture: failed first half consumes the grant, no second query.
+    $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$failure='Consulta de catálogo rechazada (HTTP 429).';
+    request('recover',['expected_page'=>'3','confirm'=>'split-1'],false);
+    $s=request('status');ck(!$s['can_recover']&&$s['provider_failure']==='http-429'&&$s['pages']===2,'Sanitized failure and stop');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    ck(count(JPIODFW_ProductsModel::$offsets)===$n+3,'No retry or automatic second call');
+    $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$failure=null;
+    request('recover',['expected_page'=>'3','confirm'=>'split-1']);
+    $GLOBALS['checkpoint']['at']=0;
+    JPIODFW_ProductsModel::$failure='No se pudo consultar el catálogo.';
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    $s=request('status');ck(!$s['can_recover']&&$s['staged_count']===5&&$s['pages']===2&&$s['provider_failure']==='transport','Second half failure preserves staging and blocks');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    ck(count(JPIODFW_ProductsModel::$offsets)===$n+5,'No repeat after second failure');
+    echo "Session catalog pilot range, diagnostic, manual and split recovery tests PASS\n";
 }

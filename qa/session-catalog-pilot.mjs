@@ -10,12 +10,12 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false;
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0;
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
-      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&phase==='legacy-unknown'};
+      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:null,staged_count:stagedCount};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
@@ -36,8 +36,10 @@ try {
     }else if(op==='pause'||op==='resume'){
       assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);paused=op==='pause';
     }else if(op==='recover'){
-      assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));assert.equal(p.get('confirm'),'repeat-once');
-      recoverAllowed=false;pages++;state='ready';
+      assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));
+      assert.equal(p.get('confirm'),splitPart?'split-'+splitPart:'repeat-once');
+      if(splitPart===1){phase='split-first-confirmed';stagedCount=5;splitPart=0;recoverAllowed=false;}
+      else {recoverAllowed=false;splitPart=0;stagedCount=0;pages++;state='ready';}
     }else assert.equal(op,'status');
     return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
   });
@@ -90,6 +92,26 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
   assert.deepEqual(calls.slice(beforeRecovery).map(x=>x[0]),['recover']);
   assert(await start.isEnabled());assert(await recover.isHidden());
+  pages=606;state='reserved';phase='provider-unconfirmed';recoverAllowed=true;splitPart=1;
+  await refresh.click();
+  const half1=panel.getByRole('button',{name:'Recuperar parte 1 de 2'});
+  await half1.waitFor({state:'visible'});
+  page.once('dialog',dialog=>dialog.accept());
+  const splitBefore=calls.length;
+  await half1.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="message"]')?.textContent.includes('Primera mitad validada'));
+  assert.equal(await panel.locator('[data-bk="last"]').innerText(),'606');
+  assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover']);
+  assert(await start.isDisabled());assert(await half1.isHidden());
+  splitPart=2;recoverAllowed=true;
+  await refresh.click();
+  const half2=panel.getByRole('button',{name:'Recuperar parte 2 de 2'});
+  await half2.waitFor({state:'visible'});
+  page.once('dialog',dialog=>dialog.accept());
+  await half2.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
+  assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover','status','recover']);
+  assert(await start.isEnabled());
   assert.deepEqual(errors,[]);
   console.log('Session catalog pilot browser fixture PASS');
 } finally {await browser.close();}
