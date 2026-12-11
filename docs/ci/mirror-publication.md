@@ -210,3 +210,16 @@ and SQL smoke. This is not a reproducible release: APT repositories and
 Go toolchain download evidence require a separately reviewed build lock.
 BuildKit inventory identifies four CNI binaries, runc, buildkitd and BusyBox;
 a coordinated source rebuild is still required. No publication, no PROD/TEST.
+
+## MariaDB source identity correction
+
+Run 48885040325 stopped before compilation: the pinned MariaDB leaf reports
+exactly 1.20 (go1.24.6 on linux/amd64; gc), not the assumed gosu 1.19.
+Use the independently resolved upstream gosu 1.20 commit
+29b939aa5bd4dc588af765b8248f6e39150d2565 (version.go and go.mod checked).
+Require both exact old and rebuilt version output and preserve early build
+evidence on failure. Do not downgrade or bypass identity checks. Existing
+strict scan, privilege-drop and database smoke gates remain unchanged.
+Run 48885040093: version-specific WordPress 7.1.5/PHP 8.3.37 FPM diagnostic
+passed strict scan, FPM config and required extension checks; HTTP/FastCGI
+integration is still pending. No publication or production authorization.
