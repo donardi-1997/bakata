@@ -146,6 +146,11 @@ companion=/var/www/html/wp-content/mu-plugins/bakata-c1-bridge/guard.php
 native=/var/www/html/wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php
 check_phase() {
     local phase=$1 expected=$2
+    for i in $(seq 1 30); do
+        if docker exec --user 33:33 "$wp" php -r '$s=@fsockopen("127.0.0.1",80,$errno,$errstr,1); if (!$s) exit(2); fclose($s);' >/dev/null 2>&1; then break; fi
+        test "$i" -lt 30
+        sleep 1
+    done
     # Confirm the original database container remains running, and both
     # services are internal-only with no published ports.
     test "$(docker inspect --format '{{.Id}}' "$db")" = "$db_id"
