@@ -12,7 +12,6 @@ No production entrypoint or activation authority. Before use the complete
 backend must verify network name-to-ID independently for stopped endpoints,
 actual image ID, both journal states, policy custody, aliases, guard ordering
 and operations lock. Initial stage-2 activation must pin both static endpoints. An active-C1
-release refuses an original with dynamic base IP before parking. The transient env file stays root-private under /run; abnormal
-termination cleanup still requires review. Do not enable the existing release
+release refuses an original with dynamic base IP before parking. C1 uses an anonymous Linux memfd inherited only by the Docker create subprocess; no named secret file persists after process exit. The existing non-C1 adapter keeps its original private-file behavior. Do not enable the existing release
 gate or deploy this candidate until a native WordPress/MariaDB rehearsal and
 host package reconciliation succeed.

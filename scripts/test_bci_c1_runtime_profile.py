@@ -76,6 +76,21 @@ class RuntimeProfileTests(unittest.TestCase):
         with self.assertRaises(base.RuntimeAdapterError):
             runtime._validate(value, release)
 
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux anonymous environment custody")
+    def test_anonymous_descriptor_passed_only_to_docker_create(self):
+        runtime = CommerceRuntime(record())
+        config = {"Env": ["WORDPRESS_DB_PASSWORD="+SECRET]}
+        with runtime._environment_file(config) as path:
+            fd = int(path.name)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with patch("bakata_c1_runtime_profile.subprocess.run", return_value=Mock(returncode=0, stdout=b"id")) as run:
+                runtime.run("create", "--env-file", str(path))
+                self.assertEqual(run.call_args.kwargs["pass_fds"], (fd,))
+                with self.assertRaises(base.RuntimeAdapterError):
+                    runtime.run("inspect", "foreign")
+        self.assertFalse(path.exists())
+        self.assertIsNone(runtime._env_fd)
+
     def test_no_release_apply_and_native_verification_delegation(self):
         row = ledger.advance(record(), "candidate-recorded", ident(9))
         runtime = CommerceRuntime(row)
@@ -88,7 +103,7 @@ class RuntimeProfileTests(unittest.TestCase):
             verify.assert_called_once_with(ident(9), release)
         self.assertIn("--user", runtime.run.call_args.args)
 
-    @unittest.skipUnless(os.name == "posix", "private environment custody")
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux anonymous environment custody")
     def test_create_preserves_template_and_adds_only_pinned_mount_and_label(self):
         row = record()
         with tempfile.TemporaryDirectory() as folder:
@@ -113,7 +128,7 @@ class RuntimeProfileTests(unittest.TestCase):
             self.assertIn("bakata.c1.transaction="+row["transaction"], args)
             self.assertIn("type=bind,source="+up.C1_CLIENT_SOURCE+",target="+up.C1_CLIENT_TARGET+",readonly", args)
             self.assertIn(row["base_ip"], args)
-            self.assertEqual(list(runtime.state.iterdir()), [])
+            self.assertFalse(runtime.state.exists())
             value["Config"]["Env"].append("BROKEN=a\nb")
             with self.assertRaisesRegex(base.RuntimeAdapterError, "environment-format"):
                 runtime.create_candidate(value, new)

@@ -13,6 +13,7 @@ unverifiable restoration raises, leaving the executor's durable latch in
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -268,8 +269,8 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
     def _extra_create_args(self, template, release):
         return []
 
-    def create(self, name, template, release, address=None):
-        config, host = self._validate(template, self.release_of(template))
+    @contextlib.contextmanager
+    def _environment_file(self, config):
         self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         _require(not self.state.is_symlink()
                 and self.state.stat().st_uid == getattr(os, "geteuid", lambda: 0)()
@@ -284,6 +285,13 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
                 stream.write(("\n".join(config["Env"]) + "\n").encode())
                 stream.flush()
                 os.fsync(stream.fileno())
+            yield envfile
+        finally:
+            shutil.rmtree(envdir, ignore_errors=True)
+
+    def create(self, name, template, release, address=None):
+        config, host = self._validate(template, self.release_of(template))
+        with self._environment_file(config) as envfile:
             args = ["create", "--name", name, "--network", self.network]
             if address is not None:
                 try:
@@ -334,8 +342,6 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
             args.append(self.image)
             args.extend(config.get("Cmd") or [])
             return self.run(*args)
-        finally:
-            shutil.rmtree(envdir, ignore_errors=True)
 
     def stop(self, name, timeout=20):
         if self.inspect(name):

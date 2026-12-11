@@ -4,7 +4,10 @@ No CLI, activation or release wiring. A reviewed backend must independently
 verify named network IDs, both journals, actual image ID, custody and lock
 before using these primitives. This is not a second deployment system.
 """
+import contextlib
 import copy
+import os
+import subprocess
 from pathlib import Path
 
 import bakata_prod_runtime_adapter as base
@@ -77,6 +80,37 @@ class CommerceRuntime(base.RuntimeAdapter):
                                              Networks={k: v for k, v in nets.items() if k != up.C1_APP}))
         return super()._validate(standard, expected)
 
+    @contextlib.contextmanager
+    def _environment_file(self, config):
+        # Linux anonymous memory file. No persistent pathname or credential
+        # cleanup transaction even if the writer dies before its finally block.
+        base._require(hasattr(os, "memfd_create"), "c1-anonymous-env-required")
+        fd = os.memfd_create("bakata-c1-env", os.MFD_CLOEXEC)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(os.dup(fd), "wb") as stream:
+                stream.write(("\n".join(config["Env"]) + "\n").encode())
+                stream.flush()
+            os.lseek(fd, 0, os.SEEK_SET)
+            self._env_fd = fd
+            yield Path("/proc/self/fd") / str(fd)
+        finally:
+            self._env_fd = None
+            os.close(fd)
+
+    def run(self, *args, input=None, timeout=120):
+        fd = getattr(self, "_env_fd", None)
+        if fd is None:
+            return super().run(*args, input=input, timeout=timeout)
+        base._require(args[0] == "create" and "--env-file" in args
+                      and args[args.index("--env-file")+1] == str(Path("/proc/self/fd")/str(fd)),
+                      "c1-anonymous-env-operation-refused")
+        process = subprocess.run([self.docker, *args], input=input,
+                                 capture_output=True, timeout=timeout, pass_fds=(fd,))
+        if process.returncode:
+            raise base.RuntimeAdapterError("docker-operation-failed")
+        return process.stdout
+
     def _creation_labels(self, config):
         labels = super()._creation_labels(config)
         labels["bakata.c1.transaction"] = self.record["transaction"]
@@ -90,7 +124,7 @@ class CommerceRuntime(base.RuntimeAdapter):
 
         Capture original before detaching to preserve aliases and environment.
         This must be called only after the prepared journal has been fsynced.
-        No credentials are printed. Existing 0600 environment file is in /run.
+        No credentials are printed or written to named files.
         """
         r = self.record
         base._require(r["phase"] == "prepared" and r["candidate_id"] is None,
