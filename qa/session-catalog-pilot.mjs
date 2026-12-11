@@ -10,11 +10,11 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false;
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown';
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
-      authorization_required:false,wait:0,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
+      authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
       can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused};
   };
   let release,arrived;
@@ -50,6 +50,13 @@ try {
   assert(await start.isDisabled());assert(await resume.isDisabled());assert(await pause.isDisabled());
   assert.deepEqual(calls.map(x=>x[0]),['status']);
   assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'60.6');
+  assert.match(await panel.locator('[data-bk="message"]').innerText(),/Página 607 pendiente de conciliación.*Etapa del intento anterior no registrada/);
+  for(const [value,expected] of [['provider-unconfirmed','Respuesta del proveedor no confirmada'],['projection-unconfirmed','Validación de los productos no confirmada'],['archive-unconfirmed','Persistencia de la página no confirmada'],['checkpoint-unconfirmed','avance del checkpoint no confirmado']]){
+    phase=value;await refresh.click();
+    await page.waitForFunction(text=>document.querySelector('[data-bk="message"]')?.textContent.includes(text),expected);
+    assert(await start.isDisabled());assert(await resume.isDisabled());
+  }
+  assert(calls.every(x=>x[0]==='status'));
   // A synthetic operator reconciliation is deliberately outside this UI.
   state='ready';await refresh.click();await start.waitFor();await until.fill('609');
   assert.equal(await panel.getByLabel('Desde página').inputValue(),'607');
