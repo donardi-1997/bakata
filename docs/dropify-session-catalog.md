@@ -22,3 +22,6 @@ Cron con identidad de servicio autorizada, scope de lectura, presupuesto, audito
 
 ## Estado
 Alcance actualizado y auditoría del código instalado; captura masiva aún no implementada ni desplegada. No se hicieron nuevas consultas a Dropi ni mutaciones de producción. Primero resolver paginación y proyección segura, integrar y probar la captura en sesión real. P0 visualización de imágenes, envíos y pagos permanecen pendientes en checklist comercial.
+
+## Primer cambio de código — paginación e higiene
+Se añadió scripts/bakata_dropify_catalog_hygiene_patch.py, anclado a los SHA de los dos archivos realmente instalados. Corrige el offset candidato para páginas posteriores; valida respuesta HTTP 200 y estructura del listado; conserva una sola petición mediante el conector actual y devuelve solo los campos de tienda necesarios, no la fila de token. Elimina registros de respuestas completas y shops del listado y errores crudos de ese método. No modifica reglas C1, importador ni sincronización. El listado todavía contiene los campos de producto necesarios para el diálogo nativo; no se debe capturar el DOM opaco ni el objeto completo del proveedor. No se han purgado registros históricos ni rotado credenciales. Prueba real de páginas y compatibilidad del diálogo aún obligatoria; el cambio no habilita captura masiva.
