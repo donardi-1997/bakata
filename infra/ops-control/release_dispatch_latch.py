@@ -1,0 +1,180 @@
+"""Durable production dispatch latch candidate, not connected to execution.
+
+S3 conditional writes serialize control-plane claims across processes. The
+existing host lock remains mandatory. No TTL, deletion, SSM or dispatch here.
+Clients and stored reservations must originate from trusted backend adapters.
+"""
+import datetime as dt
+import hashlib
+import re
+import secrets
+
+import release_request_api as requests
+
+KEY = "observability/releases/production/dispatch-latch.json"
+SCHEMA = "bakata-control-prod-dispatch-latch-v1"
+COMMAND = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+ETAG = re.compile(r'"[0-9a-f]{32}"')
+FIELDS = frozenset(("schema", "target", "correlation_id", "request_sha256",
+                    "generation", "nonce", "run_id", "run_attempt", "phase",
+                    "command_id", "updated_at", "execution_authorized"))
+NEXT = {"reserved": {"send-intent", "cancelled-before-send"},
+        "send-intent": {"command-recorded", "reconciliation-required"},
+        "command-recorded": {"reconciliation-required"},
+        "reconciliation-required": set(), "cancelled-before-send": set()}
+
+
+class Blocked(RuntimeError):
+    """Do not retry automatically or proceed to SSM on any latch error."""
+
+
+def _hex(value):
+    return requests._matches(value, requests.CID)
+
+
+def _stamp(now):
+    if not isinstance(now, dt.datetime) or now.tzinfo is None:
+        raise Blocked("latch-invalid-clock")
+    return now.astimezone(dt.timezone.utc).isoformat()
+
+
+def _validate(row):
+    if (type(row) is not dict or set(row) != FIELDS
+            or row.get("schema") != SCHEMA or row.get("target") != "production"
+            or row.get("execution_authorized") is not False
+            or not all(_hex(row.get(k)) for k in ("correlation_id", "request_sha256", "nonce"))
+            or not all(requests._positive(row.get(k)) for k in ("generation", "run_id", "run_attempt"))
+            or not isinstance(row.get("phase"), str) or row["phase"] not in NEXT):
+        raise Blocked("latch-invalid")
+    phase, command = row["phase"], row["command_id"]
+    if ((phase == "command-recorded" and not requests._matches(command, COMMAND))
+            or (phase in ("reserved", "send-intent", "cancelled-before-send") and command is not None)
+            or (phase == "reconciliation-required" and command is not None
+                and not requests._matches(command, COMMAND))):
+        raise Blocked("latch-invalid")
+    try:
+        stamp = dt.datetime.fromisoformat(row["updated_at"])
+        if _stamp(stamp) != row["updated_at"]:
+            raise ValueError("noncanonical")
+    except (TypeError, ValueError, OverflowError):
+        raise Blocked("latch-invalid") from None
+    return row
+
+
+def _version(value):
+    if (not isinstance(value, str) or not 0 < len(value) <= 1024 or value == "null"
+            or any(not 33 <= ord(c) <= 126 for c in value)):
+        raise Blocked("latch-version-unverified")
+    return value
+
+
+class DispatchLatch:
+    def __init__(self, client):
+        self.client = client
+
+    def inspect(self):
+        body = None
+        try:
+            obj = self.client.get_object(Bucket=requests.BUCKET, Key=KEY,
+                         ExpectedBucketOwner=requests.ACCOUNT, ChecksumMode="ENABLED")
+            body = obj["Body"]
+            size = obj.get("ContentLength")
+            etag = obj.get("ETag")
+            version = _version(obj.get("VersionId"))
+            if (type(size) is not int or not 0 < size <= requests.MAX_BYTES
+                    or not requests._matches(etag, ETAG)
+                    or obj.get("ContentType") != "application/json"
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or obj.get("DeleteMarker") is True):
+                raise Blocked("latch-invalid")
+            raw = body.read(requests.MAX_BYTES+1)
+            if (type(raw) is not bytes or len(raw) != size
+                    or obj.get("ChecksumSHA256") != requests._checksum(raw)):
+                raise Blocked("latch-invalid")
+            row = _validate(requests._json(raw))
+            if requests._canonical(row) != raw:
+                raise Blocked("latch-invalid")
+            return {"row": row, "etag": etag, "version_id": version}
+        except Exception as exc:
+            # A 403 or generic 404 is not proof of absence.
+            if requests._error_code(exc) == "NoSuchKey":
+                return None
+            raise Blocked("latch-read-unverified") from None
+        finally:
+            if body is not None:
+                body.close()
+
+    def _write(self, row, previous):
+        raw = requests._canonical(_validate(row))
+        checksum = requests._checksum(raw)
+        condition = {"IfNoneMatch": "*"} if previous is None else {"IfMatch": previous["etag"]}
+        try:
+            obj = self.client.put_object(Bucket=requests.BUCKET, Key=KEY, Body=raw,
+                      ExpectedBucketOwner=requests.ACCOUNT, ContentType="application/json",
+                      ServerSideEncryption="AES256", ChecksumAlgorithm="SHA256",
+                      ChecksumSHA256=checksum, **condition)
+            version = _version(obj.get("VersionId"))
+            etag = obj.get("ETag")
+            if (obj.get("ChecksumSHA256") != checksum
+                    or obj.get("ServerSideEncryption") != "AES256"
+                    or not requests._matches(etag, ETAG)
+                    or (previous is not None and (etag == previous["etag"]
+                        or version == previous["version_id"]))):
+                raise Blocked("latch-write-unverified")
+        except Exception:
+            # Conflict, timeout and lost response all block this caller. Never
+            # infer that it owns the claim, even if a later read matches.
+            raise Blocked("latch-reconciliation-required") from None
+        return {"row": row, "etag": etag, "version_id": version}
+
+    def reserve(self, reservation, *, run_id, run_attempt, now):
+        if type(reservation) is not dict:
+            raise Blocked("invalid-reservation")
+        try:
+            requests._validate_stored(reservation, reservation.get("correlation_id"))
+        except ValueError:
+            raise Blocked("invalid-reservation") from None
+        if not all(requests._positive(x) for x in (run_id, run_attempt)):
+            raise Blocked("invalid-run")
+        previous = self.inspect()
+        if previous is not None:
+            old = previous["row"]
+            if old["phase"] != "cancelled-before-send":
+                raise Blocked("target-held")
+            if (old["correlation_id"] == reservation["correlation_id"]
+                    or old["run_id"] == run_id):
+                raise Blocked("request-already-seen")
+        row = {"schema": SCHEMA, "target": "production",
+               "correlation_id": reservation["correlation_id"],
+               "request_sha256": hashlib.sha256(requests._canonical(reservation)).hexdigest(),
+               "generation": 1 if previous is None else previous["row"]["generation"]+1,
+               "nonce": secrets.token_hex(32), "run_id": run_id, "run_attempt": run_attempt,
+               "phase": "reserved", "command_id": None, "updated_at": _stamp(now),
+               "execution_authorized": False}
+        return self._write(row, previous)
+
+    def advance(self, claim, phase, *, now, command_id=None):
+        """Rehearsal transitions only. Record intent before future external send.
+
+        Cancellation is legal only before intent, by the current claim holder.
+        After intent there is intentionally no unlock path in this increment.
+        """
+        if type(claim) is not dict or set(claim) != {"row", "etag", "version_id"}:
+            raise Blocked("invalid-claim")
+        row = _validate(claim["row"])
+        current = self.inspect()
+        if current != claim:
+            raise Blocked("stale-claim")
+        if not isinstance(phase, str) or phase not in NEXT[row["phase"]]:
+            raise Blocked("invalid-latch-transition")
+        if phase == "command-recorded":
+            if not requests._matches(command_id, COMMAND):
+                raise Blocked("invalid-command")
+        elif command_id is not None:
+            raise Blocked("unexpected-command")
+        stamp = _stamp(now)
+        if dt.datetime.fromisoformat(stamp) < dt.datetime.fromisoformat(row["updated_at"]):
+            raise Blocked("latch-clock-regressed")
+        return self._write(dict(row, phase=phase, updated_at=stamp,
+                          command_id=command_id if phase == "command-recorded"
+                          else row["command_id"]), current)

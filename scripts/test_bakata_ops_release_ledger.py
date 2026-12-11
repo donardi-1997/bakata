@@ -270,5 +270,114 @@ class ReceiptTransportTests(unittest.TestCase):
             tx.proposed_session_policies(self.expected["correlation_id"], "null")
 
 
+
+class DispatchLatchTests(unittest.TestCase):
+    def setUp(self):
+        import datetime as dt
+        import io
+        import hashlib
+        from unittest.mock import Mock
+        import release_request_api as requests
+        import release_dispatch_latch as latch
+        self.latch=latch
+        self.requests=requests
+        self.now=dt.datetime(2026,12,11,16,0,tzinfo=dt.timezone.utc)
+        self.client=Mock()
+        self.store=latch.DispatchLatch(self.client)
+        self.obj=None
+        self.version=0
+        self.lose=False
+        class Missing(Exception):
+            response={"Error":{"Code":"NoSuchKey"}}
+        class Conflict(Exception):
+            response={"Error":{"Code":"PreconditionFailed"}}
+        def get(**kw):
+            if self.obj is None:
+                raise Missing()
+            return dict(self.obj,Body=io.BytesIO(self.obj["raw"]))
+        def put(**kw):
+            if self.obj is None:
+                if kw.get("IfNoneMatch")!="*":
+                    raise Conflict()
+            elif kw.get("IfMatch")!=self.obj["ETag"]:
+                raise Conflict()
+            self.version+=1
+            raw=kw["Body"]
+            self.obj={"raw":raw,"ETag":'"'+hashlib.md5(raw).hexdigest()+'"',
+                      "VersionId":str(self.version),"ContentLength":len(raw),
+                      "ContentType":"application/json","ServerSideEncryption":"AES256",
+                      "ChecksumSHA256":kw["ChecksumSHA256"]}
+            if self.lose:
+                raise TimeoutError("lost response")
+            return {k:self.obj[k] for k in ("ETag","VersionId","ChecksumSHA256","ServerSideEncryption")}
+        self.client.get_object.side_effect=get
+        self.client.put_object.side_effect=put
+
+    def reservation(self, sha=SHA):
+        return self.requests.reservation(
+            {"sha":sha,"target":"production","ci_run":5,"ci_attempt":1,
+             "publisher_run":7,"publisher_attempt":1,"artifact_id":9,
+             "github_digest":"sha256:"+"b"*64},
+            "12345678-1234-1234-1234-123456789abc", self.now)
+
+    def reserve(self, sha=SHA, run=101):
+        return self.store.reserve(self.reservation(sha),run_id=run,run_attempt=1,now=self.now)
+
+    def test_target_exclusive_and_no_expiry(self):
+        import datetime as dt
+        first=self.reserve()
+        self.assertFalse(first["row"]["execution_authorized"])
+        self.now+=dt.timedelta(days=30)
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+        self.client.put_object.assert_called_once()
+        self.assertEqual(self.store.inspect(),first)
+
+    def test_stale_claim_and_intent_block_cancel_and_retry(self):
+        first=self.reserve()
+        intent=self.store.advance(first,"send-intent",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"stale-claim"):
+            self.store.advance(first,"cancelled-before-send",now=self.now)
+        with self.assertRaises(self.latch.Blocked):
+            self.store.advance(intent,"cancelled-before-send",now=self.now)
+        recorded=self.store.advance(intent,"command-recorded",now=self.now,
+                        command_id="12345678-1234-1234-1234-123456789abc")
+        hold=self.store.advance(recorded,"reconciliation-required",now=self.now)
+        self.assertEqual(hold["row"]["command_id"],recorded["row"]["command_id"])
+        with self.assertRaises(self.latch.Blocked):
+            self.reserve(OTHER,102)
+
+    def test_pre_intent_cancel_can_allow_distinct_request(self):
+        first=self.reserve()
+        self.store.advance(first,"cancelled-before-send",now=self.now)
+        with self.assertRaisesRegex(self.latch.Blocked,"request-already-seen"):
+            self.reserve(SHA,102)
+        next_claim=self.reserve(OTHER,102)
+        self.assertEqual(next_claim["row"]["generation"],2)
+        self.assertNotEqual(first["row"]["nonce"],next_claim["row"]["nonce"])
+
+    def test_lost_write_response_and_corrupt_state_are_fail_closed(self):
+        self.lose=True
+        with self.assertRaisesRegex(self.latch.Blocked,"reconciliation-required"):
+            self.reserve()
+        self.lose=False
+        with self.assertRaisesRegex(self.latch.Blocked,"target-held"):
+            self.reserve(OTHER,102)
+        self.client.put_object.assert_called_once()
+        self.obj["ChecksumSHA256"]="wrong"
+        with self.assertRaisesRegex(self.latch.Blocked,"read-unverified"):
+            self.reserve(OTHER,102)
+        self.client.put_object.assert_called_once()
+
+    def test_competing_conditional_write_never_grants_claim(self):
+        first=self.reserve()
+        # Simulate a stale read by a competing worker, then the storage CAS.
+        from unittest.mock import patch
+        with patch.object(self.store,"inspect",return_value=None):
+            with self.assertRaisesRegex(self.latch.Blocked,"reconciliation-required"):
+                self.reserve(OTHER,102)
+        self.assertEqual(self.store.inspect(),first)
+
+
 if __name__ == "__main__":
     unittest.main()
