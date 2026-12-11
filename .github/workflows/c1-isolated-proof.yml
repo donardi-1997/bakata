@@ -19,6 +19,6 @@ jobs:
         run: |
           set -euo pipefail
           cp services/commerce-proxy/rehearse-ci.py "$RUNNER_TEMP/rehearse-ci.py"
-          git checkout --detach 833ce74d07c623556843ca0e12daeed1b7c376e6
+          git checkout --detach b1220f8d244dd864b6d47d41d677c03155580f7c
           cp "$RUNNER_TEMP/rehearse-ci.py" services/commerce-proxy/rehearse-ci.py
           python3 services/commerce-proxy/rehearse-ci.py

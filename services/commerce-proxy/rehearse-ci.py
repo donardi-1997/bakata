@@ -21,7 +21,7 @@ GATEWAY = PREFIX + "-gateway"
 CLIENT = PREFIX + "-client"
 PROVIDER = PREFIX + "-provider"
 VOLUME = PREFIX + "-fixture"
-CANDIDATE = "833ce74d07c623556843ca0e12daeed1b7c376e6"
+CANDIDATE = "b1220f8d244dd864b6d47d41d677c03155580f7c"
 receipt = {"candidate": CANDIDATE, "scope": "synthetic_internal_networks", "checks": {}, "cleanup": False}
 
 
