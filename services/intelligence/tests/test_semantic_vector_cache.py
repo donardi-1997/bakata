@@ -87,3 +87,49 @@ class CacheTests(unittest.TestCase):
         a=SemanticIndex(rows,Encoder(),now=NOW)
         b=SemanticIndex(rows,Encoder(),now=NOW,vectorized=True)
         self.assertEqual(a.retrieve(query(),now=NOW,min_cosine=.8),b.retrieve(query(),now=NOW,min_cosine=.8))
+
+    def test_vectorized_single_storage_across_batches_and_empty(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("Optional numpy")
+        from intelligence.international_semantic_match import DIM
+        rows=[row(i,"Bomba de vacío eléctrica portátil" if i%3 else "Organizador zapatos")
+              for i in range(1,66)]
+        scalar=SemanticIndex(rows,Encoder(),now=NOW)
+        enc=Encoder()
+        matrix=SemanticIndex(rows,enc,now=NOW,vectorized=True)
+        self.assertEqual([len(call) for call in enc.calls],[32,32,1])
+        self.assertEqual(matrix._vectors,[])
+        self.assertEqual(matrix._matrix.shape,(65,DIM))
+        self.assertEqual(matrix._matrix.dtype,np.dtype("float32"))
+        self.assertEqual(matrix._matrix.nbytes,65*DIM*4)
+        np.testing.assert_array_equal(matrix._matrix,np.array(scalar._vectors,dtype=np.float32))
+        self.assertEqual(matrix.retrieve(query(),now=NOW,min_cosine=.8),
+                         scalar.retrieve(query(),now=NOW,min_cosine=.8))
+        empty=SemanticIndex([],Encoder(),now=NOW,vectorized=True)
+        self.assertEqual(empty._matrix.shape,(0,DIM))
+        self.assertEqual(empty._vectors,[])
+        self.assertEqual(empty.retrieve(query(),now=NOW,min_cosine=.8)["candidates"],[])
+
+    def test_vectorized_invalid_later_batch_rolls_back_cache(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("Optional numpy")
+        class BrokenEncoder(Encoder):
+            def encode(self,texts):
+                values=super().encode(texts)
+                if len(self.calls)==2:
+                    values[-1][0]=float("nan")
+                return values
+        rows=[row(i,f"Producto sintético {i}") for i in range(1,66)]
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"vectors.sqlite"
+            with self.assertRaises(ValueError):
+                with CachedPassages(path,BrokenEncoder()) as cache:
+                    SemanticIndex(rows,cache,now=NOW,vectorized=True)
+            with CachedPassages(path,Encoder()) as cache:
+                idx=SemanticIndex(rows,cache,now=NOW,vectorized=True)
+                self.assertEqual((cache.hits,cache.misses),(0,65))
+                self.assertEqual(idx._vectors,[])

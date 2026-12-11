@@ -97,18 +97,21 @@ class SemanticIndex:
         self.snapshot_sha256=hashlib.sha256(json.dumps(
             [[d[0]["identity"],d[0]["observed_at"],d[0]["digest"]] for d in self._docs],
             separators=(",",":")).encode()).hexdigest()
+        if vectorized:
+            import numpy as np
+            # One persistent vector representation. Populate the final float32
+            # matrix directly, retaining only the encoder's bounded batch.
+            self._matrix=np.empty((len(self._docs),DIM),dtype=np.float32)
         for i in range(0,len(self._docs),BATCH):
             batch=self._docs[i:i+BATCH]
             encoded=self._encoder.encode(["passage: "+d[1]["title"] for d in batch])
             if len(encoded)!=len(batch):
                 raise ValueError("Embedding count")
-            self._vectors.extend(unit_vector(v) for v in encoded)
-
-        if vectorized:
-            import numpy as np
-            self._matrix=np.empty((len(self._vectors),DIM),dtype=np.float32)
-            for i,v in enumerate(self._vectors):
-                self._matrix[i]=np.frombuffer(v,dtype=np.float32)
+            if self._matrix is None:
+                self._vectors.extend(unit_vector(v) for v in encoded)
+            else:
+                for offset,values in enumerate(encoded):
+                    self._matrix[i+offset]=np.frombuffer(unit_vector(values),dtype=np.float32)
 
     def retrieve(self,query,*,now,min_cosine,limit=MAX_RESULTS):
         time_checked(now)
