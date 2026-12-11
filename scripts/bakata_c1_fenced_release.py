@@ -8,6 +8,8 @@ import bakata_prod_release_executor as outer
 from bakata_c1_access_fence import AccessFence
 from bakata_c1_descriptor import PreparedStore, read_outer, require_boot_clear
 from bakata_c1_release_callbacks import ReleaseCallbacks
+from bakata_c1_stopped_recovery import recover_pending
+from bakata_c1_terminal_archive import digest
 
 
 def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
@@ -82,5 +84,111 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
                 fence.reopen(tx, validate_terminal=terminal)
             raise
         j.require(result["state"] == "succeeded", "c1-fenced-install-not-terminal")
+        fence.reopen(tx, validate_terminal=terminal)
+        return result
+
+
+def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
+                   verify_containment, smoke, cold, fence_factory=AccessFence):
+    """Resume a transaction-bound fence without replaying a confirmed release.
+
+    This opt-in coordinator is not a systemd entrypoint. The caller must
+    establish whether the runtime is stopped or live, and must arrange unit
+    ordering such that reopening the socket cannot reacquire this lock.
+    A latch without its matching outer receipt is manual reconciliation.
+    """
+    marker = Path(marker)
+    current, journal = backend.current, backend.outer_path
+    j.require(type(cold) is bool and callable(verify_containment)
+              and callable(smoke) and callable(lock_factory),
+              "c1-fenced-recovery-invalid-contract")
+    with lock_factory():
+        ledger.custody()
+        j.require(outer.activation_state(activation) == "active",
+                  "c1-requires-existing-release-activation")
+        receipt = read_outer(journal)
+        j.require(receipt is not None and j.is_id(receipt.get("c1_transaction")),
+                  "c1-fenced-recovery-receipt-unbound")
+        tx = receipt["c1_transaction"]
+        fence = fence_factory(ledger)
+        j.require(fence.bound(tx), "c1-fenced-recovery-latch-missing")
+        prepared = PreparedStore(ledger).read(tx)
+        callbacks = ReleaseCallbacks(prepared, ledger, backend)
+        row = callbacks._record()
+        evidence = callbacks.archive.read()
+        if evidence is not None:
+            j.require((row is None or row == evidence["record"])
+                      and evidence["outer_sha256"] == digest(receipt),
+                      "c1-fenced-recovery-archive-drift")
+        record = (evidence["record"] if evidence is not None else row) or prepared
+        data = backend.inventory(record)
+        j.require(data["outer"] == receipt and current.is_symlink()
+                  and current.resolve(strict=True) == j.up.RELEASES / data["pointer_release"],
+                  "c1-fenced-recovery-pointer-drift")
+        decision = j.outer_decision(record, receipt, data["pointer_release"])
+        j.require(decision in ("commit", "rollback")
+                  and j.recovery_plan(record, **data)["state"] != "reconciliation-required",
+                  "c1-fenced-recovery-ambiguous")
+        for key in ("old_release", "new_release"):
+            outer.verify_release(j.up.RELEASES / prepared[key])
+        pending = marker.exists() or marker.is_symlink()
+        if pending:
+            outer.require_c1_marker(marker, tx)
+        else:
+            # No marker is legal only for a fully archived, cleared release.
+            require_boot_clear(ledger=ledger, outer_path=journal, marker=marker,
+                               policy_present=True, current=current.resolve(strict=True))
+            j.require(row is None and evidence is not None
+                      and receipt["state"] in ("succeeded", "rolled-back")
+                      and data["slots"] == {"canonical": evidence["wordpress_id"],
+                                            "previous": None, "next": None}
+                      and data["policy"]["wordpress_id"] == evidence["wordpress_id"],
+                      "c1-fenced-recovery-terminal-unverified")
+        fence.close(tx)
+
+        def guarded(fn, *args):
+            fence.verify_closed(tx)
+            verify_containment()
+            return fn(*args)
+
+        guarded(lambda: None)
+        if pending:
+            if cold:
+                result = recover_pending(
+                    ledger=ledger, outer_path=journal, marker=marker, current=current,
+                    lock_factory=contextlib.nullcontext,
+                    backend_factory=lambda prepared: backend,
+                    smoke=lambda: guarded(smoke))
+            else:
+                result = outer.recover(
+                    current=current, journal=journal, marker=marker,
+                    lock_factory=contextlib.nullcontext,
+                    runtime_preflight=lambda: guarded(callbacks.preflight),
+                    runtime_apply=lambda path: guarded(callbacks.apply, path),
+                    c1_finalize=lambda final: guarded(callbacks.finalize, final),
+                    smoke=lambda: guarded(smoke))
+        else:
+            # Crash after archive/marker cleanup, before public access opens.
+            # Never recreate the release or roll back a durable outer commit.
+            if cold:
+                guarded(backend.prepare_recovery, record, prepared["database_id"],
+                        evidence["wordpress_id"])
+            result = {"state":receipt["state"], "commercial_recovery_verified":False}
+
+        expected = "succeeded" if decision == "commit" else "rolled-back"
+        j.require(result["state"] == expected, "c1-fenced-recovery-not-terminal")
+
+        def terminal():
+            final = read_outer(journal)
+            archived = callbacks.archive.read()
+            j.require(final is not None and final.get("c1_transaction") == tx
+                      and final["state"] == expected and archived is not None,
+                      "c1-fenced-recovery-terminal-drift")
+            require_boot_clear(ledger=ledger, outer_path=journal, marker=marker,
+                               policy_present=True, current=current.resolve(strict=True))
+            callbacks._archived(archived, final)
+            verify_containment()
+            smoke()
+
         fence.reopen(tx, validate_terminal=terminal)
         return result

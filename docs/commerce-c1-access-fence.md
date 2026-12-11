@@ -21,3 +21,10 @@ activation and an explicit reviewed writer-containment check, and requires
 private runtime smoke. Uncertain failure intentionally stays latched. The
 pre-receipt crash window and recovery/reopening path still need integration.
 No live CLI, boot entrypoint or stage-2 activation changes.
+
+The opt-in fenced_recover path accepts only an exact receipt and matching latch.
+Pending releases reuse the existing cold or live executor. A cleared terminal
+transaction validates its archive, pointer and canonical slot, and never
+replays installation. A missing receipt remains intentionally latched for
+manual reconciliation. Real boot unit ordering, writer containment, and the
+combined fence/transaction crash proof are still required.
