@@ -69,6 +69,13 @@ def resolve(name, repo, top_digest, fetch=inspect):
             or (name == "buildkit" and repo == "moby/buildkit"
                 and isinstance(top_digest, str) and DIGEST.fullmatch(top_digest)),
             "unreviewed source")
+    return resolve_metadata(name, repo, top_digest, fetch)
+
+
+def resolve_metadata(name, repo, top_digest, fetch=inspect):
+    """Read-only metadata resolution; callers enforce their own reviewed source scope."""
+    require((name, repo) in {(n, v[0]) for n, v in INPUTS.items()} | {("buildkit", "moby/buildkit")}
+            and isinstance(top_digest, str) and DIGEST.fullmatch(top_digest), "invalid metadata source")
     source = "docker.io/" + repo
     top = verified(fetch(source + "@" + top_digest), top_digest)
     require(top.get("schemaVersion") == 2, "unsupported schema")

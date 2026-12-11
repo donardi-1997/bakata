@@ -94,3 +94,17 @@ A fixed version is a remediation lead, not proof of a clean replacement.
 No findings are suppressed and no registry publication is permitted. Select
 reviewed replacement pins only after compatibility and clean scans; do not
 change the source lock or runtime dependencies blindly.
+
+## Replacement discovery (not a pin update)
+
+Inventory run 48876265766, source run 48875420831 attempt 1: 738 HIGH, 11
+CRITICAL findings per image/package/version; 467 have a reported fix, 282
+have none. BuildKit, MariaDB and WP CLI have fixes reported for all findings.
+Debian-based PHP, Python and WP Apache also have unfixed findings. A new
+credential-free PR matrix inspects candidate tags, resolves exact platform
+digests, verifies all blobs and scans strictly; it compares selected version
+metadata with the previous leaf. PHP/Python bookworm variants are hypotheses,
+not approved compatibility changes. A candidate matching the known blocked
+leaf is explicitly rejected. No source lock, consumers or deployment changes.
+A clean scan is necessary but not sufficient: require full compatibility and
+exact SHA Full BCI before promotion. No exception for HIGH/CRITICAL.
