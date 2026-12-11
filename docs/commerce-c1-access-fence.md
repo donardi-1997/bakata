@@ -13,3 +13,11 @@ verified. Existing PHP cron, queues, webhook consumers and external application
 writes must be addressed separately. This PR is not installed, no entrypoint
 calls it, and no production operation is authorized. Real systemd fixture
 proof and package reconciliation remain mandatory.
+
+The candidate fenced_install coordinator holds the shared operations lock from
+preflight through closing, outer install, terminal archive validation and
+reopening. It uses only the exact prepared descriptor, requires an existing
+activation and an explicit reviewed writer-containment check, and requires
+private runtime smoke. Uncertain failure intentionally stays latched. The
+pre-receipt crash window and recovery/reopening path still need integration.
+No live CLI, boot entrypoint or stage-2 activation changes.
