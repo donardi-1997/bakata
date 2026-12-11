@@ -5,7 +5,10 @@ import tempfile
 import unittest
 
 import bakata_c1_swap_journal as j
-from bakata_c1_descriptor import PreparedStore, require_boot_clear
+from bakata_c1_descriptor import PreparedStore, require_boot_clear, select_boot_route
+from bakata_c1_initial_activation import ActivationJournal
+from bakata_prod_release_executor import c1_marker_bytes
+from test_bci_c1_initial_activation import initial
 from bakata_c1_release_callbacks import ReleaseCallbacks
 from test_bci_c1_swap_executor import Backend
 from test_bci_c1_swap_journal import record, ident, outer_receipt
@@ -94,6 +97,66 @@ class DescriptorTests(unittest.TestCase):
         self.outer.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "receipt-unsafe"):
             self.gate()
+
+    def route(self, active=True):
+        return select_boot_route(ledger=self.ledger,outer_path=self.outer,
+                                 marker=self.marker,policy_present=active)
+
+    def latch(self,tx):
+        path=self.root/"access-fence"
+        path.write_bytes(c1_marker_bytes(tx))
+        path.chmod(0o600)
+        return path
+
+    def test_normal_dispatch_without_pending_state(self):
+        self.assertEqual(self.route(),{"route":"normal","transaction":None})
+
+    def test_initial_prepared_before_latch_selects_recovery(self):
+        row=initial()
+        ActivationJournal(self.root/"initial-activation.json").begin(row)
+        self.assertEqual(self.route(active=False),{"route":"initial-recovery","transaction":row["transaction"]})
+
+    def test_initial_wrong_latch_refused(self):
+        row=initial()
+        ActivationJournal(self.root/"initial-activation.json").begin(row)
+        self.latch(ident(99))
+        with self.assertRaisesRegex(ValueError,"initial-conflict"):
+            self.route(active=False)
+
+    def test_initial_archive_requires_actual_latch(self):
+        row=initial()
+        tx=row["transaction"]
+        ActivationJournal(self.root/("terminal-initial-"+tx+".json")).begin(row)
+        self.assertEqual(self.route(active=False)["route"],"normal")
+        self.latch(tx)
+        self.assertEqual(self.route(active=False),{"route":"initial-recovery","transaction":tx})
+
+    def test_release_recovery_requires_matching_marker(self):
+        tx=self.row["transaction"]
+        self.store.save(self.row)
+        self.receipt(outer_receipt(self.row))
+        self.latch(tx)
+        self.marker.write_bytes(c1_marker_bytes(tx))
+        self.marker.chmod(0o600)
+        self.assertEqual(self.route(),{"route":"release-recovery","transaction":tx})
+        self.marker.write_bytes(c1_marker_bytes(ident(99)))
+        with self.assertRaisesRegex(ValueError,"marker-drift"):
+            self.route()
+
+    def test_unbound_latch_blocks_normal_boot(self):
+        self.latch(self.row["transaction"])
+        with self.assertRaisesRegex(ValueError,"release-unbound"):
+            self.route()
+
+    def test_pending_legacy_marker_blocks_normal_boot(self):
+        self.marker.touch()
+        with self.assertRaisesRegex(ValueError,"recovery-unbound"):
+            self.route(active=False)
+
+    def test_dangling_latch_never_ignored(self):
+        (self.root/"access-fence").symlink_to(self.root/"missing")
+        with self.assertRaises(ValueError):
+            self.route(active=False)
 
 
 if __name__ == "__main__":
