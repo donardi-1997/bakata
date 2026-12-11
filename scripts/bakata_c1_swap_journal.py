@@ -171,12 +171,11 @@ class Journal:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            # All writers share the release lock. Initial create refuses overwrite.
-            if previous is None:
-                os.link(temporary, self.path, follow_symlinks=False)
-                temporary.unlink()
-            else:
-                os.replace(temporary, self.path)
+            # All writers share the release lock. Initial create refuses overwrite by CAS.
+            # Under the shared exclusive lock, a second CAS check plus atomic
+            # rename avoids the crash window with two hardlinks to the journal.
+            require(self.read() == previous, "c1-swap-journal-cas-failed")
+            os.replace(temporary, self.path)
             directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 os.fsync(directory)

@@ -13,3 +13,9 @@ including SIGKILL before inner journal, after verification, after durable outer
 success, and after inner commit. No production backend, entrypoint or activation
 is enabled. The caller must persist/custody-check the prepared descriptor,
 implement archive/clear and startup reconciliation before PROD use.
+
+Terminal evidence is stored in a private per-transaction file with a canonical
+outer receipt digest and exact inner record. The archive is fsynced and read
+back before clearing the active journal. Retrying finalization revalidates the
+live terminal runtime and never repeats destructive operations after archive.
+Prepared descriptor production custody and boot integration remain separate gates.
