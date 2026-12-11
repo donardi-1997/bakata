@@ -27,7 +27,7 @@ from bakata_c1_boot_handoff import RUNTIME_UNIT
 from bakata_prod_release_executor import operations_lock, verify_release
 
 f, up, outer = native.f, native.up, native.outer
-f.TOPOLOGY = "d610d4cff0833bdeebd987a9065273c61bb02a67"
+f.TOPOLOGY = "320b82c805b4cd19f06a2992d680ca1b4538a8b2"
 SCENARIOS = ("success", "after-park", "after-policy-before-record", "verified",
              "committed", "archive-cleared", "after-create-before-record", "dynamic-rollback",
              "cold-after-park", "cold-verified", "cold-committed", "cold-archive-cleared",
@@ -66,7 +66,7 @@ def fixture_units(ledger, address, *, boot=False):
             if not boot:
                 source = "\n".join(line for line in source.splitlines() if not line.startswith(("BindsTo=", "After="))) + "\n"
             if unit.endswith("-prepare.service"):
-                original = "ExecStart=/usr/bin/python3 /usr/local/lib/bakata/bakata_prod_upstream.py"
+                original = "ExecStart=/usr/bin/python3 /usr/local/lib/bakata/scripts/bakata_prod_upstream.py"
                 assert original in source
                 source = source.replace(original, "ExecStart=/bin/sh -c 'echo BAKATA_UPSTREAM=" + address + ":80 > /run/bakata-wordpress-upstream/endpoint.env'")
             if unit == SOCKET and not boot:
