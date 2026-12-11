@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 HERE = Path(__file__).resolve().parent
 PROJECT = "bakata-commerce-proxy"
@@ -94,8 +95,18 @@ def main():
         }, indent=2))
         os.chmod(receipt, 0o600)
     docker(*compose, "up", "-d", "--no-build", "--pull", "never")
-    # Do not connect WordPress until the guarded gateway has been inspected.
-    gateway = docker(*compose, "ps", "-q", "gateway").strip()
+    # Do not connect WordPress until the guarded gateway is healthy and inspected.
+    gateway = ""
+    for _ in range(120):
+        ids = docker(*compose, "ps", "-q", "gateway").strip()
+        if ids:
+            state = inspect("container", ids)["State"]
+            if state["Running"] and state.get("Health", {}).get("Status") == "healthy":
+                gateway = ids
+                break
+        time.sleep(.5)
+    if not gateway:
+        raise RuntimeError("gateway did not become healthy; WordPress not connected")
     docker("exec", gateway, "nft", "list", "table", "inet", "commerce")
     if "bakata-commerce-app" not in wp["NetworkSettings"]["Networks"]:
         docker("network", "connect", "--ip", "172.30.246.3",
