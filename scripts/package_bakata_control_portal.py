@@ -9,6 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 FILES={"portal.py":"infra/ops-control/portal.py","index.html":"infra/ops-control/index.html",
        "app.js":"infra/ops-control/app.js","bakata_ops_inventory.py":"scripts/bakata_ops_inventory.py",
        "release_center.py":"infra/ops-control/release_center.py",
+       "release_request_api.py":"infra/ops-control/release_request_api.py",
        "github_app.py":"infra/ops-control/github_app.py",
        "bab_aggregate.py":"infra/ops-control/bab_aggregate.py",
        "bci_topology.py":"scripts/bci_topology.py"}

@@ -17,6 +17,8 @@ ACCOUNT = "765761474007"
 BUCKET = "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
 PREFIX = "observability/releases/production/requests/"
 GROUP = "bakata-control-operators"
+READER_GROUP = "bakata-control-readers"
+WRITER_ROLE = "BakataControlReleaseRequestIntake"
 SCOPE = "bakata-control/release-request"
 PREPARE = "POST /api/releases/prepare"
 CREATE = "POST /api/releases/requests"
@@ -75,6 +77,54 @@ def _key(cid):
     return PREFIX + cid + ".json"
 
 
+def groups_claim(value):
+    """Accept only exact known groups and supported API Gateway encodings."""
+    if isinstance(value, str):
+        if value.startswith("[") and value.endswith("]"):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = [part.strip() for part in value[1:-1].split(",")]
+        else:
+            value = [value]
+    if (type(value) is not list or not value or len(value) > 2
+            or not all(isinstance(item, str) and item in (GROUP, READER_GROUP) for item in value)
+            or len(set(value)) != len(value)):
+        return frozenset()
+    return frozenset(value)
+
+
+def required_storage_guards():
+    resource = "arn:aws:s3:::" + BUCKET + "/" + PREFIX + "*"
+    role = "arn:aws:iam::" + ACCOUNT + ":role/" + WRITER_ROLE
+    return [
+        {"Sid": "DenyForeignReleaseRequestWriter", "Effect": "Deny", "Principal": "*",
+         "Action": "s3:PutObject", "Resource": resource,
+         "Condition": {"ArnNotEquals": {"aws:PrincipalArn": role}}},
+        {"Sid": "DenyNonConditionalReleaseRequestWrite", "Effect": "Deny", "Principal": "*",
+         "Action": "s3:PutObject", "Resource": resource,
+         "Condition": {"StringNotEqualsIfExists": {"s3:if-none-match": "*"}}},
+        {"Sid": "DenyReleaseRequestDeletion", "Effect": "Deny", "Principal": "*",
+         "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"], "Resource": resource},
+    ]
+
+
+def verify_storage_guards(client):
+    """Require the reviewed explicit denies before permitting intake."""
+    try:
+        raw = client.get_bucket_policy(Bucket=BUCKET, ExpectedBucketOwner=ACCOUNT)["Policy"]
+        if not isinstance(raw, str) or len(raw) > 20480:
+            return False
+        statements = _json(raw)["Statement"]
+        if type(statements) is not list:
+            return False
+        return all([row for row in statements if type(row) is dict
+                    and row.get("Sid") == expected["Sid"]] == [expected]
+                   for expected in required_storage_guards())
+    except Exception:
+        return False
+
+
 def operator(event, *, issuer, client_id, owner_sub):
     """Defense in depth: only configured immutable owner, access token, scope."""
     if (not _matches(owner_sub, SUB) or not isinstance(issuer, str) or not issuer
@@ -85,7 +135,7 @@ def operator(event, *, issuer, client_id, owner_sub):
         groups = claims.get("cognito:groups")
         # Accept the exact group in known gateway serializations. Do not
         # substring-match or infer privileges from reader status.
-        if groups in (GROUP, "["+GROUP+"]", '["'+GROUP+'"]', [GROUP]):
+        if GROUP in groups_claim(groups):
             if (claims.get("token_use") == "access" and claims.get("iss") == issuer
                     and claims.get("client_id") == client_id
                     and SCOPE in claims.get("scope", "").split()

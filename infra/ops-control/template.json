@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Bakata Control private read-only serverless portal (no deploy permissions)",
+  "Description": "Bakata Control portal with optional blocked release request intake (no deployment permissions)",
   "Parameters": {
     "PackageBucket": {
       "Type": "String",
@@ -39,6 +39,22 @@
       "Default": "arn:aws:secretsmanager:us-east-1:765761474007:secret:bakata/github-control/app-private-key-rdG5hE",
       "AllowedPattern": "arn:aws:secretsmanager:us-east-1:[0-9]{12}:secret:bakata/github-control/app-private-key-[A-Za-z0-9]{6}",
       "Description": "Existing GitHub App private key secret reference only; its value never enters CloudFormation"
+    },
+    "EnableReleaseRequests": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Enable request intake only, never deployment. Apply reviewed storage policy first."
+    },
+    "ReleaseOwnerSub": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+      "NoEcho": true,
+      "Description": "Verified immutable Cognito owner subject"
     }
   },
   "Resources": {
@@ -133,6 +149,18 @@
           {
             "ScopeName": "read",
             "ScopeDescription": "View sanitized infrastructure status"
+          },
+          {
+            "Fn::If": [
+              "UseReleaseRequests",
+              {
+                "ScopeName": "release-request",
+                "ScopeDescription": "Register blocked production release requests"
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ]
       }
@@ -151,7 +179,16 @@
         ],
         "AllowedOAuthScopes": [
           "openid",
-          "bakata-control/read"
+          "bakata-control/read",
+          {
+            "Fn::If": [
+              "UseReleaseRequests",
+              "bakata-control/release-request",
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          }
         ],
         "SupportedIdentityProviders": [
           "COGNITO"
@@ -323,6 +360,9 @@
                 "es",
                 ""
               ]
+            },
+            "RELEASE_REQUESTS_ENABLED": {
+              "Ref": "EnableReleaseRequests"
             }
           }
         }
@@ -572,7 +612,19 @@
               "Ref": "GitHubAppSecretArn"
             },
             "GITHUB_APP_ID": "6122381",
-            "GITHUB_INSTALLATION_ID": "190603086"
+            "GITHUB_INSTALLATION_ID": "190603086",
+            "RELEASE_REQUESTS_ENABLED": {
+              "Ref": "EnableReleaseRequests"
+            },
+            "RELEASE_OWNER_SUB": {
+              "Fn::If": [
+                "UseReleaseRequests",
+                {
+                  "Ref": "ReleaseOwnerSub"
+                },
+                ""
+              ]
+            }
           }
         }
       },
@@ -873,6 +925,330 @@
           }
         }
       }
+    },
+    "Operators": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "Users"
+        },
+        "GroupName": "bakata-control-operators",
+        "Description": "Authorized request intake operators; no execution permission"
+      }
+    },
+    "RequestLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-requests"
+        },
+        "RetentionInDays": 14
+      }
+    },
+    "RequestRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "RoleName": "BakataControlReleaseRequestIntake",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ReleaseRequestIntakeOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-requests:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:GetSecretValue"
+                  ],
+                  "Resource": {
+                    "Ref": "GitHubAppSecretArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetBucketPolicy"
+                  ],
+                  "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json",
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:PutObject"
+                  ],
+                  "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json",
+                  "Condition": {
+                    "StringEquals": {
+                      "s3:ResourceAccount": {
+                        "Ref": "AWS::AccountId"
+                      },
+                      "s3:if-none-match": "*",
+                      "s3:x-amz-server-side-encryption": "AES256"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RequestFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-requests"
+        },
+        "Runtime": "python3.12",
+        "Handler": "portal.release_requests",
+        "Role": {
+          "Fn::GetAtt": [
+            "RequestRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 25,
+        "MemorySize": 256,
+        "Code": {
+          "S3Bucket": {
+            "Ref": "PackageBucket"
+          },
+          "S3Key": {
+            "Ref": "PackageKey"
+          },
+          "S3ObjectVersion": {
+            "Ref": "PackageVersion"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "ISSUER": {
+              "Fn::Sub": "https://cognito-idp.${AWS::Region}.amazonaws.com/${Users}"
+            },
+            "CLIENT_ID": {
+              "Ref": "Client"
+            },
+            "RELEASE_REQUESTS_ENABLED": {
+              "Ref": "EnableReleaseRequests"
+            },
+            "RELEASE_OWNER_SUB": {
+              "Ref": "ReleaseOwnerSub"
+            },
+            "AWS_ACCOUNT_ID": {
+              "Ref": "AWS::AccountId"
+            },
+            "P0_BUCKET": {
+              "Ref": "PackageBucket"
+            },
+            "GITHUB_APP_SECRET_ARN": {
+              "Ref": "GitHubAppSecretArn"
+            },
+            "GITHUB_APP_ID": "6122381",
+            "GITHUB_INSTALLATION_ID": "190603086"
+          }
+        }
+      },
+      "DependsOn": "RequestLogs"
+    },
+    "RequestIntegration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "ApiId": {
+          "Ref": "HttpApi"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "RequestFunction",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0",
+        "TimeoutInMillis": 29000
+      }
+    },
+    "PrepareReleaseRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "ApiId": {
+          "Ref": "HttpApi"
+        },
+        "RouteKey": "POST /api/releases/prepare",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "RequestIntegration"
+              }
+            ]
+          ]
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Jwt"
+        },
+        "AuthorizationScopes": [
+          "bakata-control/release-request"
+        ]
+      }
+    },
+    "PrepareReleaseInvoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "RequestFunction",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/POST/api/releases/prepare"
+        }
+      }
+    },
+    "CreateReleaseRequestRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "ApiId": {
+          "Ref": "HttpApi"
+        },
+        "RouteKey": "POST /api/releases/requests",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "RequestIntegration"
+              }
+            ]
+          ]
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Jwt"
+        },
+        "AuthorizationScopes": [
+          "bakata-control/release-request"
+        ]
+      }
+    },
+    "CreateReleaseRequestInvoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "RequestFunction",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/POST/api/releases/requests"
+        }
+      }
+    },
+    "ReadReleaseRequestRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "ApiId": {
+          "Ref": "HttpApi"
+        },
+        "RouteKey": "GET /api/releases/requests/{correlation_id}",
+        "Target": {
+          "Fn::Join": [
+            "/",
+            [
+              "integrations",
+              {
+                "Ref": "RequestIntegration"
+              }
+            ]
+          ]
+        },
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "Jwt"
+        },
+        "AuthorizationScopes": [
+          "bakata-control/release-request"
+        ]
+      }
+    },
+    "ReadReleaseRequestInvoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Condition": "UseReleaseRequests",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "RequestFunction",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/GET/api/releases/requests/*"
+        }
+      }
     }
   },
   "Outputs": {
@@ -912,6 +1288,12 @@
         ]
       },
       "Description": "Spaceship CNAME target for control"
+    },
+    "OperatorGroup": {
+      "Condition": "UseReleaseRequests",
+      "Value": {
+        "Ref": "Operators"
+      }
     }
   },
   "Conditions": {
@@ -933,6 +1315,54 @@
           "Ref": "EnableManagedLogin"
         },
         "true"
+      ]
+    },
+    "UseReleaseRequests": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableReleaseRequests"
+        },
+        "true"
+      ]
+    }
+  },
+  "Rules": {
+    "ReleaseRequestPrerequisites": {
+      "RuleCondition": {
+        "Fn::Equals": [
+          {
+            "Ref": "EnableReleaseRequests"
+          },
+          "true"
+        ]
+      },
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "ReleaseOwnerSub"
+                  },
+                  ""
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Verified owner subject required"
+        },
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {
+                "Ref": "PackageBucket"
+              },
+              "bakata-control-storage-packagebucket-e2v3ayi3y7c3"
+            ]
+          },
+          "AssertDescription": "Use the reviewed Control storage bucket"
+        }
       ]
     }
   }

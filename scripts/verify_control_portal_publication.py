@@ -26,7 +26,7 @@ KEY = re.compile(r"releases/([a-f0-9]{40})/([a-f0-9]{64})/portal\.zip")
 SHA = re.compile(r"[a-f0-9]{40}")
 MAX_BYTES = 2 * 1024 * 1024
 REQUIRED = ("app.js", "bakata_ops_inventory.py", "index.html", "portal.py")
-OPTIONAL = ("release_center.py", "github_app.py", "bci_topology.py")
+OPTIONAL = ("release_center.py", "github_app.py", "bci_topology.py", "bab_aggregate.py", "release_request_api.py")
 MEMBERS = REQUIRED + OPTIONAL
 # The Release Center section must exist in the served application.
 MARKERS = ("Versiones y commits de main", "release-environments")
@@ -121,7 +121,8 @@ def verify(read, fetch, parse_pointer=None):
     if members["index.html"] != shell:
         raise ValueError("served-shell-mismatch")
     if (config.get("origin") != ORIGIN or not re.fullmatch(r"[a-z0-9]{10,128}", str(config.get("clientId", "")))
-            or not set(config) <= {"origin", "authOrigin", "clientId", "loginLanguage"}):
+            or not set(config) <= {"origin", "authOrigin", "clientId", "loginLanguage", "releaseRequests"}
+            or ("releaseRequests" in config and type(config["releaseRequests"]) is not bool)):
         raise ValueError("config-invalid")
     text = app.decode("utf-8")
     if not all(marker in text for marker in MARKERS):
