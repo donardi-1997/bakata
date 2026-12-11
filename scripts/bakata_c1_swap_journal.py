@@ -139,6 +139,8 @@ class Journal:
         if self.path == JOURNAL:
             require(owner == 0, "c1-swap-root-required")
 
+    validate_record = staticmethod(validate)
+
     def read(self):
         self.custody()
         try:
@@ -155,10 +157,10 @@ class Journal:
                     (entry.st_dev, entry.st_ino, entry.st_size), "c1-swap-journal-changed")
             raw = stream.read(MAX_BYTES + 1)
         require(len(raw) <= MAX_BYTES, "c1-swap-journal-too-large")
-        return validate(json.loads(raw, object_pairs_hook=unique))
+        return self.validate_record(json.loads(raw, object_pairs_hook=unique))
 
     def _write(self, record, previous):
-        validate(record)
+        self.validate_record(record)
         self.custody()
         require(self.read() == previous, "c1-swap-journal-cas-failed")
         raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()

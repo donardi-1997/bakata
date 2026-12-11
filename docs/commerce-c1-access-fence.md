@@ -74,3 +74,15 @@ existing fenced executor under the same operations lock. No live CLI routing
 or activation authority is added. Effective application containment must still
 be implemented and independently reviewed; the initial C1 activation remains
 separate. The existing legacy release gate remains unchanged.
+
+## Initial activation candidate
+
+Initial activation is a distinct same-release transition from the legacy single
+network profile to C1. A durable record binds the old container, candidate,
+release, DB, gateway image and all network IDs. Before a durable commit the
+pure recovery decision restores the legacy original; afterwards the candidate
+is verified before retiring the old object. Unknown/unrecorded objects refuse
+all mutations. Normal boot refuses the initial-activation journal even with
+no C1 policy installed. The journal is retained until a future reviewed
+terminal archive and clear operation. Native activation backend, exact runtime
+configuration, crash rehearsal and package binding remain outstanding.

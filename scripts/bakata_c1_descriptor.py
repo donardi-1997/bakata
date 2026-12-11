@@ -95,6 +95,9 @@ def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
     ledger.custody()
     j.require(not marker.exists() and not marker.is_symlink(), "c1-boot-installation-pending")
     j.require(ledger.read() is None, "c1-boot-inner-transaction-pending")
+    initial = ledger.path.parent / "initial-activation.json"
+    j.require(not initial.exists() and not initial.is_symlink(),
+              "c1-boot-initial-activation-pending")
     receipt = read_outer(outer_path)
     if receipt is None:
         return "clear"
