@@ -1,0 +1,3 @@
+# Private media during prelaunch
+
+The public MVP vhost forwards only exact generated Dropi JPEG filenames to WordPress index.php. The request is authorized through WordPress login session, manage_options, manage_woocommerce and edit_post. It verifies the product, attachment parent, source image hash, stored file and recorded thumbnail metadata; arbitrary uploads and executable paths remain denied. No cookie-presence authorization, no public gallery release, no launch change. Local loopback preview remains unchanged. The actual administrator browser must verify the positive authenticated request after activation; anonymous requests must return 403.

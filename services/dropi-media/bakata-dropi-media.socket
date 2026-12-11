@@ -1,0 +1,12 @@
+[Unit]
+Description=Bakata restricted Dropi media socket
+[Socket]
+ListenStream=/var/lib/docker/volumes/bakata-recovery-wp-data-v3-20261208/_data/wp-content/uploads/.bk/s
+Accept=yes
+SocketMode=0660
+SocketUser=root
+SocketGroup=www-data
+MaxConnections=4
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
