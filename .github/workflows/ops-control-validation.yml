@@ -21,6 +21,12 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'infra/ops-control/release_executor.py'
+      - 'infra/ops-control/control-runtime-package-v1.json'
+      - 'scripts/test_bci_release_entrypoint.py'
+      - 'scripts/build_c1_host_package.py'
+      - 'scripts/test_bci_c1_host_package.py'
+      - 'scripts/bakata_c1_*.py'
       - '.github/workflows/ops-control-validation.yml'
   push:
     branches: [main]
@@ -41,6 +47,12 @@ on:
       - 'infra/ssm/Bakata-Prod-Deploy.json'
       - 'infra/ops-control/prod-deploy-adapter-binding.json'
       - 'scripts/test_bci_prod_deploy_document.py'
+      - 'infra/ops-control/release_executor.py'
+      - 'infra/ops-control/control-runtime-package-v1.json'
+      - 'scripts/test_bci_release_entrypoint.py'
+      - 'scripts/build_c1_host_package.py'
+      - 'scripts/test_bci_c1_host_package.py'
+      - 'scripts/bakata_c1_*.py'
       - '.github/workflows/ops-control-validation.yml'
 permissions:
   contents: read
@@ -58,3 +70,5 @@ jobs:
       - run: python3 scripts/test_bakata_ops_backup_receipts.py
       - run: python3 scripts/test_bakata_prod_release_executor.py
       - run: python3 scripts/test_bci_prod_deploy_document.py
+      - run: python3 scripts/test_bci_release_entrypoint.py
+      - run: python3 scripts/test_bci_c1_host_package.py

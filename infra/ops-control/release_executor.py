@@ -61,8 +61,19 @@ def entrypoint(argv=None, *, runtime_apply=None, migration_policy=None, smoke=No
         return main(argv, runtime_apply=runtime_apply,
                     migration_policy=migration_policy or release_policy, smoke=smoke)
     adapter = RuntimeAdapter()
+
+    def preflight():
+        # Run under the outer operations lock, before journal/pointer mutation.
+        # Keep the observed C1 fences when converging on the packaged import root.
+        from bakata_c1_descriptor import require_boot_clear
+        require_boot_clear()
+        if os.path.lexists("/var/lib/bakata-c1-swap/access-fence"):
+            raise ValueError("c1-access-fence-present")
+        # The legacy adapter must still refuse an active commerce topology.
+        adapter.release_preflight()
+
     return main(argv, runtime_apply=adapter.apply,
-                runtime_preflight=adapter.release_preflight,
+                runtime_preflight=preflight,
                 migration_policy=migration_policy or release_policy, smoke=smoke)
 
 
