@@ -93,6 +93,7 @@ def require_boot_clear(*, ledger=None, outer_path=OUTER, marker=MARKER,
         return "legacy"
     j.require(state_exists, "c1-boot-state-directory-missing")
     ledger.custody()
+    require_no_bridge_maintenance(ledger)
     j.require(not marker.exists() and not marker.is_symlink(), "c1-boot-installation-pending")
     j.require(ledger.read() is None, "c1-boot-inner-transaction-pending")
     initial = ledger.path.parent / "initial-activation.json"
@@ -140,6 +141,7 @@ def select_boot_route(*, ledger=None, outer_path=OUTER, marker=MARKER,
                   and receipt.get("c1_transaction") is None), "c1-boot-outer-pending")
         return {"route":"normal","transaction":None}
     ledger.custody()
+    require_no_bridge_maintenance(ledger)
     inner = ledger.read()
     receipt = read_outer(outer_path)
     initial = ActivationJournal(ledger.path.parent/"initial-activation.json").read()
@@ -185,6 +187,14 @@ def select_boot_route(*, ledger=None, outer_path=OUTER, marker=MARKER,
     require_boot_clear(ledger=ledger,outer_path=outer_path,marker=marker,
                        policy_present=active,current=current)
     return {"route":"normal","transaction":None}
+
+
+def require_no_bridge_maintenance(ledger):
+    # Even a pre-fence record or a damaged/dangling journal is a blocker.
+    # Never route it into the ordinary release/boot path. The future
+    # maintenance-specific entry must reconcile it under the operations lock.
+    j.require(not os.path.lexists(ledger.path.parent / "bridge-maintenance.json"),
+              "c1-bridge-maintenance-pending")
 
 
 def require_normal_boot():
