@@ -24,6 +24,13 @@ RULES = {
     "compose.yaml": rule([DB, WP, CLI], ["mariadb", "wordpress-fpm", "nginx", "wordpress-cli"],
                          "architecture-migration", ["test FPM stack with MariaDB 11.4 specifically",
                          "full database and file backup/restore", "review proxy and UID migration"]),
+    "infra/mp-sandbox/compose.yaml": rule([DB, WP, CLI], ["mariadb", "wordpress-fpm", "nginx", "wordpress-cli"],
+                         "local-sandbox-architecture-migration", [
+                         "local sandbox only; never deploy to QA or PROD",
+                         "verify MariaDB version, data restore and WordPress FPM/Nginx startup with synthetic fixtures",
+                         "preserve loopback-only HTTP, internal DB/CLI network, read-only mounts and non-root CLI",
+                         "preserve provider HTTP allowlist, credential guards and disabled refunds by default",
+                         "validate sandbox Checkout Pro and refund contracts offline before any authorized provider test"]),
     "infra/bqi/compose.yaml": rule([QA_DB, WP], ["mariadb-qa", "wordpress-fpm", "nginx", "wordpress-cli"],
                          "architecture-migration", ["validate actual QA Compose and derived CLI",
                          "full database and file restore", "review QA network and credentials"]),

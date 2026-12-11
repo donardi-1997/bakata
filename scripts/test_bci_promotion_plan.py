@@ -1,7 +1,8 @@
 import unittest
+from pathlib import Path
 
 from security_candidate_bundle import ALL_TARGETS
-from security_promotion_plan import RULES, plan
+from security_promotion_plan import DB, WP, CLI, RULES, inventory_by_path, plan
 
 
 class PromotionPlanTests(unittest.TestCase):
@@ -23,6 +24,17 @@ class PromotionPlanTests(unittest.TestCase):
         self.assertTrue(all(not r["promotion_authorized"] for r in result["recipes"]))
         self.assertTrue(all(e["registry_manifest_digest"] is None for r in result["recipes"]
                             for e in r["candidate_evidence"].values()))
+
+    def test_actual_repository_recipes_are_covered(self):
+        actual = inventory_by_path(Path(__file__).resolve().parents[1])
+        result = plan(actual, self.index, self.prov)
+        self.assertEqual(set(actual), set(RULES))
+        row = next(r for r in result["recipes"] if r["path"] == "infra/mp-sandbox/compose.yaml")
+        self.assertEqual(row["original_refs"], sorted([DB, WP, CLI]))
+        self.assertEqual(set(row["candidate_evidence"]), {"mariadb", "wordpress-fpm", "nginx", "wordpress-cli"})
+        self.assertEqual(row["mode"], "local-sandbox-architecture-migration")
+        self.assertFalse(row["promotion_authorized"])
+        self.assertIn("local sandbox only; never deploy to QA or PROD", row["required_checks"])
 
     def test_new_recipe_and_changed_pin_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "unmapped"):
