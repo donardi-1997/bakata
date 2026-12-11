@@ -1,0 +1,101 @@
+name: CI mirror Alpine compatibility
+on:
+  pull_request:
+    paths:
+      - 'infra/ecr/ci-mirror-alpine-candidates.json'
+      - '.github/workflows/ci-mirror-alpine-compatibility.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ci-mirror-alpine-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  php:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate exact PHP candidate identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import ecr_ci_mirror_plan as plan
+          lock = json.loads(Path("infra/ecr/ci-mirror-alpine-candidates.json").read_text())["php"]
+          assert lock["source_run"] == 48880661359 and lock["counts"]["high"] == lock["counts"]["critical"] == 0
+          assert lock["publication_authorized"] is False and lock["deployment_authorized"] is False
+          row = lock["candidate"]
+          top = "sha256:c3d0127b2eca76fbbab1ea15f4832b4981a22826f5cccfe0cdc350a4fea02118"
+          leaf = "sha256:562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3"
+          assert row["platform_manifest"] == leaf and plan.resolve_metadata("php", "library/php", top) == row
+          PY
+          python3 scripts/bci_image_pull.py php@sha256:562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3
+      - name: Run PHP lint and representative offline contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=php@sha256:562eb996cb2966ca7f2cce2ada9ec49dec9fe85d2fb3e2c8b378cf5f6da9f6a3
+          docker run --rm --network none --read-only --cap-drop ALL -v "$PWD:/src:ro" "$image" php -r 'exit(PHP_VERSION === "8.3.37" ? 0 : 1);'
+          docker run --rm --network none --read-only --cap-drop ALL -v "$PWD/wp-content:/src:ro" "$image" sh -c 'find /src -name "*.php" -exec php -l {} +'
+          for test in test-bba-dashboard.php test-bpr-reconciliation-policy.php test-bpr-mercadopago-signature.php test-mp-webhook-runtime.php test-supplier-foundation.php test-provider-http-access.php test-analytics-foundation.php test-inventory-import-offline.php test-webhook-receipts.php test-dropify-token-vault.php; do
+            docker run --rm --network none --cap-drop ALL -v "$PWD:/src:ro" "$image" php "/src/scripts/$test"
+          done
+          echo CI_MIRROR_PHP_ALPINE_COMPATIBILITY_PASS
+  python:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Select verified Python candidate in disposable checkout only
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import ecr_ci_mirror_plan as plan
+          lock = json.loads(Path("infra/ecr/ci-mirror-alpine-candidates.json").read_text())["python"]
+          assert lock["source_run"] == 48880661359 and lock["counts"]["high"] == lock["counts"]["critical"] == 0
+          assert lock["publication_authorized"] is False and lock["deployment_authorized"] is False
+          row = lock["candidate"]
+          top = "sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7"
+          leaf = "sha256:fbf2c61c22a913e496b04e7cba07834d2b927f92970b5d2b68fdb1f648773474"
+          assert row["platform_manifest"] == leaf and plan.resolve_metadata("python", "library/python", top) == row
+          path = Path("services/intelligence/Dockerfile")
+          text = path.read_text()
+          old = "FROM python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b"
+          assert text.count(old) == 1
+          path.write_text(text.replace(old, "FROM python@" + leaf))
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = services/intelligence/Dockerfile
+      - name: Run existing offline Intelligence fixture and scheduler tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f services/intelligence/compose.yaml)
+          "${compose[@]}" --profile jobs config --quiet
+          "${compose[@]}" --profile jobs build fixture scheduler
+          "${compose[@]}" run --rm -T fixture python -c 'import sys; assert sys.version_info[:3] == (3,12,16)'
+          "${compose[@]}" run --rm -T fixture python -m unittest discover -s tests -v
+          "${compose[@]}" run --rm -T fixture
+          "${compose[@]}" run --rm -T scheduler enqueue ci-fixture --due 0
+          "${compose[@]}" run --rm -T scheduler run-once
+          "${compose[@]}" run --rm -T scheduler list | python3 -c 'import sys,json; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["status"]=="succeeded" and rows[0]["attempts"]==1'
+          "${compose[@]}" run --rm -T scheduler result ci-fixture | python3 -c 'import sys,json; s=json.load(sys.stdin); assert s["mode"]=="fixture" and s["rows"][0]["score_bp"]==7777'
+          "${compose[@]}" run --rm -T fixture python -m intelligence.release_probe
+          "${compose[@]}" run --rm -T --entrypoint python scheduler -m intelligence.release_probe
+          echo CI_MIRROR_PYTHON_ALPINE_COMPATIBILITY_PASS
+      - name: Clean up
+        if: always()
+        run: docker compose -f services/intelligence/compose.yaml --profile jobs down -v

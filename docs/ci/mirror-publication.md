@@ -122,3 +122,17 @@ The separate WP CLI diagnostic substitutes its exact clean leaf only inside
 a disposable hosted checkout, then uses existing store bootstrap and fixture
 tests. This is not the authoritative Full BCI or authorization to publish.
 No CI consumer pins, runtime Dockerfiles, or deployment manifests are changed.
+
+## Compatibility wave
+
+Run 48880661359: exact PHP 8.3.37 Alpine and Python 3.12.16 Alpine leaves
+have zero HIGH/CRITICAL findings; evidence recorded in
+ci-mirror-alpine-candidates.json. Evaluate PHP lint and representative offline
+contracts; run existing Intelligence fixture, scheduler and release probes
+using the exact Python leaf in a disposable Dockerfile. Native extensions,
+optional wheels and other workloads remain subject to full compatibility.
+Run 48880661730 WP CLI failed WooCommerce activation after install, with
+missing wp_woocommerce_attribute_taxonomies and unexpected output. Compare
+old and new CLI in separate fresh stores, capture versions and table/plugin
+state on failure; no suppression, activation workaround or production changes.
+Existing publication lock and active dependencies remain unchanged.

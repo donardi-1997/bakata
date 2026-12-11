@@ -14,12 +14,17 @@ jobs:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Select only the observed clean CLI candidate in disposable checkout
+        if: matrix.variant == 'candidate'
         shell: bash
         run: |
           set -euo pipefail
@@ -48,6 +53,12 @@ jobs:
           test "$(git diff --name-only)" = compose.yaml
       - name: Prepare isolated store
         uses: ./.github/actions/bci-store-prepare
+      - name: Record CLI version before activation
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose run --rm -T --no-deps cli wp --info
+          docker compose run --rm -T --no-deps cli php --version
       - name: Bootstrap local store
         uses: ./.github/actions/bci-store-bootstrap
       - name: Verify CLI identity, PHP, database and installed store
@@ -77,6 +88,15 @@ jobs:
             docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 "$test")"
           done
           echo CI_MIRROR_WORDPRESS_CLI_COMPATIBILITY_PASS
+      - name: Record activation failure state
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f .env ]]; then
+            docker compose run --rm -T --no-deps cli wp --skip-plugins --skip-themes plugin list --fields=name,status,version --format=json
+            docker compose run --rm -T --no-deps cli wp --skip-plugins --skip-themes db query "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'wp_woocommerce_attribute_taxonomies'" --skip-column-names
+          fi
       - name: Clean disposable store
         if: always()
         run: |
