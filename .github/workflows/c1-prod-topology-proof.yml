@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 0d7571caef34604207f7cdbc9b3103765ac62263
-          test "$(git rev-parse HEAD)" = 0d7571caef34604207f7cdbc9b3103765ac62263
+          git checkout --detach e5459f3e14709aac6f1d3dedd78e5875fdb6c5a2
+          test "$(git rev-parse HEAD)" = e5459f3e14709aac6f1d3dedd78e5875fdb6c5a2
           python3 -m unittest discover -s scripts -p test_bci_c1_swap_journal.py -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
@@ -44,19 +44,21 @@ jobs:
           import sys
           import tempfile
           import bakata_c1_swap_journal as c1
-          from test_bci_c1_swap_journal import record, ident, plan
+          from test_bci_c1_swap_journal import record, ident, plan, outer_receipt
 
           child = """
           import os, sys
           from pathlib import Path
           import bakata_c1_swap_journal as c1
-          from test_bci_c1_swap_journal import record, ident
+          from test_bci_c1_swap_journal import record, ident, outer_receipt
           journal = c1.Journal(Path(sys.argv[1]))
           row = journal.begin(record())
           for phase in c1.PHASES[1:]:
               if row["phase"] == sys.argv[2]:
                   break
-              row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None)
+              row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None,
+                                       outer=outer_receipt(row, "succeeded") if phase == "committed" else None,
+                                       pointer_release=row["new_release"])
           os.kill(os.getpid(), 9)
           """
           for phase in c1.PHASES:
