@@ -28,6 +28,7 @@ def summarize(report, row):
     results = report.get("Results")
     publisher.require(isinstance(results, list) and bool(results), "missing scan results")
     findings = set()
+    targets = {}
     for result in results:
         for v in result.get("Vulnerabilities") or []:
             severity = v.get("Severity")
@@ -38,11 +39,19 @@ def summarize(report, row):
                 publisher.require(all(isinstance(x, str) and len(x) <= 512 for x in fields)
                                   and bool(fields[3]) and bool(fields[4]), "invalid finding")
                 findings.add(fields)
+                target = result.get("Target", "")
+                publisher.require(isinstance(target, str) and 0 < len(target) <= 1024, "invalid scan target")
+                targets.setdefault((target, fields[2]), set()).add(fields)
     counts = Counter(x[0] for x in findings)
     return {"name": row["name"], "manifest": row["platform_manifest"],
             "critical": counts["CRITICAL"], "high": counts["HIGH"],
             "fix_available": sum(bool(x[6].strip()) for x in findings),
             "no_fix_reported": sum(not x[6].strip() for x in findings),
+            "blocking_targets": [{"target": key[0], "type": key[1],
+                                  "high": sum(x[0] == "HIGH" for x in values),
+                                  "critical": sum(x[0] == "CRITICAL" for x in values),
+                                  "packages": sorted({x[4] for x in values})}
+                                 for key, values in sorted(targets.items())],
             "findings": [dict(zip(("severity", "class", "type", "id", "package",
                                    "installed", "fixed"), x)) for x in sorted(findings)]}
 

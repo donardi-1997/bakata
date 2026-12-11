@@ -9,13 +9,15 @@ class RemediationTests(unittest.TestCase):
         finding = {"Severity": "HIGH", "VulnerabilityID": "CVE-synthetic",
                    "PkgName": "demo", "InstalledVersion": "1", "FixedVersion": "2"}
         report = {"ArtifactType": "container_image", "Metadata": {"ImageID": row["config"]["digest"]},
-                  "Results": [{"Class": "os-pkgs", "Type": "debian",
+                  "Results": [{"Target": "synthetic-os", "Class": "os-pkgs", "Type": "debian",
                                "Vulnerabilities": [finding, finding,
                                    {**finding, "Severity": "CRITICAL", "FixedVersion": "", "VulnerabilityID": "CVE-other"}]}]}
         result = r.summarize(report, row)
         self.assertEqual((result["high"], result["critical"], result["fix_available"],
                           result["no_fix_reported"]), (1, 1, 1, 1))
         self.assertEqual(len(result["findings"]), 2)
+        self.assertEqual(result["blocking_targets"], [{"target": "synthetic-os",
+                         "type": "debian", "high": 1, "critical": 1, "packages": ["demo"]}])
         report["Metadata"]["ImageID"] = "sha256:"+"c"*64
         with self.assertRaisesRegex(ValueError, "identity mismatch"):
             r.summarize(report, row)

@@ -175,3 +175,18 @@ for Apache HTTP: a clean scan yields scan-pass-topology-pending and requires
 review of FastCGI proxy, health, routing, persistence, and all CI consumers.
 Never substitute FPM for Apache by changing only an image pin. Existing source
 lock and publication gate unchanged. No ECR, IAM, PROD or TEST writes.
+
+## Fourth remediation step
+
+Run 48884173854: official BuildKit v0.35.2 is the same blocked leaf;
+MariaDB UBI9 has 29 HIGH and 1 CRITICAL (gosu accounts for 25 HIGH and
+1 CRITICAL, plus four OS findings without fixes reported). Retain the Ubuntu
+baseline for subsequent remediation. FPM Alpine PHP 8.3.37 has one HIGH
+finding in dbus-libs, with a fix reported. Patch that package in a disposable
+build from the exact observed leaf, record package versions, strictly scan
+and check FPM configuration, required PHP extensions and exact WordPress
+version. APK repository state is experimental and not reproducible approval.
+Even a clean scan and prerequisites PASS do not establish HTTP topology
+compatibility or authorize deployment. Extend the original report inventory
+with binary target names to plan targeted BuildKit/gosu rebuilds; no removal
+of files or suppression of findings. No active pin, ECR or runtime changes.

@@ -26,7 +26,7 @@ def main():
               not any(env.get(k) for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
                   "AWS_SESSION_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")),
               "credential-free hosted PR only")
-    p.require(re.fullmatch(r"bakata-ci-diagnostic-(python|wordpress-cli):[0-9]+", args.image),
+    p.require(re.fullmatch(r"bakata-ci-diagnostic-(python|wordpress-cli|wordpress-fpm):[0-9]+", args.image),
               "only disposable diagnostic image tags")
     out = args.out.resolve()
     p.require(out.is_relative_to(Path(env["RUNNER_TEMP"]).resolve()), "runner temp required")
