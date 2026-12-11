@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-TOPOLOGY = "3edd089c60e32161c52070597e64ae4a05bc09e0"
+TOPOLOGY = "349b950128385880abc5d6d02851aaf934618c94"
 GATEWAY = "b1220f8d244dd864b6d47d41d677c03155580f7c"
 ROOT, SOURCE = map(Path, sys.argv[1:])
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -230,10 +230,19 @@ class RealFixtureBackend:
                                        (up.C1_APP, record["old_policy"]["app_network_id"], "172.30.246.3")):
             if network in nets:
                 binding = nets[network]
-                assert binding["NetworkID"] == nid
-                assert (binding.get("IPAMConfig") or {}).get("IPv4Address") == address
-                if info["State"]["Running"]:
+                running = info["State"]["Running"]
+                # Name must still resolve to the pinned ID even if Docker has
+                # not allocated the stopped endpoint's live NetworkID.
+                assert one("network", network)["Id"] == nid
+                observed = binding.get("NetworkID")
+                assert observed == nid or (not running and observed == ""), (
+                    "network identity drift", network, running, observed, nid)
+                assert (binding.get("IPAMConfig") or {}).get("IPv4Address") == address, (
+                    "configured address drift", network, running, binding.get("IPAMConfig"))
+                if running:
                     assert binding["IPAddress"] == address
+                elif observed == "":
+                    mark("stopped_endpoint_deferred_" + network)
 
     def inventory(self, record):
         slots = {}
