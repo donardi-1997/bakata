@@ -20,7 +20,7 @@ jobs:
       - name: Exact candidate initial activation regressions
         run: |
           set -euo pipefail
-          git checkout --detach 1191630a22ccc43532ab8e2ec525c0d67c662a16
+          git checkout --detach e29b58657bca3b38f927b45bed6bd3e5165e4b4a
           python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_*.py' -v
   initial:
     runs-on: ubuntu-24.04
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [success, after-park, after-policy-before-record, verified, committed, archive-cleared, after-create-before-record, dynamic-rollback, cold-after-park, cold-verified, cold-committed, cold-archive-cleared, cold-after-create-before-record, cold-dynamic-rollback]
+        scenario: [success, after-park, after-policy-before-record, verified, committed, archive-cleared, after-create-before-record, dynamic-rollback, cold-after-park, cold-verified, cold-committed, cold-archive-cleared, cold-after-create-before-record, cold-dynamic-rollback, boot-verified, boot-committed, boot-archive-cleared]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,8 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py scripts/rehearse_c1_initial_native.py "$RUNNER_TEMP/"
-          git checkout --detach 1191630a22ccc43532ab8e2ec525c0d67c662a16
-          test "$(git rev-parse HEAD)" = 1191630a22ccc43532ab8e2ec525c0d67c662a16
+          git checkout --detach e29b58657bca3b38f927b45bed6bd3e5165e4b4a
+          test "$(git rev-parse HEAD)" = e29b58657bca3b38f927b45bed6bd3e5165e4b4a
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           python3 -m py_compile "$RUNNER_TEMP/rehearse_c1_initial_native.py" "$RUNNER_TEMP/rehearse_c1_native_runtime.py"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_INITIAL_SCENARIO python3 "$RUNNER_TEMP/rehearse_c1_initial_native.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"

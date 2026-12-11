@@ -23,14 +23,17 @@ from bakata_c1_initial_activation import ActivationJournal, SCHEMA, expected_pol
 from bakata_c1_initial_backend import InitialBackend
 from bakata_c1_initial_executor import InitialExecutor
 from bakata_c1_access_fence import AccessFence, UNITS, SOCKET
+from bakata_c1_boot_handoff import RUNTIME_UNIT
 from bakata_prod_release_executor import operations_lock, verify_release
 
 f, up, outer = native.f, native.up, native.outer
-f.TOPOLOGY = "1191630a22ccc43532ab8e2ec525c0d67c662a16"
+f.TOPOLOGY = "e29b58657bca3b38f927b45bed6bd3e5165e4b4a"
 SCENARIOS = ("success", "after-park", "after-policy-before-record", "verified",
              "committed", "archive-cleared", "after-create-before-record", "dynamic-rollback",
              "cold-after-park", "cold-verified", "cold-committed", "cold-archive-cleared",
-             "cold-after-create-before-record", "cold-dynamic-rollback")
+             "cold-after-create-before-record", "cold-dynamic-rollback",
+             "boot-verified", "boot-committed", "boot-archive-cleared")
+RUNTIME_PATH=Path("/run/systemd/system")/RUNTIME_UNIT
 
 
 def mark(message):
@@ -38,7 +41,7 @@ def mark(message):
 
 
 @contextlib.contextmanager
-def fixture_units(ledger, address):
+def fixture_units(ledger, address, *, boot=False):
     # The disposable runner must not contain any installed production units.
     assert not f.run("/usr/bin/ss", "-H", "-ltn", "sport = :8080").stdout
     paths = [Path("/run/systemd/system") / unit for unit in UNITS]
@@ -46,21 +49,33 @@ def fixture_units(ledger, address):
         assert not path.exists() and not path.is_symlink()
         assert f.run("systemctl", "show", "-p", "LoadState", "--value", unit).stdout.strip() == "not-found"
     installed = []
+    if boot:
+        assert not RUNTIME_PATH.exists() and not RUNTIME_PATH.is_symlink()
+        assert f.run("systemctl","show","-p","LoadState","--value",RUNTIME_UNIT).stdout.strip()=="not-found"
     try:
+        if boot:
+            # Fixture runtime initially represents the already-running legacy
+            # service. After the crash its ExecStart runs actual recovery.
+            with os.fdopen(os.open(RUNTIME_PATH,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644),"w") as stream:
+                installed.append(RUNTIME_PATH)
+                stream.write(runtime_unit("/bin/true"))
         for unit, dest in zip(UNITS, paths):
             source = (f.ROOT / "infra/nginx/systemd" / unit).read_text()
             source = source.replace("/var/lib/bakata-c1-swap/access-fence", str(AccessFence(ledger).path))
-            source = "\n".join(line for line in source.splitlines() if not line.startswith(("BindsTo=", "After="))) + "\n"
+            if not boot:
+                source = "\n".join(line for line in source.splitlines() if not line.startswith(("BindsTo=", "After="))) + "\n"
             if unit.endswith("-prepare.service"):
                 original = "ExecStart=/usr/bin/python3 /usr/local/lib/bakata/bakata_prod_upstream.py"
                 assert original in source
                 source = source.replace(original, "ExecStart=/bin/sh -c 'echo BAKATA_UPSTREAM=" + address + ":80 > /run/bakata-wordpress-upstream/endpoint.env'")
-            if unit == SOCKET:
+            if unit == SOCKET and not boot:
                 source = source.replace("[Unit]", "[Unit]\nRequires=bakata-wordpress-upstream-prepare.service\nAfter=bakata-wordpress-upstream-prepare.service")
             with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as stream:
                 installed.append(dest)
                 stream.write(source)
         f.run("systemctl", "daemon-reload")
+        if boot:
+            f.run("systemctl","start",RUNTIME_UNIT)
         f.run("systemctl", "start", SOCKET)
         yield
     finally:
@@ -117,10 +132,93 @@ def cold_restart(record, fence):
     mark("daemon_restarted_db_wp_stopped")
 
 
+def make_executor(root,release,gateway,hook=None):
+    current=root/"current"
+    ledger=ActivationJournal(root/"initial-activation.json")
+    def preflight(row):
+        # Fixture-scoped authority: exact verified release and synthetic data;
+        # does not replace the production backup/host/application gate.
+        assert up.resolve_release(current, up.RELEASES) == release
+        verify_release(release)
+        assert row["release"] == release.name
+
+    def containment(row):
+        # Fixture-only route checks, not a production containment attestation.
+        assert f.one("network", up.NETWORK)["Internal"] is True
+        assert f.one("network", up.C1_APP)["Internal"] is True
+        for name in (up.WP, f.PREVIOUS, f.NEXT, up.DB, gateway):
+            info = InitialBackend(current=current).inspect(name)
+            if info:
+                assert not info["HostConfig"].get("PortBindings")
+                assert not info["HostConfig"].get("Privileged")
+
+    return InitialExecutor(ledger,InitialBackend(current=current),
+                           lock_factory=lambda:operations_lock(root/"operations.lock"),
+                           preflight=preflight,verify_containment=containment,checkpoint=hook)
+
+
+def runtime_unit(command):
+    # Deliberately a fixture service, not a production package/hardening claim.
+    return ("[Unit]\nBindsTo=docker.service\nAfter=docker.service\n"
+            "[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=300\n"
+            "Environment=GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted\n"
+            "ExecStart="+command+"\n")
+
+
+def boot_child():
+    assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    root=Path(os.environ["C1_BOOT_ROOT"])
+    assert root.parent==Path("/var/lib") and root.name.startswith("c1-initial-native-")
+    assert root.stat().st_uid==0 and root.stat().st_mode&0o777==0o700
+    tx=os.environ["C1_BOOT_TX"]
+    up.RELEASES=root/"releases"
+    ledger=ActivationJournal(root/"initial-activation.json")
+    row=ledger.read()
+    if row is None:
+        row=ActivationJournal(root/("terminal-initial-"+tx+".json")).read()
+    assert row and row["transaction"]==tx
+    release=up.resolve_release(root/"current",up.RELEASES)
+    x=make_executor(root,release,row["gateway_id"])
+    result=x.recover(tx,cold=True,defer_reopen=True)
+    assert result["access"]=="closed" and ledger.read() is None
+    AccessFence(ledger).verify_closed(tx)
+    mark("runtime_oneshot_recovered_with_access_closed")
+
+
+def boot_handoff(root,tx,executor,fence):
+    f.run("systemctl","stop",RUNTIME_UNIT)
+    fence.verify_closed(tx)
+    try:
+        executor().reopen_after_boot(tx)
+    except ValueError as exc:
+        assert "unit-not-ready" in str(exc)
+    else:
+        raise AssertionError("unready runtime allowed reopen")
+    args=[sys.executable,str(Path(__file__).resolve()),str(f.ROOT),str(f.SOURCE)]
+    assert all(not any(c.isspace() or c in '"%\\\\' for c in v) for v in args)
+    with RUNTIME_PATH.open("w") as stream:
+        stream.write(runtime_unit(" ".join(args))+
+                     "Environment=C1_BOOT_ROOT="+str(root)+" C1_BOOT_TX="+tx+"\n")
+    f.run("systemctl","daemon-reload")
+    started=f.run("systemctl","start",RUNTIME_UNIT,check=False,timeout=320)
+    if started.returncode:
+        print(f.run("journalctl","-u",RUNTIME_UNIT,"-n","30","--no-pager",check=False).stdout[-4000:])
+        raise RuntimeError("initial-fixture-runtime-boot-failed")
+    assert f.run("systemctl","show","-p","ActiveState","--value",RUNTIME_UNIT).stdout.strip()=="active"
+    assert executor().ledger.read() is None
+    fence.verify_closed(tx)
+    result=executor().reopen_after_boot(tx)
+    assert result.pop("access")=="open"
+    mark("postboot_verified_reopen_PASS")
+    return result
+
+
 def run_trial(root, release, gateway, scenario):
-    cold=scenario.startswith("cold-")
+    boot=scenario.startswith("boot-")
+    cold=boot or scenario.startswith("cold-")
     label=scenario
-    scenario=scenario.removeprefix("cold-")
+    scenario=scenario.removeprefix("cold-").removeprefix("boot-")
     old = native.create_native(root, release, legacy=True, dynamic=scenario == "dynamic-rollback")
     f.validate(release, active=False)
     native.verify_marker(old, release)
@@ -143,23 +241,6 @@ def run_trial(root, release, gateway, scenario):
     tx = record["transaction"]
     fence = AccessFence(ledger)
 
-    def preflight(row):
-        # Fixture-scoped authority: exact verified release and synthetic data;
-        # does not replace the production backup/host/application gate.
-        assert up.resolve_release(current, up.RELEASES) == release
-        verify_release(release)
-        assert row["release"] == release.name
-
-    def containment(row):
-        # Fixture-only route checks, not a production containment attestation.
-        assert f.one("network", up.NETWORK)["Internal"] is True
-        assert f.one("network", up.C1_APP)["Internal"] is True
-        for name in (up.WP, f.PREVIOUS, f.NEXT, up.DB, gateway):
-            info = InitialBackend(current=current).inspect(name)
-            if info:
-                assert not info["HostConfig"].get("PortBindings")
-                assert not info["HostConfig"].get("Privileged")
-
     def checkpoint(phase):
         if phase != "prepared":
             fence.verify_closed(tx)
@@ -168,11 +249,9 @@ def run_trial(root, release, gateway, scenario):
             os.kill(os.getpid(), signal.SIGKILL)
 
     def executor(hook=None):
-        return InitialExecutor(ActivationJournal(ledger.path), InitialBackend(current=current),
-                               lock_factory=lambda: operations_lock(root / "operations.lock"),
-                               preflight=preflight, verify_containment=containment, checkpoint=hook)
+        return make_executor(root,release,gateway,hook)
 
-    with fixture_units(ledger, record["base_ip"]):
+    with fixture_units(ledger, record["base_ip"],boot=boot):
         assert http_probe()
         if scenario == "success":
             result = executor().activate(record)
@@ -212,7 +291,7 @@ def run_trial(root, release, gateway, scenario):
                     assert not f.one("container",unrecorded)["State"]["Running"]
                 mark(label+"_unrecorded_candidate_preserved_fail_closed_PASS")
                 return
-            result = executor().recover(tx,cold=cold)
+            result = boot_handoff(root,tx,executor,fence) if boot else executor().recover(tx,cold=cold)
 
         committed = scenario in ("success", "committed")
         # archive-cleared is reached after a successful commit in the child.
@@ -269,6 +348,9 @@ def main(scenario):
 
 
 if __name__ == "__main__":
+    if os.environ.get("C1_BOOT_ROOT"):
+        boot_child()
+        sys.exit(0)
     scenario = os.environ.get("C1_INITIAL_SCENARIO", "")
     assert scenario in SCENARIOS
     f.safe_preflight()
