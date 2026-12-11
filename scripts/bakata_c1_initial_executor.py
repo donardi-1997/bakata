@@ -18,12 +18,14 @@ from bakata_c1_descriptor import OUTER, MARKER, read_outer
 class InitialExecutor:
     def __init__(self, ledger, backend, *, lock_factory, preflight,
                  verify_containment, fence_factory=AccessFence, checkpoint=None,
-                 outer_path=OUTER, outer_marker=MARKER):
+                 outer_path=OUTER, outer_marker=MARKER, verify_live=None):
         j.require(all(callable(x) for x in (lock_factory,preflight,verify_containment)),
                   "c1-initial-verifiers-required")
         self.ledger,self.backend=ledger,backend
         self.lock_factory,self.preflight=lock_factory,preflight
         self.containment=verify_containment
+        j.require(verify_live is None or callable(verify_live), "c1-initial-live-verifier-invalid")
+        self.verify_live=verify_live
         self.outer_path,self.outer_marker=Path(outer_path),Path(outer_marker)
         self.fence=fence_factory(ledger)
         self.checkpoint=checkpoint or (lambda phase:None)
@@ -87,6 +89,7 @@ class InitialExecutor:
             row=self.ledger.begin(prepared)
             self.checkpoint("prepared")
             self.fence.close(tx)
+            self.check_live(row,old)
             self.mutate(row,self.backend.park_original,old)
             self.checkpoint("after-park")
             candidate=self.mutate(row,self.backend.create_candidate)
@@ -99,6 +102,7 @@ class InitialExecutor:
             row=self.ledger.transition(row,"policy-installed")
             self.mutate(row,self.backend.start_candidate,candidate)
             self.mutate(row,self.backend.verify_candidate,candidate)
+            self.check_live(row,candidate)
             row=self.ledger.transition(row,"verified")
             self.checkpoint("verified")
             data,_=self.inventory(row)
@@ -160,6 +164,12 @@ class InitialExecutor:
             self.fence.reopen(transaction,validate_terminal=terminal)
             return self._result(row,access="open")
 
+    def check_live(self,row,identity):
+        if self.verify_live is not None:
+            self.guard(row)
+            self.verify_live(row,identity)
+            self.guard(row)
+
     def _verify_terminal(self,row):
         self.guard(row)
         data,state=self.inventory(row)
@@ -172,6 +182,7 @@ class InitialExecutor:
             self.backend.verify_candidate(selected,row)
         else:
             self.backend.verify_original(selected,row)
+        self.check_live(row,selected)
         self.guard(row)
         final,_=self.inventory(row)
         j.require(final==data,"c1-initial-terminal-inventory-drift")
@@ -195,6 +206,7 @@ class InitialExecutor:
                 self.mutate(row,self.backend.start_original,old)
             else:
                 self.mutate(row,self.backend.verify_candidate,new)
+                self.check_live(row,new)
                 if data["slots"]["previous"]==old:
                     self.mutate(row,self.backend.retire_original,old)
             self._verify_terminal(row)

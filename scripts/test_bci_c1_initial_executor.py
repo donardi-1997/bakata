@@ -103,7 +103,7 @@ class Backend:
 
 
 class InitialExecutorTests(unittest.TestCase):
-    def fixture(self,phase=None):
+    def fixture(self,phase=None,verify_live=None):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root=Path(temp.name)
@@ -116,7 +116,7 @@ class InitialExecutorTests(unittest.TestCase):
         def executor(check=None):
             return InitialExecutor(ledger,backend,lock_factory=contextlib.nullcontext,
                 preflight=lambda row:None,verify_containment=lambda row:None,
-                fence_factory=Fence,checkpoint=check,
+                fence_factory=Fence,checkpoint=check,verify_live=verify_live,
                 outer_path=root/"outer.json",outer_marker=root/"installation-in-progress")
         return row,ledger,backend,executor(checkpoint),executor()
 
@@ -257,6 +257,50 @@ class InitialExecutorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"recovery-drift"):
             recover.recover(ident(10))
         self.assertEqual(b.events,[])
+
+    def test_live_probe_never_runs_on_stopped_runtime(self):
+        events=[]
+        def live(row,identity):
+            self.assertEqual(b.running,identity)
+            self.assertTrue(x.fence.bound(row["transaction"]))
+            events.append(identity)
+        row,ledger,b,x,_=self.fixture(verify_live=live)
+        self.assertEqual(x.activate(row)["state"],"committed")
+        self.assertEqual(events[0],b.old)
+        self.assertTrue(all(identity==b.new for identity in events[1:]))
+        self.assertGreaterEqual(len(events),4)
+
+    def test_initial_probe_failure_stays_fenced_without_mutation(self):
+        row,ledger,b,x,_=self.fixture(verify_live=Mock(side_effect=ValueError("live-denied")))
+        with self.assertRaisesRegex(ValueError,"live-denied"):
+            x.activate(row)
+        self.assertEqual(b.events,[])
+        self.assertTrue(x.fence.bound(row["transaction"]))
+        self.assertEqual(ledger.read()["phase"],"prepared")
+
+    def test_candidate_probe_failure_preserves_original_for_recovery(self):
+        def live(row,identity):
+            if identity==b.new:
+                raise ValueError("candidate-live-denied")
+        row,ledger,b,x,recover=self.fixture(verify_live=live)
+        with self.assertRaisesRegex(ValueError,"candidate-live-denied"):
+            x.activate(row)
+        self.assertEqual(ledger.read()["phase"],"policy-installed")
+        self.assertNotIn("retire",b.events)
+        self.assertTrue(x.fence.bound(row["transaction"]))
+        self.assertEqual(recover.recover(row["transaction"])["state"],"rolled-back")
+        self.assertEqual(b.running,b.old)
+
+    def test_terminal_probe_failure_keeps_fence_and_committed_record(self):
+        def live(row,identity):
+            if row["phase"]=="committed":
+                raise ValueError("terminal-live-denied")
+        row,ledger,b,x,_=self.fixture(verify_live=live)
+        with self.assertRaisesRegex(ValueError,"terminal-live-denied"):
+            x.activate(row)
+        self.assertEqual(ledger.read()["phase"],"committed")
+        self.assertTrue(x.fence.bound(row["transaction"]))
+        self.assertNotIn("retire",b.events)
 
 
 if __name__=="__main__":
