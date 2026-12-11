@@ -237,7 +237,7 @@ final class BakataSessionCatalogPilot {
             ||!is_int($s['at']??null)||!in_array($s['state']??null,['ready','reserved','done'],true)
             ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>10000
             ||!is_array($s['covered']??null)||!array_is_list($s['covered'])||count($s['covered'])>self::FULL_PAGES
-            ||($s['pages']??null)!==count($s['covered'])||count($s['ids'])>$s['pages']*self::PAGE_SIZE
+            ||($s['pages']??null)!==count($s['covered'])
             ||!is_array($s['blocked']??null)||count($s['blocked'])>self::FULL_PAGES
             ||!is_int($s['range_start']??null)||!is_int($s['range_end']??null)||!is_int($s['cursor']??null)
             ||$s['range_start']<1||$s['range_end']>self::FULL_PAGES||$s['range_start']>$s['range_end']
@@ -269,7 +269,13 @@ final class BakataSessionCatalogPilot {
     private static function flexible($s): bool {return ($s['version']??null)===2;}
     private static function flexibleStart(?array $s): bool {
         if ($s===null||($s['target_pages']??null)!==self::FULL_PAGES||!self::fullAuthorized()) return false;
-        if (self::flexible($s)) return $s['state']!=='ready'||$s['paused'];
+        // Do not turn range selection into bypass of provider auth/quota rejection.
+        $stopCodes=['http-401','http-403','http-429','integration'];
+        if (self::flexible($s)) {
+            foreach ($s['blocked'] as $failure) if (in_array($failure['code']??null,$stopCodes,true)) return false;
+            return $s['state']!=='ready'||$s['paused'];
+        }
+        if (in_array($s['provider_failure']??null,$stopCodes,true)) return false;
         return !isset($s['split_stage'])&&!self::canRecover($s)&&self::splitPart($s)===0
             &&(!self::activeRange($s)||$s['paused']);
     }
@@ -532,7 +538,7 @@ final class BakataSessionCatalogPilot {
     if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
     const hasRange=d.range_start!==null||d.range_end!==null;
     if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed','split-first-confirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
-    if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>d.pages*10||(!d.free_range&&d.next_page!==d.pages+1)
+    if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>10000||(!d.free_range&&(d.unique>d.pages*10||d.next_page!==d.pages+1))
       ||d.max_end<1||d.max_end>1000||typeof d.paused!=='boolean'||!Number.isInteger(d.wait)||d.wait<0||d.wait>10
       ||(hasRange&&(!Number.isInteger(d.range_start)||!Number.isInteger(d.range_end)||d.range_start<1||d.range_start>d.range_end||d.range_end>d.target_pages||(!d.free_range&&(d.pages<d.range_start-1||d.pages>d.range_end))||(d.free_range&&(d.next_page<d.range_start||d.next_page>d.range_end+1))))
       ||(d.can_step&&(!hasRange||d.state!=='ready'||d.paused||(d.free_range?d.next_page>d.range_end:d.pages>=d.range_end))))throw Error('Checkpoint incompatible.');

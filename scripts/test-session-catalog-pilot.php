@@ -212,5 +212,12 @@ namespace {
     $r3=['from_page'=>'608','to_page'=>'608'];request('start',$r3);
     $s=request('step',$r3+['expected_page'=>'608']);ck($s['pages']===608&&$s['unique']===6080&&$s['state']==='done','Repeated confirmed page does not inflate totals');
     ck(array_slice(JPIODFW_ProductsModel::$offsets,$n)===[6070,8990,9000,6070],'Only selected offsets');
+    $GLOBALS['checkpoint']['at']=0;
+    $r4=['from_page'=>'902','to_page'=>'902'];request('start',$r4);
+    JPIODFW_ProductsModel::$failure='Consulta de catálogo rechazada (HTTP 429).';
+    request('step',$r4+['expected_page'=>'902'],false);
+    ck(!request('status')['editable_range'],'Quota rejection stops other ranges');
+    request('start',['from_page'=>'903','to_page'=>'903'],false);
+    ck(array_slice(JPIODFW_ProductsModel::$offsets,$n)===[6070,8990,9000,6070,9010],'No request after quota rejection');
     echo "Session catalog pilot range, diagnostic, manual, split and flexible recovery tests PASS\n";
 }
