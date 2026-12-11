@@ -66,7 +66,8 @@ namespace {
     $before=$GLOBALS['checkpoint'];
     $s=request('status');ck($s['pages']===606&&$s['unique']===6060&&$s['state']==='reserved'&&$s['attempt_phase']==='legacy-unknown'&&!$s['can_start']&&!$s['can_resume'],'Legacy reserved checkpoint');
     request('start',['from_page'=>'607','to_page'=>'610'],false);request('resume',[],false);request('step',[],false);
-    ck($before===$GLOBALS['checkpoint']&&JPIODFW_ProductsModel::$offsets===[],'Reserved checkpoint unchanged; zero calls');
+    request('recover',['expected_page'=>'607','confirm'=>'repeat-once'],false);
+    ck(!$s['can_recover']&&$before===$GLOBALS['checkpoint']&&JPIODFW_ProductsModel::$offsets===[],'Reserved checkpoint unchanged; zero calls');
     $GLOBALS['checkpoint']=checkpoint(2,10,'ready');
     $s=request('status');ck($s['can_start']&&$s['next_page']===3,'Legacy ready checkpoint');
     foreach([['from_page'=>'4','to_page'=>'5'],['from_page'=>'2','to_page'=>'5'],['from_page'=>'3','to_page'=>'11'],['from_page'=>'3','to_page'=>'2'],['from_page'=>['3'],'to_page'=>'5']] as $range)request('start',$range,false);
@@ -126,5 +127,28 @@ namespace {
     request('status',[],false);
     $GLOBALS['checkpoint']=checkpoint(2,10,'reserved')+['attempt_phase'=>'arbitrary'];
     request('status',[],false);
-    echo "Session catalog pilot range and diagnostic tests PASS\n";
+    // The grant is scoped to one exact legacy checkpoint, and is consumed before I/O.
+    $GLOBALS['fail_commit']=false;JPIODFW_ProductsModel::$bad_projection=false;
+    \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=false;
+    $legacy=checkpoint(2,10,'reserved');
+    define('BAKATA_DROPI_CATALOG_LEGACY_RECOVERY',['page'=>3,'expires_at'=>time()+600,'checkpoint_sha256'=>hash('sha256',serialize($legacy))]);
+    $GLOBALS['checkpoint']=$legacy;
+    $count=count(JPIODFW_ProductsModel::$offsets);
+    ck(request('status')['can_recover'],'Exact grant available');
+    request('recover',['expected_page'=>'4','confirm'=>'repeat-once'],false);
+    request('recover',['expected_page'=>'3'],false);
+    $GLOBALS['checkpoint']['at']=1;
+    request('recover',['expected_page'=>'3','confirm'=>'repeat-once'],false);
+    ck(count(JPIODFW_ProductsModel::$offsets)===$count,'Rejected recover made no call');
+    $GLOBALS['checkpoint']=$legacy;
+    $s=request('recover',['expected_page'=>'3','confirm'=>'repeat-once']);
+    ck($s['pages']===3&&$s['unique']===30&&$s['can_start']&&!$s['can_recover']&&array_slice(JPIODFW_ProductsModel::$offsets,$count)===[20],'Exactly one recovery, next range unlocked');
+    request('recover',['expected_page'=>'3','confirm'=>'repeat-once'],false);
+    // Synthetic reset tests a failure independently; a real failed grant cannot be replayed.
+    $GLOBALS['checkpoint']=$legacy;JPIODFW_ProductsModel::$fail=true;
+    request('recover',['expected_page'=>'3','confirm'=>'repeat-once'],false);
+    ck(!request('status')['can_recover']&&$GLOBALS['checkpoint']['attempt_phase']==='provider-unconfirmed','Failure consumes grant');
+    request('recover',['expected_page'=>'3','confirm'=>'repeat-once'],false);
+    ck(count(JPIODFW_ProductsModel::$offsets)===$count+2,'No second call after success or failure');
+    echo "Session catalog pilot range, diagnostic and manual recovery tests PASS\n";
 }

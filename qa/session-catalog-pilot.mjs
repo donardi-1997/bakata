@@ -10,12 +10,12 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown';
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false;
   const snapshot=()=>{
     const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
       authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
-      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused};
+      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&phase==='legacy-unknown'};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
@@ -35,6 +35,9 @@ try {
       pages++;
     }else if(op==='pause'||op==='resume'){
       assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);paused=op==='pause';
+    }else if(op==='recover'){
+      assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));assert.equal(p.get('confirm'),'repeat-once');
+      recoverAllowed=false;pages++;state='ready';
     }else assert.equal(op,'status');
     return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
   });
@@ -76,6 +79,17 @@ try {
   assert.equal(await page.getByText('Tabla comercial',{exact:true}).count(),1);
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.equal(await panel.locator('.bk-bar').evaluate(el=>getComputedStyle(el).transitionProperty),'none');
+  // Isolated manual recovery does not enter the normal range loop.
+  pages=606;state='reserved';rangeStart=null;rangeEnd=null;paused=false;phase='legacy-unknown';recoverAllowed=true;
+  await refresh.click();
+  const recover=panel.getByRole('button',{name:'Recuperar página'});
+  await recover.waitFor({state:'visible'});
+  const beforeRecovery=calls.length;
+  page.once('dialog',dialog=>dialog.accept());
+  await recover.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
+  assert.deepEqual(calls.slice(beforeRecovery).map(x=>x[0]),['recover']);
+  assert(await start.isEnabled());assert(await recover.isHidden());
   assert.deepEqual(errors,[]);
   console.log('Session catalog pilot browser fixture PASS');
 } finally {await browser.close();}
