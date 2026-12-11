@@ -75,6 +75,8 @@ class FencedRecoveryTests(unittest.TestCase):
         self.assertEqual(result["access"],"closed")
         self.fence.reopen.assert_not_called()
         self.callbacks._archived.assert_called_once()
+        self.fence.close.assert_not_called()
+        self.fence.verify_closed.assert_called()
 
     def test_archived_live_reopens_without_replay(self):
         self.assertEqual(self.invoke()["state"],"succeeded")
@@ -126,6 +128,20 @@ class FencedRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"writer-unverified"):
             self.invoke()
         self.fence.close.assert_called_once()
+        self.fence.reopen.assert_not_called()
+
+    def test_defer_requires_cold(self):
+        with self.assertRaisesRegex(ValueError,"defer-requires-cold"):
+            self.invoke(cold=False,defer_reopen=True)
+        self.fence.close.assert_not_called()
+        self.fence.reopen.assert_not_called()
+
+    def test_cold_boot_refuses_nonquiescent_dependents_before_startup(self):
+        self.fence.verify_closed.side_effect=ValueError("dependent-unit-busy")
+        with self.assertRaisesRegex(ValueError,"dependent-unit-busy"):
+            self.invoke(cold=True,defer_reopen=True)
+        self.fence.close.assert_not_called()
+        self.backend.prepare_recovery.assert_not_called()
         self.fence.reopen.assert_not_called()
 
 
