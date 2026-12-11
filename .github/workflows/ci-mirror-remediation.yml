@@ -1,0 +1,55 @@
+name: CI mirror vulnerability remediation inventory
+on:
+  pull_request:
+    paths:
+      - 'scripts/ecr_ci_mirror_remediation.py'
+      - 'scripts/test_bci_ecr_ci_mirror_remediation.py'
+      - '.github/workflows/ci-mirror-remediation.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inventory:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.repository == 'donardi-1997/bakata' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify historical scan identity and download exact report artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/mirror-remediation"
+          mkdir -p "$root"
+          api="repos/donardi-1997/bakata/actions/runs/48875420831"
+          gh api "$api/attempts/1" > "$root/run.json"
+          jq -e '.id == 48875420831 and .run_attempt == 1 and .head_sha == "9a6b49fe47ebcb691e6466587ece654efed4ada1" and .conclusion == "failure" and .event == "pull_request"' "$root/run.json"
+          gh api "$api/artifacts?per_page=100" > "$root/artifacts.json"
+          PYTHONPATH=scripts python3 - "$root/artifacts.json" <<'PY'
+          import json, sys
+          import ecr_ci_mirror_remediation as r
+          data = json.load(open(sys.argv[1]))
+          assert data["total_count"] == len(data["artifacts"])
+          for name, artifact_id in r.ARTIFACTS.items():
+              expected = f"ci-mirror-stage-{name}-{r.RUN}-{r.ATTEMPT}"
+              matches = [a for a in data["artifacts"] if a["name"] == expected]
+              assert len(matches) == 1 and matches[0]["id"] == artifact_id and not matches[0]["expired"]
+          PY
+          gh run download 48875420831 --repo donardi-1997/bakata --pattern 'ci-mirror-stage-*-48875420831-1' --dir "$root/reports"
+      - name: Generate vulnerability inventory without publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_bci_ecr_ci_mirror_remediation.py -v
+          python3 scripts/ecr_ci_mirror_remediation.py --root "$RUNNER_TEMP/mirror-remediation/reports" --out "$RUNNER_TEMP/mirror-remediation/summary.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-mirror-remediation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mirror-remediation/summary.json
+          if-no-files-found: error
+          retention-days: 14

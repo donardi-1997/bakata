@@ -82,3 +82,15 @@ uploads and no publication receipt. Each shard is independent so a failing scan
 or transport does not cancel the others. Only diagnostic reports are uploaded,
 never the image blobs. HIGH/CRITICAL remains a blocking gate. The local operator
 must independently prepare and approve the exact publication receipt.
+
+## Remediation gate
+
+Run 48875420831 attempt 1 verified all six staged images' compressed blobs and
+rejected all six on HIGH/CRITICAL findings. The exact six report artifact IDs
+are recorded in ecr_ci_mirror_remediation.py. The read-only inventory workflow
+reuses the existing reports, verifies image identity and source run metadata,
+and groups distinct findings by severity/package/installed/fixed version.
+A fixed version is a remediation lead, not proof of a clean replacement.
+No findings are suppressed and no registry publication is permitted. Select
+reviewed replacement pins only after compatibility and clean scans; do not
+change the source lock or runtime dependencies blindly.
