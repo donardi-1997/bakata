@@ -1,8 +1,9 @@
 """Native initial C1 backend. Caller holds release lock and verified fence.
 
 Reuse existing pinned DB/gateway validators and initial runtime profile.
-Never start/stop the database or gateway, restore data, or change release
-pointer. Warm activation/recovery only; cold recovery needs separate proof.
+Never restore data, change release pointer, or mutate the gateway. Explicit
+cold recovery may start the exact pinned database with the gateway ready.
+The caller must hold the lock and keep the access fence closed.
 """
 import ipaddress
 import json
@@ -24,7 +25,7 @@ class InitialBackend(NativeBackend):
     def runtime(self,row):
         return InitialRuntime(row,releases=up.RELEASES,current=self.current)
 
-    def pins(self,row):
+    def pins(self,row,*,allow_stopped_db=False):
         a.validate(row)
         base,app,out=(self.one("network",n) for n in (up.NETWORK,up.C1_APP,up.C1_OUT))
         j.require(base["Id"]==row["base_network_id"] and base["Name"]==up.NETWORK
@@ -39,7 +40,7 @@ class InitialBackend(NativeBackend):
         allowed={row["candidate_id"]} if row["candidate_id"] else set()
         up.validate_commerce_gateway((policy,app,gateway,out),allowed)
         db=self.database(row,base)
-        j.require(db["State"]["Running"] is True and gateway["State"]["Running"] is True
+        j.require((allow_stopped_db or db["State"]["Running"] is True) and gateway["State"]["Running"] is True
                   and gateway["State"].get("Health",{}).get("Status")=="healthy",
                   "c1-initial-infrastructure-not-ready")
         return base,app,out,gateway,db
@@ -52,8 +53,8 @@ class InitialBackend(NativeBackend):
         j.require(info["Image"]==self.one("image",up.WP_IMAGE)["Id"],
                   "c1-initial-image-drift")
 
-    def inventory(self,row):
-        base,app,out,gateway,db=self.pins(row)
+    def inventory(self,row,*,allow_stopped_db=False):
+        base,app,out,gateway,db=self.pins(row,allow_stopped_db=allow_stopped_db)
         allowed={row["original_id"],row["candidate_id"]}
         slots={}
         live=set()
@@ -75,13 +76,62 @@ class InitialBackend(NativeBackend):
                     j.require(endpoint.get("Name")==name and bool(endpoint.get("IPv4Address"))
                               and str(ipaddress.ip_interface(endpoint["IPv4Address"]).ip)==address,
                               "c1-initial-live-endpoint-drift")
-        j.require(len(live)<=1 and set(base.get("Containers") or {})==live|{db["Id"]}
+        db_live={db["Id"]} if db["State"]["Running"] else set()
+        j.require((db["State"]["Running"] or not live) and len(live)<=1
+                  and set(base.get("Containers") or {})==live|db_live
                   and set(app.get("Containers") or {})==({row["candidate_id"]}&live)|{gateway["Id"]},
                   "c1-initial-network-membership-drift")
         release=up.resolve_release(self.current,up.RELEASES)
         return dict(slots=slots,policy=up.read_commerce_policy(),pointer_release=release.name,
                     database_id=db["Id"],gateway_id=gateway["Id"],gateway_image=gateway["Image"],
                     base_network_id=base["Id"],app_network_id=app["Id"],outbound_network_id=out["Id"])
+
+    def prepare_cold_recovery(self,row,*,archived):
+        """Explicit recovery with pinned gateway already healthy; no live boot authority.
+
+        Inspect the full inventory before any startup. A pending rollback starts
+        only DB; the ordinary rollback path selects the original afterwards.
+        A committed or archived transaction starts only its exact canonical WP.
+        Retain the fence and evidence on failures; retries revalidate custody.
+        """
+        data=self.inventory(row,allow_stopped_db=True)
+        plan=a.recovery_plan(row,**data)
+        j.require(plan["state"] in ("rollback-required","verify-committed"),
+                  plan.get("reason","c1-initial-cold-plan-drift"))
+        committed=row["phase"]=="committed"
+        selected=row["candidate_id"] if committed else row["original_id"] if archived else None
+        if archived:
+            j.require(data["slots"]==dict(canonical=selected,previous=None,next=None)
+                      and data["policy"]==(a.expected_policy(row) if committed else None),
+                      "c1-initial-cold-archive-drift")
+        if selected is not None:
+            j.require(data["slots"]["canonical"]==selected,"c1-initial-cold-selected-drift")
+            info=self.one("container",selected)
+            self.profile(info,row,"candidate" if committed else "original")
+            j.require(set(info["NetworkSettings"]["Networks"] or {})==
+                      ({up.NETWORK,up.C1_APP} if committed else {up.NETWORK}),
+                      "c1-initial-cold-endpoints-missing")
+        verify_release(up.RELEASES/row["release"])
+        db=self.database(row,self.one("network",up.NETWORK))
+        if not db["State"]["Running"]:
+            # The stopped inventory has already rejected foreign slots and
+            # any live WordPress; never start a DB for an unknown candidate.
+            self.run("start",row["database_id"])
+        def ready():
+            verified=self.database(row,self.one("network",up.NETWORK))
+            j.require(verified["State"]["Running"] is True,"c1-initial-cold-db-stopped")
+            self.run("exec",row["database_id"],"healthcheck.sh","--connect",
+                     "--innodb_initialized",timeout=8)
+            return True
+        boot.retry(ready)
+        self.inventory(row)
+        if selected is not None:
+            if committed:
+                self.start_candidate(selected,row)
+                self.verify_candidate(selected,row)
+            else:
+                self.start_original(selected,row)
+                self.verify_original(selected,row)
 
     def checked(self,identity,row,role):
         data=self.inventory(row)

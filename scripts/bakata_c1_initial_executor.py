@@ -91,8 +91,8 @@ class InitialExecutor:
             self.checkpoint("committed")
             return self._finish(row)
 
-    def recover(self,transaction):
-        """Explicit exact-ID recovery; ambiguous state leaves the latch."""
+    def recover(self,transaction,*,cold=False):
+        """Explicit recovery; cold requires a ready gateway and fenced caller."""
         with self.lock_factory():
             self.ledger.custody()
             row=self.ledger.read()
@@ -107,6 +107,9 @@ class InitialExecutor:
             # creation and latch creation. No Docker mutation before this.
             self.fence.close(transaction)
             self.guard(row)
+            if cold:
+                self.backend.prepare_cold_recovery(row,archived=archived is not None)
+                self.guard(row)
             self.inventory(row)
             return self._finish(row)
 

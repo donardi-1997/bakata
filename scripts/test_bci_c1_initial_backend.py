@@ -48,6 +48,32 @@ class InitialBackendTests(unittest.TestCase):
                 self.b.remove_candidate(self.new,self.row)
         self.b.run.assert_not_called()
 
+    def test_cold_unknown_candidate_refuses_before_start(self):
+        self.b.inventory=Mock(return_value=dict(
+            {k:self.row[k] for k in ("database_id","gateway_id","gateway_image",
+                                    "base_network_id","app_network_id","outbound_network_id")},
+            slots={"canonical":ident(99),"previous":self.old,"next":None},
+            policy=None,pointer_release=self.row["release"]))
+        with self.assertRaisesRegex(ValueError,"unknown-container"):
+            self.b.prepare_cold_recovery(self.row,archived=False)
+        self.b.run.assert_not_called()
+
+    def test_cold_rollback_starts_only_pinned_database(self):
+        data=dict({k:self.row[k] for k in ("database_id","gateway_id","gateway_image",
+                  "base_network_id","app_network_id","outbound_network_id")},
+                  slots={"canonical":None,"previous":self.old,"next":self.new},
+                  policy=None,pointer_release=self.row["release"])
+        self.b.inventory=Mock(return_value=data)
+        self.b.one=Mock()
+        self.b.database=Mock(side_effect=[{"State":{"Running":False}},
+                                          {"State":{"Running":True}}])
+        with patch("bakata_c1_initial_backend.verify_release"), patch.object(
+                __import__("bakata_prod_boot"),"retry",side_effect=lambda fn:fn()):
+            self.b.prepare_cold_recovery(self.row,archived=False)
+        self.assertEqual(self.b.run.call_args_list[0].args,("start",self.row["database_id"]))
+        self.assertEqual(self.b.run.call_count,2)
+        self.assertEqual(self.b.run.call_args_list[1].args[:2],("exec",self.row["database_id"]))
+
     def test_foreign_inventory_refuses_before_inspect(self):
         self.b.checked=InitialBackend.checked.__get__(self.b)
         self.b.inventory=Mock(return_value=dict(
