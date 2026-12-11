@@ -1,0 +1,176 @@
+"""Exercise real durable journal with synthetic backend, never live Docker."""
+import contextlib
+from pathlib import Path
+import tempfile
+import unittest
+
+import bakata_c1_initial_activation as a
+from bakata_c1_initial_executor import InitialExecutor
+from test_bci_c1_initial_activation import initial
+from test_bci_c1_swap_journal import ident
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Fence:
+    def __init__(self,ledger):
+        self.path=ledger.path.parent/"access-fence"
+    def close(self,tx):
+        self.path.write_text(tx)
+    def verify_closed(self,tx):
+        if not self.path.exists() or self.path.read_text()!=tx:
+            raise ValueError("fence-not-closed")
+    def sync(self):
+        pass
+    def reopen(self,tx,*,validate_terminal):
+        self.verify_closed(tx)
+        validate_terminal()
+        self.path.unlink()
+
+
+class Backend:
+    def __init__(self,row):
+        self.old,self.new=row["original_id"],ident(9)
+        self.slots=dict(canonical=self.old,previous=None,next=None)
+        self.policy=None
+        self.running=self.old
+        self.events=[]
+    def inventory(self,row):
+        return dict({k:row[k] for k in ("database_id","gateway_id","gateway_image",
+                   "base_network_id","app_network_id","outbound_network_id")},
+                   slots=dict(self.slots),policy=self.policy,pointer_release=row["release"])
+    def capture_original(self,row):
+        assert self.running==self.old
+    def park_original(self,identity,row):
+        assert identity==self.old
+        self.running=None
+        self.slots=dict(canonical=None,previous=identity,next=None)
+        self.events.append("park")
+    def create_candidate(self,row):
+        assert self.running is None
+        self.slots["next"]=self.new
+        self.events.append("create")
+        return self.new
+    def attach_promote(self,identity,row):
+        assert identity==self.new and self.running is None
+        self.slots.update(canonical=identity,next=None)
+        self.events.append("promote")
+    def replace_policy(self,previous,new,row):
+        assert self.policy==previous
+        self.policy=new
+        self.events.append("policy")
+    def start_candidate(self,identity,row):
+        assert identity==self.new and self.running is None
+        self.running=identity
+        self.events.append("start-new")
+    def verify_candidate(self,identity,row):
+        assert self.running==identity==self.new
+    def stop_candidate(self,identity,row):
+        assert identity==self.new
+        if self.running==identity:
+            self.running=None
+        self.events.append("stop-new")
+    def remove_candidate(self,identity,row):
+        assert identity==self.new and self.running!=identity and self.policy is None
+        for slot in self.slots:
+            if self.slots[slot]==identity:
+                self.slots[slot]=None
+        self.events.append("remove-new")
+    def restore_original(self,identity,row):
+        assert identity==self.old
+        self.slots=dict(canonical=identity,previous=None,next=None)
+        self.events.append("restore")
+    def start_original(self,identity,row):
+        assert identity==self.old and self.running in (None,identity)
+        self.running=identity
+        self.events.append("start-old")
+    def verify_original(self,identity,row):
+        assert self.running==identity==self.old
+    def retire_original(self,identity,row):
+        assert identity==self.old and self.running==self.new and row["phase"]=="committed"
+        self.slots["previous"]=None
+        self.events.append("retire")
+
+
+class InitialExecutorTests(unittest.TestCase):
+    def fixture(self,phase=None):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        row=initial()
+        ledger=a.ActivationJournal(root/"initial-activation.json")
+        backend=Backend(row)
+        def checkpoint(at):
+            if at==phase:
+                raise Interrupted(at)
+        def executor(check=None):
+            return InitialExecutor(ledger,backend,lock_factory=contextlib.nullcontext,
+                preflight=lambda row:None,verify_containment=lambda row:None,
+                fence_factory=Fence,checkpoint=check)
+        return row,ledger,backend,executor(checkpoint),executor()
+
+    def test_success_archives_before_reopen(self):
+        row,ledger,b,x,_=self.fixture()
+        result=x.activate(row)
+        self.assertEqual(result["state"],"committed")
+        self.assertEqual(b.running,b.new)
+        self.assertIsNone(ledger.read())
+        self.assertEqual(x.archive(row["transaction"]).read()["phase"],"committed")
+        self.assertFalse(x.fence.path.exists())
+
+    def test_before_commit_rolls_back(self):
+        for phase in ("prepared","after-park","candidate-recorded","after-policy-before-record","verified"):
+            with self.subTest(phase=phase):
+                row,ledger,b,x,recover=self.fixture(phase)
+                with self.assertRaises(Interrupted):
+                    x.activate(row)
+                result=recover.recover(row["transaction"])
+                self.assertEqual(result["state"],"rolled-back")
+                self.assertEqual(b.running,b.old)
+                self.assertIsNone(b.policy)
+                self.assertNotIn("retire",b.events)
+                self.assertIsNone(ledger.read())
+
+    def test_unknown_unrecorded_candidate_stays_fenced(self):
+        row,ledger,b,x,recover=self.fixture("after-create-before-record")
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        events=list(b.events)
+        with self.assertRaisesRegex(ValueError,"unknown-container"):
+            recover.recover(row["transaction"])
+        self.assertEqual(b.events,events)
+        self.assertTrue(x.fence.path.exists())
+        self.assertIsNotNone(ledger.read())
+
+    def test_commit_survives_interruption(self):
+        row,ledger,b,x,recover=self.fixture("committed")
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        self.assertEqual(recover.recover(row["transaction"])["state"],"committed")
+        self.assertEqual(b.running,b.new)
+        self.assertEqual(b.events.count("retire"),1)
+
+    def test_terminal_archive_never_replays_mutation(self):
+        for phase in ("archive-sealed","archive-cleared"):
+            with self.subTest(phase=phase):
+                row,ledger,b,x,recover=self.fixture(phase)
+                with self.assertRaises(Interrupted):
+                    x.activate(row)
+                events=list(b.events)
+                self.assertEqual(recover.recover(row["transaction"])["state"],"committed")
+                self.assertEqual(b.events,events)
+                self.assertFalse(x.fence.path.exists())
+
+    def test_unknown_transaction_refused(self):
+        row,ledger,b,x,recover=self.fixture("prepared")
+        with self.assertRaises(Interrupted):
+            x.activate(row)
+        with self.assertRaisesRegex(ValueError,"recovery-drift"):
+            recover.recover(ident(10))
+        self.assertEqual(b.events,[])
+
+
+if __name__=="__main__":
+    unittest.main()

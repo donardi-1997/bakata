@@ -86,3 +86,12 @@ all mutations. Normal boot refuses the initial-activation journal even with
 no C1 policy installed. The journal is retained until a future reviewed
 terminal archive and clear operation. Native activation backend, exact runtime
 configuration, crash rehearsal and package binding remain outstanding.
+
+InitialExecutor now coordinates initial activation and explicit recovery under
+one lock, with journal-before-mutation, access fence, exact inventory checks,
+commit-before-retirement and terminal archive-before-clear. The immutable
+archive distinguishes committed from rolled-back using the retained phase;
+recovery after archive sealing or active-record cleanup verifies without
+replaying mutations. Tests use a synthetic backend with actual journal files.
+Native legacy/candidate profile, real Docker activation proof, cold startup,
+boot integration and independent containment remain required. No live CLI.
