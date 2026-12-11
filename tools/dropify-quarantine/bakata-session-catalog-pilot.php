@@ -227,7 +227,7 @@ final class BakataSessionCatalogPilot {
     }
     private static function decodeRows(array $rows,int $at): array {
         $payload=wp_json_encode(['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\\TH:i:s',$at).'.000Z','rows'=>$rows],JSON_UNESCAPED_UNICODE);
-        return \\Bakata\\Core\\Intelligence\\VisibleCatalogPanel::decode($payload,time());
+        return \Bakata\Core\Intelligence\VisibleCatalogPanel::decode($payload,time());
     }
     private static function publicState(?array $s): array {
         $target=$s['target_pages']??self::INITIAL_PAGES;

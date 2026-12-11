@@ -180,5 +180,13 @@ namespace {
     $s=request('status');ck(!$s['can_recover']&&$s['provider_failure']==='http-429'&&$s['pages']===2,'Sanitized failure and stop');
     request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
     ck(count(JPIODFW_ProductsModel::$offsets)===$n+3,'No retry or automatic second call');
+    $GLOBALS['checkpoint']=$failed;JPIODFW_ProductsModel::$failure=null;
+    request('recover',['expected_page'=>'3','confirm'=>'split-1']);
+    $GLOBALS['checkpoint']['at']=0;
+    JPIODFW_ProductsModel::$failure='No se pudo consultar el catálogo.';
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    $s=request('status');ck(!$s['can_recover']&&$s['staged_count']===5&&$s['pages']===2&&$s['provider_failure']==='transport','Second half failure preserves staging and blocks');
+    request('recover',['expected_page'=>'3','confirm'=>'split-2'],false);
+    ck(count(JPIODFW_ProductsModel::$offsets)===$n+5,'No repeat after second failure');
     echo "Session catalog pilot range, diagnostic, manual and split recovery tests PASS\n";
 }
