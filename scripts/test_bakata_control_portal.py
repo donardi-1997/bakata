@@ -905,5 +905,44 @@ class ReleaseRequestIntegrationTests(unittest.TestCase):
         self.assertFalse(api.groups_claim("[bakata-control-readers, unknown]"))
 
 
+    def test_http_api_dual_group_claim_encodings(self):
+        import release_request_api as api
+        owner="12345678-1234-1234-1234-123456789abc"
+        reader, operator=api.READER_GROUP,api.GROUP
+        both={reader,operator}
+        accepted=([reader,operator], [operator,reader],
+                  json.dumps([reader,operator]), json.dumps([operator,reader]),
+                  f"[{reader}, {operator}]", f"[{operator},{reader}]",
+                  f"[{reader} {operator}]", f"[{operator} {reader}]")
+        with patch.dict(os.environ,dict(ENV,RELEASE_REQUESTS_ENABLED="true",RELEASE_OWNER_SUB=owner),clear=True):
+            for claim in accepted:
+                with self.subTest(claim=claim):
+                    self.assertEqual(api.groups_claim(claim),both)
+                    e=event(**{"sub":owner,"scope":"openid bakata-control/read bakata-control/release-request",
+                               "cognito:groups":claim})
+                    self.assertTrue(portal.authorized(e))
+                    self.assertEqual(portal.release_operator(e),owner)
+                    for change in ({"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+                                   {"token_use":"id"},{"scope":"bakata-control/read"},
+                                   {"iss":"other"},{"client_id":"other"}):
+                        bad=event(**(dict(e["requestContext"]["authorizer"]["jwt"]["claims"],**change)))
+                        self.assertIsNone(portal.release_operator(bad))
+            for claim in (f"[{reader} {operator}-other]", f"[{reader} unknown]",
+                          f"[{reader} {reader}]", f"[{operator} {operator}]",
+                          f"[{reader} {operator} unknown]", f"[{reader}  {operator}]",
+                          f"[{reader}\t{operator}]", f"{reader} {operator}",
+                          f"[{reader}, {operator} unknown]", [reader, 1], [],
+                          {"group":operator}, None):
+                with self.subTest(rejected=claim):
+                    self.assertFalse(api.groups_claim(claim))
+                    e=event(**{"sub":owner,"scope":"openid bakata-control/read bakata-control/release-request",
+                               "cognito:groups":claim})
+                    self.assertFalse(portal.authorized(e))
+                    self.assertIsNone(portal.release_operator(e))
+            reader_only=event(**{"sub":owner,"scope":"openid bakata-control/read bakata-control/release-request",
+                                 "cognito:groups":f"[{reader}]"})
+            self.assertTrue(portal.authorized(reader_only))
+            self.assertIsNone(portal.release_operator(reader_only))
+
 if __name__=="__main__":
     unittest.main()
