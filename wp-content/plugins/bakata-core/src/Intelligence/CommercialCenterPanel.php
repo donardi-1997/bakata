@@ -66,13 +66,14 @@ final class CommercialCenterPanel
         submit_button('Cargar vista','primary','bk_center_load',false);
         echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
         if ($d===null) { echo '</details><h2>Sin vista comercial cargada</h2></div>'; return; }
-        echo $persistent
-            ? '<p><strong>Fuente:</strong> exportación persistida recibida por endpoint interno firmado; la firma autentica el productor, no la revisión humana.</p>'
-            : '<p><strong>Fuente:</strong> carga manual temporal; no está conectada a una fuente persistente.</p>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
         submit_button('Eliminar vista','secondary','bk_center_clear',false);
-        echo '</form></details><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
+        echo '</form></details>';
+        echo $persistent
+            ? '<p><strong>Fuente:</strong> exportación persistida recibida por endpoint interno firmado; la firma autentica el productor, no la revisión humana.</p>'
+            : '<p><strong>Fuente:</strong> carga manual temporal; no está conectada a una fuente persistente.</p>';
+        echo '<h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
         echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p>';
         $actionTones=['suspend'=>'error','discard'=>'error','optimize'=>'warning','hold'=>'primary','scale'=>'success'];
         $link=static fn(array $filters):string=>add_query_arg(array_merge(['page'=>self::SLUG],$filters),admin_url('admin.php'));
