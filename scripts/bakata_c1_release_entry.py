@@ -18,6 +18,8 @@ from bakata_c1_fenced_release import fenced_install
 from bakata_c1_host_containment import verify_host
 from bakata_c1_boot_handoff import require_runtime_unit_ready
 from bakata_c1_access_fence import AccessFence
+import bakata_c1_application_evidence as application
+import bakata_c1_live_collector as live
 
 
 def select_release(sha):
@@ -72,6 +74,28 @@ def describe(backend, release, transaction):
     return prepared
 
 
+def verify_live_record(backend, record):
+    """Choose the exact canonical identity from the bound swap descriptor.
+
+    Called only at explicitly running, fenced phases; the collector itself
+    rechecks the full running profile and refuses a stopped runtime.
+    """
+    j.validate(record)
+    data = backend.inventory(record)
+    release = data["pointer_release"]
+    j.require(release in (record["old_release"],record["new_release"]),
+              "c1-live-release-selection-drift")
+    identity = (record["old_policy"]["wordpress_id"] if release == record["old_release"]
+                else record["candidate_id"])
+    j.require(j.is_id(identity) and data["slots"]["canonical"] == identity
+              and data["policy"] == dict(record["old_policy"], wordpress_id=identity)
+              and data["database_id"] == record["database_id"],
+              "c1-live-record-identity-drift")
+    return live.collect(transaction=record["transaction"],identity=identity,
+                        database_id=record["database_id"],release=release,
+                        releases=(record["old_release"],record["new_release"]))
+
+
 def execute_release(*, sha, correlation_id, migration_policy, verify_application,
                     smoke, lock_factory=outer.operations_lock, backend_factory=NativeBackend,
                     ledger_factory=j.Journal, host_verifier=verify_host,
@@ -110,6 +134,7 @@ def execute_release(*, sha, correlation_id, migration_policy, verify_application
         def containment():
             host_verifier()
             require_runtime_unit_ready(fence)
+            application.verify_release_set((prepared["old_release"], prepared["new_release"]))
             verify_application(prepared)
 
         containment()
@@ -117,7 +142,8 @@ def execute_release(*, sha, correlation_id, migration_policy, verify_application
                     backup=backup,marker=outer.MARKER,activation=outer.ACTIVATION,
                     migration_policy=policy,lock_factory=contextlib.nullcontext,
                     verify_containment=containment,smoke=smoke,now=now,
-                    fence_factory=lambda ledger:fence)
+                    fence_factory=lambda ledger:fence,
+                    verify_live=lambda record:verify_live_record(backend,record))
         j.require(result["state"]=="succeeded","c1-release-not-terminal")
         return {"schema":outer.CLI_SCHEMA,"sha":sha,"correlation_id":correlation_id,
                 "state":"succeeded","release":str(release),
