@@ -16,6 +16,14 @@ finally:
 
 
 class C1InstallTests(unittest.TestCase):
+    def test_command_ignores_inherited_docker_and_compose_overrides(self):
+        with patch.dict(installer.os.environ, {"DOCKER_HOST": "tcp://unexpected", "COMMERCE_IMAGE": "wrong"}), \
+             patch.object(installer.subprocess, "run") as run:
+            installer.cmd("docker", "compose", "config")
+            environment = run.call_args.kwargs["env"]
+            self.assertNotIn("DOCKER_HOST", environment)
+            self.assertNotIn("COMMERCE_IMAGE", environment)
+
     def test_image_must_be_immutable(self):
         with patch.object(installer.manage, "inspect") as inspect:
             with self.assertRaises(ValueError):

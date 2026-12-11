@@ -4,7 +4,6 @@ Plan is read-only. Install requires an explicitly reviewed SHA and preloaded ima
 Rollback stops only this installation and retains private PKI/evidence.
 """
 import argparse
-import fcntl
 import hashlib
 import ipaddress
 import json
@@ -12,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import manage
 from provision_pki import provision
@@ -27,8 +27,10 @@ SUBNET = ipaddress.ip_network("172.30.246.0/28")
 
 
 def cmd(*args, check=True, timeout=120):
+    # Use host defaults, not inherited Docker/Compose overrides.
+    environment = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}
     return subprocess.run(list(map(str, args)), capture_output=True, text=True,
-                          check=check, timeout=timeout)
+                          check=check, timeout=timeout, env=environment)
 
 
 def digest(path):
@@ -77,7 +79,8 @@ def preflight(sha, image, wordpress):
     wp = manage.validate_wp(wordpress)
     if STATE.exists() or STATE.is_symlink() or UNIT.exists() or UNIT.is_symlink():
         raise ValueError("existing C1 custody or unit; refuse overwrite")
-    if cmd("systemctl", "show", SERVICE, "-p", "LoadState", "--value").stdout.strip() != "not-found":
+    unit_state = cmd("systemctl", "show", SERVICE, "-p", "LoadState", "--value", check=False)
+    if unit_state.stdout.strip() != "not-found":
         raise ValueError("existing systemd service; refuse overwrite")
     if manage.docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}").strip():
         raise ValueError("existing commercial containers")
@@ -221,16 +224,25 @@ def main():
     p.add_argument("--ca-days", type=int)
     p.add_argument("--leaf-days", type=int)
     args = p.parse_args()
-    if os.geteuid() != 0:
-        p.error("root required")
+    if sys.platform != "linux" or os.geteuid() != 0:
+        p.error("Linux root required")
+    import fcntl
     if args.action != "rollback" and not all([args.sha, args.image, args.wordpress]):
         p.error("exact SHA, immutable image and WordPress container required")
     if args.action == "install" and not (args.ca_days and args.leaf_days and 1 <= args.leaf_days < args.ca_days <= 3650):
         p.error("explicit approved CA and leaf validity required")
     try:
         # Serializes installer invocations; the lock is not an authorization token.
-        with open("/run/lock/bakata-commerce-c1.lock", "a") as lock:
+        # Refuse symlink locks and insecure pre-existing lock files.
+        fd = os.open("/run/lock/bakata-commerce-c1.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as lock:
+            info = os.fstat(lock.fileno())
+            if info.st_uid != 0 or info.st_mode & 0o077:
+                raise ValueError("unsafe installation lock")
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # manage.docker uses subprocess directly; sanitize its inherited context too.
+            os.environ.clear()
+            os.environ.update({"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8"})
             if args.action == "plan":
                 result = preflight(args.sha, args.image, args.wordpress)
             elif args.action == "install":
