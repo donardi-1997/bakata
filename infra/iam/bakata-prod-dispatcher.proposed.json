@@ -1,0 +1,98 @@
+{
+  "schema": "bakata-bco-prod-dispatcher-identity-v1",
+  "mode": "offline-candidate",
+  "activation": false,
+  "execution_authority": false,
+  "role_arn": "arn:aws:iam::765761474007:role/BakataControlProductionDispatcher",
+  "trust_policy": null,
+  "inline_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ReadPinnedIntake",
+        "Effect": "Allow",
+        "Action": "s3:GetObjectVersion",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/requests/*.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ReadCurrentLatch",
+        "Effect": "Allow",
+        "Action": "s3:GetObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007"
+          }
+        }
+      },
+      {
+        "Sid": "ProveLatchAbsence",
+        "Effect": "Allow",
+        "Action": "s3:ListBucketVersions",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:prefix": "observability/releases/production/dispatch-latch.json"
+          },
+          "NumericLessThanEquals": {
+            "s3:max-keys": "1"
+          }
+        }
+      },
+      {
+        "Sid": "CreateDispatchHistory",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-history/*.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:if-none-match": "*",
+            "s3:x-amz-server-side-encryption": "AES256"
+          }
+        }
+      },
+      {
+        "Sid": "CreateLatch",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:if-none-match": "*",
+            "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+            "s3:if-match": "true"
+          }
+        }
+      },
+      {
+        "Sid": "CompareAndSwapLatch",
+        "Effect": "Allow",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::bakata-control-storage-packagebucket-e2v3ayi3y7c3/observability/releases/production/dispatch-latch.json",
+        "Condition": {
+          "StringEquals": {
+            "s3:ResourceAccount": "765761474007",
+            "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+            "s3:if-match": "false",
+            "s3:if-none-match": "true"
+          },
+          "StringNotEquals": {
+            "s3:if-match": "*"
+          }
+        }
+      }
+    ]
+  }
+}
