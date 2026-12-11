@@ -72,3 +72,6 @@ Intervalo propuesto 30 minutos, no activo. CatalogProxy::request exige current_u
 
 ## Piloto de sincronización — preparación offline
 Revisadas identidades y temporizadores existentes: C1 requiere sesión administrativa e Intelligence tiene alcance separado. Se propone piloto exclusivo de detalle para #21 y #26, 30 min, 2 lecturas/ciclo y 96/24 h, con decisión offline y pruebas. Ver [piloto](dropify-refresh-pilot.md). Pendiente autorización de servicio y runner con ledger durable; no hay timer activo ni cambios de producción.
+
+## Bloqueo real de sincronización — 11 diciembre
+El cron nativo de Dropify de cuatro horas está desactivado por un retorno inmediato; su ruta histórica depende de metadatos nativos de productos publicados que no usamos. Se confirma en SSM 16a1acff-2643-4b60-b109-b5a610eb5d6f, solo lectura. No sirve habilitarlo. Dropi documenta tokens de integración pero no se verificó alcance exclusivamente lector ni autorización/tasa del piloto. Ver [investigación y decisión](dropify-refresh-pilot.md). Pendiente confirmación del proveedor/operador; no más componentes auxiliares hasta resolverlo. Continuar con actualización manual, P0 multimedia y cotizaciones. No se cambió PROD; progreso 7/27.
