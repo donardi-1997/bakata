@@ -167,6 +167,67 @@ class NativeBackend:
     def verify_candidate(self, record):
         self.verify(record, "candidate")
 
+    def prepare_recovery(self, record, database_id, start_wordpress_id):
+        """Recover stopped infrastructure only after complete pinned inventory.
+
+        The caller holds the shared lock and must have fenced external traffic.
+        Start the database first, then only the selected canonical WordPress.
+        A rollback with a recorded swap starts no WordPress here.
+        """
+        data = self.inventory(record)
+        plan = j.recovery_plan(record, **data)
+        j.require(plan["state"] != "reconciliation-required"
+                  and database_id == record["database_id"] == data["database_id"],
+                  "c1-native-recovery-plan-drift")
+        base = self.one("network", up.NETWORK)
+        db = self.database(record, base)
+        j.require(db["State"]["Running"] is False, "c1-native-recovery-db-not-stopped")
+        for identity in data["slots"].values():
+            if identity is not None:
+                info = self.one("container", identity)
+                j.require(info["Id"] == identity and info["State"]["Running"] is False,
+                          "c1-native-recovery-wordpress-not-stopped")
+        if start_wordpress_id is not None:
+            j.require(data["slots"]["canonical"] == start_wordpress_id
+                      and data["policy"]["wordpress_id"] == start_wordpress_id,
+                      "c1-native-recovery-selected-id-drift")
+            role = "original" if start_wordpress_id == record["old_policy"]["wordpress_id"] else "candidate"
+            info = self.identity.checked(start_wordpress_id, record, role)
+            j.require(set(info["NetworkSettings"]["Networks"] or {}) == {up.NETWORK, up.C1_APP},
+                      "c1-native-recovery-endpoints-missing")
+        attempted = []
+        try:
+            attempted.append(database_id)
+            self.run("start", database_id)
+            def db_ready():
+                self.database(record, self.one("network", up.NETWORK))
+                self.run("exec", database_id, "healthcheck.sh", "--connect", "--innodb_initialized", timeout=8)
+                return True
+            boot.retry(db_ready)
+            if start_wordpress_id is not None:
+                attempted.append(start_wordpress_id)
+                self.start(start_wordpress_id, record)
+                def wp_ready():
+                    self.identity.checked(start_wordpress_id, record, role)
+                    return self.run("exec", start_wordpress_id, "php", "-r",
+                                    'if(!@fsockopen("127.0.0.1",80))exit(1);',
+                                    timeout=8) == b""
+                boot.retry(wp_ready)
+        except Exception:
+            # Only exact identities that were verified stopped and attempted
+            # by this invocation may be stopped here. Never remove anything.
+            for identity in reversed(attempted):
+                try:
+                    if identity == database_id:
+                        verified = self.database(record, self.one("network", up.NETWORK))
+                        if verified["State"]["Running"]:
+                            self.run("stop", "--time", "30", identity, timeout=45)
+                    else:
+                        self.identity.stop(identity, record, role)
+                except Exception:
+                    raise ValueError("c1-native-recovery-start-cleanup-unverified") from None
+            raise
+
     def detach_and_park(self, identity, record):
         self.identity.stop(identity, record, "original")
         self.identity.disconnect(identity, record, "original", up.C1_APP, record["old_policy"]["app_network_id"])
