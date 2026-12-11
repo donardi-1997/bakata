@@ -52,6 +52,30 @@ final class ObservedResearchAttempt
         }
         return $out;
     }
+    /** Read-only advisory quota; claim() remains the authority under its lock. */
+    public static function pilotQuota(): array {
+        self::cli();
+        global $wpdb;
+        $t=self::table();$prior=$wpdb->suppress_errors(true);
+        try {
+            $counts=['reserved'=>0,'completed'=>0,'uncertain'=>0];
+            if (self::exists($t)) {
+                $rows=$wpdb->get_results("SELECT state,COUNT(*) AS total FROM $t GROUP BY state",ARRAY_A);
+                if (!is_array($rows)||$wpdb->last_error!=='') throw new \RuntimeException('Read');
+                $seen=[];
+                foreach ($rows as $row) {
+                    $state=$row['state']??null;$total=$row['total']??null;
+                    if (!is_string($state)||!array_key_exists($state,$counts)||isset($seen[$state])
+                        ||!is_scalar($total)||!preg_match('/\A[0-9]{1,10}\z/D',(string)$total))
+                        throw new \RuntimeException('Quota');
+                    $seen[$state]=true;$counts[$state]=(int)$total;
+                }
+            }
+            $used=array_sum($counts);
+            if ($used>self::MAX_ATTEMPTS) throw new \RuntimeException('Quota');
+            return ['lifetime_limit'=>self::MAX_ATTEMPTS,'used'=>$used,'remaining'=>self::MAX_ATTEMPTS-$used,'states'=>$counts];
+        } finally { $wpdb->suppress_errors($prior); }
+    }
     public static function claim(string $identity,string $request,int $now): array {
         self::cli();self::hex($identity);self::hex($request);
         global $wpdb;

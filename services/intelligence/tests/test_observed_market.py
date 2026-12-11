@@ -20,6 +20,30 @@ def packet():
                 commercial_authorized=False,dispatch_authorized=False)
 
 class Tests(unittest.TestCase):
+    def test_v2_catalog_binding(self):
+        from intelligence.observed_market import validate
+        def v2(value):
+            snap=packet()
+            row=json.loads(snap["payload"])
+            row["supplier_store_id"]=value
+            snap["payload"]=canonical(row)
+            snap["observation_digest"]=digest(snap["payload"])
+            snap["request_id"]=digest(canonical(["observed-research-intent-v1",snap["identity"],snap["observed_at"],snap["observation_digest"]]))
+            return snap
+        snap=v2("1")
+        self.assertEqual(validate(snap,NOW)["supplier_store_id"],"1")
+        self.assertEqual(snap["identity"],packet()["identity"])
+        self.assertNotEqual(snap["request_id"],packet()["request_id"])
+        searcher=Mock()
+        for invalid in (None,True,1,"0","01","1a","12345678901",""):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                collect(v2(invalid),["pepeganga"],now=NOW,searcher=searcher)
+        changed=v2("2")
+        changed["request_id"]=snap["request_id"]
+        with self.assertRaises(ValueError):
+            collect(changed,["pepeganga"],now=NOW,searcher=searcher)
+        searcher.assert_not_called()
+
     def test_adapter_receipt_and_match(self):
         calls=[]
         def fixture(url,timeout):

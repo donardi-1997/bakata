@@ -305,3 +305,29 @@ foreach (array_slice($bulkRows,0,2) as $row) {
 }
 $ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
 echo "Local bounded research batch and replay PASS\n";
+
+/* Advisory pilot inventory must not reserve or invoke, even with pending work. */
+wp_set_current_user(0);
+try {$request::pilotPlan(1,$now+10);throw new LogicException('Unauthorized plan accepted');} catch(RuntimeException) {}
+wp_set_current_user(1);
+$quota=$attempt::pilotQuota();
+$ck($quota===['lifetime_limit'=>3,'used'=>3,'remaining'=>0,'states'=>['reserved'=>0,'completed'=>1,'uncertain'=>2]]);
+$allPending=[];$scanned=0;
+for ($page=1;$page<=2;$page++) {
+    $plan=$request::pilotPlan($page,$now+10);
+    $ck($plan['schema']==='bakata-observed-pilot-plan-v1' && $plan['page']===$page && $plan['scanned']<=20);
+    $ck(array_sum($plan['counts'])===$plan['scanned']&&$plan['quota']===$quota);
+    $ck(!$plan['provider_called']&&!$plan['dispatch_authorized']&&!$plan['commercial_authorized']&&!$plan['spend_authorized']);
+    foreach ($plan['pending'] as $item) {
+        $ck(!isset($item['payload'])&&!isset($item['operator_id'])&&$attempt::current($item['request_id'])===null);
+        $ck($request::snapshot($item['identity'],$now+10)['request_id']===$item['request_id']);
+        $allPending[]=$item['identity'];
+    }
+    $scanned+=$plan['scanned'];
+}
+$ck($scanned===23 && count($allPending)===3 && count(array_unique($allPending))===3);
+$ck(!in_array($new['identity'],$allPending,true));
+$ck($request::pilotPlan(1,$now+86410)['pending']===[]);
+$ck($attempt::pilotQuota()===$quota);
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Read-only pilot plan and exhausted quota PASS\n";

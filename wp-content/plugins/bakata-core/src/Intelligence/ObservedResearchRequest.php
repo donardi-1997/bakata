@@ -169,6 +169,47 @@ final class ObservedResearchRequest
             'requested_at'=>(int)$intent['requested_at'],'payload'=>$row['payload'],
             'commercial_authorized'=>false,'dispatch_authorized'=>false];
     }
+    /** Advisory private CLI plan. A page is a bounded scan, not a lease or a
+     * global pending count. Never reserve, send, or expose product payloads. */
+    public static function pilotPlan(int $page,int $now): array {
+        if (!defined('WP_CLI')||!WP_CLI||get_current_user_id()<1||!current_user_can(AdminPanel::CAPABILITY))
+            throw new \RuntimeException('Authorized CLI operator required');
+        if ($page<1||$page>5000) throw new \InvalidArgumentException('Page');
+        global $wpdb;
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $result=VisibleCatalogPanel::observedSearch(['bk_status'=>'review'],$page,$now);
+            $candidates=[];
+            foreach ($result['rows'] as $row) {
+                $candidate=FunnelPanel::observedCandidate($row,$now);
+                if ($candidate['status']!=='review') throw new \RuntimeException('Eligibility changed');
+                $candidates[]=$candidate;
+            }
+            $requests=self::pageRequests($candidates);
+            $attempts=ObservedResearchAttempt::pageAttempts(array_column($requests,'request_id'));
+            $pending=[];$counts=['no_request'=>0,'already_attempted'=>0,'changed'=>0,'pending'=>0];
+            foreach ($candidates as $candidate) {
+                $id=$candidate['identity'];$request=$requests[$id]??null;
+                if ($request===null) { $counts['no_request']++;continue; }
+                if (isset($attempts[$request['request_id']])) { $counts['already_attempted']++;continue; }
+                $packet=self::snapshot($id,$now);
+                if ($packet===null||$packet['request_id']!==$request['request_id']
+                    ||$packet['observed_at']!==$candidate['observed_at']
+                    ||!hash_equals($packet['observation_digest'],$candidate['payload_sha256'])) {
+                    $counts['changed']++;continue;
+                }
+                // Re-read attempt state before including a pending reference.
+                if (ObservedResearchAttempt::current($packet['request_id'])!==null) { $counts['already_attempted']++;continue; }
+                $pending[]=array_intersect_key($packet,array_flip(['identity','request_id','observed_at','observation_digest','requested_at']));
+                $counts['pending']++;
+            }
+            $quota=ObservedResearchAttempt::pilotQuota();
+            return ['schema'=>'bakata-observed-pilot-plan-v1','checked_at'=>$now,
+                'page'=>$result['page'],'pages'=>$result['pages'],'eligible_total'=>$result['total'],
+                'scanned'=>count($candidates),'counts'=>$counts,'pending'=>$pending,'quota'=>$quota,
+                'provider_called'=>false,'dispatch_authorized'=>false,'commercial_authorized'=>false,'spend_authorized'=>false];
+        } finally { $wpdb->suppress_errors($prior); }
+    }
     private static function post(string $k): string {
         if (!isset($_POST[$k])||!is_string($_POST[$k])||strlen($_POST[$k])>128) throw new \InvalidArgumentException('Input');
         return wp_unslash($_POST[$k]);

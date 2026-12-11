@@ -66,8 +66,15 @@ def validate(snapshot, now):
     if key != snapshot["request_id"]:
         raise ValueError("request binding")
     row = json.loads(payload, object_pairs_hook=unique)
-    if type(row) is not dict or set(row) != FIELDS:
+    if type(row) is not dict or set(row) not in (FIELDS, FIELDS | {"supplier_store_id"}):
         raise ValueError("fields")
+    # v2 catalog payloads add one supplier store identifier. Preserve exact
+    # payload digest and legacy local identity; the field is not proof of
+    # supplier authorization, variant equivalence, or a different identity.
+    if "supplier_store_id" in row:
+        store_id = row["supplier_store_id"]
+        if not isinstance(store_id, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", store_id):
+            raise ValueError("supplier store identity")
     for k in FIELDS-{"display_price", "suggested_price", "display_stock"}:
         if not isinstance(row[k], str) or len(row[k]) > 512 or any(ord(c)<32 or ord(c)==127 for c in row[k]):
             raise ValueError("text")
