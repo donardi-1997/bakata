@@ -30,8 +30,8 @@ final class MarketingPortfolioPanel
         self::table($p['data']);
         echo '</div>';
     }
-    public static function filterExperiments(array $rows,string $platform,string $action):array {
-        return array_values(array_filter($rows,static fn($r)=>($platform===''||$r['platform']===$platform)&&($action===''||$r['recommendation']===$action)));
+    public static function filterExperiments(array $rows,string $platform,string $action,string $query=''):array {
+        return array_values(array_filter($rows,static fn($r)=>($platform===''||$r['platform']===$platform)&&($action===''||$r['recommendation']===$action)&&($query===''||stripos($r['product_ref'].' '.$r['experiment_ref'],$query)!==false)));
     }
     private static function param(string $key):string {
         return isset($_GET[$key])&&is_string($_GET[$key])?sanitize_text_field(wp_unslash($_GET[$key])):'';
@@ -49,25 +49,24 @@ final class MarketingPortfolioPanel
             ['label'=>'Registrados en ledger','value'=>(string)$d['ledger_experiment_count'],'hint'=>'No implica evaluación completa','tone'=>'muted'],
         ]);
         echo '<section class="bk-card">'.AdminCharts::bars('Recomendaciones de experimentos seleccionados',$actions).'</section>';
-        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-marketing-center')).'">Centro de marketing</a></p>';
-        $platform=self::param('bk_platform');$action=self::param('bk_action');
+        $platform=self::param('bk_platform');$action=self::param('bk_action');$query=substr(self::param('bk_q'),0,128);
         $platforms=['meta'=>'Meta','google'=>'Google','tiktok'=>'TikTok'];
         if(!isset($platforms[$platform])) $platform='';
         if(!isset(MarketingCenterSnapshot::ACTIONS[$action])||$action==='candidate-review') $action='';
-        $rows=self::filterExperiments($d['experiments'],$platform,$action);
-        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-portfolio-platform">Canal</label><select id="bk-portfolio-platform" name="bk_platform"><option value="">Todos</option>';
+        $rows=self::filterExperiments($d['experiments'],$platform,$action,$query);
+        echo '<form class="bk-card bk-marketing-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters"><label for="bk-portfolio-query">Producto o experimento<input id="bk-portfolio-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"></label><label for="bk-portfolio-platform">Canal<select id="bk-portfolio-platform" name="bk_platform"><option value="">Todos</option>';
         foreach($platforms as $key=>$label) echo '<option value="'.esc_attr($key).'"'.selected($platform,$key,false).'>'.esc_html($label).'</option>';
-        echo '</select><label for="bk-portfolio-action">Recomendación</label><select id="bk-portfolio-action" name="bk_action"><option value="">Todas</option>';
+        echo '</select></label><label for="bk-portfolio-action">Recomendación<select id="bk-portfolio-action" name="bk_action"><option value="">Todas</option>';
         foreach(MarketingCenterSnapshot::ACTIONS as $key=>$label) if($key!=='candidate-review') echo '<option value="'.esc_attr($key).'"'.selected($action,$key,false).'>'.esc_html($label).'</option>';
-        echo '</select>';submit_button('Filtrar experimentos','secondary','bk_portfolio_filter',false);
-        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar filtros</a></form><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)$d['experiment_count']).' experimentos seleccionados.</p>';
+        echo '</select></label><div class="bk-product__actions">';submit_button('Filtrar experimentos','secondary','bk_portfolio_filter',false);
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar filtros</a></div></div></form><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)$d['experiment_count']).' experimentos seleccionados.</p>';
         echo '<div class="bk-scroll"><table class="widefat striped"><caption class="screen-reader-text">Experimentos seleccionados</caption><thead><tr>';
         foreach(['Producto / experimento','Canal','Ventana UTC','Campañas / variantes','Gasto','Pedidos / retenidos','CPA retenido','ROAS retenido','Contribución','Revisión'] as $h)
             echo '<th scope="col">'.esc_html($h).'</th>';
         echo '</tr></thead><tbody>';
         foreach($rows as $r){
             $t=$r['totals'];$a=$r['paid_attributed'];
-            echo '<tr><th scope="row">'.esc_html($r['product_ref'].' / '.$r['experiment_ref']).'</th>';
+            echo '<tr><th scope="row">'.esc_html($r['product_ref'].' / '.$r['experiment_ref']).'<p><a href="'.esc_url(add_query_arg(['page'=>MarketingCenterPanel::SLUG,'bk_product'=>$r['product_ref'],'bk_experiment'=>$r['experiment_ref'],'bk_evaluation'=>$r['evaluation_sha256']],admin_url('admin.php'))).'">Consultar evaluación publicada</a></p><p class="bk-muted">Solo si coincide la publicación vigente.</p></th>';
             self::cell($r['platform']);self::cell($r['start_utc'].' — '.$r['end_utc']);
             self::cell($r['campaign_count'].' / '.$r['variant_count']);self::cell(self::money($t['ad_spend_minor']));
             self::cell($t['placed_orders'].' / '.$t['retained_orders']);self::cell(self::ratio($a['cpa_retained_minor'],true));
@@ -80,6 +79,6 @@ final class MarketingPortfolioPanel
             echo '</details></td></tr>';
         }
         if(!$rows) echo '<tr><td colspan="10">No hay experimentos para estos filtros.</td></tr>';
-        echo '</tbody></table></div><p>Hash del portafolio: <code>'.esc_html($d['portfolio_sha256']).'</code>. No autentica fuentes ni prueba causalidad.</p>';
+        echo '</tbody></table></div><details class="bk-card bk-collapsible"><summary>Integridad del portafolio</summary><p>Hash del portafolio: <code>'.esc_html($d['portfolio_sha256']).'</code>. No autentica fuentes ni prueba causalidad.</p></details>';
     }
 }

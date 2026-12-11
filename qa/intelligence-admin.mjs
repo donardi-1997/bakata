@@ -466,20 +466,59 @@ try {
   await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   assert.equal(await page.locator('.bk-kpi').count(),4);
   await page.getByText('Solo pedidos atribuidos a publicidad',{exact:true}).first().waitFor();
+  const marketingFilters=page.locator('.bk-marketing-filters');
+  assert.equal(await marketingFilters.count(),1);
+  assert.equal(await page.locator('#bk-marketing-breakdown').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#bk-marketing-nonpaid').evaluate(el=>el.open),false);
+  const campaignLink=new URL(await page.getByRole('link',{name:'Ver creatividades'}).first().getAttribute('href'));
+  assert.equal(campaignLink.hash,'#bk-marketing-variants');
+  assert(campaignLink.searchParams.get('bk_campaign'));
+  const mismatch=new URL(campaignLink);
+  mismatch.searchParams.set('bk_evaluation','0'.repeat(64));
+  await page.goto(mismatch.href);
+  await page.getByRole('heading',{name:'Experimento seleccionado no disponible'}).waitFor();
+  assert.equal(await page.locator('.bk-kpi').count(),0);
+  await page.goto(campaignLink.href);
+  await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   const campaign=page.locator('#bk-marketing-campaign');
-  const campaignId=await campaign.locator('option').nth(1).getAttribute('value');
-  assert(campaignId);
-  await campaign.selectOption(campaignId);
-  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId),page.getByRole('button',{name:'Filtrar creatividades'}).click()]);
+  const campaignId=campaignLink.searchParams.get('bk_campaign');
   const variants=page.locator('table').filter({has:page.locator('caption',{hasText:'Creatividades'})});
-  assert((await variants.locator('tbody tr').count())>0);
-  for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
-  await page.getByRole('link',{name:'Limpiar filtros',exact:true}).click();
+  const assertFilteredCampaign=async()=>{
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),campaignId);
+    assert((await variants.locator('tbody tr').count())>0);
+    for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
+    for(const key of ['bk_product','bk_experiment','bk_evaluation']) assert.equal(new URL(page.url()).searchParams.get(key),campaignLink.searchParams.get(key));
+  };
+  await assertFilteredCampaign();
+  const clearMarketingFilters=async()=>{
+    await Promise.all([
+      page.waitForURL(u=>!u.searchParams.has('bk_campaign')&&u.searchParams.get('bk_evaluation')===campaignLink.searchParams.get('bk_evaluation'),{waitUntil:'domcontentloaded'}),
+      page.getByRole('link',{name:'Limpiar filtros',exact:true}).click()
+    ]);
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),'');
+  };
+  // Start from the unfiltered URL so waitForURL cannot resolve on the old document.
+  await clearMarketingFilters();
+  await campaign.selectOption(campaignId);
+  await Promise.all([
+    page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId,{waitUntil:'domcontentloaded'}),
+    page.getByRole('button',{name:'Filtrar creatividades'}).click()
+  ]);
+  await assertFilteredCampaign();
+  await clearMarketingFilters();
   await page.screenshot({path:new URL('intelligence-marketing-desktop.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.locator('.bk-intel .bk-kpis').first().evaluate(el=>el.scrollWidth<=el.clientWidth+2),'marketing KPIs fit mobile');
   await page.screenshot({path:new URL('intelligence-marketing-mobile.png',reports).pathname,fullPage:true});
   await page.goto(portfolioUrl);
+  await page.locator('.bk-marketing-filters').waitFor();
+  const evaluationLink=new URL(await page.getByRole('link',{name:'Consultar evaluación publicada'}).first().getAttribute('href'));
+  assert(evaluationLink.searchParams.get('bk_product'));
+  assert(evaluationLink.searchParams.get('bk_experiment'));
+  assert.match(evaluationLink.searchParams.get('bk_evaluation'),/^[a-f0-9]{64}$/);
+  assert(await page.locator('.bk-marketing-filters').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'portfolio filters fit mobile');
   await page.getByText('No se calculan totales globales:',{exact:false}).waitFor();
   await page.locator('#bk-portfolio-action').selectOption('hold-review');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='hold-review'),page.getByRole('button',{name:'Filtrar experimentos'}).click()]);
