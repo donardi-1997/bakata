@@ -24,6 +24,7 @@ DBVOL = "bakata-recovery-db-data-v3-20261208"
 BASE = "c1-topology-proof:base"
 FIXTURE = "c1-topology-proof:fixture"
 FOREIGN = "c1-topology-proof-foreign"
+PREVIOUS = up.WP + "-c1-previous"
 SERVICE = SOURCE / "services/commerce-proxy"
 ENV = dict(os.environ)
 COMPOSE = ["docker", "compose", "-f", str(SERVICE / "compose.yaml"), "-p", PROJECT]
@@ -79,7 +80,7 @@ def safe_preflight():
         assert run("git", "-c", "safe.directory=" + str(path), "-C", str(path),
                    "rev-parse", "HEAD").stdout.strip() == sha
     assert not STATE.exists() and not STATE.is_symlink()
-    for kind, names in (("container", (up.WP, up.DB, FOREIGN)),
+    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS)),
                         ("network", (up.NETWORK, up.C1_APP, up.C1_OUT)),
                         ("volume", (WPVOL, DBVOL)), ("image", (BASE, FIXTURE))):
         for name in names:
@@ -98,6 +99,81 @@ def create_wp(release, active=False):
         args += ["--mount", f"type=bind,source={up.C1_CLIENT_SOURCE},target={up.C1_CLIENT_TARGET},readonly"]
     docker(*args, "--entrypoint", "/bin/sleep", BASE, "900")
     docker("start", up.WP)
+
+
+def replace_policy(policy):
+    # Fixture-only atomic identity update. No credentials are read or copied.
+    temporary = STATE / ".topology-proof-policy.tmp"
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as stream:
+        json.dump(policy, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, up.C1_POLICY)
+    fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class InjectedFailure(RuntimeError):
+    pass
+
+
+def rehearse_swap(old_release, new_release, failure=None):
+    """Fixture transaction; NOT a production adapter or crash recovery."""
+    original = up.read_commerce_policy()
+    identity = original["wordpress_id"]
+    old_ip = row(up.WP)["networks"][up.NETWORK]["IPAddress"]
+    db_id = row(up.DB)["id"]
+    assert old_ip == "172.20.0.3"
+    assert docker("container", "inspect", PREVIOUS, check=False).returncode != 0
+    validate(old_release, active=True)
+    candidate_id = None
+
+    def inject(phase):
+        if failure == phase:
+            raise InjectedFailure(phase)
+
+    try:
+        docker("stop", up.WP)
+        docker("network", "disconnect", up.C1_APP, up.WP)
+        docker("network", "disconnect", up.NETWORK, up.WP)
+        docker("rename", up.WP, PREVIOUS)
+        inject("after_detach")
+        # The prior instance remains stopped with its data volume intact.
+        create_wp(new_release, active=True)
+        candidate_id = row(up.WP)["id"]
+        assert candidate_id != identity
+        docker("network", "connect", "--ip", "172.30.246.3", up.C1_APP, up.WP)
+        inject("after_create")
+        updated = dict(original, wordpress_id=candidate_id)
+        replace_policy(updated)
+        inject("after_policy")
+        validate(new_release, active=True)
+        assert row(up.DB)["id"] == db_id
+        assert row(up.WP)["networks"][up.NETWORK]["IPAddress"] == old_ip
+        assert up.read_commerce_policy() == updated
+        docker("rm", PREVIOUS)
+        mark("dual_network_swap_pass")
+        return new_release
+    except InjectedFailure:
+        # Remove only our candidate, then restore exact previous container.
+        if candidate_id is not None:
+            assert row(up.WP)["id"] == candidate_id
+            docker("rm", "-f", candidate_id)
+        assert one("container", PREVIOUS)["Id"] == identity
+        docker("rename", PREVIOUS, up.WP)
+        docker("network", "connect", "--ip", old_ip, up.NETWORK, up.WP)
+        docker("network", "connect", "--ip", "172.30.246.3", up.C1_APP, up.WP)
+        replace_policy(original)
+        docker("start", up.WP)
+        validate(old_release, active=True)
+        assert row(up.WP)["id"] == identity
+        assert row(up.DB)["id"] == db_id
+        assert up.read_commerce_policy() == original
+        mark("rollback_" + failure + "_pass")
+        return old_release
 
 
 def main():
@@ -200,10 +276,18 @@ def main():
         run(*COMPOSE, "start", "gateway")
         validate(release, active=True)
         mark("restored_gateway_topology_pass")
+        next_release = fixture / ("c"*40 + "-" + "d"*64)
+        for relative in up.CODE_MOUNTS:
+            (next_release / relative).mkdir(parents=True)
+        for phase in ("after_detach", "after_create", "after_policy"):
+            assert rehearse_swap(release, next_release, failure=phase) == release
+        assert rehearse_swap(release, next_release) == next_release
+        validate(next_release, active=True)
+        mark("dual_network_transaction_proof_pass")
 
 
 def cleanup():
-    for name in (FOREIGN, up.WP, up.DB):
+    for name in (FOREIGN, up.WP, up.DB, PREVIOUS):
         docker("rm", "-f", name, check=False)
     run(*COMPOSE, "down", check=False)
     for name in (up.C1_APP, up.C1_OUT, up.NETWORK):
@@ -212,7 +296,7 @@ def cleanup():
         docker("volume", "rm", name, check=False)
     for name in (FIXTURE, BASE):
         docker("image", "rm", name, check=False)
-    for kind, names in (("container", (up.WP, up.DB, FOREIGN)),
+    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS)),
                         ("network", (up.NETWORK, up.C1_APP, up.C1_OUT)),
                         ("volume", (WPVOL, DBVOL))):
         for name in names:
