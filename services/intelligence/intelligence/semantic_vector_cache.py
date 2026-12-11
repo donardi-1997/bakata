@@ -72,6 +72,8 @@ class CachedPassages:
                 self.db.execute("INSERT INTO config VALUES(?)",(self.namespace,))
                 self.db.execute(f"PRAGMA application_id={APP}")
                 self.db.execute("PRAGMA user_version=1")
+                self.db.commit()
+                self.db.execute("BEGIN IMMEDIATE")
             if (self.db.execute("PRAGMA application_id").fetchone()[0],self.db.execute("PRAGMA user_version").fetchone()[0])!=(APP,1):
                 raise ValueError("Cache schema")
             if {r[0] for r in self.db.execute("SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}!=set(SCHEMA):

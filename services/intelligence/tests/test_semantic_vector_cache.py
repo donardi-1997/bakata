@@ -41,6 +41,17 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 with CachedPassages(p,e): pass
 
+    def test_first_build_rollback_reopens_empty_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"vectors.sqlite";e=Encoder()
+            with self.assertRaises(RuntimeError):
+                with CachedPassages(p,e) as c:
+                    c.encode(["passage: vacío"])
+                    raise RuntimeError("rollback")
+            with CachedPassages(p,e) as c:
+                c.encode(["passage: vacío"])
+                self.assertEqual((c.hits,c.misses),(0,1))
+
     def test_corruption(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"vectors.sqlite";e=Encoder()
