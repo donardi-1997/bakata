@@ -49,6 +49,35 @@ final class DropifyDraftImport
         $p->set_backorders('no');
     }
 
+    public static function imageReferences(object $source): array
+    {
+        $out=[];
+        foreach (['gallery','photos'] as $field) {
+            foreach (array_slice((array)($source->$field ?? []),0,20) as $photo) {
+                if (!is_object($photo)) { continue; }
+                $cdn=is_string($photo->urlS3 ?? null) && $photo->urlS3!=='';
+                $path=$cdn?$photo->urlS3:($photo->url ?? '');
+                if (!is_string($path) || $path==='' || strlen($path)>1024) { continue; }
+                $host=$cdn?'d39ru7awumhhs2.cloudfront.net':'api.dropi.co';
+                if (str_starts_with($path,'https://')) {
+                    $parts=parse_url($path);
+                    if (!is_array($parts) || ($parts['host'] ?? '')!==$host
+                        || isset($parts['user'],$parts['pass']) || isset($parts['user']) || isset($parts['pass'])
+                        || isset($parts['query']) || isset($parts['fragment']) || isset($parts['port'])) { continue; }
+                    $path=$parts['path'] ?? '';
+                }
+                $path=rawurldecode($path);
+                if ($path==='' || str_starts_with($path,'//') || preg_match('/[\x00-\x1f\x7f\\\\?#:]/',$path)) { continue; }
+                $segments=explode('/',ltrim($path,'/'));
+                if (in_array('..',$segments,true) || in_array('.',$segments,true) || in_array('',$segments,true)) { continue; }
+                $url='https://'.$host.'/'.implode('/',array_map('rawurlencode',$segments));
+                $out[$url]=$url;
+                if (count($out)>=20) { return array_values($out); }
+            }
+        }
+        return array_values($out);
+    }
+
     public static function create($model,$product,$store,$action,$selected,$existing,$chosen): array
     {
         $lock = null;
@@ -100,16 +129,7 @@ final class DropifyDraftImport
             foreach ((array)($source->categories ?? []) as $cat) {
                 if (is_object($cat) && isset($cat->name)) { $categories[]=self::text($cat->name); }
             }
-            $photoUrls=[];
-            foreach (array_slice((array)($source->photos ?? []),0,20) as $photo) {
-                if (!is_object($photo)) { continue; }
-                $cdn=!empty($photo->urlS3);
-                $path=$cdn?$photo->urlS3:($photo->url ?? '');
-                if (is_string($path) && strlen($path)<1024 && preg_match('~\A/?[A-Za-z0-9._/%-]+\z~D',$path)
-                    && !str_contains(rawurldecode($path),'..') && !str_contains(rawurldecode($path),'\\')) {
-                    $photoUrls[]=($cdn?'https://d39ru7awumhhs2.cloudfront.net/':'https://api.dropi.co/').ltrim($path,'/');
-                }
-            }
+            $photoUrls=self::imageReferences($source);
             $rows=[]; $attributes=[]; $seen=[]; $tuples=[];
             if ($type==='VARIABLE') {
                 if (!is_array($selected) || count($selected)<1 || count($selected)>100) { throw new \RuntimeException('Select 1–100 variants'); }
