@@ -34,6 +34,12 @@ check($byId['BK-CAND-901']['dropi_status']==='fresh' && $byId['BK-CAND-901']['dr
     && $byId['BK-CAND-901']['market_to_base_ratio']==='3.23','fresh Dropi facts and ratio');
 check($byId['BK-CAND-902']['dropi_status']==='stale' && $byId['BK-CAND-902']['dropi_base_price_minor']===null
     && $byId['BK-CAND-902']['market_to_base_ratio']===null,'stale Dropi data not shown');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_q'=>'bk-cand-901']),'id')===['BK-CAND-901'],'case-insensitive ID search');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_market_status'=>'no_evidence']),'id')===['BK-CAND-903'],'status filter');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_availability'=>'unknown']),'id')===array_values(array_column(array_filter($d['candidates'],static fn($c)=>$c['dropi_status']!=='fresh'||$c['dropi_stock']===null),'id')),'stale stock unknown');
+check(Panel::filterCandidates($d['candidates'],['bk_q'=>'no-such-candidate'])===[],'empty filter');
+check(Panel::filterCandidates($d['candidates'],['bk_q'=>['bad'],'bk_competition'=>'invalid','bk_availability'=>'invalid','bk_market_status'=>'invalid'])===$d['candidates'],'invalid filters ignored');
+check(Panel::filters(['bk_q'=>str_repeat('x',481)])['bk_q']==='','bounded search');
 $staleIdx=array_search('BK-CAND-902',array_column($d['candidates'],'id'),true);
 $bad=$d; $bad['candidates'][$staleIdx]['dropi_base_price_minor']=900000; reject($bad,'stale Dropi price shown');
 $bad=$d; $bad['candidates'][$staleIdx]['dropi_status']='trusted'; reject($bad,'dropi status enum');
