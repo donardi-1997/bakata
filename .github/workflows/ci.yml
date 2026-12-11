@@ -720,6 +720,7 @@ jobs:
         run: |
           node --check wp-content/plugins/bakata-core/assets/dropify-visible-export.js
           node qa/dropify-visible-export.mjs
+          node qa/session-catalog-pilot.mjs
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite ingest /tmp/bakata-dropify-visible-fixture.json --operator-ref ci-fixture
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite candidates --in-stock | python3 -c 'import json,sys; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["displayed_spread"]==10000 and rows[0]["sku"]=="025216"'
       - name: Intelligence acquisition — offline deterministic DOM fixture
@@ -1679,6 +1680,7 @@ jobs:
         run: |
           node --check wp-content/plugins/bakata-core/assets/dropify-visible-export.js
           node qa/dropify-visible-export.mjs
+          node qa/session-catalog-pilot.mjs
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite ingest /tmp/bakata-dropify-visible-fixture.json --operator-ref ci-fixture
           python3 -m intelligence.dropify_catalog --db /tmp/bakata-dropify-fixture.sqlite candidates --in-stock | python3 -c 'import json,sys; rows=json.load(sys.stdin); assert len(rows)==1 and rows[0]["displayed_spread"]==10000 and rows[0]["sku"]=="025216"'
       - name: Intelligence acquisition — offline deterministic DOM fixture
