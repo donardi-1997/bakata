@@ -13,6 +13,7 @@ final class BakataSessionCatalogPilot {
     private const PAGE_SIZE=10;
     private const INITIAL_PAGES=3;
     private const PAGES=10;
+    private const EXTENDED_PAGES=100;
     private const COOLDOWN=10;
 
     public static function allowed(): bool {
@@ -91,11 +92,11 @@ final class BakataSessionCatalogPilot {
         $s=get_option(self::OPTION,null);
         if ($s===null) return null;
         if (!is_array($s)||($s['version']??null)!==1||!is_int($s['owner']??null)||$s['owner']!==get_current_user_id()
-            ||!is_int($s['pages']??null)||$s['pages']<0||$s['pages']>self::PAGES
-            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>100
+            ||!is_int($s['pages']??null)||$s['pages']<0||$s['pages']>self::EXTENDED_PAGES
+            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>1000
             ||!is_int($s['at']??null)||!in_array($s['state']??null,['ready','reserved','done'],true)) throw new RuntimeException('Checkpoint invalid');
         $target=$s['target_pages']??self::INITIAL_PAGES;
-        if (!in_array($target,[self::INITIAL_PAGES,self::PAGES],true)||$s['pages']>$target||count($s['ids'])>$s['pages']*self::PAGE_SIZE) throw new RuntimeException('Checkpoint target');
+        if (!in_array($target,[self::INITIAL_PAGES,self::PAGES,self::EXTENDED_PAGES],true)||$s['pages']>$target||count($s['ids'])>$s['pages']*self::PAGE_SIZE) throw new RuntimeException('Checkpoint target');
         $prior=0;
         foreach ($s['ids'] as $id) {
             if (!is_string($id)||!preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)||(int)$id<=$prior) throw new RuntimeException('Checkpoint order');
@@ -104,13 +105,22 @@ final class BakataSessionCatalogPilot {
         if ($s['state']!=='done'&&($s['pages']>=$target||count($s['ids'])!==$s['pages']*self::PAGE_SIZE)) throw new RuntimeException('Checkpoint count');
         return $s;
     }
-    private static function canExtend(?array $s): bool {
-        return $s!==null&&$s['state']==='done'&&($s['target_pages']??self::INITIAL_PAGES)===self::INITIAL_PAGES
-            &&$s['pages']===self::INITIAL_PAGES&&count($s['ids'])===self::INITIAL_PAGES*self::PAGE_SIZE;
+    // Server-side deployment configuration only; never supplied by browser.
+    // Set only after provider authorizes this scope and cadence.
+    private static function extendedAuthorized(): bool {
+        return defined('BAKATA_DROPI_CATALOG_1000_AUTHORIZED') && BAKATA_DROPI_CATALOG_1000_AUTHORIZED===true;
+    }
+    private static function nextTarget(?array $s): ?int {
+        if ($s===null||$s['state']!=='done') return null;
+        $target=$s['target_pages']??self::INITIAL_PAGES;
+        if ($s['pages']!==$target||count($s['ids'])!==$target*self::PAGE_SIZE) return null;
+        if ($target===self::INITIAL_PAGES) return self::PAGES;
+        if ($target===self::PAGES&&self::extendedAuthorized()) return self::EXTENDED_PAGES;
+        return null;
     }
     private static function publicState(?array $s): array {
         return ['state'=>$s['state']??'new','pages'=>$s['pages']??0,'unique'=>count($s['ids']??[]),
-            'target_pages'=>$s['target_pages']??self::INITIAL_PAGES,'can_extend'=>self::canExtend($s),'first_ids'=>$s['ids']??[],'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0)))];
+            'target_pages'=>$s['target_pages']??self::INITIAL_PAGES,'can_extend'=>self::nextTarget($s)!==null,'next_target'=>self::nextTarget($s),'last_ids'=>array_slice($s['ids']??[],-10),'authorization_required'=>($s['target_pages']??0)===self::PAGES&&($s['pages']??0)===self::PAGES&&!self::extendedAuthorized(),'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0)))];
     }
     public static function ajax(): void {
         if (!self::allowed()||($_SERVER['REQUEST_METHOD']??'')!=='POST'||!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error(['message'=>'Acceso denegado.'],403);
@@ -124,8 +134,9 @@ final class BakataSessionCatalogPilot {
             $s=self::state();
             if ($op==='status') { $out=self::publicState($s); }
             elseif ($op==='extend') {
-                if (!self::canExtend($s)) throw new RuntimeException('Not eligible for extension');
-                $s['target_pages']=self::PAGES;$s['state']='ready';self::saveState($s);
+                $next=self::nextTarget($s);
+                if ($next===null) throw new RuntimeException('Not eligible for extension');
+                $s['target_pages']=$next;$s['state']='ready';self::saveState($s);
                 $out=self::publicState($s);
             }
             else {
@@ -133,6 +144,7 @@ final class BakataSessionCatalogPilot {
                     $s=['version'=>1,'owner'=>get_current_user_id(),'pages'=>0,'ids'=>[],'at'=>0,'state'=>'ready'];
                     if (!add_option(self::OPTION,$s,'','no')) throw new RuntimeException('Initialize');
                 }
+                if (($s['target_pages']??0)===self::EXTENDED_PAGES&&!self::extendedAuthorized()) throw new RuntimeException('Provider authorization required');
                 if ($s['state']!=='ready'||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
                 if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
                 // Reserve before remote I/O; an uncertain failure is never retried.
@@ -181,9 +193,9 @@ final class BakataSessionCatalogPilot {
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Consulta o guardado no confirmado.');
     return result.data;
   };
-  const render=s=>{status.textContent='Estado: '+({new:'sin iniciar',ready:'listo',reserved:'intento pendiente de revisión',done:'finalizado'}[s.state]||'desconocido')+' · '+s.pages+'/'+s.target_pages+' páginas · '+s.unique+' productos únicos. IDs: '+s.first_ids.join(', ');};
+  const render=s=>{status.textContent='Estado: '+({new:'sin iniciar',ready:'listo',reserved:'intento pendiente de revisión',done:'finalizado'}[s.state]||'desconocido')+' · '+s.pages+'/'+s.target_pages+' páginas · '+s.unique+' productos únicos. Últimos IDs: '+s.last_ids.join(', ')+(s.authorization_required?' · Ampliación pendiente de autorización del proveedor.':'');};
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const label=s=>{start.textContent=s.can_extend?'Continuar hasta 100 productos':s.state==='done'||s.state==='reserved'?'Consultar estado del piloto':'Iniciar / continuar captura';};
+  const label=s=>{start.textContent=s.can_extend?'Continuar hasta '+(s.next_target*10)+' productos':s.state==='done'||s.state==='reserved'?'Consultar estado del piloto':'Iniciar / continuar captura';};
   start.disabled=true;
   call('status').then(s=>{render(s);label(s);}).catch(()=>{status.textContent='No se pudo consultar el estado. Recarga la página.';}).finally(()=>{start.disabled=false;});
   start.onclick=async()=>{

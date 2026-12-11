@@ -11,6 +11,8 @@ namespace Bakata\Core\Intelligence {
 }
 namespace {
 define('ABSPATH','/fixture/');define('DB_NAME','fixture');
+$extended=($argv[1]??'')==='authorized-synthetic';
+if($extended)define('BAKATA_DROPI_CATALOG_1000_AUTHORIZED',true);
 function add_action(...$args){}
 function is_user_logged_in(){return $GLOBALS['allowed'];}
 function current_user_can($cap){return $GLOBALS['allowed'];}
@@ -61,13 +63,28 @@ for($i=3;$i<10;$i++){
  $state['at']=time()-11;
  $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next page');
 }
-ck($r->data['state']==='done'&&$saved===100&&count($calls)===10&&!$r->data['can_extend'],'100 limit');
-ck(!op('step')->ok&&!op('extend')->ok&&count($calls)===10,'no overrun');
+ck($r->data['state']==='done'&&$saved===100&&count($calls)===10&&$r->data['can_extend']===$extended,'100 limit');
+ck(!op('step')->ok&&count($calls)===10,'no implicit overrun');
+if($extended){
+ $r=op('extend');ck($r->ok&&$r->data['target_pages']===100&&$r->data['unique']===100&&count($calls)===10,'extend 1000 preserves checkpoint');
+ ck(!op('extend')->ok,'extension cannot repeat');
+ for($i=10;$i<100;$i++){
+  $state['at']=time()-11;
+  $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next synthetic page');
+ }
+ ck($r->data['state']==='done'&&$saved===1000&&count($calls)===100&&!$r->data['can_extend'],'1000 cap');
+ ck(count(array_unique($state['ids']))===1000&&count($r->data['last_ids'])===10,'unique and bounded UI');
+ ck(!op('extend')->ok&&!op('step')->ok&&count($calls)===100,'no overrun');
+}else{
+ ck(!op('extend')->ok&&count($calls)===10,'no provider authorization');
+ $state['target_pages']=100;$state['state']='ready';$state['at']=time()-11;
+ ck(!op('step')->ok&&count($calls)===10,'deny unauthorized resumed checkpoint');
+}
 
 $state=null;$provider_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===0,'provider fail');
 $provider_fail=false;$before=count($calls);ck(!op('step')->ok&&count($calls)===$before,'uncertain no retry');
 $state=null;$persist_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['ids']===[],'persist fail');
 $persist_fail=false;$state=null;ck(op('step')->ok,'repeat setup');$state['at']=time()-11;$repeat=true;
 ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===1,'repeated page stops');
-echo "SESSION_CATALOG_WORKFLOW_PASS 26\n";
+echo $extended?"SESSION_CATALOG_1000_SYNTHETIC_PASS\n":"SESSION_CATALOG_DEFAULT_DENIAL_PASS\n";
 }
