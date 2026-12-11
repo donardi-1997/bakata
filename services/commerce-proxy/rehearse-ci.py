@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE = ROOT / "services/commerce-proxy"
 PREFIX = "c1proof-" + uuid.uuid4().hex[:10]
 IMAGE = PREFIX + ":test"
+CLIENT_IMAGE = PREFIX + ":client"
 APP = PREFIX + "-app"
 OUT = PREFIX + "-out"
 GATEWAY = PREFIX + "-gateway"
@@ -74,6 +76,8 @@ def curl(auth="wordpress:fixture-only", url="https://api.dropi.co/", direct=Fals
 
 
 def ready():
+    if docker("inspect", "--format", "{{.State.Running}}", CLIENT).stdout.strip() != "true":
+        raise RuntimeError("synthetic client exited before readiness")
     return healthy() and curl() == (0, "200 200")
 
 
@@ -110,6 +114,15 @@ def main():
            f"type=bind,source={SERVICE},target=/opt/commerce,readonly",
            IMAGE, "/opt/commerce/test_kernel.py")
     mark("real_kernel")
+    # Curl belongs to the disposable client, not the production gateway.
+    with tempfile.TemporaryDirectory(prefix=PREFIX) as build_dir:
+        Path(build_dir, "Dockerfile").write_text(
+            f"FROM {IMAGE}\nRUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*\n"
+        )
+        docker("build", "--pull=false", "-t", CLIENT_IMAGE, build_dir, timeout=600)
+    receipt["client_image_id"] = docker("image", "inspect", CLIENT_IMAGE, "--format", "{{.Id}}").stdout.strip()
+    version = docker("run", "--rm", "--network", "none", "--entrypoint", "curl", CLIENT_IMAGE, "--version").stdout.splitlines()[0]
+    mark("synthetic_client_curl", version)
     docker("network", "create", "--internal", "--subnet", "172.30.246.0/28", APP)
     docker("network", "create", "--internal", "--subnet", "93.184.216.0/28", OUT)
     assert internal(APP) and internal(OUT)
@@ -151,7 +164,7 @@ chmod 644 /fixture/unbound.conf
            "-v", VOLUME+":/fixture:ro", "--entrypoint", "/usr/bin/openssl", IMAGE,
            "s_server", "-accept", "443", "-cert", "/fixture/provider.pem", "-key", "/fixture/provider.key", "-www", "-quiet")
     docker("run", "-d", "--name", CLIENT, "--network", APP, "--ip", "172.30.246.3",
-           "-v", VOLUME+":/fixture:ro", "--entrypoint", "/bin/sh", IMAGE, "-c", "command -v curl && sleep 900")
+           "-v", VOLUME+":/fixture:ro", "--entrypoint", "/bin/sh", CLIENT_IMAGE, "-c", "command -v curl && exec sleep 900")
     # Mount only the synthetic resolver config; candidate image bytes stay unchanged.
     config = SERVICE / (PREFIX + "-unbound.conf")
     try:
@@ -205,11 +218,12 @@ def cleanup():
     for name in (APP, OUT):
         docker("network", "rm", name, check=False)
     docker("volume", "rm", VOLUME, check=False)
+    docker("image", "rm", CLIENT_IMAGE, check=False)
     docker("image", "rm", IMAGE, check=False)
     receipt["cleanup"] = all(
         docker(kind, "inspect", name, check=False).returncode != 0
         for kind, name in [("container", GATEWAY), ("container", CLIENT), ("container", PROVIDER),
-                           ("network", APP), ("network", OUT), ("volume", VOLUME), ("image", IMAGE)])
+                           ("network", APP), ("network", OUT), ("volume", VOLUME), ("image", CLIENT_IMAGE), ("image", IMAGE)])
 
 
 if __name__ == "__main__":
