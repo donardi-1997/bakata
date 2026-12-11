@@ -17,7 +17,7 @@ def command(*args, timeout=30):
     return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def validate_pinned(net, wp, db, release):
+def validate_pinned(net, wp, db, release, commerce=None):
     release = PurePosixPath(str(release))
     upstream.require(net["Name"] == upstream.NETWORK and net["Internal"] is True
                      and net["Driver"] == "bridge"
@@ -27,6 +27,7 @@ def validate_pinned(net, wp, db, release):
     upstream.require(wp["id"] != db["id"]
                      and set(net.get("Containers") or {}) <= {wp["id"], db["id"]},
                      "boot-network-members-drift")
+    upstream.validate_commerce(wp, commerce)
     for row, name, image, dest, vol in (
         (wp, upstream.WP, upstream.WP_IMAGE, "/var/www/html",
          "bakata-recovery-wp-data-v3-20261208"),
@@ -37,7 +38,7 @@ def validate_pinned(net, wp, db, release):
                          and row["image"] == image and row["purpose"] == upstream.PURPOSE
                          and row["network"] == upstream.NETWORK and row["ports"] == {}
                          and row["restart"] == "no"
-                         and set(row["networks"]) == {upstream.NETWORK}
+                         and set(row["networks"]) == upstream.expected_networks(name, commerce)
                          and type(row["running"]) is bool, "boot-container-drift")
         mounts = {m["Destination"]: m for m in row["mounts"]}
         expected = {dest}
@@ -58,6 +59,7 @@ def validate_pinned(net, wp, db, release):
                     upstream.require(m["Type"] == "bind"
                                      and m["Source"] == str(release / relative)
                                      and m["RW"] is False, "boot-bind-drift")
+        upstream.commerce_mounts(name, mounts, expected, commerce)
         upstream.require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
                          and mounts[dest]["Name"] == vol and mounts[dest]["RW"] is True,
                          "boot-volume-drift")
@@ -72,7 +74,7 @@ def inventory(release=None):
     upstream.require(len(nets) == 1, "boot-network-ambiguous")
     rows = [json.loads(command(DOCKER, "inspect", "--type=container",
                                 "--format", FORMAT, name)) for name in (upstream.WP, upstream.DB)]
-    return validate_pinned(nets[0], *rows, resolved)
+    return validate_pinned(nets[0], *rows, resolved, commerce=upstream.commerce_context())
 
 
 def retry(check, seconds=60):

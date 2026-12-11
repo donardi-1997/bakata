@@ -127,6 +127,9 @@ class RuntimeAdapter:
         config, host = info.get("Config") or {}, info.get("HostConfig") or {}
         _require(config.get("Image") == self.image, "unexpected-container-image")
         _require(host.get("NetworkMode") == self.network, "unexpected-container-network")
+        # Reject foreign attachments, including accidental C1 without a policy.
+        networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
+        _require(set(networks) <= {self.network}, "unexpected-extra-network")
         _require(host.get("PortBindings") in ({}, None), "unexpected-published-port")
         _require(host.get("Privileged") is False and not host.get("CapAdd")
                 and not host.get("Devices") and host.get("AutoRemove") is False,
@@ -544,8 +547,15 @@ echo $r&&(int)$r->fetch_row()[0]===1?'ok':'bad';""",
         self.verify(self.container, previous_release)
         self._free_staging_address()
 
+    def require_commerce_inactive(self):
+        # Until a reviewed multi-network swap transaction exists, refuse before
+        # reconciling, removing or recreating the canonical production consumer.
+        if self.container == CONTAINER and self.network == NETWORK and self.current == CURRENT:
+            _require(not upstream.commerce_policy_present(), "commerce-runtime-swap-not-supported")
+
     def apply(self, release):
         """Idempotent, lock-held callback: exact release or explicit failure."""
+        self.require_commerce_inactive()
         release = Path(release)
         _require(self.release() == release, "release-does-not-match-current")
         self.reconcile(release)
@@ -608,5 +618,6 @@ def install_runtime_apply(*, sha, correlation_id, **kwargs):
     """Wire the reviewed adapter into the existing fixed-path executor."""
     from bakata_prod_release_executor import cli_install
     adapter = RuntimeAdapter(**kwargs)
+    adapter.require_commerce_inactive()
     return cli_install(sha=sha, correlation_id=correlation_id,
                        runtime_apply=adapter.apply, migration_policy="no-data-change")
