@@ -493,3 +493,8 @@
 .bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { max-width:100%; }
 .bk-intel .bk-commerce-search { overflow-wrap:anywhere; }
 @media(max-width:782px) { .bk-intel .bk-commerce-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { width:100%; } }
+
+/* Marketing: responsive filters for reviewed publications. */
+.bk-intel .bk-marketing-filters .bk-filters label { min-width:0;max-width:100%; }
+.bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { max-width:100%; }
+@media(max-width:782px) { .bk-intel .bk-marketing-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { width:100%; } }

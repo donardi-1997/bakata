@@ -51,5 +51,8 @@ ob_start();P::render();$html=ob_get_clean();
 ck(str_contains($html,'Publicación del portafolio no habilitada.'));
 ck(P::filterExperiments($d['experiments'],'','')===$d['experiments']);
 ck(P::filterExperiments($d['experiments'],'missing','')===[]);
+ck(P::filterExperiments($d['experiments'],'','',$d['experiments'][0]['experiment_ref'])===$d['experiments']);
+ck(P::filterExperiments($d['experiments'],'','',$d['experiments'][0]['product_ref'])===$d['experiments']);
+ck(P::filterExperiments($d['experiments'],'','','no-such-experiment-000')===[]);
 ck(P::filterExperiments($d['experiments'],$d['experiments'][0]['platform'],$d['experiments'][0]['recommendation'])===$d['experiments']);
 echo "Marketing portfolio contract passed\n";
