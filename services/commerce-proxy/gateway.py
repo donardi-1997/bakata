@@ -73,7 +73,9 @@ def resolve_once():
     import dns.query
     # Stateless single UDP exchange: no Resolver/nameserver state or EDNS.
     query = dns.message.make_query(HOST, "A", use_edns=False)
-    response = dns.query.udp(query, "127.0.0.1", port=5353, timeout=2)
+    # Truncated answers must fail closed, never be used as a partial address list.
+    response = dns.query.udp(query, "127.0.0.1", port=5353, timeout=2,
+                             raise_on_truncation=True)
     if response.rcode() != 0 or not response.answer:
         raise ValueError("dns unavailable")
     return response
