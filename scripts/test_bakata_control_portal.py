@@ -734,5 +734,119 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(build(a),build(b))
             with zipfile.ZipFile(a) as z:self.assertEqual(set(z.namelist()),set(FILES))
 
+
+class ReleaseRequestApiTests(unittest.TestCase):
+    def setUp(self):
+        import release_request_api as api
+        self.api=api
+        self.sub="12345678-1234-1234-1234-123456789abc"
+        self.clock=dt.datetime(2026,12,11,15,0,tzinfo=dt.timezone.utc)
+        self.pins={"sha":"a"*40,"target":"production","ci_run":5,"ci_attempt":1,
+                   "publisher_run":7,"publisher_attempt":2,"artifact_id":9,
+                   "github_digest":"sha256:"+"b"*64}
+        self.store=Mock()
+        self.store.create.side_effect=lambda row:(row,True)
+        self.github=Mock()
+
+    def request(self, route, body=None, **claims):
+        e=event(**{"cognito:groups":"[bakata-control-operators]",
+                   "scope":"openid bakata-control/release-request","sub":self.sub,**claims})
+        e.update(routeKey=route,headers={"content-type":"application/json"},
+                 body=json.dumps(body) if body is not None else None)
+        return e
+
+    def handle(self,e,**overrides):
+        args=dict(github=self.github,storage=self.store,issuer="issuer",client_id="client",
+                  owner_sub=self.sub,now=self.clock)
+        args.update(overrides)
+        with patch.object(self.api,"prepare",return_value=self.pins):
+            return self.api.handle(e,**args)
+
+    def test_owner_confirmation_and_pin_binding(self):
+        e=self.request(self.api.CREATE,dict(self.pins,authorization="AUTORIZO DESPLEGAR EN PRODUCCION"))
+        r=self.handle(e)
+        self.assertEqual(r["statusCode"],201)
+        row=json.loads(r["body"])
+        self.assertEqual(row["state"],"blocked")
+        self.assertFalse(row["deployment_authorized"])
+        self.assertNotIn("operator_sub",row)
+        saved=self.store.create.call_args.args[0]
+        self.assertEqual(saved["operator_sub"],self.sub)
+        self.assertNotIn("authorization",saved)
+        for key,value in (("ci_run",True),("ci_attempt",2),("github_digest","sha256:"+"c"*64),
+                          ("sha","d"*40),("target","qa"),("authorization","yes")):
+            self.store.reset_mock()
+            body=dict(self.pins,authorization="AUTORIZO DESPLEGAR EN PRODUCCION")
+            body[key]=value
+            self.assertIn(self.handle(self.request(self.api.CREATE,body))["statusCode"],(400,409))
+            self.store.create.assert_not_called()
+
+    def test_reader_and_wrong_owner_never_access_storage(self):
+        for claims in ({"cognito:groups":"[bakata-control-readers]"},
+                       {"scope":"bakata-control/read"},{"token_use":"id"},{"iss":"wrong"},
+                       {"client_id":"wrong"},{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+                       {"cognito:groups":"[bakata-control-operators-other]"}):
+            e=self.request(self.api.CREATE,dict(self.pins,authorization="AUTORIZO DESPLEGAR EN PRODUCCION"),**claims)
+            self.assertEqual(self.handle(e)["statusCode"],403)
+        self.assertEqual(self.handle(self.request(self.api.PREPARE,{"sha":"a"*40,"target":"production"}),owner_sub=None)["statusCode"],403)
+        self.store.create.assert_not_called()
+        self.github.assert_not_called()
+
+    def test_prepare_uses_fresh_provenance_readers(self):
+        a=self.api
+        with patch.object(a.center,"ancestry",return_value={"on_main":True}) as ancestry, \
+             patch.object(a.center,"full_ci",return_value={"verified":True,"run_id":5,"attempt":1}) as ci, \
+             patch.object(a.center,"store_artifact",return_value={"state":"listed","artifact_id":9,
+                        "run_id":7,"attempt":2,"github_digest":self.pins["github_digest"]}) as artifact:
+            self.assertEqual(a.prepare(self.github,"a"*40,self.clock),self.pins)
+            for method in (ancestry,ci,artifact):
+                method.assert_called_once_with(self.github,"a"*40)
+            ci.return_value={"verified":False}
+            with self.assertRaises(a.Conflict):
+                a.prepare(self.github,"a"*40,self.clock)
+
+    def test_read_owner_and_body_limits(self):
+        row=self.api.reservation(self.pins,self.sub,self.clock)
+        e=self.request(self.api.READ)
+        e["pathParameters"]={"correlation_id":row["correlation_id"]}
+        self.store.get.return_value=row
+        self.assertEqual(self.handle(e)["statusCode"],200)
+        self.store.get.return_value=dict(row,operator_sub="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        self.assertEqual(self.handle(e)["statusCode"],404)
+        e=self.request(self.api.PREPARE,{"sha":"a"*40,"target":"production"})
+        e["body"]='{"sha":"'+"a"*40+'","sha":"'+"a"*40+'","target":"production"}'
+        self.assertEqual(self.handle(e)["statusCode"],400)
+
+    def test_s3_conditional_create_replay_and_uncertain_write(self):
+        import io
+        a=self.api
+        client=Mock()
+        store=a.S3Requests(client)
+        row=a.reservation(self.pins,self.sub,self.clock)
+        raw=a._canonical(row)
+        checksum=a._checksum(raw)
+        client.put_object.return_value={"VersionId":"v1","ChecksumSHA256":checksum,
+                                         "ServerSideEncryption":"AES256"}
+        self.assertEqual(store.create(row),(row,True))
+        call=client.put_object.call_args.kwargs
+        self.assertEqual(call["IfNoneMatch"],"*")
+        self.assertEqual(call["Key"],a.PREFIX+row["correlation_id"]+".json")
+        class Precondition(Exception):
+            response={"Error":{"Code":"PreconditionFailed"}}
+        client.put_object.side_effect=Precondition()
+        client.get_object.return_value={"VersionId":"v1","ChecksumSHA256":checksum,
+              "ServerSideEncryption":"AES256","ContentType":"application/json",
+              "ContentLength":len(raw),"Body":io.BytesIO(raw)}
+        later=dict(row,created="2026-12-11T15:01:00+00:00")
+        self.assertEqual(store.create(later),(row,False))
+        self.assertTrue(client.get_object.return_value["Body"].closed)
+        client.reset_mock()
+        client.put_object.side_effect=TimeoutError("private error")
+        with self.assertRaises(a.Unavailable):
+            store.create(row)
+        client.put_object.assert_called_once()
+        client.get_object.assert_not_called()
+
+
 if __name__=="__main__":
     unittest.main()
