@@ -7,11 +7,13 @@ The historical technical-window receipt and commercial runtime remain intact.
 import argparse
 import ast
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import zipfile
 
 ROOT = "/usr/local/lib/bakata"
 SCRIPTS = (
@@ -90,7 +92,7 @@ def validate_layout(payload):
         raise ValueError("host-package-unit-target-mismatch")
 
 
-def build(repository, source):
+def _build(repository, source):
     if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("exact-source-required")
     def git(*args):
@@ -109,8 +111,46 @@ def build(repository, source):
         rows.append(dict(source=path, destination=target, mode=mode,
                          bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
     validate_layout(payload)
-    return dict(schema="bakata-c1-host-package-candidate-v1", source_commit=source,
-                files=rows, total_bytes=sum(row["bytes"] for row in rows),
+    manifest = dict(schema="bakata-c1-host-package-candidate-v1", source_commit=source,
+                    files=rows, total_bytes=sum(row["bytes"] for row in rows),
+                    deployment_authorized=False, deployment_performed=False,
+                    activation_authorized=False)
+    return manifest, payload
+
+
+def build(repository, source):
+    return _build(repository, source)[0]
+
+
+def archive_bytes(repository, source):
+    """Deterministic transport only: no extraction or installation."""
+    manifest, payload = _build(repository, source)
+    members = {"manifest.json": (json.dumps(manifest, sort_keys=True,
+                separators=(",", ":")).encode() + b"\n", 0o644)}
+    for row in manifest["files"]:
+        path = "payload/" + row["destination"].lstrip("/")
+        members[path] = (payload[row["destination"]], int(row["mode"], 8))
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as archive:
+        for name, (raw, mode) in sorted(members.items()):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (0o100000 | mode) << 16
+            archive.writestr(info, raw)
+    return output.getvalue()
+
+
+def verify_archive(repository, source, raw):
+    """Verify exact deterministic bytes against independently pinned Git source.
+
+    No member is extracted, executed or trusted to choose the source commit.
+    """
+    expected = archive_bytes(repository, source)
+    if not isinstance(raw, bytes) or raw != expected:
+        raise ValueError("host-package-archive-mismatch")
+    return dict(schema="bakata-c1-host-package-archive-verification-v1",
+                source_commit=source, bytes=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
                 deployment_authorized=False, deployment_performed=False,
                 activation_authorized=False)
 
@@ -119,8 +159,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--source", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--archive", type=Path, help="Create a new local transport ZIP, never install")
+    mode.add_argument("--verify-archive", type=Path, help="Compare ZIP to exact Git source without extraction")
     args = parser.parse_args()
-    print(json.dumps(build(args.repository, args.source), sort_keys=True))
+    if args.archive is not None:
+        raw = archive_bytes(args.repository, args.source)
+        receipt = verify_archive(args.repository, args.source, raw)
+        # Never overwrite an existing artifact or follow an existing file symlink.
+        with args.archive.open("xb") as stream:
+            stream.write(raw)
+        print(json.dumps(receipt, sort_keys=True))
+    elif args.verify_archive is not None:
+        expected = archive_bytes(args.repository, args.source)
+        with args.verify_archive.open("rb") as stream:
+            raw = stream.read(len(expected) + 1)
+        print(json.dumps(verify_archive(args.repository, args.source, raw), sort_keys=True))
+    else:
+        print(json.dumps(build(args.repository, args.source), sort_keys=True))
 
 
 if __name__ == "__main__":
