@@ -281,3 +281,25 @@ try {$attempt::pageAttempts(array_fill(0,21,$snapshot['request_id']));throw new 
 $bad=$next;$bad['digest']=str_repeat('0',64);
 try {$observed::observedCandidate($bad,$now+9);throw new LogicException('Bad digest accepted');} catch(RuntimeException) {}
 echo "Observed funnel batch research states and stale request separation PASS\n";
+
+/* Local bulk registration: exact binding, partial rejection, replay and whole-selection validation. */
+$token=static fn(array $r):string=>$r['identity'].'|'.$r['observed_at'].'|'.$r['digest'];
+$bulkRows=$panel::observedSearch(['bk_q'=>'Prueba paginada','bk_status'=>'review'],1,$now+9)['rows'];
+$bulkTokens=[$token($bulkRows[0]),$token($bulkRows[1])];
+$ck($request::current($bulkRows[0]['identity'],$bulkRows[0]['observed_at'],$bulkRows[0]['digest'])===null);
+foreach ( [[],[$bulkTokens[0],$bulkTokens[0]],array_fill(0,21,$bulkTokens[0]),[$bulkTokens[0],'bad'],['key'=>$bulkTokens[0]]] as $invalidSelection) {
+    try {$request::requestBatch($invalidSelection,1,static fn():int=>$now+9);throw new LogicException('Invalid batch accepted');} catch(InvalidArgumentException) {}
+}
+$ck($request::current($bulkRows[0]['identity'],$bulkRows[0]['observed_at'],$bulkRows[0]['digest'])===null);
+$badToken=$bulkRows[2];$badToken['digest']=str_repeat('0',64);
+$selection=[$bulkTokens[0],$token($held),$token($badToken),$bulkTokens[1]];
+$ck($request::requestBatch($selection,1,static fn():int=>$now+9)===['saved'=>2,'replay'=>0,'invalid'=>2,'unconfirmed'=>0,'not_attempted'=>0]);
+$ck($request::requestBatch($selection,1,static fn():int=>$now+10)===['saved'=>0,'replay'=>2,'invalid'=>2,'unconfirmed'=>0,'not_attempted'=>0]);
+$ck($request::requestBatch($bulkTokens,1,static function():int {throw new RuntimeException('Unconfirmed fixture');})===['saved'=>0,'replay'=>0,'invalid'=>0,'unconfirmed'=>1,'not_attempted'=>1]);
+$ck($request::requestBatch([$token($new)],1,static fn():int=>$now+9)['invalid']===1);
+foreach (array_slice($bulkRows,0,2) as $row) {
+    $intent=$request::current($row['identity'],$row['observed_at'],$row['digest']);
+    $ck($intent['state']==='pending_integration'&&$attempt::current($intent['request_id'])===null);
+}
+$ck((array)wp_count_posts('product')===(array)$before && count(wc_get_orders(['limit'=>10,'return'=>'ids']))===$orders);
+echo "Local bounded research batch and replay PASS\n";

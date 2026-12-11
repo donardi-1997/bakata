@@ -285,16 +285,35 @@ final class FunnelPanel
                 foreach ($counts as $label=>$count) echo '<span>'.esc_html($label).': <strong>'.esc_html((string)$count).'</strong></span>';
                 echo '</div>';
             }
+            ObservedResearchRequest::renderBatchReceipt();
+            $selectable=$available?array_filter($rows,static fn($r)=>$r['status']==='review'&&!isset($requests[$r['identity']])):[];
+            $batchOpen=$selectable!==[];
+            if ($batchOpen) {
+                echo '<form id="bk-research-batch" method="post" action="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),admin_url('admin-post.php'))).'">';
+                echo '<input type="hidden" name="action" value="'.esc_attr(ObservedResearchRequest::BATCH_ACTION).'">';wp_nonce_field(ObservedResearchRequest::BATCH_ACTION);
+                echo '<p>Selecciona hasta 20 observaciones elegibles de esta página sin solicitud registrada. El lote solo registra intenciones locales; no ejecuta búsquedas.</p>';
+            }
             $labels=self::observedFlagLabels();
-            echo '<div class="bk-scroll"><table class="widefat striped"><thead><tr><th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
+            echo '<div class="bk-scroll"><table class="widefat striped"><thead><tr>'.($batchOpen?'<th scope="col">Seleccionar</th>':'').'<th>Producto / SKU</th><th>Precio mostrado / sugerido</th><th>Stock</th><th>Estado</th><th>Evidencia pendiente</th><th>Investigación</th></tr></thead><tbody>';
             foreach ($rows as $r) {
                 $number=static fn($n)=>$n===null?'Desconocido':number_format($n,0,',','.');
-                echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
+                echo '<tr>';
+                if ($batchOpen) {
+                    echo '<td>';
+                    if ($r['status']==='review'&&!isset($requests[$r['identity']])) {
+                        $token=$r['identity'].'|'.$r['observed_at'].'|'.$r['payload_sha256'];
+                        echo '<input type="checkbox" name="bk_selection[]" value="'.esc_attr($token).'" aria-label="'.esc_attr('Seleccionar '.$r['title'].' · '.$r['sku']).'">';
+                    } else echo '—';
+                    echo '</td>';
+                }
+                echo '<td><strong>'.esc_html($r['title']).'</strong><br>'.esc_html($r['external_id'].' / '.$r['sku']).'<br>'.esc_html($r['store'].' / '.$r['warehouse']).'</td><td>'.esc_html($number($r['display_price']).' / '.$number($r['suggested_price'])).'</td><td>'.esc_html($number($r['stock'])).'</td><td>'.AdminCharts::badge($r['status']==='review'?'Por investigar':'Retener',$r['status']==='review'?'primary':'warning').'</td><td><details><summary>Ver motivos y observación</summary><ul>';
                 foreach ($r['flags'] as $flag) echo '<li>'.esc_html($labels[$flag]).'</li>';
                 echo '</ul><p>UTC: '.esc_html($r['observed_at']).'<br>SHA-256: <code>'.esc_html($r['payload_sha256']).'</code></p><a href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Historial de origen</a></details></td><td>'.AdminCharts::badge($presentations[$r['identity']]['label'],$presentations[$r['identity']]['tone']).'<p><a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['bk_observed_page'=>$page]),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a></p></td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="6">Sin candidatos observados en esta página.</td></tr>';
-            echo '</tbody></table></div><p>';
+            echo '</tbody></table></div>';
+            if ($batchOpen) { submit_button('Registrar solicitudes seleccionadas','primary','bk_research_batch_submit',false);echo '</form>'; }
+            echo '<p>';
             foreach (['Primera'=>$page>1?1:null,'Anterior'=>$page>1?$page-1:null,'Siguiente'=>$page<$pages?$page+1:null,'Última'=>$page<$pages?$pages:null] as $label=>$n)
                 if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($filters,['page'=>self::SLUG,'bk_observed_page'=>$n]),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
             echo 'Página '.esc_html((string)$page).' de '.esc_html((string)$pages).'</p>';
