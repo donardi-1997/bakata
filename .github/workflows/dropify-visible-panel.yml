@@ -67,6 +67,10 @@ jobs:
         run: |
           set -euo pipefail
           php scripts/test-visible-catalog-export.php
+          for fixture in test_visible_catalog_quality.php test_visible_catalog_research.php test_visible_catalog_simulation.php test_visible_trend_radar.php test_trend_radar_view.php; do
+            php "services/commerce-proxy/$fixture"
+          done
+          python3 -m unittest discover -s services/intelligence/tests -p 'test_international_ad*.py' -v
           for pattern in test_catalog_export_input.py test_semantic_vector_cache.py test_international_semantic_match.py test_local_onnx_e5.py test_international_product_match.py; do
             python3 -m unittest discover -s services/intelligence/tests -p "$pattern" -v
           done

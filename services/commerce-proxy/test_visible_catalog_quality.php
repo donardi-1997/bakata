@@ -21,6 +21,11 @@ ck($r['quality']['price_missing']===1&&$r['quality']['suggested_zero']===1&&$r['
 ck($r['quality']['stale']===1&&$r['quality']['future']===1,'freshness');
 ck($r['quality']['duplicate_sku_products']===2&&$r['quality']['category_missing']===1&&$r['quality']['warehouse_missing']===1,'quality');
 ck(!$r['coverage_verified']&&!$r['commercial_authorized'],'no approval');
+$r=Q::report([row(1,['display_stock'=>'0'],-86401),row(2,['suggested_price'=>'150001'],1),row(3,['display_stock'=>'0']),row(4)],$n);
+ck($r['states']===['eligible'=>1,'needs_evidence'=>2,'below_filter'=>1],'freshness precedes commercial filters');
+ck($r['reasons']['stock_below_min']===2&&$r['reasons']['suggested_outside_range']===1,'historical reasons retained');
+ck(array_column($r['shortlist'],'external_id')===['4'],'stale and future excluded from shortlist');
+
 $r=Q::report([row(1,['display_price'=>'10000']),row(2,['display_price'=>'10000','display_stock'=>'21']),row(3,['display_price'=>'20000'])],$n);
 ck(array_column($r['shortlist'],'external_id')===['2','1','3'],'ordering');
 $r=Q::report([row(1,['suggested_price'=>'60000','display_price'=>'30000']),row(2,['suggested_price'=>'150000','display_price'=>'120000']),row(3,['suggested_price'=>'59999','display_price'=>'10000']),row(4,['suggested_price'=>'150001','display_price'=>'10000'])],$n);

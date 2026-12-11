@@ -78,8 +78,9 @@ final class VisibleCatalogQuality
             $unknown=['stale_or_future'=>$stale||$future,'stock_unknown'=>$stock===null,'price_unknown_or_zero'=>$price===null||$price===0,'suggested_unknown_or_zero'=>$suggested===null||$suggested===0];
             $below=['stock_below_min'=>$stock!==null&&$stock<$policy['min_stock'],'suggested_outside_range'=>$suggested!==null&&$suggested>0&&($suggested<$policy['min_suggested']||$suggested>$policy['max_suggested']),'spread_below_min'=>$price!==null&&$price>0&&$suggested!==null&&$suggested>0&&$spread<$policy['min_spread']];
             foreach ($unknown+$below as $reason=>$flag) if ($flag) ++$reasons[$reason];
-            // A known failed filter excludes from this shortlist, even with other missing data.
-            $state=in_array(true,$below,true)?'below_filter':(in_array(true,$unknown,true)?'needs_evidence':'eligible');
+            // Stale/future observations cannot establish a current failed commercial filter.
+            // Keep historical reasons visible, but require refreshed evidence first.
+            $state=($stale||$future)?'needs_evidence':(in_array(true,$below,true)?'below_filter':(in_array(true,$unknown,true)?'needs_evidence':'eligible'));
             ++$states[$state];
             self::group($categories,$v['category'],$state,$stock);
             self::group($warehouses,$v['warehouse'],$state,$stock);
