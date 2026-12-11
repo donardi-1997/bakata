@@ -77,7 +77,7 @@ final class BakataSessionCatalogPilot {
             $rows[]=['external_id'=>$id,'sku'=>self::text($p->sku??null),'title'=>$title,
                 'display_price'=>self::displayPrice($p),'suggested_price'=>self::amount($p->suggested_price??null),
                 'display_stock'=>self::simpleStock($p),'category'=>self::text(implode(', ',array_values($cats))),
-                'warehouse'=>self::text($p->user->name??null),'store'=>$store,'supplier_store_id'=>self::STORE];
+                'warehouse'=>self::text($p->user->name??null),'store'=>$store];
             $ids[]=$id;$last=$id;
         }
         return ['rows'=>$rows,'ids'=>$ids,'last'=>$last];
@@ -131,7 +131,7 @@ final class BakataSessionCatalogPilot {
                 $page=self::project($r['objects'],$last);
                 if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
                 if ($page['rows']) {
-                    $payload=wp_json_encode(['schema'=>'bakata-dropify-visible-v2','captured_at'=>gmdate('Y-m-d\TH:i:s').'.000Z','rows'=>$page['rows']],JSON_UNESCAPED_UNICODE);
+                    $payload=wp_json_encode(['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s').'.000Z','rows'=>$page['rows']],JSON_UNESCAPED_UNICODE);
                     $c='Bakata\Core\Intelligence\VisibleCatalogPanel';
                     $decoded=$c::decode($payload,time());
                     $saved=$c::persist($decoded,get_current_user_id());

@@ -21,4 +21,8 @@ foreach([[[$q,$p],null],[[$p],'96'],[[item(1),item(1)],null],[array_map('item',r
 }
 $p->store->id=3;$failed=false;try{BakataSessionCatalogPilot::project([$p],null);}catch(RuntimeException $e){$failed=true;}ck($failed,'store');
 ck(BakataSessionCatalogPilot::project([],'99')['last']==='99','empty');
-echo "SESSION_CATALOG_PROJECTION_PASS 13\n";
+require_once dirname(__DIR__,2).'/wp-content/plugins/bakata-core/src/Intelligence/VisibleCatalogPanel.php';
+$payload=json_encode(['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s').'.000Z','rows'=>BakataSessionCatalogPilot::project([item(1)],null)['rows']],JSON_THROW_ON_ERROR);
+$decoded=\Bakata\Core\Intelligence\VisibleCatalogPanel::decode($payload,time());
+ck(count($decoded)===1&&json_decode($decoded[0]['payload'],true)['display_price']===11000,'real decoder v1');
+echo "SESSION_CATALOG_PROJECTION_PASS 14\n";
