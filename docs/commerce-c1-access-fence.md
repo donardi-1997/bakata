@@ -104,3 +104,12 @@ The original's endpoint/aliases must be preserved or durably bound for
 rollback by the next native backend. It does not enable commercial HTTP or
 modify config constants. The reviewed release and effective application
 configuration are still prerequisites. No live Docker operations performed.
+
+InitialBackend candidate now implements warm exact-ID Docker activation and
+rollback using the existing pinned DB/gateway validators. Initial journal also
+binds legacy static/dynamic allocation and non-generated aliases; restores
+that mode on rollback, with exact live address verification. A different
+Docker-assigned address fails closed rather than pretending original recovery.
+No database/gateway stop/start or release-pointer changes. Native proof still
+required, including real Docker stopped endpoint behavior. Cold activation
+recovery and complete application containment remain outside this candidate.

@@ -89,11 +89,15 @@ class InitialRuntime(base.RuntimeAdapter):
                 base._require(static==address and (not running or binding.get("IPAddress")==address),
                               "c1-initial-static-address-drift")
             else:
-                # The legacy consumer may have a Docker-assigned address.
-                # Its original binding must be retained by the native backend.
-                base._require(static in (None,"",address)
-                              and (not running or binding.get("IPAddress")==address),
+                base._require(static==address if r["legacy_static"] else static in (None,""),
+                              "c1-initial-legacy-allocation-drift")
+                base._require(not running or binding.get("IPAddress")==address,
                               "c1-initial-legacy-address-drift")
+            if network==up.NETWORK:
+                # Docker adds the current container name and short ID itself.
+                ignored={up.WP,self.next,self.previous,identity[:12],identity}
+                aliases=sorted(set(binding.get("Aliases") or [])-ignored)
+                base._require(aliases==r["legacy_aliases"],"c1-initial-alias-drift")
         standard=dict(info,Mounts=[m for m in mounts if m not in clients],
                       NetworkSettings=dict(info.get("NetworkSettings") or {},
                                            Networks={k:v for k,v in nets.items() if k==up.NETWORK}))

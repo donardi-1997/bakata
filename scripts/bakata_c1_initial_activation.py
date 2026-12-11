@@ -21,7 +21,7 @@ def validate(row):
     j.require(type(row) is dict and set(row) == {
         "schema","transaction","phase","release","original_id","candidate_id",
         "base_ip","base_network_id","database_id","gateway_id","gateway_image",
-        "app_network_id","outbound_network_id"
+        "app_network_id","outbound_network_id","legacy_aliases","legacy_static"
     } and row["schema"] == SCHEMA and row["phase"] in PHASES,
         "c1-initial-record-invalid")
     ids = [row[k] for k in ("transaction","original_id","base_network_id","database_id",
@@ -38,6 +38,11 @@ def validate(row):
     j.require(address in j.up.SUBNET and address not in
               (j.up.SUBNET.network_address,j.up.SUBNET.broadcast_address,j.up.SUBNET.network_address+1),
               "c1-initial-address-invalid")
+    aliases=row["legacy_aliases"]
+    j.require(type(aliases) is list and len(aliases)<=32
+              and all(isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,63}",v) for v in aliases)
+              and aliases==sorted(set(aliases)) and type(row["legacy_static"]) is bool,
+              "c1-initial-legacy-binding-invalid")
     candidate = row["candidate_id"]
     if row["phase"] == "prepared":
         j.require(candidate is None,"c1-initial-unrecorded-candidate")

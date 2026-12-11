@@ -17,6 +17,7 @@ def profile(row,release,*,candidate=False,running=True):
     value=container(up.WP,release=release)
     value["Id"]=row["candidate_id"] if candidate else row["original_id"]
     value["State"]={"Running":running}
+    value["NetworkSettings"]["Networks"][up.NETWORK]["Aliases"]=[up.WP,value["Id"][:12],*row["legacy_aliases"]]
     value["NetworkSettings"]["Networks"][up.NETWORK].update(
         NetworkID=row["base_network_id"],IPAddress=row["base_ip"] if running else "",
         IPAMConfig={"IPv4Address":row["base_ip"]} if candidate else None)

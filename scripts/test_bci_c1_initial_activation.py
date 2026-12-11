@@ -16,7 +16,7 @@ def initial():
                 database_id=r["database_id"],gateway_id=r["old_policy"]["gateway_id"],
                 gateway_image=r["old_policy"]["gateway_image"],
                 app_network_id=r["old_policy"]["app_network_id"],
-                outbound_network_id=r["old_policy"]["outbound_network_id"])
+                outbound_network_id=r["old_policy"]["outbound_network_id"],legacy_aliases=["db"],legacy_static=False)
 
 
 def plan(row,slots,policy=None,**changes):
