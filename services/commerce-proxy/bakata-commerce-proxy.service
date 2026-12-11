@@ -1,0 +1,22 @@
+[Unit]
+Description=Bakata commerce egress (isolated from Intelligence)
+Requires=docker.service
+PartOf=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/bakata/commerce-proxy/services/commerce-proxy
+EnvironmentFile=/etc/bakata-commerce/service.env
+# Foreground Compose prevents Docker restart-policy bypass of guard bootstrap.
+ExecStart=/usr/bin/docker compose -f compose.yaml up --no-build --pull never --exit-code-from gateway
+# Preserve the internal app network and the existing WordPress endpoint.
+# Explicit uninstall owns network removal, not a service stop/restart.
+ExecStop=/usr/bin/docker compose -f compose.yaml stop gateway
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

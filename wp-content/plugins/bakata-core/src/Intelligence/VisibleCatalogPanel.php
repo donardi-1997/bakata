@@ -21,6 +21,7 @@ final class VisibleCatalogPanel
         add_action('admin_menu',[self::class,'menu'],20);
         add_action('wp_ajax_'.self::ACTION,[self::class,'save']);
         add_action('admin_post_bakata_catalog_census_request',[self::class,'submitCensusRequest']);
+        add_action('admin_post_bakata_visible_catalog_export',[self::class,'exportLatest']);
     }
     public static function menu(): void
     {
@@ -780,6 +781,141 @@ final class VisibleCatalogPanel
         echo '</div>';
     }
 
+    /** Explicit on-demand local review. One bounded read; never queries Dropi. */
+    /** Render the same audited population; no second catalog read. */
+    private static function opportunityDashboard(array $r): void
+    {
+        $states=$r['states'];$quality=$r['quality'];$d=$r['dashboard'];
+        echo '<h3>Distribución de oportunidades preliminares</h3>';
+        echo AdminCharts::donut('Preselección',[
+            ['label'=>'Candidatos preliminares','value'=>$states['eligible'],'tone'=>'success'],
+            ['label'=>'Requieren evidencia','value'=>$states['needs_evidence'],'tone'=>'warning'],
+            ['label'=>'Fuera de filtros','value'=>$states['below_filter'],'tone'=>'muted'],
+        ]);
+        echo AdminCharts::donut('Stock observado',[
+            ['label'=>'Positivo','value'=>$quality['stock_positive'],'tone'=>'success'],
+            ['label'=>'Cero','value'=>$quality['stock_zero'],'tone'=>'muted'],
+            ['label'=>'Desconocido','value'=>$quality['stock_unknown'],'tone'=>'warning'],
+        ]);
+        $labels=['unknown'=>'Sin dato','zero'=>'Cero','under_60000'=>'Menos de 60.000','60000_to_99999'=>'60.000–99.999','100000_to_150000'=>'100.000–150.000','over_150000'=>'Más de 150.000'];
+        $bars=[];
+        foreach ($d['suggested_price_bands'] as $k=>$count) $bars[]=['label'=>$labels[$k],'value'=>$count];
+        echo AdminCharts::bars('Distribución del precio sugerido mostrado',$bars,'Rangos fijos de referencia; moneda y costo real deben confirmarse.');
+        foreach (['categories'=>'Categorías informadas (combinación exacta)','warehouses'=>'Bodegas informadas'] as $key=>$title) {
+            $g=$d[$key];
+            echo '<h3>'.esc_html($title).'</h3><p>'.esc_html((string)$g['distinct']).' etiquetas distintas no vacías. Top 10 por cantidad de candidatos; «Otras» y «Sin dato» completan la población. No acredita identidad o fiabilidad del proveedor.</p>';
+            echo '<table class="widefat striped"><thead><tr><th>Grupo</th><th>Productos</th><th>Candidatos</th><th>Requieren evidencia</th><th>Fuera de filtros</th><th>Stock desconocido</th><th>% candidatos</th></tr></thead><tbody>';
+            $render=static function(string $label,array $v): void {
+                echo '<tr><th scope="row">'.esc_html($label).'</th>';
+                foreach (['products','eligible','needs_evidence','below_filter','stock_unknown'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
+                echo '<td>'.esc_html($v['products']?number_format(100*$v['eligible']/$v['products'],1,',','.').'%':'—').'</td></tr>';
+            };
+            foreach ($g['top'] as $v) $render($v['label'],$v);
+            if ($g['other']['products']) $render('Otras (agrupadas)',$g['other']);
+            if ($g['missing']!==null) $render('Sin dato (campo vacío)',$g['missing']);
+            if (!$g['top']&&!$g['other']['products']&&$g['missing']===null) echo '<tr><td colspan="7">Sin observaciones.</td></tr>';
+            echo '</tbody></table>';
+        }
+        echo '<h3>Motivos para revisar o excluir</h3><p>Un producto puede tener varios motivos. No son grupos exclusivos.</p>';
+        $labels=['stale_or_future'=>'Fecha caduca o futura','stock_unknown'=>'Stock desconocido','price_unknown_or_zero'=>'Mostrado desconocido o cero','suggested_unknown_or_zero'=>'Sugerido desconocido o cero','stock_below_min'=>'Stock inferior al mínimo','suggested_outside_range'=>'Sugerido fuera del rango','spread_below_min'=>'Diferencia inferior al mínimo'];
+        $bars=[];foreach ($r['reasons'] as $k=>$count) $bars[]=['label'=>$labels[$k],'value'=>$count];
+        echo AdminCharts::bars('Motivos de filtro',$bars);
+    }
+
+    public static function exportLatest(): void
+    {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
+        check_admin_referer('bakata_visible_catalog_export');
+        require_once __DIR__.'/VisibleCatalogExport.php';
+        global $wpdb;
+        $prior=$wpdb->suppress_errors(true);
+        try {
+            $table=self::table();
+            if (!self::exists($table)) throw new \RuntimeException('Missing table');
+            // One consistent SELECT. Bound bytes before returning payloads to PHP.
+            // Oversize snapshots return metadata only, never silently truncate.
+            $rows=$wpdb->get_results("SET STATEMENT max_statement_time=5 FOR
+                SELECT identity,observed_at,digest,
+                    CASE WHEN n<=10000 AND total_bytes<=8388608 AND largest<=16384 THEN payload ELSE NULL END payload,
+                    n,total_bytes,largest
+                FROM (SELECT b.*,COUNT(*) OVER () n,SUM(OCTET_LENGTH(payload)) OVER () total_bytes,
+                    MAX(OCTET_LENGTH(payload)) OVER () largest
+                    FROM (SELECT t.identity,t.observed_at,t.digest,t.payload
+                    FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+                    ON l.identity=t.identity AND l.latest_at=t.observed_at
+                    ORDER BY t.identity LIMIT 10001) b) bounded ORDER BY identity",ARRAY_A);
+            if (!is_array($rows)||$wpdb->last_error!==''||count($rows)>VisibleCatalogExport::LIMIT
+                ||($rows&&((int)$rows[0]['n']!==count($rows)||(int)$rows[0]['total_bytes']>VisibleCatalogExport::RAW_LIMIT||(int)$rows[0]['largest']>16384)))
+                throw new \RuntimeException('Export scope');
+            $body=VisibleCatalogExport::encode($rows,time());
+            unset($rows);
+        } catch (\Throwable) {
+            wp_die('No se pudo preparar la exportación íntegra dentro de los límites. No se descargaron datos parciales.','',['response'=>503]);
+        } finally {
+            $wpdb->suppress_errors($prior);
+        }
+        if (headers_sent()) wp_die('No se pudo iniciar la descarga.','',['response'=>503]);
+        nocache_headers();
+        header('Cache-Control: private, no-store, max-age=0',true);
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Disposition: attachment; filename="bakata-catalogo-'.gmdate('Ymd-His').'.json"');
+        echo $body;
+        exit;
+    }
+
+    private static function renderQuality(string $table): void
+    {
+        global $wpdb;
+        require_once __DIR__.'/VisibleCatalogQuality.php';
+        // The catalog has a 100,000-observation cap. Refuse an oversized latest set
+        // rather than silently analyzing a partial population.
+        $rows=$wpdb->get_results("SET STATEMENT max_statement_time=3 FOR SELECT t.identity,t.observed_at,t.digest,t.payload
+            FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+            ON l.identity=t.identity AND l.latest_at=t.observed_at
+            ORDER BY t.identity LIMIT 10001",ARRAY_A);
+        if (!is_array($rows)||$wpdb->last_error!=='') throw new \RuntimeException('Quality read');
+        $r=VisibleCatalogQuality::report($rows,time());unset($rows);
+        echo '<section class="bk-card"><h2>Calidad y preselección comercial</h2>';
+        echo '<p>Última observación por identidad local. No acredita cobertura completa de Dropi, costo final, demanda ni rentabilidad. Filtros provisionales: stock ≥20, sugerido 60.000–150.000 y diferencia ≥30.000. Vigencia 24 h.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Productos analizados','value'=>self::number($r['products'])],
+            ['label'=>'Candidatos preliminares','value'=>self::number($r['states']['eligible'])],
+            ['label'=>'Requieren evidencia','value'=>self::number($r['states']['needs_evidence'])],
+            ['label'=>'Fuera de filtros','value'=>self::number($r['states']['below_filter'])],
+        ]);
+        self::opportunityDashboard($r);
+        $labels=['sku_missing'=>'Sin SKU','category_missing'=>'Sin categoría','warehouse_missing'=>'Sin bodega','price_missing'=>'Precio mostrado desconocido','price_zero'=>'Precio mostrado cero','suggested_missing'=>'Sugerido desconocido','suggested_zero'=>'Sugerido cero','stock_unknown'=>'Stock desconocido','stock_zero'=>'Stock cero','stock_positive'=>'Stock positivo','suggested_below_price'=>'Sugerido inferior al mostrado','stale'=>'Observación caduca','future'=>'Fecha futura','duplicate_sku_products'=>'Productos con SKU repetido en la misma tienda'];
+        echo '<p>Las señales de calidad pueden solaparse; SKU repetido no implica producto duplicado.</p><table class="widefat striped"><thead><tr><th>Señal</th><th>Productos</th></tr></thead><tbody>';
+        foreach ($r['quality'] as $k=>$v) echo '<tr><td>'.esc_html($labels[$k]).'</td><td>'.esc_html(self::number($v)).'</td></tr>';
+        echo '</tbody></table><h3>Hasta 50 candidatos para investigar</h3><p>Orden por diferencia de precios y stock, no por demanda ni margen neto.</p>';
+        require_once __DIR__.'/VisibleCatalogResearch.php';
+        $research=VisibleCatalogResearch::queue($r['shortlist'],[ObservedResearchRequest::class,'pageRequests'],[ObservedResearchAttempt::class,'pageAttempts']);
+        $rl=['not_requested'=>'Sin solicitud','pending'=>'Solicitud registrada, no enviada','reserved'=>'Intento reservado','completed'=>'Búsqueda finalizada, por revisar','uncertain'=>'Resultado incierto','unavailable'=>'Estado no disponible'];
+        $bars=[];foreach ($research['counts'] as $k=>$count) $bars[]=['label'=>$rl[$k],'value'=>$count];
+        echo AdminCharts::bars('Estado de investigación de los finalistas',$bars,'Solo las observaciones exactas de esta lista. No prueba equivalencia ni autorización de ejecución.');
+        require_once __DIR__.'/TrendRadarPublishedView.php';
+        $now=time();$trend=TrendRadarPublishedView::join($r['shortlist'],TrendRadarPublishedView::read($now),$now);
+        $bars=[];$tl=TrendRadarPublishedView::labels();
+        foreach ($trend['counts'] as $k=>$count) $bars[]=['label'=>$tl[$k]??'Estado no disponible','value'=>$count];
+        echo AdminCharts::bars('Trend Radar · señales internacionales',$bars,'Solo finalistas actuales con evidencia local revisada; no ventas, margen ni saturación verificados.');
+
+
+        echo '<table class="widefat striped"><thead><tr><th>Producto</th><th>Mostrado</th><th>Sugerido</th><th>Diferencia</th><th>Stock</th><th>Investigación</th><th>Trend Radar</th><th>Expediente</th></tr></thead><tbody>';
+        foreach ($r['shortlist'] as $v) {
+            echo '<tr><td>'.esc_html($v['external_id'].' · '.$v['title']).'</td>';
+            foreach (['price','suggested','spread','stock'] as $k) echo '<td>'.esc_html(self::number($v[$k])).'</td>';
+            $rs=$research['rows'][$v['identity']];
+            $presentation=FunnelPanel::researchPresentation($rs['request'],$rs['attempt'],$rs['state']!=='unavailable');
+            echo '<td>'.AdminCharts::badge($presentation['label'],$presentation['tone']).'</td>';
+            echo '<td>'.TrendRadarPublishedView::cell($trend['rows'][$v['identity']]).'</td>';
+            echo '<td><a href="'.esc_url(ObservedMarketEvidence::url($v['identity'])).'">Investigar</a> · <a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_simulation'=>$v['identity']],admin_url('admin.php'))).'">Simular rentabilidad</a></td></tr>';
+        }
+        if (!$r['shortlist']) echo '<tr><td colspan="8">Sin candidatos que cumplan estos filtros.</td></tr>';
+        echo '</tbody></table></section>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
@@ -800,6 +936,19 @@ final class VisibleCatalogPanel
                 ['label'=>'Observaciones','value'=>self::number($counts['observations']),'hint'=>'Historial acumulado'],
                 ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
             ]);
+            echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_quality'=>'1'],admin_url('admin.php'))).'">Dashboard de oportunidades y calidad</a></p>';
+            $simulation=self::param('bk_simulation');
+            if ($simulation!=='') {
+                require_once __DIR__.'/VisibleCatalogSimulation.php';
+                VisibleCatalogSimulation::render($simulation);
+                return;
+            }
+            if (self::param('bk_quality')==='1') {
+                self::renderQuality($table);
+                return;
+            }
+            require_once __DIR__.'/VisibleCatalogExport.php';
+            VisibleCatalogExport::form();
             $id=self::param('bk_history');
             $offset=($page-1)*50;
             $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
@@ -841,7 +990,7 @@ final class VisibleCatalogPanel
                 $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
                 echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
                 echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_history'=>$r['identity'],'bk_return_page'=>$history?max(1,min(2000,(int)(self::param('bk_return_page')?:1))):$page,'bk_page'=>1]),admin_url('admin.php'))).'">Ver historial</a>';
-                if (!$history) echo '<br><a href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a>';
+                if (!$history) echo '<br><a href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a> · <a href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_simulation'=>$r['identity']]),admin_url('admin.php'))).'">Simular rentabilidad</a>';
                 echo '</td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
