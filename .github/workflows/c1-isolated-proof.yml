@@ -22,3 +22,11 @@ jobs:
           git checkout --detach b1220f8d244dd864b6d47d41d677c03155580f7c
           cp "$RUNNER_TEMP/rehearse-ci.py" services/commerce-proxy/rehearse-ci.py
           python3 services/commerce-proxy/rehearse-ci.py
+      - name: Publish tested immutable gateway image (staging only)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c1-gateway-b1220f8d244dd864b6d47d41d677c03155580f7c
+          path: ${{ runner.temp }}/c1-reviewed-image/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

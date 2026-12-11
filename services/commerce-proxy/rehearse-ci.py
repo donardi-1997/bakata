@@ -3,6 +3,9 @@ The exact candidate image is built unchanged. A synthetic Unbound zone and
 internal networks replace external DNS/provider; no production credentials.
 """
 import json
+import hashlib
+import gzip
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -212,6 +215,43 @@ chmod 644 /fixture/unbound.conf
         config.unlink(missing_ok=True)
 
 
+def export_candidate():
+    # Export the exact tested gateway image, never a container or the fixture.
+    # Check the embedded production config against the reviewed Git checkout.
+    export = Path(os.environ["RUNNER_TEMP"]) / "c1-reviewed-image"
+    export.mkdir(mode=0o700, exist_ok=False)
+    embedded = {}
+    for filename, destination in (("gateway.py", "/opt/commerce/gateway.py"),
+                                  ("squid.conf", "/etc/commerce/squid.conf"),
+                                  ("unbound.conf", "/etc/commerce/unbound.conf")):
+        expected = hashlib.sha256((SERVICE / filename).read_bytes()).hexdigest()
+        observed = docker("run", "--rm", "--network", "none", "--entrypoint", "/usr/bin/sha256sum",
+                          IMAGE, destination).stdout.split()[0]
+        if expected != observed:
+            raise RuntimeError("production image bytes differ from checkout")
+        embedded[filename] = observed
+    raw = export / "gateway.tar"
+    docker("image", "save", "--output", str(raw), IMAGE, timeout=180)
+    archive = export / "gateway.tar.gz"
+    with raw.open("rb") as inp, gzip.open(archive, "wb", compresslevel=6) as out:
+        shutil.copyfileobj(inp, out)
+    raw.unlink()
+    digest = hashlib.sha256()
+    with archive.open("rb") as inp:
+        for chunk in iter(lambda: inp.read(1024 * 1024), b""):
+            digest.update(chunk)
+    receipt["package"] = {
+        "file": archive.name, "sha256": digest.hexdigest(),
+        "bytes": archive.stat().st_size, "embedded_sha256": embedded,
+        "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+        "workflow_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+        "source_sha": CANDIDATE, "image_id": receipt["image_id"],
+        "scope": "staging_only_no_secrets_no_activation",
+    }
+    (export / "SHA256SUMS").write_text(digest.hexdigest() + "  " + archive.name + "\n")
+    return export
+
+
 def cleanup():
     for name in (GATEWAY, CLIENT, PROVIDER):
         docker("rm", "-f", name, check=False)
@@ -229,6 +269,7 @@ def cleanup():
 if __name__ == "__main__":
     try:
         main()
+        export = export_candidate()
         receipt["status"] = "PASS"
     except Exception as exc:
         receipt["status"] = "FAIL"
@@ -254,3 +295,5 @@ if __name__ == "__main__":
         print(json.dumps(receipt, sort_keys=True), flush=True)
         if not receipt["cleanup"]:
             raise RuntimeError("fixture cleanup incomplete")
+    if receipt["status"] == "PASS":
+        (export / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
