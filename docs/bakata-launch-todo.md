@@ -2,7 +2,7 @@
 
 Fecha: 2026-12-11. Objetivo: primera venta rentable, cobrada, conciliada y entregada. Alcance: preparación comercial, no autorización de publicar, cobrar o enviar pedidos automáticamente. Complementa docs/blv-launch-pilot.md; no reemplaza sus criterios de aceptación.
 
-## Fase 1 — WooCommerce funcional (6/9)
+## Fase 1 — WooCommerce funcional (7/9)
 - [x] Conexión permanente con Dropi.
 - [x] Consulta del catálogo.
 - [x] Importación de productos simples.
@@ -10,7 +10,7 @@ Fecha: 2026-12-11. Objetivo: primera venta rentable, cobrada, conciliada y entre
 - [x] Reimportación tras eliminación (implementación y 19 pruebas; ciclo automático real aún por confirmar).
 - [x] Asignación de categorías (producto 21 en Hogar).
 - [ ] P0: visualización de imágenes desde navegador autenticado.
-- [ ] Prueba real de importación de producto variable.
+- [x] Prueba real de importación de producto variable (producto 26: 11/11 variantes).
 - [ ] Vista previa y biblioteca multimedia funcionales.
 
 ## Fase 2 — Preparación comercial (0/6)
@@ -44,7 +44,10 @@ P1 iniciado en paralelo: SSM de solo lectura 96e47e56-e6a0-4c0f-a361-6296650379a
 
 Próximos pasos: resolver el acceso multimedia con la revisión y aceptación requerida; en paralelo seleccionar candidatos y recopilar costos de despacho reales antes de fijar precios. No añadir arquitectura o agentes innecesarios. Mantener autenticación, aislamiento, secretos, no publicación/pagos/pedidos hasta aceptación correspondiente.
 
-Progreso de tareas: 6/27, no porcentaje de preparación ni probabilidad de éxito comercial. Las verificaciones pendientes se conservan explícitamente.
+Progreso de tareas: 7/27, no porcentaje de preparación ni probabilidad de éxito comercial. Las verificaciones pendientes se conservan explícitamente.
 
 ## Avance posterior — stock
 Se inspeccionó el código instalado del cálculo de stock (SSM f634ae9a-62e6-4bd3-99f0-85b8735f0808, SUCCESS): los simples pueden traer existencias por bodega en warehouse_product y las variantes en warehouse_product_variation. El importador anterior solo leía stock directo. Se añadió normalización conservadora y metadato de procedencia, con fixtures offline. Pendiente validar CI y respuesta real; no se activa inventario local ni se modifica el producto 21 con datos antiguos. P0 sigue bloqueado; no se cambian las restricciones ni su prueba de CI.
+
+## Aceptación real — producto variable, 11 diciembre
+SSM a689931b-a774-4300-bf5a-39ab213bcea5 SUCCESS. Fuente Dropi 314656, producto 26, SKU 1mascotascama. Importación real con 11 variantes, 11 SKU distintos, identidades de proveedor conservadas, atributo local Opción con valores originales de color y tamaño, una imagen JPEG registrada y legible en disco, borrador oculto no comprable y variantes privadas con precio vacío y stock local cero. Stock observado: 3 variantes con 27 unidades en conjunto (gris oscuro pequeña 8, gris claro pequeña 6, beige pequeña 13), 4 agotadas, 4 desconocidas. Costo base observado COP 35000, sugerido COP 70000; costo individual por variante no verificado. Margen bruto indicativo COP 35000 antes de gastos. Dropi informó Moda; se corrigió únicamente categoría local a Mascotas ID 19 (SSM 70ee5ff1-553f-47a2-847e-48295875f103 SUCCESS), preservando el dato original. No se publicaron productos ni activaron ventas o sincronización. Nginx sigue bloqueando visualización exterior de imágenes. La prueba real de importación variable y lectura de stock queda aprobada, no la disponibilidad comercial. Siguiente: cerrar visualización y comprobar costos de transporte y variantes antes de aprobar el SKU.
