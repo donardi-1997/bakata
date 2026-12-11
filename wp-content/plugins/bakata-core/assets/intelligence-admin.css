@@ -481,3 +481,9 @@
 .bk-intel .bk-dossier-disclosure > summary { cursor:pointer; font-weight:600; min-height:1.6rem; }
 .bk-intel .bk-dossier-disclosure[open] > summary { margin-bottom:.65rem; }
 @media(max-width:782px) { .bk-intel .bk-dossier-disclosure > summary { min-height:44px; } }
+
+/* Market and archived alerts share responsive read-only search controls. */
+.bk-intel .bk-market-filters .bk-filters label { min-width:0; max-width:100%; }
+.bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { max-width:100%; }
+.bk-intel .bk-market-search-links { overflow-wrap:anywhere; }
+@media(max-width:782px) { .bk-intel .bk-market-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { width:100%; } }

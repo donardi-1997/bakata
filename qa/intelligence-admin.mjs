@@ -228,6 +228,18 @@ try {
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert.equal(await page.locator('table.widefat tbody script').count(),0);
   await page.getByText('Fixture <script>unsafe</script>',{exact:true}).first().waitFor();
+  assert.equal(await page.locator('.bk-market-filters .bk-filters').count(),1);
+  const alertLinks=page.locator('.bk-market-search-links').first();
+  const catalogSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar en catálogo'}).getAttribute('href'));
+  const marketSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar comparables'}).getAttribute('href'));
+  assert.equal(catalogSearch.searchParams.get('page'),'bakata-visible-catalog');
+  assert.equal(marketSearch.searchParams.get('page'),'bakata-market');
+  assert(catalogSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.get('bk_q'),marketSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.has('bk_research'),false);
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.locator('.bk-market-filters').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'market alert filters fit mobile');
+  await page.setViewportSize({width:1440,height:900});
   const alertQueues=page.getByRole('navigation',{name:'Colas de alertas'});
   assert.equal(await alertQueues.getByRole('link').count(),4);
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='open'&&u.searchParams.get('bk_priority')==='review-first'),alertQueues.getByRole('link',{name:/Abiertas prioritarias/}).click()]);
