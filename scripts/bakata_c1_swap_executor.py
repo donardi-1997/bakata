@@ -157,21 +157,26 @@ class DockerIdentity:
             (journal.up.C1_APP, record["old_policy"]["app_network_id"], "172.30.246.3")),
             "foreign-docker-endpoint")
         info = self.checked(identity, record, role)
-        journal.require(not info["State"]["Running"], "docker-connect-requires-stopped")
         binding = (info["NetworkSettings"]["Networks"] or {}).get(network)
         if binding is None:
+            journal.require(not info["State"]["Running"], "docker-connect-requires-stopped")
             self.run("network", "connect", "--ip", address, network_id, identity)
         else:
-            journal.require(binding["NetworkID"] == network_id
-                            and (binding.get("IPAMConfig") or {}).get("IPv4Address") == address,
+            # The backend validates the exact network independently. Docker may
+            # defer NetworkID allocation for a stopped, configured endpoint.
+            running = info["State"]["Running"]
+            journal.require((binding["NetworkID"] == network_id or
+                             (not running and binding["NetworkID"] == ""))
+                            and (binding.get("IPAMConfig") or {}).get("IPv4Address") == address
+                            and (not running or binding.get("IPAddress") == address),
                             "docker-endpoint-drift")
 
     def rename(self, identity, record, role, name):
         allowed = {journal.up.WP, journal.up.WP + "-c1-previous", journal.up.WP + "-c1-next"}
         journal.require(name in allowed, "foreign-docker-name")
         info = self.checked(identity, record, role)
-        journal.require(not info["State"]["Running"], "docker-rename-requires-stopped")
         if info["Name"] != "/" + name:
+            journal.require(not info["State"]["Running"], "docker-rename-requires-stopped")
             self.run("rename", identity, name)
 
     def remove_stopped(self, identity, record, role):

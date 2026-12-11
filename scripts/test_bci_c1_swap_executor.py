@@ -167,6 +167,27 @@ class DockerIdentityTests(unittest.TestCase):
             docker.remove_stopped(ident(2), row, "original")
         run.assert_not_called()
 
+    def test_idempotent_restore_does_not_mutate_running_original(self):
+        row = record()
+        info = {"Id": ident(2), "Name": "/" + c1.up.WP, "State": {"Running": True},
+                "NetworkSettings": {"Networks": {c1.up.NETWORK: {
+                    "NetworkID": row["base_network_id"], "IPAddress": row["base_ip"],
+                    "IPAMConfig": {"IPv4Address": row["base_ip"]}}}}}
+        run = Mock()
+        docker = DockerIdentity(run, Mock(return_value=info), Mock())
+        docker.rename(ident(2), row, "original", c1.up.WP)
+        docker.connect(ident(2), row, "original", c1.up.NETWORK, row["base_network_id"], row["base_ip"])
+        docker.start(ident(2), row, "original")
+        run.assert_not_called()
+        with self.assertRaises(ValueError):
+            docker.rename(ident(2), row, "original", c1.up.WP + "-c1-previous")
+        info["NetworkSettings"]["Networks"][c1.up.NETWORK]["NetworkID"] = ""
+        with self.assertRaises(ValueError):
+            docker.connect(ident(2), row, "original", c1.up.NETWORK, row["base_network_id"], row["base_ip"])
+        info["State"]["Running"] = False
+        docker.connect(ident(2), row, "original", c1.up.NETWORK, row["base_network_id"], row["base_ip"])
+        run.assert_not_called()
+
     def test_never_remove_running_container(self):
         run = Mock()
         docker = DockerIdentity(run, Mock(return_value={"Id": ident(2), "State": {"Running": True}}), Mock())
