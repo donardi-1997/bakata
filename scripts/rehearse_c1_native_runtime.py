@@ -334,7 +334,11 @@ def integrated_trial(fixture, old, new, phase, cold=False):
         if cold:
             f.docker("stop", up.WP, up.DB)
             before = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
-            f.run("systemctl","restart","docker.service",timeout=120)
+            restarted = f.run("systemctl","restart","docker.service",timeout=120,check=False)
+            if restarted.returncode:
+                # Diagnostic metadata only, never dump container environments.
+                print(f.run("systemctl","show","docker.service","-p","Result","-p","ActiveState","-p","SubState","-p","ExecMainStatus","-p","NRestarts",check=False).stdout, flush=True)
+                raise RuntimeError("isolated-docker-daemon-restart-failed")
             after = f.run("systemctl","show","-p","InvocationID","--value","docker.service").stdout.strip()
             assert before and after and before != after
             assert not f.row(up.WP)["running"] and not f.row(up.DB)["running"]
@@ -482,6 +486,12 @@ def main():
         f.validate(old, active=True)
         verify_marker(identity, old)
         mark("wordpress_mariadb_initialized")
+        cold_phase = os.environ.get("C1_COLD_PHASE", "")
+        if cold_phase:
+            assert cold_phase in ("before-inner-journal", "verified", "outer-terminal", "archive-cleared")
+            integrated_trial(fixture, old, new, cold_phase, cold=True)
+            mark("pending_daemon_restart_recovery_PASS")
+            return
         for phase in ("before-inner-journal", "verified", "smoke-failure", "outer-terminal",
                       "committed", "archive-sealed", "archive-cleared", "success"):
             active = integrated_trial(fixture, old, new, phase)
@@ -490,15 +500,6 @@ def main():
         mark("native_runtime_data_preserved")
         mark("real_release_executor_callbacks_PASS")
         prove_systemd_boot(fixture, old)
-        f.docker("start", up.DB)
-        retry(lambda: f.docker("exec", up.DB, "healthcheck.sh", "--connect", "--innodb_initialized", check=False).returncode == 0)
-        f.docker("start", up.WP)
-        retry(lambda: f.docker("exec", up.WP, "php", "-r", 'if(!@fsockopen("127.0.0.1",80))exit(1);',check=False).returncode == 0)
-        for phase in ("before-inner-journal", "verified", "outer-terminal", "archive-cleared"):
-            active = integrated_trial(fixture, old, new, phase, cold=True)
-            if active == new:
-                old, new = new, old
-        mark("pending_daemon_restart_recovery_PASS")
 
 
 if __name__ == "__main__":
