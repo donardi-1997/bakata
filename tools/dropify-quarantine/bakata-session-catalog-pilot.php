@@ -154,6 +154,10 @@ final class BakataSessionCatalogPilot {
         if ($page>self::FULL_PAGES) throw new RuntimeException('Invalid range');
         return $page;
     }
+    private static function assertRangeBinding(array $s): void {
+        if (self::rangePage($_POST['from_page']??null)!==$s['range_start']
+            ||self::rangePage($_POST['to_page']??null)!==$s['range_end']) throw new RuntimeException('Range changed');
+    }
     private static function publicState(?array $s): array {
         $target=$s['target_pages']??self::INITIAL_PAGES;
         $active=self::activeRange($s);
@@ -196,12 +200,15 @@ final class BakataSessionCatalogPilot {
             }
             elseif ($op==='pause'||$op==='resume') {
                 if (!self::activeRange($s)||($op==='resume'&&!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES))) throw new RuntimeException('Range not eligible');
+                self::assertRangeBinding($s);
                 $s['paused']=$op==='pause';self::saveState($s);
                 $out=self::publicState($s);
             }
             else {
                 if (!self::activeRange($s)||$s['paused']||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)
                     ||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
+                self::assertRangeBinding($s);
+                if (self::rangePage($_POST['expected_page']??null)!==$s['pages']+1) throw new RuntimeException('Checkpoint changed');
                 if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
                 // Reserve before remote I/O; an uncertain failure is never retried.
                 $s['state']='reserved';$s['at']=time();self::saveState($s);
@@ -292,6 +299,11 @@ final class BakataSessionCatalogPilot {
     const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
     const d=result.data;
     if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean')throw Error('Estado incompatible.');
+    const hasRange=d.range_start!==null||d.range_end!==null;
+    if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>d.pages*10||d.next_page!==d.pages+1
+      ||d.max_end<1||d.max_end>1000||typeof d.paused!=='boolean'||!Number.isInteger(d.wait)||d.wait<0||d.wait>10
+      ||(hasRange&&(!Number.isInteger(d.range_start)||!Number.isInteger(d.range_end)||d.range_start<1||d.range_start>d.range_end||d.range_end>d.target_pages||d.pages<d.range_start-1||d.pages>d.range_end))
+      ||(d.can_step&&(!hasRange||d.state!=='ready'||d.paused||d.pages>=d.range_end)))throw Error('Checkpoint incompatible.');
     return d;
   };
   const controls=()=>{
@@ -334,6 +346,7 @@ final class BakataSessionCatalogPilot {
   const failure=()=>{uncertain=true;div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
   const refresh=async()=>{if(busy)return;busy=true;controls();try{const d=await call('status');uncertain=false;render(d);explain();}catch(_){failure();}finally{busy=false;controls();}};
   const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve();},ms);wake=()=>{clearTimeout(timer);wake=null;resolve();};});
+  const binding=()=>({from_page:String(s.range_start),to_page:String(s.range_end)});
   const run=async(op,extra={})=>{
     if(busy||uncertain)return;
     busy=true;stop=false;running=true;controls();
@@ -342,9 +355,9 @@ final class BakataSessionCatalogPilot {
       while(!stop&&s.can_step){
         if(s.wait>0){msg('Esperando intervalo autorizado antes de la página '+fmt(s.next_page)+'…');await sleep(s.wait*1000+250);}
         if(stop)break;
-        msg('Leyendo página '+fmt(s.next_page)+'…');render(await call('step'));
+        msg('Leyendo página '+fmt(s.next_page)+'…');render(await call('step',{...binding(),expected_page:String(s.next_page)}));
       }
-      if(stop&&s.can_resume&&!s.paused)render(await call('pause'));
+      if(stop&&s.can_resume&&!s.paused)render(await call('pause',binding()));
       running=false;render(s);explain();
     }catch(_){running=false;failure();}
     finally{busy=false;stop=false;controls();}
@@ -354,11 +367,11 @@ final class BakataSessionCatalogPilot {
     if(!s||!s.can_start||!Number.isInteger(a)||!Number.isInteger(b)||a!==s.next_page||b<a||b>s.max_end){msg('Selecciona un rango consecutivo válido dentro del límite autorizado.');return;}
     run('start',{from_page:String(a),to_page:String(b)});
   };
-  el('resume').onclick=()=>run('resume');
+  el('resume').onclick=()=>{if(s?.can_resume)run('resume',binding());};
   el('pause').onclick=async()=>{
     if(running){stop=true;controls();el('state').textContent='Pausando';msg('Pausa solicitada; se conserva la última página confirmada.');if(wake)wake();return;}
     if(busy||uncertain||!s?.can_resume)return;
-    busy=true;controls();try{render(await call('pause'));explain();}catch(_){failure();}finally{busy=false;controls();}
+    busy=true;controls();try{render(await call('pause',binding()));explain();}catch(_){failure();}finally{busy=false;controls();}
   };
   el('refresh').onclick=refresh;
   refresh();
