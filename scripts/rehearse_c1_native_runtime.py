@@ -98,7 +98,7 @@ def setup_gateway(fixture):
                   "--filter", "label=com.docker.compose.service=gateway").stdout.strip())["Id"]
 
 
-def create_native(fixture, release):
+def create_native(fixture, release, *, legacy=False, dynamic=False):
     # Synthetic DB credentials only. Initial bootstrap uses root-private,
     # short-lived env files, not shell argv or logs.
     password = secrets.token_hex(24)
@@ -119,17 +119,21 @@ def create_native(fixture, release):
         retry(lambda: f.docker("exec", up.DB, "healthcheck.sh", "--connect", "--innodb_initialized",
                                check=False).returncode == 0)
         args = ["create", "--pull=never", "--name", up.WP, "--network", up.NETWORK,
-                "--ip", "172.20.0.3", "--restart", "no", "--label", "bakata.purpose="+up.PURPOSE,
+                *([] if dynamic else ["--ip", "172.20.0.3"]), "--restart", "no", "--label", "bakata.purpose="+up.PURPOSE,
                 "--mount", f"type=volume,source={f.WPVOL},target=/var/www/html",
                 "--env-file", str(wp_env)]
         for relative in up.CODE_MOUNTS:
             args += ["--mount", f"type=bind,source={release/relative},target=/var/www/html/{relative},readonly"]
-        args += ["--mount", f"type=bind,source={up.C1_CLIENT_SOURCE},target={up.C1_CLIENT_TARGET},readonly"]
+        if legacy:
+            args += ["--network-alias", "proof-wp"]
+        else:
+            args += ["--mount", f"type=bind,source={up.C1_CLIENT_SOURCE},target={up.C1_CLIENT_TARGET},readonly"]
         identity = f.docker(*args, WP).stdout.strip()
     finally:
         db_env.unlink(missing_ok=True)
         wp_env.unlink(missing_ok=True)
-    f.docker("network", "connect", "--ip", "172.30.246.3", up.C1_APP, identity)
+    if not legacy:
+        f.docker("network", "connect", "--ip", "172.30.246.3", up.C1_APP, identity)
     f.docker("start", identity)
     retry(lambda: f.docker("exec", identity, "php", "-r",
                           'if(!@fsockopen("127.0.0.1",80))exit(1);',
