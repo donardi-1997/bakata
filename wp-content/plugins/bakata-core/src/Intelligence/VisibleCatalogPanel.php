@@ -778,7 +778,7 @@ final class VisibleCatalogPanel
         foreach ($r['shortlist'] as $v) {
             echo '<tr><td>'.esc_html($v['external_id'].' · '.$v['title']).'</td>';
             foreach (['price','suggested','spread','stock'] as $k) echo '<td>'.esc_html(self::number($v[$k])).'</td>';
-            echo '<td><a href="'.esc_url(ObservedMarketEvidence::url($v['identity'])).'">Investigar</a></td></tr>';
+            echo '<td><a href="'.esc_url(ObservedMarketEvidence::url($v['identity'])).'">Investigar</a> · <a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_simulation'=>$v['identity']],admin_url('admin.php'))).'">Simular rentabilidad</a></td></tr>';
         }
         if (!$r['shortlist']) echo '<tr><td colspan="6">Sin candidatos que cumplan estos filtros.</td></tr>';
         echo '</tbody></table></section>';
@@ -804,6 +804,12 @@ final class VisibleCatalogPanel
                 ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
             ]);
             echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_quality'=>'1'],admin_url('admin.php'))).'">Auditar calidad y preseleccionar</a></p>';
+            $simulation=self::param('bk_simulation');
+            if ($simulation!=='') {
+                require_once __DIR__.'/VisibleCatalogSimulation.php';
+                VisibleCatalogSimulation::render($simulation);
+                return;
+            }
             if (self::param('bk_quality')==='1') {
                 self::renderQuality($table);
                 return;
@@ -851,7 +857,7 @@ final class VisibleCatalogPanel
                 $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
                 echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
                 echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a>';
-                if (!$history) echo '<br><a href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Abrir expediente</a>';
+                if (!$history) echo '<br><a href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Abrir expediente</a> · <a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_simulation'=>$r['identity']],admin_url('admin.php'))).'">Simular rentabilidad</a>';
                 echo '</td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
