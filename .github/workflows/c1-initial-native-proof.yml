@@ -20,7 +20,7 @@ jobs:
       - name: Exact candidate initial activation regressions
         run: |
           set -euo pipefail
-          git checkout --detach d610d4cff0833bdeebd987a9065273c61bb02a67
+          git checkout --detach 320b82c805b4cd19f06a2992d680ca1b4538a8b2
           python3 -m unittest discover -s scripts -p 'test_bci_c1_initial_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_scheduler_runner.py' -v
   initial:
@@ -42,8 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py scripts/rehearse_c1_initial_native.py "$RUNNER_TEMP/"
-          git checkout --detach d610d4cff0833bdeebd987a9065273c61bb02a67
-          test "$(git rev-parse HEAD)" = d610d4cff0833bdeebd987a9065273c61bb02a67
+          git checkout --detach 320b82c805b4cd19f06a2992d680ca1b4538a8b2
+          test "$(git rev-parse HEAD)" = 320b82c805b4cd19f06a2992d680ca1b4538a8b2
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           python3 -m py_compile "$RUNNER_TEMP/rehearse_c1_initial_native.py" "$RUNNER_TEMP/rehearse_c1_native_runtime.py"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_INITIAL_SCENARIO python3 "$RUNNER_TEMP/rehearse_c1_initial_native.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
