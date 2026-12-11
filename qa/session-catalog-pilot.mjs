@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+const source=await readFile('tools/dropify-quarantine/bakata-session-catalog-pilot.php','utf8');
+const css=source.split('<style>\n')[1].split('</style>')[0];
+const js=source.split('<script>\n')[1].split('</script>')[0];
+const browser=await chromium.launch();
+try {
+  const page=await browser.newPage();
+  const errors=[],calls=[];
+  page.on('pageerror',err=>errors.push(String(err)));
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false;
+  const snapshot=()=>{
+    const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
+    return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
+      authorization_required:false,wait:0,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
+      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused};
+  };
+  let release,arrived;
+  const firstStep=new Promise(resolve=>{arrived=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route('**/*',async route=>{
+    const u=new URL(route.request().url());
+    if(u.origin!=='https://fixture.invalid')return route.abort();
+    if(u.pathname==='/wp-admin/admin.php')return route.fulfill({contentType:'text/html',body:'<div class="wrap"><h1>Productos</h1><table><tbody><tr><td>Tabla comercial</td></tr></tbody></table></div>'});
+    if(u.pathname!=='/wp-admin/admin-ajax.php'||route.request().method()!=='POST')return route.abort();
+    const p=new URLSearchParams(route.request().postData());
+    const op=p.get('op');calls.push([op,p.get('from_page'),p.get('to_page'),p.get('expected_page')]);
+    assert.equal(p.get('action'),'bakata_session_catalog_pilot');assert.equal(p.get('nonce'),'synthetic');
+    if(op==='start'){assert.equal(state,'ready');rangeStart=Number(p.get('from_page'));rangeEnd=Number(p.get('to_page'));assert.equal(rangeStart,pages+1);}
+    else if(op==='step'){
+      assert.equal(state,'ready');assert.equal(paused,false);assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);assert.equal(Number(p.get('expected_page')),pages+1);
+      if(pages===606){arrived();await gate;}
+      pages++;
+    }else if(op==='pause'||op==='resume'){
+      assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);paused=op==='pause';
+    }else assert.equal(op,'status');
+    return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
+  });
+  await page.goto('https://fixture.invalid/wp-admin/admin.php?page=dropi-products');
+  await page.addStyleTag({content:css});
+  await page.evaluate(()=>{window.bakataSessionCatalogPilot={url:'/wp-admin/admin-ajax.php',nonce:'synthetic',action:'bakata_session_catalog_pilot'};});
+  await page.addScriptTag({content:js});
+  const panel=page.locator('#bk-session-catalog-pilot');
+  const start=panel.getByRole('button',{name:'Iniciar lectura'}),pause=panel.getByRole('button',{name:'Pausar'}),resume=panel.getByRole('button',{name:'Continuar'}),refresh=panel.getByRole('button',{name:'Actualizar estado'});
+  const until=panel.getByLabel('Hasta página'),status=panel.locator('[data-bk="state"]');
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='reserved');
+  assert.equal(await status.innerText(),'Revisión pendiente');
+  assert(await start.isDisabled());assert(await resume.isDisabled());assert(await pause.isDisabled());
+  assert.deepEqual(calls.map(x=>x[0]),['status']);
+  assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'60.6');
+  // A synthetic operator reconciliation is deliberately outside this UI.
+  state='ready';await refresh.click();await start.waitFor();await until.fill('609');
+  assert.equal(await panel.getByLabel('Desde página').inputValue(),'607');
+  await start.click();await firstStep;
+  assert.equal(await panel.getAttribute('data-state'),'running');
+  assert.equal(await panel.locator('.bk-dot').evaluate(el=>getComputedStyle(el).animationName),'bk-catalog-pulse');
+  await pause.click();release();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='paused');
+  assert.equal(await panel.locator('[data-bk="last"]').innerText(),'607');
+  assert.equal(await panel.locator('.bk-dot').evaluate(el=>getComputedStyle(el).animationName),'none');
+  await resume.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='done');
+  assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'100');
+  assert.deepEqual(calls.filter(x=>x[0]==='step').map(x=>x[3]),['607','608','609']);
+  assert.deepEqual(calls.filter(x=>x[0]==='pause'||x[0]==='resume').map(x=>x.slice(0,3)),[['pause','607','609'],['resume','607','609']]);
+  assert.equal(await panel.locator('[data-bk="last"]').innerText(),'609');
+  assert.equal(await page.getByText('Tabla comercial',{exact:true}).count(),1);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await panel.locator('.bk-bar').evaluate(el=>getComputedStyle(el).transitionProperty),'none');
+  assert.deepEqual(errors,[]);
+  console.log('Session catalog pilot browser fixture PASS');
+} finally {await browser.close();}
