@@ -3,7 +3,11 @@ declare(strict_types=1);
 namespace Bakata\Core\Intelligence {
     final class VisibleCatalogPanel {
         public static function decode(string $json,int $now): array { return json_decode($json,true,12,JSON_THROW_ON_ERROR)['rows']; }
-        public static function persist(array $rows,int $owner): array { return ['inserted'=>count($rows),'replayed'=>0]; }
+        public static bool $fail=false;
+        public static function persist(array $rows,int $owner): array {
+            if (self::$fail) throw new \RuntimeException('Synthetic archive failure');
+            return ['inserted'=>count($rows),'replayed'=>0];
+        }
     }
 }
 namespace {
@@ -17,7 +21,10 @@ namespace {
     function get_current_user_id(): int {return 1;}
     function check_ajax_referer(...$args): bool {return $GLOBALS['nonce_ok'];}
     function get_option($key,$default=null) {return $GLOBALS['checkpoint']??$default;}
-    function update_option($key,$value,$autoload): bool {$GLOBALS['checkpoint']=$value;return true;}
+    function update_option($key,$value,$autoload): bool {
+        if (($GLOBALS['fail_commit']??false)&&$value['state']!=='reserved'&&($GLOBALS['checkpoint']['attempt_phase']??null)==='checkpoint-unconfirmed') return false;
+        $GLOBALS['checkpoint']=$value;return true;
+    }
     function add_option($key,$value,...$args): bool {if(isset($GLOBALS['checkpoint']))return false;$GLOBALS['checkpoint']=$value;return true;}
     function wp_json_encode($value,$flags=0): string {return json_encode($value,$flags|JSON_THROW_ON_ERROR);}
     final class Response extends \Exception {
@@ -33,10 +40,12 @@ namespace {
     final class JPIODFW_ProductsModel {
         public static array $offsets=[];
         public static bool $fail=false;
+        public static bool $bad_projection=false;
         public static function GetInstance(): self {return new self();}
         public function getProducts(...$args): array {
             self::$offsets[]=$args[1];
             if(self::$fail)return ['isSuccess'=>false];
+            if(self::$bad_projection)return ['isSuccess'=>true,'objects'=>[(object)['id'=>'1']]];
             $rows=[];
             for($i=1;$i<=10;$i++)$rows[]=(object)['id'=>(string)($args[1]+$i),'name'=>'Synthetic','store'=>(object)['id'=>2,'store'=>'bakata.store']];
             return ['isSuccess'=>true,'objects'=>$rows];
@@ -55,7 +64,7 @@ namespace {
     }
     $GLOBALS['checkpoint']=checkpoint(606,1000,'reserved');
     $before=$GLOBALS['checkpoint'];
-    $s=request('status');ck($s['pages']===606&&$s['unique']===6060&&$s['state']==='reserved'&&!$s['can_start']&&!$s['can_resume'],'Legacy reserved checkpoint');
+    $s=request('status');ck($s['pages']===606&&$s['unique']===6060&&$s['state']==='reserved'&&$s['attempt_phase']==='legacy-unknown'&&!$s['can_start']&&!$s['can_resume'],'Legacy reserved checkpoint');
     request('start',['from_page'=>'607','to_page'=>'610'],false);request('resume',[],false);request('step',[],false);
     ck($before===$GLOBALS['checkpoint']&&JPIODFW_ProductsModel::$offsets===[],'Reserved checkpoint unchanged; zero calls');
     $GLOBALS['checkpoint']=checkpoint(2,10,'ready');
@@ -71,7 +80,7 @@ namespace {
     $s=request('resume',$range);ck(!$s['paused']&&$s['can_step'],'Resume');
     request('step',$range+['expected_page'=>'4'],false);
     ck(JPIODFW_ProductsModel::$offsets===[],'No stale or paused step');
-    $s=request('step',$range+['expected_page'=>'3']);ck($s['pages']===3&&$s['unique']===30,'First step');
+    $s=request('step',$range+['expected_page'=>'3']);ck($s['pages']===3&&$s['unique']===30&&$s['attempt_phase']===null&&!isset($GLOBALS['checkpoint']['attempt_phase']),'First step clears diagnostic phase');
     request('step',$range+['expected_page'=>'4'],false); // cooldown
     $GLOBALS['checkpoint']['at']=0;
     request('step',$range+['expected_page'=>'3'],false); // stale request
@@ -83,7 +92,7 @@ namespace {
     request('pause',$range,false);request('resume',$range,false);request('step',$range+['expected_page'=>'5'],false);
     JPIODFW_ProductsModel::$fail=true;
     request('step',$range2+['expected_page'=>'5'],false);
-    $s=request('status');ck($s['state']==='reserved'&&$s['pages']===4&&!$s['can_start']&&!$s['can_resume'],'Failure remains reserved');
+    $s=request('status');ck($s['state']==='reserved'&&$s['pages']===4&&$s['attempt_phase']==='provider-unconfirmed'&&!$s['can_start']&&!$s['can_resume'],'Failure remains reserved');
     request('step',$range2+['expected_page'=>'5'],false);
     ck(JPIODFW_ProductsModel::$offsets===[20,30,40],'No retry after failure');
     $GLOBALS['checkpoint']=checkpoint(100,100,'done');
@@ -96,5 +105,26 @@ namespace {
     $GLOBALS['allowed']=false;request('status',[],false);$GLOBALS['allowed']=true;
     $GLOBALS['nonce_ok']=false;request('status',[],false);$GLOBALS['nonce_ok']=true;
     ck(JPIODFW_ProductsModel::$offsets===[20,30,40],'Permission and status paths made no calls');
-    echo "Session catalog pilot range tests PASS\n";
+    // Independent synthetic failures in each later stage. No automatic retry.
+    JPIODFW_ProductsModel::$fail=false;
+    $base=checkpoint(2,10,'ready');
+    foreach (['projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'] as $phase) {
+        $GLOBALS['checkpoint']=$base;
+        $range=['from_page'=>'3','to_page'=>'3'];
+        request('start',$range);
+        JPIODFW_ProductsModel::$bad_projection=$phase==='projection-unconfirmed';
+        \Bakata\Core\Intelligence\VisibleCatalogPanel::$fail=$phase==='archive-unconfirmed';
+        $GLOBALS['fail_commit']=$phase==='checkpoint-unconfirmed';
+        request('step',$range+['expected_page'=>'3'],false);
+        $s=request('status');
+        ck($s['state']==='reserved'&&$s['attempt_phase']===$phase&&$s['pages']===2&&$s['unique']===20&&!$s['can_resume']&&!$s['can_start'],'Durable phase '.$phase);
+        $before=$GLOBALS['checkpoint'];$calls=count(JPIODFW_ProductsModel::$offsets);
+        request('step',$range+['expected_page'=>'3'],false);
+        ck($before===$GLOBALS['checkpoint']&&count(JPIODFW_ProductsModel::$offsets)===$calls,'No retry '.$phase);
+    }
+    $GLOBALS['checkpoint']=$base+['attempt_phase'=>'provider-unconfirmed'];
+    request('status',[],false);
+    $GLOBALS['checkpoint']=checkpoint(2,10,'reserved')+['attempt_phase'=>'arbitrary'];
+    request('status',[],false);
+    echo "Session catalog pilot range and diagnostic tests PASS\n";
 }
