@@ -9,3 +9,17 @@ Dos flujos previstos: catálogo Dropi -> preselección -> investigación interna
 
 ## Preparación desde expediente WordPress
 VisibleTrendRadar añade formulario opcional de ocho mercados y vendedores locales, con referencias manuales, estado de muestra y fechas. Las filas de anuncios usan ID | grupo | fecha | activo 1/0 | coincidencia 1/0 | referencia. El POST autenticado con nonce y binding exacto de la última observación prepara un paquete JSON copiable, no persiste ni llama a Meta. El operador guarda evidencia y paquete en ubicación privada. El CLI international_ad_packet lee stdin (512 KiB), rechaza duplicados y bindings inválidos, usa el evaluador Python existente y devuelve hash del paquete y resultado; no autentica evidencia ni verifica actualidad de WordPress. Evaluación a fecha explícita de preparación, no a fecha de ejecución. No hay importación de resultados, ejecución Python desde PHP, cron, credenciales, red, presupuesto ni aprobación comercial. Pendiente validar UI real y crear almacenamiento/revisión de evidencia y retorno local antes de uso sostenido. Prueba cruzada PHP → Python con fixture sintético.
+
+## Histórico local de revisiones
+`international_ad_history` almacena los paquetes exactos preparados en el expediente, revalida con el evaluador existente y conserva SHA-256 por identidad y fecha UTC. Un registro por producto/día: replay idéntico de bytes idempotente; contenido distinto el mismo día o inserción retrospectiva rechazada, sin reemplazo. Política conservadora de v1 (correcciones con revisión posterior; no edición de registros). Comparación de últimas dos muestras revisadas y vigentes a su fecha, con fechas de observación estrictamente crecientes y mismas referencias de consultas/fuentes. Cambio de grupo o inicio de un anuncio común bloquea comparación de ese mercado. Identifica anuncios/grupos/vendedores recién observados y no observados nuevamente, no retirada ni inicio real de venta. Las referencias deben designar la misma consulta/metodología y entidad; no autentican igualdad o independencia. Reevalúa última evidencia a fecha actual para evitar presentar una prioridad caduca como vigente.
+
+Archivo SQLite local exclusivo, directorio privado del operador, modo 0600, límite 256 MiB de BD principal (journal temporal adicional), 5.000 revisiones totales y 100 por producto. Sin borrado, sin acceso remoto, sin firma o protección frente a administrador/rollback de archivo. Timeline de máximo 20 revisiones, lectura query-only, revalida hashes de registros consultados, no auditoría global. Comandos desde checkout revisado (crear directorio privado antes):
+```sh
+umask 077
+mkdir -p "$HOME/.bakata-trend"
+export PYTHONPATH=services/intelligence
+python3 -m intelligence.international_ad_history --db "$HOME/.bakata-trend/history.sqlite" init
+python3 -m intelligence.international_ad_history --db "$HOME/.bakata-trend/history.sqlite" append < evidencia.json
+python3 -m intelligence.international_ad_history --db "$HOME/.bakata-trend/history.sqlite" timeline --identity IDENTIDAD_HEX
+```
+No ejecutar init otra vez para sobreescribir. Guardar los paquetes/evidencias originales y respaldos privados; aún no hay procedimiento probado de restauración productiva, ni retorno al dashboard, ni ejecución automática. No instalar en producción en este incremento. Las pruebas usan SQLite temporal y paquetes simulados.
