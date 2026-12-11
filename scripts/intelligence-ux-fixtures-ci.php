@@ -15,6 +15,13 @@ if ($panel::persist($decoded,1)['inserted']!==2) throw new RuntimeException('Fix
 $row=$panel::observedSearch(['bk_q'=>'UX-CI-961'],1,$now)['rows'][0];
 $latest=$panel::observedLatest($row['identity']);
 if ($request::request($latest['identity'],$latest['observed_at'],$latest['digest'],1,$now)!=='saved') throw new RuntimeException('Fixture request');
+$batchFixture=$data;
+$batchFixture['rows']=[];
+foreach (['963','964'] as $id) {
+    $candidate=$data['rows'][0];$candidate['external_id']=$id;$candidate['sku']='BATCH-CI-'.$id;$candidate['title']='Batch fixture '.$id;
+    $batchFixture['rows'][]=$candidate;
+}
+if ($panel::persist($panel::decode(json_encode($batchFixture,JSON_THROW_ON_ERROR),$now),1)['inserted']!==2) throw new RuntimeException('Batch fixture already exists');
 $at=gmdate('Y-m-d\TH:i:s',$now).'+00:00';
 $status=['schema'=>'bakata-catalog-capture-status-v1','published_at'=>$now,'source_sha'=>str_repeat('a',40),
     'capture'=>['discovered'=>2,'captured_pages'=>1,'captured_observations'=>2,'new'=>2,'updated'=>0,

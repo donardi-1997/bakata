@@ -38,6 +38,7 @@ try {
   assert.equal(await rp.getByRole('heading',{name:'Bakatá Intelligence',exact:true}).count(),0);
   const deniedPost=await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_intelligence_clear'}});
   assert.equal(deniedPost.status(),403);
+  assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_observed_research_batch'}})).status(),403);
   const catalogUrl=base+'/wp-admin/admin.php?page=bakata-catalog-review';
   const catalogDenied=await rp.goto(catalogUrl);
   assert.equal(catalogDenied?.status(),403);
@@ -373,6 +374,17 @@ try {
   await page.getByRole('heading',{name:'UX fixture retenido',exact:true}).waitFor();
   const returnReason=new URL(await page.getByRole('link',{name:'Volver al embudo',exact:true}).getAttribute('href'));
   assert.equal(returnReason.searchParams.get('bk_reason'),'stock_zero');
+  await page.goto(funnelUrl+'&bk_q=BATCH-CI&bk_status=review');
+  const batchForm=page.locator('#bk-research-batch');
+  const batchBoxes=batchForm.locator('input[name="bk_selection[]"]');
+  assert.equal(await batchBoxes.count(),2);
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_observed_research_batch'}})).status(),403);
+  for(const box of await batchBoxes.all()) await box.check();
+  await Promise.all([page.waitForURL(u=>u.searchParams.has('bk_batch_receipt'),{waitUntil:'domcontentloaded'}),batchForm.getByRole('button',{name:'Registrar solicitudes seleccionadas'}).click()]);
+  await page.locator('#bk-research-batch-receipt').waitFor();
+  assert.match(await page.locator('#bk-research-batch-receipt').innerText(),/Registradas: 2/);
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'BATCH-CI');
+  assert.equal(await page.locator('#bk-research-batch').count(),0);
   await page.goto(funnelUrl+'&bk_q=UX-CI-961&bk_status=review');
   const filteredCatalog=new URL(await page.getByRole('link',{name:'Abrir catálogo y filtros'}).getAttribute('href'));
   assert.equal(filteredCatalog.searchParams.get('bk_q'),'UX-CI-961');

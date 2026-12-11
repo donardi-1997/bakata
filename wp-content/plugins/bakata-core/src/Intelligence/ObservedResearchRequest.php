@@ -6,10 +6,13 @@ namespace Bakata\Core\Intelligence;
 final class ObservedResearchRequest
 {
     private const ACTION='bakata_observed_research_request';
+    public const BATCH_ACTION='bakata_observed_research_batch';
+    public const BATCH_MAX=20;
     private const CAPACITY=10000;
     private const STATE='pending_integration';
     public static function register(): void {
         add_action('admin_post_'.self::ACTION,[self::class,'save']);
+        add_action('admin_post_'.self::BATCH_ACTION,[self::class,'saveBatch']);
     }
     private static function table(): string {
         global $wpdb;
@@ -59,6 +62,71 @@ final class ObservedResearchRequest
             if ($locked) $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock));
             $wpdb->suppress_errors($prior);
         }
+    }
+    /** Validate the complete selection before writing any intent. Each identity
+     * is unique in a batch and bound to the exact observation shown to the operator. */
+    public static function batchSelection(mixed $selection): array {
+        if (!is_array($selection)||!array_is_list($selection)||count($selection)<1||count($selection)>self::BATCH_MAX)
+            throw new \InvalidArgumentException('Selection');
+        $items=[];
+        foreach ($selection as $token) {
+            if (!is_string($token)||strlen($token)!==154) throw new \InvalidArgumentException('Selection');
+            $parts=explode('|',$token);
+            if (count($parts)!==3) throw new \InvalidArgumentException('Selection');
+            [$id,$at,$digest]=$parts;
+            self::key($id,$at,$digest);
+            if (isset($items[$id])) throw new \InvalidArgumentException('Duplicate identity');
+            $items[$id]=[$id,$at,$digest];
+        }
+        return array_values($items);
+    }
+    /** Independent, idempotent local writes, not an atomic batch or a dispatch.
+     * Stop after an unconfirmed write; never retry it implicitly. */
+    public static function requestBatch(mixed $selection,int $actor,callable $clock): array {
+        if ($actor<1) throw new \InvalidArgumentException('Actor');
+        $items=self::batchSelection($selection);
+        $result=['saved'=>0,'replay'=>0,'invalid'=>0,'unconfirmed'=>0,'not_attempted'=>0];
+        foreach ($items as $i=>[$id,$at,$digest]) {
+            try {
+                $state=self::request($id,$at,$digest,$actor,$clock());
+                if (!in_array($state,['saved','replay'],true)) throw new \RuntimeException('Unknown result');
+                $result[$state]++;
+            } catch (\InvalidArgumentException|\JsonException) { $result['invalid']++; }
+            catch (\Throwable) {
+                $result['unconfirmed']++;
+                $result['not_attempted']=count($items)-$i-1;
+                break;
+            }
+        }
+        return $result;
+    }
+    private static function batchReceiptKey(string $id,int $actor): string {
+        return 'bk_research_batch_'.$actor.'_'.$id;
+    }
+    public static function saveBatch(): void {
+        if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Método no permitido.','',['response'=>405]);
+        check_admin_referer(self::BATCH_ACTION);
+        $actor=get_current_user_id();
+        try { $result=self::requestBatch($_POST['bk_selection']??null,$actor,static fn():int=>time()); }
+        catch (\InvalidArgumentException) { wp_die('Selecciona de 1 a 20 observaciones distintas y válidas.','',['response'=>400]); return; }
+        $receipt=bin2hex(random_bytes(16));
+        // Only counts are stored, scoped to the authenticated operator.
+        $saved=set_transient(self::batchReceiptKey($receipt,$actor),$result,600);
+        wp_safe_redirect(add_query_arg('bk_batch_receipt',$saved?$receipt:'unavailable',FunnelPanel::returnUrl()),303);exit;
+    }
+    public static function renderBatchReceipt(): void {
+        $id=$_GET['bk_batch_receipt']??null;
+        if (!is_string($id)) return;
+        $result=preg_match('/\A[a-f0-9]{32}\z/D',$id)?get_transient(self::batchReceiptKey($id,get_current_user_id())):false;
+        $labels=['saved'=>'Registradas','replay'=>'Ya existentes','invalid'=>'No elegibles, cambiadas o sin cupo','unconfirmed'=>'Sin confirmación','not_attempted'=>'No intentadas'];
+        if (!is_array($result)||array_keys($result)!==array_keys($labels)) {
+            echo '<p role="status">Resumen del lote no disponible; consulta el estado de cada observación antes de volver a solicitar.</p>';
+            return;
+        }
+        echo '<section class="bk-card" id="bk-research-batch-receipt" aria-label="Resultado del lote"><h3>Resultado del lote local</h3><ul>';
+        foreach ($labels as $key=>$label) echo '<li>'.esc_html($label).': <strong>'.esc_html((string)$result[$key]).'</strong></li>';
+        echo '</ul><p>Las solicitudes registradas no se han enviado. Si hubo un resultado sin confirmación, revisa los expedientes antes de repetir.</p></section>';
     }
     public static function current(string $id,string $at,string $digest): ?array {
         global $wpdb;
