@@ -749,6 +749,41 @@ final class VisibleCatalogPanel
         echo '</div>';
     }
 
+    /** Explicit on-demand local review. One bounded read; never queries Dropi. */
+    private static function renderQuality(string $table): void
+    {
+        global $wpdb;
+        require_once __DIR__.'/VisibleCatalogQuality.php';
+        // The catalog has a 100,000-observation cap. Refuse an oversized latest set
+        // rather than silently analyzing a partial population.
+        $rows=$wpdb->get_results("SET STATEMENT max_statement_time=3 FOR SELECT t.identity,t.observed_at,t.digest,t.payload
+            FROM $table t JOIN (SELECT identity,MAX(observed_at) latest_at FROM $table GROUP BY identity) l
+            ON l.identity=t.identity AND l.latest_at=t.observed_at
+            ORDER BY t.identity LIMIT 10001",ARRAY_A);
+        if (!is_array($rows)||$wpdb->last_error!=='') throw new \RuntimeException('Quality read');
+        $r=VisibleCatalogQuality::report($rows,time());unset($rows);
+        echo '<section class="bk-card"><h2>Calidad y preselección comercial</h2>';
+        echo '<p>Última observación por identidad local. No acredita cobertura completa de Dropi, costo final, demanda ni rentabilidad. Filtros provisionales: stock ≥20, sugerido 60.000–150.000 y diferencia ≥30.000. Vigencia 24 h.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Productos analizados','value'=>self::number($r['products'])],
+            ['label'=>'Candidatos preliminares','value'=>self::number($r['states']['eligible'])],
+            ['label'=>'Requieren evidencia','value'=>self::number($r['states']['needs_evidence'])],
+            ['label'=>'Fuera de filtros','value'=>self::number($r['states']['below_filter'])],
+        ]);
+        $labels=['sku_missing'=>'Sin SKU','category_missing'=>'Sin categoría','warehouse_missing'=>'Sin bodega','price_missing'=>'Precio mostrado desconocido','price_zero'=>'Precio mostrado cero','suggested_missing'=>'Sugerido desconocido','suggested_zero'=>'Sugerido cero','stock_unknown'=>'Stock desconocido','stock_zero'=>'Stock cero','stock_positive'=>'Stock positivo','suggested_below_price'=>'Sugerido inferior al mostrado','stale'=>'Observación caduca','future'=>'Fecha futura','duplicate_sku_products'=>'Productos con SKU repetido en la misma tienda'];
+        echo '<p>Las señales de calidad pueden solaparse; SKU repetido no implica producto duplicado.</p><table class="widefat striped"><thead><tr><th>Señal</th><th>Productos</th></tr></thead><tbody>';
+        foreach ($r['quality'] as $k=>$v) echo '<tr><td>'.esc_html($labels[$k]).'</td><td>'.esc_html(self::number($v)).'</td></tr>';
+        echo '</tbody></table><h3>Hasta 50 candidatos para investigar</h3><p>Orden por diferencia de precios y stock, no por demanda ni margen neto.</p>';
+        echo '<table class="widefat striped"><thead><tr><th>Producto</th><th>Mostrado</th><th>Sugerido</th><th>Diferencia</th><th>Stock</th><th>Expediente</th></tr></thead><tbody>';
+        foreach ($r['shortlist'] as $v) {
+            echo '<tr><td>'.esc_html($v['external_id'].' · '.$v['title']).'</td>';
+            foreach (['price','suggested','spread','stock'] as $k) echo '<td>'.esc_html(self::number($v[$k])).'</td>';
+            echo '<td><a href="'.esc_url(ObservedMarketEvidence::url($v['identity'])).'">Investigar</a></td></tr>';
+        }
+        if (!$r['shortlist']) echo '<tr><td colspan="6">Sin candidatos que cumplan estos filtros.</td></tr>';
+        echo '</tbody></table></section>';
+    }
+
     public static function render(): void
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
@@ -768,6 +803,11 @@ final class VisibleCatalogPanel
                 ['label'=>'Observaciones','value'=>self::number($counts['observations']),'hint'=>'Historial acumulado'],
                 ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
             ]);
+            echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_quality'=>'1'],admin_url('admin.php'))).'">Auditar calidad y preseleccionar</a></p>';
+            if (self::param('bk_quality')==='1') {
+                self::renderQuality($table);
+                return;
+            }
             $f=self::filters();
             $id=self::param('bk_history');
             $page=max(1,min(2000,(int)self::param('bk_page')));
