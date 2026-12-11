@@ -57,3 +57,12 @@ complete writer containment, or zero application-side migration effects.
 Require A4/A5 review, effective native Woo/AS proof, immutable release binding
 and production package reconciliation before any enablement. No scheduler or
 production changes were made by the audit.
+
+Native Woo/AS gate proof run 48767889959 PASS, default allow and opt-in deny,
+WooCommerce public ZIP SHA256 1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09.
+Host verifier candidate adds root-private reviewed policy matching the complete
+nginx config digest, loopback routes, cron file hashes, timer unit inventory,
+upstream unit digests and inactive scheduler. No policy generated or installed.
+This evidence is only one layer: effective application constants, AS execution
+endpoints/claims, other host writers and the currently deployed package must
+still be reviewed. Do not treat a matching snapshot as complete containment.
