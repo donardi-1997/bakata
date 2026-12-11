@@ -163,6 +163,7 @@ class SemanticIndex:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--backend",choices=["torch","onnx"],default="torch")
     p.add_argument("--model-dir",required=True)
     p.add_argument("--model-ref",required=True,help="Operator reference to reviewed artifact/revision")
     p.add_argument("--min-cosine",required=True,type=float,help="Explicit provisional threshold")
@@ -182,7 +183,14 @@ def main():
         if len({q["query_ref"] for q in data["queries"]})!=len(data["queries"]):
             raise ValueError("Duplicate query")
         now=int(datetime.now(timezone.utc).timestamp())
-        index=SemanticIndex(data["rows"],LocalE5(args.model_dir,args.model_ref),now=now)
+        if args.backend=="onnx":
+            from .local_onnx_e5 import LocalOnnxE5, MODEL_REF
+            if args.model_ref!=MODEL_REF:
+                raise ValueError("Model reference mismatch")
+            encoder=LocalOnnxE5(args.model_dir)
+        else:
+            encoder=LocalE5(args.model_dir,args.model_ref)
+        index=SemanticIndex(data["rows"],encoder,now=now)
         result=[index.retrieve(q,now=int(datetime.now(timezone.utc).timestamp()),min_cosine=args.min_cosine)
                 for q in data["queries"]]
         print(json.dumps(result,ensure_ascii=False,sort_keys=True,allow_nan=False))
