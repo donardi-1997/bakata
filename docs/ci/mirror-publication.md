@@ -154,3 +154,24 @@ activation suppression. Derived images are experiments; they are not upstream
 mirror leaves, and require separate reviewed build provenance and publication
 policy before any future use. Trivy PASS is not proof of all application-level
 vulnerability coverage. No active pins or deployment changes.
+
+## Third upstream remediation wave
+
+Run 48881933859: PHP Alpine selected contracts passed; Python Alpine plus
+OpenSSL 3.5.10 passed strict local scan and 1243 registered tests (24 skips),
+scheduler and release probes. Run 48881933817: reconstructed WP-CLI 2.12.0
+passed strict local scan and selected WooCommerce fixtures; upstream WP-CLI
+3.0.1 still failed activation. These are diagnostic results, not release
+admission or publication approvals.
+
+Evaluate official BuildKit v0.35.2 (upstream release 2026-12-10), MariaDB
+11.4.14-ubi9 (same DB release, alternate OS), and WordPress PHP 8.3 FPM Alpine.
+References: https://github.com/moby/buildkit/releases/tag/v0.35.2,
+https://github.com/docker-library/official-images/blob/master/library/mariadb,
+https://hub.docker.com/_/wordpress . Tags are discovery only. Report exact
+immutable leaves and scan/SBOM identity as before, with blocking targets
+by binary/package class to direct any later rebuild. FPM is not a replacement
+for Apache HTTP: a clean scan yields scan-pass-topology-pending and requires
+review of FastCGI proxy, health, routing, persistence, and all CI consumers.
+Never substitute FPM for Apache by changing only an image pin. Existing source
+lock and publication gate unchanged. No ECR, IAM, PROD or TEST writes.

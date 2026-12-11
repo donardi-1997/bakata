@@ -29,9 +29,19 @@ ALPINE_CANDIDATES = {
 }
 
 
+# Official alternatives; FPM is a topology experiment, never an Apache drop-in.
+REMAINING_CANDIDATES = {
+    "buildkit": ("moby/buildkit", "v0.35.2"),
+    "mariadb": ("library/mariadb", "11.4.14-ubi9"),
+    "wordpress-apache": ("library/wordpress", "php8.3-fpm-alpine"),
+}
+VARIANTS = {"original": CANDIDATES, "alpine": ALPINE_CANDIDATES,
+            "remaining": REMAINING_CANDIDATES}
+
+
 def discovery(name, variant):
-    plan.require(variant in {"original", "alpine"}, "unknown candidate variant")
-    options = CANDIDATES if variant == "original" else ALPINE_CANDIDATES
+    plan.require(variant in VARIANTS, "unknown candidate variant")
+    options = VARIANTS[variant]
     plan.require(name in options, "unknown candidate")
     return options[name]
 
@@ -57,6 +67,25 @@ def version_metadata(config):
     return result
 
 
+def blocking_targets(report):
+    """Preserve the scanner's binary/package target, without guessing from package names."""
+    targets = []
+    for result in report.get("Results", []):
+        findings = [v for v in result.get("Vulnerabilities") or []
+                    if v.get("Severity") in {"HIGH", "CRITICAL"}]
+        if not findings:
+            continue
+        target = result.get("Target", "")
+        kind = result.get("Type", "")
+        plan.require(isinstance(target, str) and 0 < len(target) <= 1024
+                     and isinstance(kind, str) and len(kind) <= 128, "invalid scan target")
+        targets.append({"target": target, "type": kind,
+                        "high": sum(v["Severity"] == "HIGH" for v in findings),
+                        "critical": sum(v["Severity"] == "CRITICAL" for v in findings),
+                        "packages": sorted({v["PkgName"] for v in findings})})
+    return sorted(targets, key=lambda t: (t["target"], t["type"]))
+
+
 def evaluate(name, work, trivy, commit, variant="original"):
     _, original_rows = publisher.sources()
     old = next(r for r in original_rows if r["name"] == name)
@@ -65,7 +94,8 @@ def evaluate(name, work, trivy, commit, variant="original"):
             "name": name, "variant": variant, "discovery_tag": ":".join(discovery(name, variant)),
             "original_manifest": old["platform_manifest"], "candidate": row,
             "publication_authorized": False, "deployment_authorized": False,
-            "compatibility_verified": False}
+            "compatibility_verified": False,
+            "topology_change_required": name == "wordpress-apache" and variant == "remaining"}
     if row["platform_manifest"] == old["platform_manifest"]:
         data["status"] = "unchanged-known-blocked"
         publisher.write(work / "candidate.json", data)
@@ -89,6 +119,7 @@ def evaluate(name, work, trivy, commit, variant="original"):
     publisher.run(base + ["--format", "cyclonedx", "--output", str(sbom), publisher.leaf(row)], env)
     findings = remediation.summarize(publisher.read(report), row)
     data["counts"] = {k: findings[k] for k in ("high", "critical", "fix_available", "no_fix_reported")}
+    data["blocking_targets"] = blocking_targets(publisher.read(report))
     data["report_sha256"] = publisher.hash_file(report)
     data["sbom_sha256"] = publisher.hash_file(sbom)
     try:
@@ -97,17 +128,19 @@ def evaluate(name, work, trivy, commit, variant="original"):
         data["status"] = "blocked"
         data["reason"] = str(exc)
     else:
-        data["status"] = "scan-pass-compatibility-pending"
+        data["status"] = ("scan-pass-topology-pending" if data["topology_change_required"]
+                          else "scan-pass-compatibility-pending")
     publisher.write(work / "candidate.json", data)
     print("CI_MIRROR_REPLACEMENT " + json.dumps(data, sort_keys=True))
-    return 0 if data["status"] == "scan-pass-compatibility-pending" else 1
+    return 0 if data["status"] in {"scan-pass-compatibility-pending",
+                                   "scan-pass-topology-pending"} else 1
 
 
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--image", choices=sorted(CANDIDATES), required=True)
-    p.add_argument("--variant", choices=["original", "alpine"], default="original")
+    p.add_argument("--variant", choices=sorted(VARIANTS), default="original")
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--trivy", type=Path, required=True)
     args = p.parse_args()

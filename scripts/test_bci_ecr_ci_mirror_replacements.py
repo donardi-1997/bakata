@@ -37,3 +37,23 @@ class ReplacementTests(unittest.TestCase):
                 r.discovery(name, "alpine")
         with self.assertRaises(ValueError):
             r.discovery("php", "unknown")
+
+    def test_remaining_official_alternatives(self):
+        self.assertEqual(r.discovery("buildkit", "remaining"), ("moby/buildkit", "v0.35.2"))
+        self.assertEqual(r.discovery("mariadb", "remaining"), ("library/mariadb", "11.4.14-ubi9"))
+        self.assertEqual(r.discovery("wordpress-apache", "remaining"),
+                         ("library/wordpress", "php8.3-fpm-alpine"))
+        for name in ("php", "python", "wordpress-cli"):
+            with self.assertRaises(ValueError):
+                r.discovery(name, "remaining")
+
+    def test_target_inventory_distinguishes_binaries(self):
+        report = {"Results": [
+            {"Target": "usr/local/bin/example", "Type": "gobinary",
+             "Vulnerabilities": [{"PkgName": "stdlib", "Severity": "HIGH"},
+                                 {"PkgName": "stdlib", "Severity": "CRITICAL"}]},
+            {"Target": "os", "Type": "ubuntu",
+             "Vulnerabilities": [{"PkgName": "libc6", "Severity": "MEDIUM"}]}]}
+        self.assertEqual(r.blocking_targets(report),
+                         [{"target": "usr/local/bin/example", "type": "gobinary",
+                           "high": 1, "critical": 1, "packages": ["stdlib"]}])
