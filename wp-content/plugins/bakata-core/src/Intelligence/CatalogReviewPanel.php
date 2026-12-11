@@ -91,7 +91,7 @@ final class CatalogReviewPanel
         $data=$auto?$published['data']:self::current();
         $labels=['positive'=>'Stock reportado positivo','zero'=>'Cero reportado','unknown'=>'Desconocido'];
         $notices=['loaded'=>'Vista de catálogo cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista de catálogo eliminada.'];
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Revisión de catálogo','Exploración offline de una página archivada. Sin consulta al proveedor, aprobación, importación ni publicación.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Revisión de catálogo','Evaluación de una página archivada. Independiente del catálogo observado y su expediente; sin consulta al proveedor ni autorización comercial.');
         $notice=self::param('bk_catalog_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
         if (!$auto) {
@@ -136,7 +136,7 @@ final class CatalogReviewPanel
         $query=substr(self::param('bk_q'),0,120);
         $stock=self::param('bk_stock');
         if (!isset($labels[$stock])) { $stock=''; }
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        echo '<form class="bk-card bk-product-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
         echo '<label for="bk-catalog-query">Buscar ID, SKU, nombre o categoría</label> <input id="bk-catalog-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"> ';
         echo '<label for="bk-catalog-stock">Existencias reportadas</label> <select name="bk_stock" id="bk-catalog-stock"><option value="">Todas</option>';
         foreach ($labels as $state=>$label) { echo '<option value="'.esc_attr($state).'"'.selected($stock,$state,false).'>'.esc_html($label).'</option>'; }

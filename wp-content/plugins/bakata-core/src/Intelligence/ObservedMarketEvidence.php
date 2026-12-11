@@ -252,7 +252,7 @@ final class ObservedMarketEvidence
             $h.='<div><dt>'.esc_html($label).'</dt><dd>Sin verificar</dd></div>';
         }
         $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada. Los expedientes económicos archivados requieren un vínculo de procedencia verificado; no se enlazan por nombre o SKU.</p></section></div>';
-        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
+        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-origin">Origen</a><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#'.($costPanel?'bk-cost-review':'bk-product-economics').'">Evaluación económica</a><a href="#bk-product-decision">Decisión</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
         return $h.self::qualityMarkup($row,$entries);
     }
 
@@ -260,7 +260,7 @@ final class ObservedMarketEvidence
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
         $id=isset($_GET['bk_research'])&&is_string($_GET['bk_research'])?wp_unslash($_GET['bk_research']):'';
-        echo '<p><a class="button" href="'.esc_url(FunnelPanel::returnUrl()).'">Volver al embudo</a></p>';
+        echo '<div class="bk-product__actions" id="bk-dossier-actions"><a class="button" href="'.esc_url(FunnelPanel::returnUrl()).'">Volver al embudo</a> <a class="button" href="'.esc_url(add_query_arg(array_merge(VisibleCatalogPanel::sharedFilters(FunnelPanel::observedFilters()),['page'=>VisibleCatalogPanel::SLUG]),admin_url('admin.php'))).'">Volver al catálogo</a></div>';
         $prior=$wpdb->suppress_errors(true);
         try {
             $row=VisibleCatalogPanel::observedLatest($id);

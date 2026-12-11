@@ -362,20 +362,34 @@ final class VisibleCatalogPanel
         $f['bk_view']=self::param('bk_view')==='cards'?'cards':'table';
         return $f;
     }
+    /** Only validated common GET filters cross between observed product views. */
+    public static function sharedFilters(array $filters): array
+    {
+        $out=[];
+        foreach (['bk_q','bk_category','bk_warehouse'] as $key) {
+            $value=$filters[$key]??'';
+            if (is_string($value) && strlen($value)<=480 && $value!=='') $out[$key]=$value;
+        }
+        if (in_array($filters['bk_stock']??null,['positive','zero','unknown'],true)) $out['bk_stock']=$filters['bk_stock'];
+        if (is_string($filters['bk_sort']??null) && isset(self::SORTS[$filters['bk_sort']])) $out['bk_sort']=$filters['bk_sort'];
+        return $out;
+    }
+
     private static function filterForm(array $f): void
     {
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
-        echo '<input type="hidden" name="bk_view" value="'.esc_attr($f['bk_view']).'">';
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
+        echo '<input type="hidden" name="bk_view" value="'.esc_attr($f['bk_view']).'"><div class="bk-filters">';
         foreach (['bk_q'=>'Nombre, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
-            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'</label> <input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"> ';
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
         }
         foreach (['bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::SORTS] as $key=>$choices) {
-            echo '<label for="'.esc_attr($key).'">'.esc_html($key==='bk_stock'?'Disponibilidad':'Orden').'</label> <select id="'.esc_attr($key).'" name="'.esc_attr($key).'">';
+            echo '<label for="'.esc_attr($key).'">'.esc_html($key==='bk_stock'?'Disponibilidad':'Orden').'<select id="'.esc_attr($key).'" name="'.esc_attr($key).'">';
             foreach ($choices as $v=>$label) echo '<option value="'.esc_attr($v).'"'.selected($f[$key],$v,false).'>'.esc_html($label).'</option>';
-            echo '</select> ';
+            echo '</select></label>';
         }
+        echo '<div class="bk-product__actions">';
         submit_button('Aplicar filtros','primary','bk_filter',false);
-        echo ' <a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Limpiar</a></form>';
+        echo ' <a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Limpiar</a></div></div></form>';
     }
     private static function number($n,bool $delta=false): string
     {
@@ -388,7 +402,7 @@ final class VisibleCatalogPanel
         return (new \DateTimeImmutable($utc))->setTimezone(new \DateTimeZone('America/Bogota'))->format('d/m/Y H:i:s');
     }
     /** Cards and table share the same bounded query and pagination. No remote image requests. */
-    private static function renderCards(array $rows): void
+    private static function renderCards(array $rows,array $context): void
     {
         echo '<div class="bk-product-grid">';
         foreach ($rows as $r) {
@@ -406,8 +420,8 @@ final class VisibleCatalogPanel
                 .'<div><dt>Diferencia de precios</dt><dd>'.esc_html(self::number($spread)).'</dd></div>'
                 .'<div><dt>Variación precio / stock</dt><dd>'.esc_html(self::number($r['price_delta']??null,true).' / '.self::number($r['stock_delta']??null,true)).'</dd></div></dl>';
             echo '<p class="bk-muted">Captura Colombia: '.esc_html(self::localTime($r['observed_at'])).' · Moneda no certificada</p>';
-            echo '<div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Investigar producto</a>'
-                .'<a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity'],'bk_view'=>'cards'],admin_url('admin.php'))).'">Ver historial</a></div></article>';
+            echo '<div class="bk-product__actions"><a class="button button-primary" href="'.esc_url(add_query_arg(self::sharedFilters($context),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a>'
+                .'<a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_history'=>$r['identity']]),admin_url('admin.php'))).'">Ver historial</a></div></article>';
         }
         echo '</div>';
         if (!$rows) echo '<div class="bk-empty-state"><strong>Sin observaciones para estos filtros.</strong><span>Prueba con otros criterios o limpia los filtros.</span></div>';
@@ -725,7 +739,7 @@ final class VisibleCatalogPanel
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Captura de productos','Control de lectura por lotes del catálogo Dropi. Los productos registrados no son productos publicados en la tienda.');
-        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar catálogo</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-dropi-connection')).'">Conexión Dropi</a></p>';
+        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Actualizar estado</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Ver catálogo</a></p>';
         echo '<section class="bk-card" id="bk-capture-progress"><h2>Catálogo registrado</h2>';
         try {
             $summary=self::summary();
@@ -753,11 +767,12 @@ final class VisibleCatalogPanel
     {
         if (!current_user_can(AdminPanel::CAPABILITY)) wp_die('Acceso no autorizado.','',['response'=>403]);
         global $wpdb;
+        $f=self::filters();
+        $page=max(1,min(2000,(int)self::param('bk_page')));
+        $context=array_merge($f,['bk_page'=>$page]);
         echo '<div class="wrap bk-intel">'.AdminCharts::header('Catálogo Dropi','Archivo persistente de productos visibles. No publica ni modifica precios o stock de WooCommerce.');
-        echo '<p><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Actualizar vista local</a> <a class="button" href="'.esc_url(admin_url('admin.php?page=bakata-funnel')).'">Ver candidatos en el embudo</a></p>';
-        echo '<p><a class="button" href="'.esc_url(admin_url('admin.php?page='.self::CAPTURE_SLUG)).'">Captura de productos</a> · Gestionar solicitudes de lectura y consultar progreso.</p>';
-        echo '<p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. Ese guardado manual no hace consultas adicionales.</p>';
-        echo '<p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p>';
+        echo '<div class="bk-product__actions" id="bk-catalog-actions"><a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=dropi-products')).'">Abrir catálogo Dropify</a> <a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_history'=>self::param('bk_history')]),admin_url('admin.php'))).'">Actualizar vista local</a> <a class="button" href="'.esc_url(add_query_arg(array_merge(self::sharedFilters($f),['page'=>FunnelPanel::SLUG]),admin_url('admin.php'))).'">Ver candidatos en el embudo</a></div>';
+        echo '<details class="bk-card"><summary>Origen y límites de los datos</summary><p>En una página ya visible de Dropify, pulsa «Guardar / actualizar precios y stock visibles». Las nuevas observaciones se conservan sin borrar el historial. Ese guardado manual no hace consultas adicionales.</p><p>Precios y stock mostrados, no costo final, margen, moneda certificada ni disponibilidad garantizada.</p></details>';
         $prior=$wpdb->suppress_errors(true);
         try {
             $table=self::table();
@@ -768,9 +783,7 @@ final class VisibleCatalogPanel
                 ['label'=>'Observaciones','value'=>self::number($counts['observations']),'hint'=>'Historial acumulado'],
                 ['label'=>'Última captura','value'=>$counts['latest']===null?'Sin datos':self::localTime($counts['latest']),'hint'=>'Hora de Colombia','tone'=>'muted'],
             ]);
-            $f=self::filters();
             $id=self::param('bk_history');
-            $page=max(1,min(2000,(int)self::param('bk_page')));
             $offset=($page-1)*50;
             $history=preg_match('/\A[a-f0-9]{64}\z/D',$id)===1;
             if ($history) {
@@ -781,8 +794,8 @@ final class VisibleCatalogPanel
                         SELECT MAX(h.observed_at) FROM `$table` h WHERE h.identity=t.identity AND h.observed_at<t.observed_at)
                     WHERE t.identity=%s ORDER BY t.observed_at DESC LIMIT 51 OFFSET %d",$id,$offset);
                 $rows=$wpdb->get_results($sql,ARRAY_A);
-                echo '<p><a class="button" href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_view'=>$f['bk_view']],admin_url('admin.php'))).'">Volver al catálogo</a>';
-                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(ObservedMarketEvidence::url($id)).'">Abrir expediente actual</a>';
+                echo '<p><a class="button" href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_page'=>max(1,min(2000,(int)(self::param('bk_return_page')?:$page)))]),admin_url('admin.php'))).'">Volver al catálogo</a>';
+                if (is_array($rows) && $rows) echo ' <a class="button" href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($id))).'">Abrir expediente actual</a>';
                 echo '</p>';
             } else {
                 self::filterForm($f);
@@ -801,7 +814,7 @@ final class VisibleCatalogPanel
             }
             echo '</div>';
             if (!$history && $f['bk_view']==='cards') {
-                self::renderCards($rows);
+                self::renderCards($rows,array_merge($context,['bk_return_page'=>$page,'bk_page'=>1]));
             } else {
             echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto / ID / SKU</th><th>Tienda / categoría / bodega</th><th>Precio mostrado</th><th>Precio sugerido</th><th>Stock mostrado</th><th>Diferencia sugerido − mostrado</th><th>Variación precio / stock</th><th>Captura Colombia (UTC−5)</th><th>Historial</th></tr></thead><tbody>';
             foreach ($rows as $r) {
@@ -810,8 +823,8 @@ final class VisibleCatalogPanel
                 foreach (['display_price','suggested_price','display_stock'] as $field) echo '<td>'.esc_html(self::number($v[$field])).'</td>';
                 $spread=$v['display_price']===null||$v['suggested_price']===null?null:$v['suggested_price']-$v['display_price'];
                 echo '<td>'.esc_html(self::number($spread)).'</td><td>'.esc_html(self::number($r['price_delta']??null,true)).' / '.esc_html(self::number($r['stock_delta']??null,true)).'</td>';
-                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(['page'=>self::SLUG,'bk_history'=>$r['identity']],admin_url('admin.php'))).'">Ver historial</a>';
-                if (!$history) echo '<br><a href="'.esc_url(ObservedMarketEvidence::url($r['identity'])).'">Abrir expediente</a>';
+                echo '<td title="'.esc_attr($r['observed_at']).'">'.esc_html(self::localTime($r['observed_at'])).'</td><td><a href="'.esc_url(add_query_arg(array_merge($context,['page'=>self::SLUG,'bk_history'=>$r['identity'],'bk_return_page'=>$history?max(1,min(2000,(int)(self::param('bk_return_page')?:1))):$page,'bk_page'=>1]),admin_url('admin.php'))).'">Ver historial</a>';
+                if (!$history) echo '<br><a href="'.esc_url(add_query_arg(self::sharedFilters($f),ObservedMarketEvidence::url($r['identity']))).'">Abrir expediente</a>';
                 echo '</td></tr>';
             }
             if (!$rows) echo '<tr><td colspan="9">Sin observaciones para estos filtros.</td></tr>';
@@ -819,7 +832,7 @@ final class VisibleCatalogPanel
             }
             echo '<p class="bk-pagination">';
             foreach (['Anterior'=>$page>1?$page-1:null,'Siguiente'=>$more&&$page<2000?$page+1:null] as $label=>$n) {
-                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
+                if ($n!==null) echo '<a class="button" href="'.esc_url(add_query_arg(array_merge($f,['page'=>self::SLUG,'bk_page'=>$n,'bk_history'=>$history?$id:'','bk_return_page'=>$history?max(1,min(2000,(int)(self::param('bk_return_page')?:1))):'']),admin_url('admin.php'))).'">'.esc_html($label).'</a> ';
             }
             echo 'Página '.esc_html((string)$page).'</p>';
         } catch (\Throwable) { echo '<p role="status">Archivo de catálogo no disponible.</p>'; }

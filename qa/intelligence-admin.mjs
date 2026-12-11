@@ -299,6 +299,9 @@ try {
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
   const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
+  assert.equal(new URL(catalogDossier).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(new URL(await page.getByRole('link',{name:'Ver candidatos en el embudo'}).getAttribute('href')).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(await page.locator('.bk-product-filters .bk-filters').count(),1);
   assert(/^[a-f0-9]{64}$/.test(new URL(catalogDossier).searchParams.get('bk_research')));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards' && u.searchParams.get('bk_q')==='UX-CI-961',{waitUntil:'domcontentloaded'}),page.getByRole('navigation',{name:'Vista del catálogo'}).getByRole('link',{name:'Tarjetas'}).click()]);
   await page.getByRole('heading',{name:'UX fixture candidato'}).waitFor();
@@ -308,12 +311,17 @@ try {
   assert(await page.locator('.bk-product-grid').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'catalog cards fit mobile');
   await page.screenshot({path:new URL('intelligence-catalog-mobile.png',reports).pathname,fullPage:true});
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
   assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
   assert.equal(new URL(page.url()).searchParams.get('bk_view'),'cards');
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.goto(funnelUrl+'&bk_q=UX-CI-961&bk_status=review');
+  const filteredCatalog=new URL(await page.getByRole('link',{name:'Abrir catálogo y filtros'}).getAttribute('href'));
+  assert.equal(filteredCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(filteredCatalog.searchParams.has('bk_status'),false);
   await page.getByRole('link',{name:'Abrir expediente'}).waitFor();
   assert.equal(await page.locator('.bk-funnel-research-summary').count(),1);
   assert((await page.locator('.bk-funnel-research-summary').innerText()).includes('Solicitud registrada'));
@@ -321,6 +329,10 @@ try {
   await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await page.getByRole('heading',{name:'Investigación con IA · Solicitud'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
+  const dossierCatalog=new URL(await page.locator('#bk-dossier-actions').getByRole('link',{name:'Volver al catálogo'}).getAttribute('href'));
+  assert.equal(dossierCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  const detailNav=page.getByRole('navigation',{name:'Secciones del expediente'});
+  for(const anchor of await detailNav.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href')))) assert.equal(await page.locator(anchor).count(),1);
   const progress=page.locator('#bk-product-progress');
   assert.equal(await progress.locator('li').count(),6);
   assert.match(await progress.innerText(),/Solicitud registrada · no enviada/);
