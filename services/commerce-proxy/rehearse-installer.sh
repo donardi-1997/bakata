@@ -83,12 +83,41 @@ CONF
 printf 'FROM %s\nCOPY unbound.conf /etc/commerce/unbound.conf\n' "$base" > "$fixture/Dockerfile"
 docker build --pull=false -t "$image" "$fixture"
 image_id="$(docker image inspect "$image" --format '{{.Id}}')"
-docker network create --internal "$net"
+docker network create --internal --subnet 10.233.240.0/28 "$net"
 docker run -d --name "$client" --network "$net" --entrypoint /bin/sleep "$base" 900
 before="$(docker inspect "$client" --format '{{.Id}} {{json .NetworkSettings.Networks}}')"
 installer="$root/services/commerce-proxy/install_gateway.py"
 args=(--sha "$candidate" --image "$image_id" --wordpress "$client")
-sudo python3 "$installer" plan "${args[@]}"
+# Preflight diagnostics are safe here: synthetic fixture, no generated PKI.
+# Exercise the exact candidate's checks individually if CLI returns a generic error.
+if ! sudo python3 "$installer" plan "${args[@]}"; then
+  sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 python3 - "$installer" "$candidate" "$image_id" "$client" <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+path, sha, image, client = sys.argv[1:]
+sys.path.insert(0, str(Path(path).parent))
+spec = importlib.util.spec_from_file_location("c1_installer", path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+for directory in (module.HERE, *module.HERE.parents):
+    st = directory.stat()
+    print("custody", str(directory), "uid", st.st_uid, "mode", oct(st.st_mode & 0o777), flush=True)
+for name, check in [
+    ("checkout", lambda: module.checked_checkout(sha)),
+    ("image", lambda: module.local_image(image)),
+    ("client", lambda: module.manage.validate_wp(client)),
+    ("preflight", lambda: module.preflight(sha, image, client)),
+]:
+    try:
+        check()
+        print("preflight_diagnostic", name, "PASS", flush=True)
+    except Exception as error:
+        print("preflight_diagnostic", name, type(error).__name__, str(error)[:200], flush=True)
+        raise SystemExit(1)
+PY
+  exit 1
+fi
 sudo test ! -e "$state"
 sudo test ! -e "$unit"
 receipt plan_pass
