@@ -89,6 +89,6 @@
     "Lighthouse diagnostic report"
   ],
   "notes": "Required CI inventory retains the pre-parallel foundation coverage and the BBA/BIF/BPR tests added on main. BAO contracts and offline acceptance fixtures, BSS offline preflight/proposal tests, Mercado Pago signed inbox worker contracts, the disposable MariaDB inbox test, the pinned-plugin WooCommerce reconciliation runtime test, the canonical lock setup for isolated snapshot drills, and Dropi broker CA/bootstrap/renewal plus production-overlay rollback contracts are required. The reconciliation runtime uses only synthetic data with the plugin and gateway inactive, blocks HTTP/mail, and does not accept Blocks or HPOS compatibility. BSS tests make no AWS calls and apply no policies. Dropi PKI tests use ephemeral local keys only; no AWS APIs, production credentials or Dropi calls. Update only with explicit coverage review; nightly diagnostics are not merge gates. Census release export adds a source-bound, inactive ZIP and receipt to both validation lanes without deployment authority or removal of required steps. Eight-lane candidate preserves all required steps and regenerates local scheduler and browser fixtures.",
-  "security_workflow_sha256": "007aa4562f875d66a2ef11fe2ff99a8e95ebe949933a919ea17259c08d4f1f04",
+  "security_workflow_sha256": "b9eccfb9cf1c4272101780b2cb3e5d73eb8a810e3947d6e1b7d5ed017e03e8e4",
   "ci_topology": "foundation-eight-security-candidate-v1"
 }

@@ -139,11 +139,13 @@ jobs:
           RUN go mod download && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -o /out/gosu .
           RUN go version -m /out/gosu | tee /out/gosu-build.txt && grep -q go1.26.11 /out/gosu-build.txt
           FROM mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5
+          RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin && rm -rf /var/lib/apt/lists/*
           COPY --from=builder /out/gosu /usr/local/bin/gosu
           COPY --from=builder /out/gosu-build.txt /usr/local/share/gosu-build.txt
           EOF
           docker build --platform linux/amd64 --build-arg GO_IMAGE="$compiler" -t bakata-security-alternative:local "$RUNNER_TEMP/gosu-context"
           docker image inspect bakata-security-alternative:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          docker run --rm --network none --entrypoint dpkg-query bakata-security-alternative:local -W libc6 libc-bin > "$RUNNER_TEMP/security-evidence/libc-packages.txt"
           cp "$RUNNER_TEMP/gosu-context/Dockerfile" "$RUNNER_TEMP/security-evidence/pilot.Dockerfile"
       - name: Test gosu privilege drop and MariaDB startup
         shell: bash
@@ -224,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           e="$RUNNER_TEMP/security-evidence"
-          cat "$e/compiler-image.txt" "$e/store-compatibility.txt" > "$RUNNER_TEMP/db-build.txt"
+          cat "$e/compiler-image.txt" "$e/libc-packages.txt" "$e/store-compatibility.txt" > "$RUNNER_TEMP/db-build.txt"
           docker run --rm --network none --entrypoint cat bakata-security-alternative:local /usr/local/share/gosu-build.txt >> "$RUNNER_TEMP/db-build.txt"
           cat "$e/cli-packages.txt" "$e/store-compatibility.txt" > "$RUNNER_TEMP/cli-build.txt"
           python3 scripts/security_candidate_bundle.py seal --target mariadb --image bakata-security-alternative:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/pilot.Dockerfile" --evidence "$RUNNER_TEMP/db-build.txt" --out "$RUNNER_TEMP/candidate-mariadb"
@@ -441,12 +443,14 @@ jobs:
           RUN go mod download && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -o /out/gosu .
           RUN go version -m /out/gosu | tee /out/gosu-build.txt && grep -q go1.26.11 /out/gosu-build.txt
           FROM ${DB_IMAGE}
+          RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin && rm -rf /var/lib/apt/lists/*
           COPY --from=builder /out/gosu /usr/local/bin/gosu
           COPY --from=builder /out/gosu-build.txt /usr/local/share/gosu-build.txt
           EOF
           cp "$RUNNER_TEMP/next-context/Dockerfile" "$RUNNER_TEMP/security-evidence/candidate.Dockerfile"
           docker build --platform linux/amd64 --build-arg GO_IMAGE="$compiler" --build-arg DB_IMAGE="$base" -t bakata-next:local "$RUNNER_TEMP/next-context"
           docker image inspect bakata-next:local --format '{{.Id}}' > "$RUNNER_TEMP/security-evidence/candidate-image-id.txt"
+          docker run --rm --network none --entrypoint dpkg-query bakata-next:local -W libc6 libc-bin > "$RUNNER_TEMP/security-evidence/libc-packages.txt"
       - name: Verify isolated QA database startup, health and restore
         shell: bash
         run: |
@@ -486,7 +490,7 @@ jobs:
           set -euo pipefail
           e="$RUNNER_TEMP/security-evidence"
           cat "$e/inputs.txt" > "$RUNNER_TEMP/next-build.txt"
-          cat "$e/compatibility.txt" >> "$RUNNER_TEMP/next-build.txt"
+          cat "$e/libc-packages.txt" "$e/compatibility.txt" >> "$RUNNER_TEMP/next-build.txt"
           python3 scripts/security_candidate_bundle.py seal --target mariadb-qa --image bakata-next:local --report "$e/vulnerabilities.json" --sbom "$e/sbom.cdx.json" --recipe "$e/candidate.Dockerfile" --evidence "$RUNNER_TEMP/next-build.txt" --out "$RUNNER_TEMP/next-mariadb-qa"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
