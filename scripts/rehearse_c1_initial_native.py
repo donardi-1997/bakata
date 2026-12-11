@@ -27,12 +27,12 @@ from bakata_c1_boot_handoff import RUNTIME_UNIT
 from bakata_prod_release_executor import operations_lock, verify_release
 
 f, up, outer = native.f, native.up, native.outer
-f.TOPOLOGY = "e29b58657bca3b38f927b45bed6bd3e5165e4b4a"
+f.TOPOLOGY = "d610d4cff0833bdeebd987a9065273c61bb02a67"
 SCENARIOS = ("success", "after-park", "after-policy-before-record", "verified",
              "committed", "archive-cleared", "after-create-before-record", "dynamic-rollback",
              "cold-after-park", "cold-verified", "cold-committed", "cold-archive-cleared",
              "cold-after-create-before-record", "cold-dynamic-rollback",
-             "boot-verified", "boot-committed", "boot-archive-cleared")
+             "boot-verified", "boot-committed", "boot-archive-cleared", "prepared")
 RUNTIME_PATH=Path("/run/systemd/system")/RUNTIME_UNIT
 
 
@@ -62,6 +62,7 @@ def fixture_units(ledger, address, *, boot=False):
         for unit, dest in zip(UNITS, paths):
             source = (f.ROOT / "infra/nginx/systemd" / unit).read_text()
             source = source.replace("/var/lib/bakata-c1-swap/access-fence", str(AccessFence(ledger).path))
+            source = source.replace("/var/lib/bakata-c1-swap/initial-activation.json",str(ledger.path))
             if not boot:
                 source = "\n".join(line for line in source.splitlines() if not line.startswith(("BindsTo=", "After="))) + "\n"
             if unit.endswith("-prepare.service"):
@@ -154,7 +155,8 @@ def make_executor(root,release,gateway,hook=None):
 
     return InitialExecutor(ledger,InitialBackend(current=current),
                            lock_factory=lambda:operations_lock(root/"operations.lock"),
-                           preflight=preflight,verify_containment=containment,checkpoint=hook)
+                           preflight=preflight,verify_containment=containment,checkpoint=hook,
+                           outer_path=root/"outer.json",outer_marker=root/"installation-in-progress")
 
 
 def runtime_unit(command):
@@ -267,7 +269,21 @@ def run_trial(root, release, gateway, scenario):
                 os._exit(3)
             _, status = os.waitpid(pid, 0)
             assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, scenario
-            fence.verify_closed(tx)
+            if scenario=="prepared":
+                # The journal is durable but the latch has not been created.
+                # Existing access is not claimed quiescent until explicitly
+                # stopped. Once stopped, the actual units must refuse restart.
+                assert ledger.read()["phase"]=="prepared" and not fence.path.exists()
+                f.run("systemctl","stop",*UNITS)
+                for unit in UNITS:
+                    f.run("systemctl","start",unit,check=False)
+                for unit in UNITS:
+                    assert f.run("systemctl","show","-p","ActiveState","--value",unit).stdout.strip() in ("inactive","failed")
+                assert not f.run("/usr/bin/ss","-H","-ltn","sport = :8080").stdout
+                assert f.row(up.WP)["id"]==old
+                mark("pending_journal_restart_refused_before_latch")
+            else:
+                fence.verify_closed(tx)
             mark("SIGKILL_" + label)
             if cold:
                 cold_restart(record,fence)
