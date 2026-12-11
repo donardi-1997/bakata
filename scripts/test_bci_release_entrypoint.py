@@ -85,9 +85,28 @@ class EntrypointTests(unittest.TestCase):
 
     def test_entrypoint_wires_adapter_and_has_no_runpy_bypass(self):
         source = ENTRYPOINT.read_text(encoding="utf-8")
-        self.assertIn("RuntimeAdapter().apply", source)
-        self.assertIn("migration_policy=migration_policy or release_policy", source)
         self.assertNotIn("runpy", source)
+        argv = ["--sha", "a" * 40, "--correlation-id", "c" * 64]
+        with patch.object(self.entrypoint, "RuntimeAdapter") as factory, \
+             patch.object(self.entrypoint, "main", return_value=2) as main:
+            instance = factory.return_value
+            self.assertEqual(self.entrypoint.entrypoint(argv), 2)
+            factory.assert_called_once_with()
+            main.assert_called_once_with(
+                argv, runtime_apply=instance.apply,
+                runtime_preflight=instance.release_preflight,
+                migration_policy=self.entrypoint.release_policy, smoke=None)
+
+    def test_injected_runtime_does_not_construct_production_adapter(self):
+        callback = lambda release: None
+        policy = lambda release: "backward-compatible"
+        with patch.object(self.entrypoint, "RuntimeAdapter") as factory, \
+             patch.object(self.entrypoint, "main", return_value=0) as main:
+            self.assertEqual(self.entrypoint.entrypoint([], runtime_apply=callback,
+                                                       migration_policy=policy), 0)
+            factory.assert_not_called()
+            main.assert_called_once_with([], runtime_apply=callback,
+                                         migration_policy=policy, smoke=None)
 
     def test_real_entrypoint_executor_success(self):
         target = release_fixture(self.root / "releases", "a" * 40 + "-digest")
