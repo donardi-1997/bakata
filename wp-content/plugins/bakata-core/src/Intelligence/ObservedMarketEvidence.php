@@ -270,6 +270,10 @@ final class ObservedMarketEvidence
             $research=ObservedResearchRequest::dossierContext($row);
             echo self::productOverview($row,$c,$entries,$research,true);
             ObservedResearchRequest::render($row,$c,$research);
+            require_once __DIR__.'/VisibleCatalogResearch.php';
+            VisibleCatalogResearch::renderGuide($c['title']);
+            require_once __DIR__.'/VisibleTrendRadar.php';
+            VisibleTrendRadar::render($row);
             ObservedCostReviewPanel::render($row,$c,time());
             echo '<section class="bk-card" id="bk-product-add-reference"><h2>Registrar referencia de mercado</h2><p>Referencias manuales sin equivalencia confirmada. No se consulta ninguna URL desde el servidor ni se calculan márgenes o demanda.</p>';
             $messages=['saved'=>'Referencia guardada.','replay'=>'La referencia ya estaba guardada.','invalid'=>'Datos inválidos, cupo agotado o la observación cambió. Revisa el formulario.','unavailable'=>'No se confirmó el guardado.'];

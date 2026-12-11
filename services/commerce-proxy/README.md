@@ -1,0 +1,79 @@
+# Bakatá commerce proxy — C1 candidate (not deployment-ready)
+
+This independent namespace contains Squid, Unbound and nftables. It does not
+import Intelligence code, credentials, networks or rules. Only
+`CONNECT api.dropi.co:443` with the `wordpress` proxy identity is allowed.
+No public port is published. WordPress joins only the **internal** app network
+at `172.30.246.3`; the gateway is `.2`. Overlap checks are mandatory.
+
+## Build and safety
+
+```sh
+docker build --pull=false -t bakata-commerce-proxy:c1 services/commerce-proxy
+python scripts/test_bci_commerce_proxy.py -v
+docker run --rm --network none --cap-add NET_ADMIN \
+  --entrypoint /usr/bin/python3 \
+  --mount type=bind,source="$PWD/services/commerce-proxy",target=/opt/commerce,readonly \
+  bakata-commerce-proxy:c1 /opt/commerce/test_kernel.py
+```
+
+The base is digest-pinned. Squid, Unbound, nftables, dnspython and OpenSSL
+versions are pinned; `/opt-packages.lock` captures all installed dependencies.
+Rebuilds still require a new image digest and review (APT transitives may change).
+Do not deploy a tag. Record the built image ID, archive SHA and package list;
+transport the verified archive using existing infrastructure, not new AWS.
+
+Secrets are externally provisioned, never committed:
+
+* `proxy.pem`, `proxy.key`: proxy server certificate and key for
+  `bakata-commerce-proxy`; independent commercial CA.
+* `proxy-users`: NCSA-compatible password hash for user `wordpress`.
+* Client trust CA and proxy credential: mounted into WordPress separately,
+  readable only by its PHP identity and operator. No provider key in proxy.
+
+Proxy TLS authenticates the proxy; Basic authentication runs **inside** TLS.
+No interception/SSL-bump. TLS peer and hostname verification of Dropi must be
+enforced by the WP adapter even when the vendor passes `sslverify=false`.
+The initial Requests test exposed that `curl.before_send` alone is insufficient:
+Requests subsequently reapplies `verify=false`. Do not enable WP integration
+until option normalization and final transport are tested together.
+
+Unbound is loopback-only, forwards to exactly `1.1.1.1`/`1.0.0.1` (these
+upstreams require explicit review for the installation environment). It does not
+claim DNSSEC validation in this candidate. The DNS controller publishes only
+Dropi A answers after public-IP validation AND atomic nft set replacement.
+AAAA returns no address. Invalid/mixed private answers fail closed. Minimum
+chain TTL bounds kernel element expiry; DNS failures immediately empty the set.
+Even a crashed controller cannot extend kernel TTL. Expired connections already
+established may last up to Squid's five-minute client lifetime.
+
+## Lifecycle / rollback
+
+`manage.py install|uninstall|status` requires exact reviewed SHA, immutable image,
+WordPress container, external secrets directory and evidence directory.
+Installation refuses WP attached to any non-internal network, snapshots network
+identity/config hash once, starts gateway without rebuilding/pulling, checks
+the kernel guard and then connects WP. It **does not yet install HTTP integration
+or the systemd unit**. The unit template owns foreground Compose; Docker's
+restart policy must stay `no`, avoiding an out-of-order daemon restart.
+
+Uninstall stops gateway before disconnecting WP, then removes only Compose-owned
+objects. Never flush host rules, restore MariaDB, edit Intelligence guards or
+touch scheduler. WP integration rollback is separate and must restore its exact
+previous bytes before declaring full uninstall. Safe rollback loses Dropify
+availability but preserves isolation.
+
+Health is fail-closed DNS/IP-set freshness; daemon exit stops the service.
+Controller logs only status/count/TTL; Squid access/cache logs are disabled.
+Docker logs rotate. TLS denials/latency metrics still need integration: do not
+claim full observability from the current healthcheck.
+
+## Remaining deployment gates
+
+* WP HTTP adapter reviewed with A4, paths/methods and capabilities; no order/import.
+* Full gateway topology tests: auth, DNS filtering, TTL failure/recovery, Docker
+  and host cold boot, install/uninstall twice, rollback, protected routes.
+* Automated secret issuance/permissions, systemd installation and complete receipt.
+* Full CI success of exact SHA and independent A1 review.
+* Operator explicitly authorized PROD, but this does not waive technical gates.
+  Coming soon, TEST, MP, Intelligence and Action Scheduler remain unchanged.
