@@ -24,6 +24,7 @@ import bakata_c1_swap_journal as j
 import bakata_c1_writer_containment as writers
 import bakata_prod_release_executor as outer
 import bakata_prod_upstream as up
+from bakata_c1_descriptor import require_boot_clear
 from bakata_c1_access_fence import AccessFence
 from bakata_c1_native_backend import NativeBackend
 
@@ -35,6 +36,7 @@ ROOT = Path("/var/lib/docker/volumes") / VOLUME / "_data"
 LOADER = "000-bakata-c1-first-release.php"
 COMPANION_DIR = "bakata-c1-bridge"
 GUARD = COMPANION_DIR + "/guard.php"
+LOADER_SHA = "d9fc06456788704d7d2711bb3d38d2c736b6cf40d8230edb4279227ab73fa47c"
 GUARD_SHA = "b01094e9a84ef3a20ded8d76e8ff71b303d0529e042a3b092fa20671363dbb79"
 ROOT_UID = 0
 PHP_UID = 33
@@ -102,7 +104,7 @@ def validate_policy(value, prepared):
         and isinstance(value["review"],str) and bool(value["review"].strip())
         and prepared["phase"]=="prepared" and value["prepared"]==prepared
         and value["allow_custody_remediation"] is True
-        and j.is_id(value["config_sha256"]) and j.is_id(value["loader_sha256"])
+        and j.is_id(value["config_sha256"]) and value["loader_sha256"]==LOADER_SHA
         and value["guard_sha256"]==GUARD_SHA,"c1-bridge-policy-invalid")
     b=value["backup"]
     j.require(type(b) is dict and set(b)=={"name","manifest_sha256","receipt_sha256"}
@@ -131,11 +133,15 @@ def expected_tree(policy):
     })
 
 
+def verify_ancestors(root):
+    for path in root.parents:
+        metadata(path,directory=True,allowed=(ROOT_UID,))
+
+
 def inspect_layout(root, policy, *, installed=False):
     """Do not treat root-owned MU files below PHP-writable parents as safe."""
     allowed=(ROOT_UID,) if installed else (ROOT_UID,PHP_UID)
-    for path in root.parents:
-        metadata(path,directory=True,allowed=(ROOT_UID,))
+    verify_ancestors(root)
     for path in (root,root/"wp-content"):
         metadata(path,directory=True,allowed=allowed,mode=0o755)
     raw=read_file(root/"wp-config.php",allowed=allowed)
@@ -253,6 +259,8 @@ def enroll_stopped(*, prepared):
     """
     j.require(os.geteuid()==0 and Path("/proc/sys/kernel/hostname").read_text().strip()==up.HOST,
               "c1-bridge-wrong-host")
+    j.require(outer.LOCK.is_file() and not outer.LOCK.is_symlink(),
+              "c1-bridge-lock-unavailable")
     with outer.operations_lock():
         raw=host.read_private(POLICY,private=True)
         policy=validate_policy(json.loads(raw,object_pairs_hook=j.unique),prepared)
@@ -262,6 +270,10 @@ def enroll_stopped(*, prepared):
         j.require(ledger.read() is None and not os.path.lexists(outer.MARKER)
                   and not os.path.lexists(ledger.path.parent/"initial-activation.json"),
                   "c1-bridge-concurrent-transaction")
+        j.require(outer.activation_state(outer.ACTIVATION)=="active",
+                  "c1-bridge-existing-runtime-required")
+        require_boot_clear(ledger=ledger,outer_path=backend.outer_path,marker=outer.MARKER,
+                           policy_present=True,current=backend.current.resolve(strict=True))
         def verify_stopped():
             j.require(host.read_private(POLICY,private=True)==raw,"c1-bridge-policy-drift")
             host.verify_host()
