@@ -65,7 +65,12 @@ def curl(auth="wordpress:fixture-only", url="https://api.dropi.co/", direct=Fals
             args += ["--proxy-user", auth]
     args += ["--cacert", "/fixture/provider.pem", url]
     p = docker(*args, timeout=15, check=False)
-    return p.returncode, p.stdout.strip()
+    result = (p.returncode, p.stdout.strip())
+    # Synthetic fixture only; no production tokens or credentials in stderr.
+    if result != (0, "200 200") and auth == "wordpress:fixture-only" and not direct and url == "https://api.dropi.co/":
+        print(json.dumps({"probe": "authenticated_connect", "exit": p.returncode,
+                          "http": p.stdout.strip(), "error": p.stderr[-350:]}), flush=True)
+    return result
 
 
 def ready():
@@ -215,8 +220,20 @@ if __name__ == "__main__":
         receipt["status"] = "FAIL"
         receipt["error"] = str(exc)[:1000]
         print(receipt["error"], flush=True)
-        logs = docker("logs", "--tail", "60", GATEWAY, check=False)
-        print((logs.stdout + logs.stderr)[-6000:], flush=True)
+        for name in (GATEWAY, CLIENT, PROVIDER):
+            state = docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}", name, check=False)
+            print(json.dumps({"container": name, "state": state.stdout.strip()}), flush=True)
+            logs = docker("logs", "--tail", "60", name, check=False)
+            print((logs.stdout + logs.stderr)[-6000:], flush=True)
+        for argv in [
+            ["exec", CLIENT, "getent", "hosts", "bakata-commerce-proxy"],
+            ["exec", GATEWAY, "/usr/bin/python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1',8443),2); s.close(); print('listener open')"],
+            ["exec", GATEWAY, "nft", "list", "table", "inet", "commerce"],
+            ["exec", GATEWAY, "squid", "-k", "parse", "-f", "/etc/commerce/squid.conf"],
+        ]:
+            probe = docker(*argv, check=False, timeout=15)
+            print(json.dumps({"diagnostic": argv[2:4], "exit": probe.returncode,
+                              "output": (probe.stdout + probe.stderr)[-3000:]}), flush=True)
         raise
     finally:
         cleanup()
