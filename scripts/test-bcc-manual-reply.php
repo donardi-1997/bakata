@@ -1,0 +1,30 @@
+<?php
+declare(strict_types=1);
+foreach(['Config','Meta','Store','Policy','Outbox'] as $file)require __DIR__.'/../wp-content/plugins/bakata-core/src/WhatsApp/'.$file.'.php';
+use Bakata\Core\WhatsApp\{BudgetGuard,CircuitBreaker,Config,Dispatcher,FixedClock,ManualReply,Migrator,PdoDb,Policy,SimulatedSender,Store};
+function co(bool $ok,string $label):void{if(!$ok)throw new RuntimeException('BCC manual: '.$label);}
+$db=PdoDb::memory();$clock=new FixedClock(1700000000);
+$secrets=static fn($n)=>in_array($n,['HASH_KEY','ACCESS_TOKEN'],true)?'fixture-only':null;
+$config=new Config(['live_send'=>true,'phone_number_id'=>'123456789','attention_window'=>'always','monthly_budget_minor'=>10000],$secrets);
+(new Migrator($db))->migrate();$store=new Store($db,$clock,$config);$policy=new Policy($store,$config,$clock);
+$contact=$store->contact('CO.manual',null);$conversation=$store->conversation((int)$contact['id']);$id=(int)$conversation['id'];
+$manual=new ManualReply($store,$policy,$config);
+$key='12345678-1234-1234-1234-123456789012';
+co($manual->enqueue($id,7,$key,'Hola')['reason']==='operator_not_assigned','AI mode denied');
+$store->setMode($id,'human',7,'fixture');
+co($manual->eligibility($id,7)==='service_window_unknown','missing provider evidence denied');
+$store->addMessage($conversation,'in','text','fixture','customer','wamid.manual');
+$store->receive(['key'=>'msg:wamid.manual','kind'=>'message','wamid'=>'wamid.manual','timestamp'=>$clock->now(),'phone_number_id'=>'123456789']);
+foreach($store->claim('inbox') as $job)$store->inboxDone($job);
+co($manual->eligibility($id,8)==='operator_not_assigned','different operator denied');
+co((new ManualReply($store,$policy,new Config([], $secrets)))->eligibility($id,7)==='live_send_disabled','live flag off denies queue');
+co($manual->enqueue($id,7,$key,'Hola')['reason']==='queued','manual queue allowed');
+co($manual->enqueue($id,7,$key,'Hola')['reason']==='duplicate','duplicate request not enqueued twice');
+co(count($store->history($id))===2,'one outbound history record');
+$store->setMode($id,'ai',null,'fixture');
+$sender=new SimulatedSender();
+$dispatcher=new Dispatcher($store,$policy,$config,$clock,$sender,new CircuitBreaker($store,$config,$clock),new BudgetGuard($store,$config));
+co($dispatcher->run()['blocked']===1&&$sender->sent===[],'ownership rechecked before send');
+$store->setMode($id,'human',7,'fixture');$clock->advance(86400);
+co($manual->eligibility($id,7)==='service_window_expired','exact service-window boundary denied');
+echo "BCC manual reply: OK\n";
