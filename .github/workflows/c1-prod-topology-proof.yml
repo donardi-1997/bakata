@@ -22,3 +22,58 @@ jobs:
           git checkout --detach 7f1ccb3530c49ef5cf34ea502f6cbcc4d535fd40
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_prod_topology.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
+  journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify durable journal and interrupted writer recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach 0d7571caef34604207f7cdbc9b3103765ac62263
+          test "$(git rev-parse HEAD)" = 0d7571caef34604207f7cdbc9b3103765ac62263
+          python3 -m unittest discover -s scripts -p test_bci_c1_swap_journal.py -v
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import bakata_c1_swap_journal as c1
+          from test_bci_c1_swap_journal import record, ident, plan
+
+          child = """
+          import os, sys
+          from pathlib import Path
+          import bakata_c1_swap_journal as c1
+          from test_bci_c1_swap_journal import record, ident
+          journal = c1.Journal(Path(sys.argv[1]))
+          row = journal.begin(record())
+          for phase in c1.PHASES[1:]:
+              if row["phase"] == sys.argv[2]:
+                  break
+              row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None)
+          os.kill(os.getpid(), 9)
+          """
+          for phase in c1.PHASES:
+              with tempfile.TemporaryDirectory() as directory:
+                  path = Path(directory) / "transaction.json"
+                  result = subprocess.run([sys.executable, "-c", child, str(path), phase])
+                  assert result.returncode == -9
+                  row = c1.Journal(path).read()
+                  assert row["phase"] == phase
+                  assert row["old_policy"] == record()["old_policy"]
+                  assert path.stat().st_mode & 0o777 == 0o600
+                  if phase == "committed":
+                      recovered = plan(row, {"canonical": ident(9), "previous": ident(2), "next": None},
+                                       dict(row["old_policy"], wordpress_id=ident(9)),
+                                       pointer_release=row["new_release"])
+                      assert recovered["state"] == "verify-committed"
+                  else:
+                      assert plan(row)["state"] == "rollback-required"
+                  print("C1_JOURNAL_SIGKILL", phase, "PASS", flush=True)
+          PY
