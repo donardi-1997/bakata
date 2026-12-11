@@ -23,7 +23,7 @@ from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "bcb2b048182feb6b4d913f7a54176657e06ad07e"
+f.TOPOLOGY = "6f72e53e56e41cfcfdba915173badbed99b0184d"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 BOOT_LOCK = Path("/run/lock/bakata-c1-native-boot-proof.lock")
@@ -329,6 +329,7 @@ def integrated_trial(fixture, old, new, phase, cold=False):
         _, status = os.waitpid(pid, 0)
         assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, phase
         assert marker.exists()
+        assert marker.read_bytes() == outer.c1_marker_bytes(record["transaction"])
         decision = outer.read_journal(root/"outer.json")
         assert decision["state"] == ("succeeded" if phase in ("outer-terminal", "committed", "archive-sealed", "archive-cleared") else "verifying")
         if cold:
