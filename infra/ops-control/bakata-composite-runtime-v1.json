@@ -1,0 +1,58 @@
+{
+  "schema": "bakata-composite-runtime-contract-v1",
+  "version": 1,
+  "status": "proposed",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "managed_node": "mi-071156ed6317fad48",
+  "release": {
+    "root": "/srv/bakata/releases",
+    "current": "/srv/bakata/current",
+    "pointer": "absolute-symlink",
+    "pointer_owner": "root",
+    "manifest": "runtime-manifest.json",
+    "manifest_schema": "bakata-composite-runtime-v1",
+    "immutable": true
+  },
+  "identity": {
+    "containers": {
+      "wordpress": {
+        "name": "bakata-recovery-wp-v3-20261208",
+        "image": "sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5",
+        "purpose_label": "isolated-wp-recovery"
+      },
+      "database": {
+        "name": "bakata-recovery-db-v3-20261208",
+        "image": "sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
+      }
+    },
+    "network": {
+      "name": "bakata-recovery-internal-v3-20261208",
+      "internal": true,
+      "driver": "bridge"
+    },
+    "volumes": {
+      "wordpress": "bakata-recovery-wp-data-v3-20261208",
+      "database": "bakata-recovery-db-data-v3-20261208"
+    }
+  },
+  "startup": {
+    "order": ["database", "wordpress"],
+    "checks": ["database-ready", "wordpress-http", "wordpress-db"]
+  },
+  "coordination": {
+    "lock": "/run/lock/bakata-candidate-ops.lock",
+    "installation_marker": "/var/lib/bakata/production/installation-in-progress",
+    "journal": "/var/lib/bakata/production/release-journal.json",
+    "backup_root": "/var/backups/bakata-prod-candidate"
+  },
+  "rollback": {
+    "restore_previous_pointer": true,
+    "verified_backup_required": true,
+    "receipt_required": true
+  },
+  "compatibility": {
+    "host_observer": "read-only host facts and health",
+    "intelligence": "read-only private publication paths"
+  }
+}

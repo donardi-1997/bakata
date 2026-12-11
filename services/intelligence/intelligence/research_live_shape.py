@@ -227,7 +227,7 @@ class ShapeDocker:
             raise RuntimeError("Shape resources remain")
 
 
-def stage_shape(state,plan,docker,deny,*,verify_host):
+def stage_shape(state,plan,docker,deny,*,verify_host,deny_prepared=False):
     """One create-only run; caller holds lifecycle lock. No starts or grants."""
     if os.geteuid()!=0 or type(plan) is not ShapePlan or docker.plan!=plan or deny.binding!=plan.boundary:
         raise ValueError("Exact trusted shape required")
@@ -253,7 +253,14 @@ def stage_shape(state,plan,docker,deny,*,verify_host):
     fd=os.open(state/"shape-intent.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,"wb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
     _sync_directory(state)
-    deny.install()
+    if deny_prepared is True:
+        # Composed lifecycle already installed exact denies and empty lease.
+        deny.verify()
+        deny._bridge_absent()
+    elif deny_prepared is False:
+        deny.install()
+    else:
+        raise ValueError("Explicit deny preparation mode required")
     private=docker.create("network","private",network_args(plan,"private"))
     external=docker.create("network","egress",network_args(plan,"egress"))
     database=docker.create("container","database",fixed_args(plan,"database",private))

@@ -64,6 +64,15 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 create_arguments(self.binding,dict(self.scope,**change),3)
 
+    def test_consecutive_ten_page_scope(self):
+        for page in (4,13):
+            args=create_arguments(self.binding,dict(self.scope,page=page),13,first=4)
+            self.assertIn("BAKATA_PILOT_FIRST=4",args)
+            self.assertIn("BAKATA_PILOT_LAST=13",args)
+        for first,page,last in ((4,3,13),(4,14,13),(4,4,14),(1992,1992,2001)):
+            with self.subTest(first=first,page=page,last=last),self.assertRaises(ValueError):
+                create_arguments(self.binding,dict(self.scope,page=page),last,first=first)
+
 
     def inspected_worker(self):
         b,s=self.binding,self.scope
@@ -72,7 +81,7 @@ class LauncherTests(unittest.TestCase):
             "Config":{"Labels":{"bakata.pilot.role":"worker","bakata.pilot.run":b.run,
                 "bakata.pilot.until":str(b.until),"bakata.pilot.attempt":s["attempt"]},
                 "Env":["BAKATA_RESEARCH_LIVE_PILOT=1","BAKATA_PILOT_RUN="+b.run,
-                    "BAKATA_PILOT_STORE="+s["store"],"BAKATA_PILOT_LAST=3",
+                    "BAKATA_PILOT_STORE="+s["store"],"BAKATA_PILOT_LAST=3","BAKATA_PILOT_FIRST=1",
                     "BAKATA_PILOT_UNTIL="+str(b.until)],
                 "User":"33:33","Tty":False,"OpenStdin":True,
                 "Cmd":["page",s["run"],s["store"],str(s["page"]),s["attempt"]],

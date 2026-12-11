@@ -215,10 +215,12 @@ gzip -dc "$work/database.sql.gz" | docker compose exec -T db sh -ec '
 '
 database_check
 docker compose up -d --wait --wait-timeout 180 wordpress
-docker compose run --rm -T cli wp core is-installed
-docker compose run --rm -T cli wp plugin is-active woocommerce
-docker compose run --rm -T cli wp plugin is-active bakata-core
-docker compose run --rm -T cli wp theme is-active bakata
+# Run the same four independent WP-CLI checks in one disposable CLI container.
+# Each wp invocation is still a separate process; sh -e stops on any failure.
+# Read the helper from the checksum-verified restored release, not a live mount.
+restore_checks_started_ms=$(now_ms)
+docker compose run --rm -T cli sh -eu -s < "$target_root/scripts/restore-drill-verify-state.sh"
+echo "BCI_TIMING restore_state_checks_ms=$(( $(now_ms) - restore_checks_started_ms ))"
 docker compose run --rm -T -e "BAKATA_RESTORE_MARKER=$marker" cli wp eval '
   $marker = get_option("bakata_restore_drill_marker");
   $id = (int) get_option("bakata_restore_drill_order_id");

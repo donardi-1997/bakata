@@ -14,20 +14,65 @@ class ParallelTest(unittest.TestCase):
         self.nightly = NIGHTLY.read_text(encoding="utf-8")
         self.manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
 
+        self.security = (
+            SOURCE.parents[1] / "workflows/security-supply-chain.yml"
+        ).read_text(encoding="utf-8")
+
+    def validate_with_security(self, ci=None, security=None, sources=None):
+        if sources is None:
+            sources = {
+                "ci.yml": ci or self.ci,
+                "security-supply-chain.yml": security or self.security,
+            }
+        return validate(
+            ci or self.ci,
+            self.nightly,
+            self.manifest,
+            sources,
+        )
+
     def test_full_ci_layout_and_coverage_manifest(self):
         result = validate(self.ci, self.nightly, self.manifest)
         self.assertEqual(set(result["validation_jobs"]), VALIDATION_JOBS)
         self.assertGreaterEqual(result["required_steps"], 50)
-        self.assertEqual(result["gate"], "checks (always; exact successful needs set)")
+        self.assertEqual(result["gate"], "checks (always; eight validation lanes plus fail-closed security workflow)")
         self.assertEqual(result["deployment"], "legacy Dev CD retired")
+
+    def test_protected_checks_context_is_unique_across_workflows(self):
+        self.validate_with_security()
+        duplicate = (
+            "name: Unrelated\n"
+            "on: workflow_dispatch\n"
+            "jobs:\n"
+            "  checks:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - run: true\n"
+        )
+        with self.assertRaisesRegex(ValueError, "must be unique"):
+            self.validate_with_security(sources={
+                "ci.yml": self.ci,
+                "security-supply-chain.yml": self.security,
+                "unrelated.yml": duplicate,
+            })
+
+        duplicate_named_job = duplicate.replace(
+            "  checks:\n", "  unrelated:\n    name: checks\n", 1
+        )
+        with self.assertRaisesRegex(ValueError, "must be unique"):
+            self.validate_with_security(sources={
+                "ci.yml": self.ci,
+                "security-supply-chain.yml": self.security,
+                "unrelated.yml": duplicate_named_job,
+            })
 
     def test_serial_control_replays_exact_lanes_in_a_separate_serial_chain(self):
         result = validate_serial_control(self.ci)
         self.assertEqual(
             result["serial_lanes"],
             [
-                "offline_contracts", "backup_restore", "store_runtime",
-                "browser_admin", "browser_catalog", "browser_commerce",
+                "offline_contracts", "backup_restore", "intelligence_runtime", "store_runtime",
+                "browser_admin", "browser_catalog", "browser_commerce", "browser_product_account",
             ],
         )
         self.assertIn("checks remains the required PR gate", result["serial_gate"])
@@ -69,11 +114,11 @@ class ParallelTest(unittest.TestCase):
             validate_serial_control(changed)
 
         changed = self.ci.replace(
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
-            "needs: [serial_offline_contracts, serial_backup_restore, serial_store_runtime, serial_browser_admin, serial_browser_catalog]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce, serial_browser_product_account]",
+            "needs: [serial_offline_contracts, serial_backup_restore, serial_intelligence_runtime, serial_store_runtime, serial_browser_admin, serial_browser_catalog, serial_browser_commerce]",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "gate must evaluate all six serial lane results"):
+        with self.assertRaisesRegex(ValueError, "gate must evaluate all eight serial lane results"):
             validate_serial_control(changed)
 
     def test_missing_coverage_is_rejected(self):
@@ -135,7 +180,7 @@ class ParallelTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fixture command missing in browser_catalog"):
             validate(changed, self.nightly, self.manifest)
         start = self.ci.index("      - name: Prepare published shipping-policy fixture\n")
-        end = self.ci.index("      - name: Browser QA — shop filters and pagination\n", start)
+        end = self.ci.index("      - name: Browser QA — cart quantities, coupon and removal\n", start)
         changed = self.ci[:start] + self.ci[start:end].replace(
             "scripts/footer-fixtures-ci.php",
             "scripts/missing-fixtures-ci.php",
@@ -161,12 +206,52 @@ class ParallelTest(unittest.TestCase):
 
     def test_missing_gate_dependency_is_rejected(self):
         changed = self.ci.replace(
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog, browser_commerce]",
-            "needs: [offline_contracts, backup_restore, store_runtime, browser_admin, browser_catalog]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce, browser_product_account, security_validation]",
+            "needs: [offline_contracts, backup_restore, intelligence_runtime, store_runtime, browser_admin, browser_catalog, browser_commerce]",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "every validation job"):
+        with self.assertRaisesRegex(ValueError, "every validation and security job"):
             validate(changed, self.nightly, self.manifest)
+
+    def test_security_workflow_is_reusable_not_path_filtered(self):
+        filtered = self.security.replace(
+            "  workflow_call:\n",
+            "  pull_request:\n    paths: ['scripts/**']\n  workflow_call:\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be path-filtered"):
+            self.validate_with_security(security=filtered)
+        push_filtered = self.security.replace(
+            "  workflow_call:\n",
+            "  push:\n    paths: ['scripts/**']\n  workflow_call:\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be path-filtered"):
+            self.validate_with_security(security=push_filtered)
+
+    def test_security_aggregate_must_always_validate_every_security_job(self):
+        changed = self.security.replace(
+            "if: ${{ always() && github.event_name != 'schedule' }}",
+            "if: ${{ github.event_name == 'pull_request' }}",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "complete fail-closed evidence gate"):
+            self.validate_with_security(security=changed)
+
+    def test_security_validation_cannot_be_conditionally_skipped(self):
+        changed = self.ci.replace(
+            "  security_validation:\n",
+            "  security_validation:\n    if: github.event_name == 'push'\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "called unconditionally"):
+            self.validate_with_security(ci=changed)
+
+    def test_security_workflow_digest_rejects_unreviewed_scan_changes(self):
+        changed = self.security.replace("trivy image --image-src docker", "trivy image --image-src docker --ignore-unfixed", 1)
+        self.assertNotEqual(changed, self.security)
+        with self.assertRaisesRegex(ValueError, "security workflow content changed"):
+            self.validate_with_security(security=changed)
 
     def test_conditional_validation_job_is_rejected(self):
         changed = self.ci.replace(

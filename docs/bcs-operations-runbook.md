@@ -1,0 +1,127 @@
+# BCS — Runbook operativo
+
+Aplica a Bakatá Customer Service sobre `bakata-core` (WordPress/WooCommerce) y
+al plano asíncrono AWS opcional (`infra/bcs/`). No sustituye el plan GO/NO-GO
+(`docs/bcs-go-no-go.md`).
+
+## 1. Estado y salud
+
+- Bandeja y estado: WordPress Admin → Intelligence → **BCC WhatsApp**
+  (`bakata-bcc-inbox`, capability `manage_woocommerce`).
+- Salud agregada: `Runtime::health()` reporta inbox muerto, outbox
+  fallido/ambiguo y breaker. Una alarma se dispara con
+  `bakata_bcc_alert` cuando `ok=false`.
+- Proyección para Control: opción `bakata_bcs_control_projection` (agregada,
+  sin PII) según `docs/bcs-control-contract.md`.
+
+Lecturas útiles (solo operador autorizado, nunca en logs públicos):
+
+```sql
+SELECT status, COUNT(*) FROM wp_bakata_bcc_inbox GROUP BY status;
+SELECT status, COUNT(*) FROM wp_bakata_bcc_outbox GROUP BY status;
+SELECT k, n, expires_at FROM wp_bakata_bcc_counters;
+```
+
+## 2. Pausa, reanudación y desactivación
+
+| Acción | Mecanismo |
+|---|---|
+| Pausar una conversación | Admin → conversación → Modo `paused` |
+| Tomar control humano | Modo `human` o «Tomar chat»; asigna operador |
+| Devolver a IA | Modo `ai` (sujeto a políticas) |
+| Apagado de emergencia | `BAKATA_BCC_KILL_SWITCH=true` en `wp-config` u opción `bakata_bcc_kill_switch=1` |
+| Desactivar envío | `live_send=false` |
+| Desactivar campañas | `campaigns=false` |
+| Desactivar IA externa | `ai_external=false` |
+| Desactivar escrituras de pedido | `order_writes=false` |
+| Auto-respuesta | `auto_reply=false` (por defecto); aun activa solo **encola** y el Dispatcher aplica consentimiento, ventana, presupuesto y breaker |
+
+Las respuestas del agente se guardan como borradores `suggested` en el historial;
+un operador puede revisarlas antes de que exista cualquier envío.
+
+El kill switch gana sobre todas las banderas. Verificar el estado en la
+pantalla de configuración después de cambiarlo.
+
+## 3. Incidentes frecuentes
+
+### Webhook 403
+- Firma `X-Hub-Signature-256` inválida o `APP_SECRET` distinto.
+- Confirmar que el body se lee crudo (no reserializado) y que el secreto
+  corresponde a la app Meta correcta.
+- Nunca registrar el body ni el secreto.
+
+### Webhook 400
+- Payload mayor a 3 MiB, JSON inválido o evento no normalizable.
+- Revisar el código de error, no el contenido del mensaje.
+
+### Envío `ambiguous`
+- Timeout o corte durante el envío: el mensaje pudo entregarse.
+- **No reintentar a ciegas.** Conciliar con el `wamid`/estado de Meta o
+  contactar al cliente con el historial. El outbox queda bloqueado para revisión.
+
+### Envío `failed`
+- Error definitivo de Meta (plantilla, ventana, número inválido, política).
+- Corregir la causa y crear un nuevo intento con clave distinta; no reutilizar
+  la clave fallida.
+
+### Breaker abierto
+- `breaker:open` activo tras fallos repetidos. Detener envíos, diagnosticar el
+  proveedor/JWT/HTTP, esperar el cooldown y verificar un envío exitoso.
+
+### Inbox muerto
+- Evento agotó 5 intentos. Revisar el error redactado y el tipo de evento;
+  reprocesar solo tras corregir la causa.
+
+### Bloqueo de identidad
+- Un contacto acumuló 5 fallos en 15 minutos (`identity:fail:<id>`).
+- Verificar con el cliente por un canal previo, revisar intentos anómalos.
+  No borrar el contador sin dejar evidencia; expira solo a los 15 minutos.
+
+### Presupuesto de IA
+- `ai_budget_micros_usd=0` o agotado: el sistema responde con reglas.
+- Cuota diaria: `ai_daily_call_cap` (0 desactiva IA); contador `ai:calls:day`.
+- Caché de respuestas: `ai_cache_ttl` en segundos (0 = apagada). Solo cachea texto sin correos ni teléfonos; un hit no consume cuota ni presupuesto. Claves `ai:cache:<sha256>` en la tabla `meta`.
+- Circuit breaker de IA: `ai:breaker:open` tras fallos consecutivos; se cierra con
+  un éxito tras el cooldown. Mientras esté abierto se usa el fallback determinista.
+- Revisar gasto medido (`AiBudget::spent()`), modelos permitidos y límites.
+  No ampliar presupuesto ni cuota sin autorización.
+
+### DLQ con mensajes
+- Alarma `bakata-bcs-<env>-dead-letter`.
+- Revisar mensajes (operador autorizado), corregir la causa y reencolar solo
+  los seguros. Los ambiguos requieren conciliación.
+
+## 4. Privacidad
+
+- Exportar: Herramientas → Exportar datos personales (integración nativa).
+- Borrar: Herramientas → Borrar datos personales o Admin BCC → anonimizar.
+- Retención: cron diario `bakata_bcc_retention` según `retention_days`.
+- Supresión: STOP/BAJA se aplica antes de IA; `RESUME` reanuda marketing.
+- Los logs y auditoría no deben contener teléfonos, correos, nombres ni
+  cuerpos de mensaje. La auditoría solo guarda códigos y conteos.
+
+## 5. Despliegue y rollback
+
+- Código WordPress: release inmutable de BPR/BCO con backup, smoke y rollback
+  (ver `docs/bakata-control.md`). No editar en el host.
+- Plano serverless: desplegar `infra/bcs/serverless.yaml` solo con
+  `Activation=true` y artefacto inmutable aprobado; rollback desplegando
+  `Activation=false` o eliminando el stack tras revisar la DLQ.
+- Nunca desplegar desde un checkout sucio ni sin Full CI verde del SHA exacto.
+
+## 6. Alertas y escalamiento
+
+| Condición | Severidad | Responsable |
+|---|---|---|
+| Outbox ambiguo o inbox muerto | Alta | Operador de comercio |
+| Breaker abierto o envío real fallando | Alta | Operador + Agente 1 |
+| DLQ con mensajes | Media | Agente 1 / operador |
+| Presupuesto de IA agotado | Media | Operador comercial |
+| Intentos de identidad anómalos | Media | Seguridad / operador |
+
+Control Bakatá recibe la proyección agregada; no recibe conversaciones.
+
+## 7. Evidencia
+
+Cada incidente debe dejar: fecha UTC, código de motivo, estados antes/después,
+acción tomada y enlace al run de CI o ticket. Sin datos personales.

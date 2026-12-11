@@ -1,3 +1,4 @@
+import {fileURLToPath} from 'node:url';
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFile,mkdir} from "node:fs/promises";
@@ -19,11 +20,29 @@ try{
   const data={
     captured:"2026-12-06T20:00:00Z",instance_count:2,scope:"aws-inventory-only",deploy_enabled:false,
     environments:[
-      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-dev-2gb",tag:"development",state:"running",network:"verified",snapshots:1},
+      {environment:"production",label:"Producción",desired:"bakata-prod-2gb",actual:"bakata-prod-2gb",tag:"production",state:"running",network:"verified",snapshots:1},
       {environment:"qa",label:"Pruebas",desired:"bakata-qa-2gb",actual:"<script>fixture</script>",tag:"qa",state:"running",network:"verified",snapshots:0}
-    ]
+    ],
+    github:{state:"available",auth:"public",captured:"2026-12-09T12:00:00Z",page:1,per_page:30,next_page_estimate:null,
+      commits:[{sha:"c".repeat(40),short:"c".repeat(12),message:"feat: fixture commit",author:"donardi-1997",
+        date:"2026-12-09T11:00:00Z",ci:{state:"success",run_id:70,attempt:1},artifact:"listed",
+        deployed_to:["production"],full_ci_verified:false}],
+      deployed:{production:{target:"production",deployment_id:4,sha:"c".repeat(40),state:"success",created_at:"2026-12-09T10:00:00Z"},
+        qa:{target:"qa",deployment_id:null,sha:null,state:"none",created_at:null}},
+      targets:{production:{label:"Producción",activation:"blocked",workflow:"ops-deploy.yml"},
+        qa:{label:"Pruebas",activation:"paused",workflow:"qa-deploy.yml"}},
+      scope:"read-only-inventory",deploy_enabled:false}
   };
-  const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  data.bcs={state:"fresh",generated_at:1765000000,document:{schema:"bakata-bcs-control-v1",generated_at:1765000000,health:{ok:true},
+  conversations:{total:5,open:2,human:1,handoffs:1},messages:{recorded:40,failed:1,ambiguous:0},
+  quality:{ai_fallbacks:2},commerce:{cost_minor:150,profitability_minor:null},activation:{whatsapp_send:false,campaigns:false}}};
+data.action_scheduler={state:"fresh",pending:3,past_due:1,failed:0,runner:"disabled",policy_hold:0,last_execution:null,alerts:[]};
+data.agents={state:"fresh",captured:1765000000,counts:{active:2,blockers:1,pending:5,registered:4},agents:[
+  {id:"A1",registered:true,active_session:true,task:"control",blockers:0,pending_messages:2},
+  {id:"A2",registered:true,active_session:false,task:"intelligence",blockers:1,pending_messages:3},
+  {id:"A6",registered:true,active_session:"unknown",task:"payments",blockers:0,pending_messages:0},
+  {id:"A12",registered:true,active_session:false,task:"future agent",blockers:0,pending_messages:0}]};
+const csp="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' "+auth+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   const json=(route,body,status=200,headers={})=>route.fulfill({status,contentType:"application/json",headers:{"cache-control":"no-store",...headers},body:JSON.stringify(body)});
   // A synthetic document performs navigation, so each subsequent request
   // is independently intercepted; do not rely on mocked HTTP redirect chains.
@@ -63,7 +82,7 @@ try{
       if(mode==="unavailable")return json(route,{error:"inventory_unavailable"},503);
       if(mode==="duplicate")return json(route,{...data,environments:[data.environments[0],data.environments[0]]});
       if(mode==="stale")return json(route,{...data,p0:{state:"stale",captured:"2020-01-01T00:00:00Z"},p1:{state:"stale",captured:"2020-01-01T00:00:00Z"},p2:{state:"stale",captured:"2020-01-01T00:00:00Z"}});
-      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure"}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
+      return json(route,{...data,p0:{state:"fresh",captured:new Date().toISOString(),production:{wordpress:"healthy",database:"healthy",storefront:mode==="critical-alert"?"unhealthy":"healthy",woo_store_api:"unknown",commit:"a".repeat(40),commit_basis:"mounted-checkout",catalog:mode==="missing-catalog"?null:{source:"wp-visible-catalog",scope:"production",mode:"observed-visible",captured:mode==="stale-catalog"?"2020-01-01T00:00:00Z":new Date().toISOString(),products:mode==="empty-catalog"?0:12,observations:mode==="empty-catalog"?0:24,latest_observation:mode==="empty-catalog"?null:new Date(Date.now()-(mode==="old-catalog"?90000000:3600000)).toISOString()},resources:{captured:mode==="stale-resources"?"2020-01-01T00:00:00Z":new Date().toISOString(),cpu_pct:0,memory_pct:52,root_disk_pct:79,uptime_seconds:90000}},workflows:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",event:mode==="pr-ci"?"pull_request":"push",run_attempt:1,history:[{workflow:"foundation",run_id:42,head_sha:"b".repeat(40),status:"completed",conclusion:"success",run_started_at:new Date(Date.now()-120000).toISOString(),updated_at:new Date().toISOString(),run_attempt:1},{workflow:"foundation",run_id:41,head_sha:"c".repeat(40),status:"completed",conclusion:"failure",event:"push",run_attempt:1}]}]},p1:{state:"fresh",captured:new Date().toISOString(),release:{decision:"blocked"},repository:{captured:mode==="stale-repository"?"2020-01-01T00:00:00Z":new Date().toISOString(),main:{sha:"b".repeat(40)},store_artifacts:[{scope:"inventory-only",sha:"b".repeat(40),builder_sha:"d".repeat(40),run_id:55,attempt:2,publisher_state:"success",artifact_state:"listed",artifact_id:56,github_digest:"sha256:"+"e".repeat(64),expires_at:new Date(Date.now()+(mode==="expired-store"?-1000:86400000)).toISOString()}],census_artifact:{scope:"inventory-only",sha:"b".repeat(40),artifact_state:"listed",run_id:42,attempt:1,ci_state:"success"},pulls:[{number:254,draft:true,base:"main",updated_at:new Date().toISOString()}],release:{id:42,tag:"v3.0.0",published_at:new Date().toISOString()}},backup:{state:"inventory-complete",count:17,latest:"2026-12-07T08:01:44Z",files:6,bytes:55998100},costs:{scope:"account",metric:"UnblendedCost",start:"2026-12-01",end_exclusive:"2026-12-07",estimated:true,usd_micros:2000000,services:[{service:"lightsail",usd_micros:2000000}],billing_captured:mode==="stale-billing"?"2020-01-01T00:00:00Z":new Date().toISOString(),daily:Array.from({length:6},(_,i)=>({date:"2026-12-0"+(i+1),usd_micros:i===0?2000000:0,estimated:true}))}},p2:{state:"fresh",captured:new Date().toISOString(),agents:{scope:"qa",schedule:"DISABLED",executions:{sample_count:10,counts:{RUNNING:0,SUCCEEDED:10,FAILED:0,TIMED_OUT:0,ABORTED:0,PENDING_REDRIVE:0},latest_start:"2026-12-05T22:44:44Z"},alarms:{"runtime-errors":"ALARM"}}}});
     }
     if(u.origin===auth&&u.pathname==="/logout"&&req.method()==="GET"){
       logoutCount++;assert.equal(u.searchParams.get("logout_uri"),origin+"/");
@@ -80,7 +99,7 @@ try{
       console.error("Fixture diagnostics",JSON.stringify({origin:new URL(page.url()).origin,
         status:await page.locator("#status").textContent({timeout:1000}).catch(()=>null),
         exchangeCount,overviewCount,logoutCount,unexpected,errors}));
-      await page.screenshot({path:new URL("failure.png",reports).pathname}).catch(()=>{});
+      await page.screenshot({path:fileURLToPath(new URL("failure.png",reports))}).catch(()=>{});
       throw error;
     }
   };
@@ -91,7 +110,7 @@ try{
   await waitStatus("Acceso requerido.");
   assert.equal(overviewCount,0);
   assert.equal(await cards.count(),0);
-  await page.screenshot({path:new URL("login-desktop.png",reports).pathname});
+  await page.screenshot({path:fileURLToPath(new URL("login-desktop.png",reports))});
   await page.goto(origin+"/?code=fixture-code&state=wrong");
   await waitStatus("No fue posible completar el acceso.");
   assert.equal(exchangeCount,0);assert.equal(overviewCount,0);
@@ -106,16 +125,95 @@ try{
   assert.match(await page.locator("#capture").innerText(),/Colombia/);
   assert.match(await page.locator("#summary").innerText(),/cada minuto/);
   const nav=page.getByRole("navigation",{name:"Navegación operativa"});
-  assert.equal(await nav.getByRole("link").count(),7);
+  assert.equal(await nav.getByRole("link").count(),12);
   for(const a of await nav.getByRole("link").all()){
     const target=await a.getAttribute("href");
     assert.match(target,/^#[a-z0-9-]+$/);
     assert.equal(await page.locator(target).count(),1);
   }
+  const releases=page.locator("#releases");
+  const config=page.locator("#config");
+  assert.match(await config.innerText(),/Configuración del portal/);
+  assert.match(await config.innerText(),/Solo lectura · despliegues deshabilitados/);
+  assert.match(await config.innerText(),/Activación: bloqueada/);
+  assert.match(await config.innerText(),/Activación: pausada/);
+  assert.match(await config.innerText(),/Público \(sin credencial\)/);
+  assert.match(await page.locator("#freshness").innerText(),/P0 fresca · P1 fresca · P2 fresca · GitHub pública/);
+  const bcs=page.locator("#bcs");
+  assert.match(await bcs.innerText(),/Customer Service \(BCS\)/i);
+  assert.match(await bcs.innerText(),/Conversaciones abiertas/i);
+  assert.match(await bcs.innerText(),/Atención humana/i);
+  assert.match(await bcs.innerText(),/Beneficio: sin COGS/i);
+  assert.match(await bcs.innerText(),/ninguna bandera activa/i);
+  const scheduler=page.locator("#action-scheduler");
+  assert.match(await scheduler.innerText(),/Action Scheduler/);
+  assert.match(await scheduler.innerText(),/Pendientes/);
+  assert.match(await scheduler.innerText(),/Deshabilitado/);
+  assert.match(await scheduler.innerText(),/Solo lectura/);
+  const agents=page.locator("#agents");
+  assert.match(await agents.innerText(),/Agents \(BAB\)/);
+  assert.match(await agents.innerText(),/Sesión activa/);
+  assert.match(await agents.innerText(),/Solo registrado/);
+  assert.match(await agents.innerText(),/A6/);
+  assert.match(await agents.innerText(),/A12/);
+  assert.match(await agents.innerText(),/no implica una sesión activa/);
+  data.bcs=null;
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await bcs.innerText(),/Proyección no disponible/);
+  assert.equal(await releases.locator("[data-target]").count(),2);
+  assert.match(await releases.innerText(),/Versiones y commits de main/);
+  assert.match(await releases.innerText(),/acceso público sin credencial/);
+  assert.match(await releases.innerText(),/feat: fixture commit/);
+  assert.match(await releases.innerText(),/CI exitoso/);
+  assert.match(await releases.innerText(),/Desplegado en: PROD/);
+  assert.match(await releases.locator('#release-environments [data-release-target="production"]').innerText(),/Activación: bloqueada/);
+  assert.match(await releases.locator('#release-environments [data-release-target="qa"]').innerText(),/Activación: pausada/);
+  assert.equal(await releases.locator("#release-commits .commit").count(),1);
+  assert.match(await releases.innerText(),/CI exacto observado: success/);
+  assert.match(await releases.innerText(),/destino futuro/i);
+  assert.match(await releases.locator('[data-target="qa"]').innerText(),/QA sigue en pausa/);
+  assert.match(await releases.locator('[data-target="production"]').innerText(),/SHA distinto/);
+  assert.equal(await releases.getByRole("button").count(),4);
+  for(const button of await releases.getByRole("button").all()) assert.equal(await button.isDisabled(),true);
+  const version=releases.getByLabel("Versión candidata");
+  assert.equal(await version.inputValue(),"b".repeat(40));
+  assert.match(await releases.innerText(),/Intelligence census: Listado/);
+  assert.match(await releases.innerText(),/Artefacto tienda \(BPR\): Listado/);
+  assert.match(await releases.innerText(),/SHA-256 contenedor GitHub/);
+  const prodCommand=releases.getByLabel("Preparar plan para Producción (manual)");
+  const qaCommand=releases.getByLabel("Preparar plan para QA (manual)");
+  assert.match(await prodCommand.inputValue(),/target=production/);
+  assert.match(await qaCommand.inputValue(),/target=qa/);
+  assert.match(await prodCommand.inputValue(),/publisher_run=55 -f publisher_attempt=2 -f expected_artifact_id=56/);
+  assert.match(await prodCommand.inputValue(),/expected_github_digest=sha256:e{64}/);
+  assert.equal(await prodCommand.getAttribute("readonly"),"");
+  mode="expired-store";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await releases.innerText(),/Artefacto tienda \(BPR\): Caducado/);
+  assert.doesNotMatch(await releases.innerText(),/SHA-256 contenedor GitHub/);
+  assert.equal(await prodCommand.count(),0);
+  assert.equal(await qaCommand.count(),0);
+  mode="ok";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  await version.selectOption("c".repeat(40));
+  assert.equal(await prodCommand.count(),0);
+  assert.match(await releases.innerText(),/SHA seleccionado: c{40}/);
+  assert.match(await releases.innerText(),/Intelligence census: sin inventario/);
+  assert.match(await releases.innerText(),/Artefacto tienda \(BPR\): sin inventario/);
+  assert.match(await version.locator("option:checked").innerText(),/failure/);
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.equal(await version.inputValue(),"c".repeat(40));
+  await version.selectOption("b".repeat(40));
+  mode="pr-ci";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
+  assert.match(await releases.innerText(),/CI exacto de main: sin verificar/);
+  assert.equal(await prodCommand.count(),0);
+  mode="ok";
+  await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   await page.getByRole("button",{name:"Modo oscuro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
   assert.equal(await page.getByRole("button",{name:"Modo claro"}).getAttribute("aria-pressed"),"true");
-  await page.screenshot({path:new URL("inventory-dark.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-dark.png",reports)),fullPage:true});
   await page.getByRole("button",{name:"Modo claro"}).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
   assert.match(await page.locator("#p0").innerText(),/Checkout montado de producción/);
@@ -137,15 +235,15 @@ try{
   assert.match(await page.locator("#p1").innerText(),/Despliegue bloqueado/);
   assert.match(await page.locator("#p1").innerText(),/6 \/ 6/);
   assert.match(await page.locator("#p1").innerText(),/Integridad y restauración/);
-  assert.match(await page.locator("#p1").innerText(),/Lightsail/);
-  const forecastCard=page.locator("#p1 .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
+  assert.match(await page.locator("#finops").innerText(),/Lightsail/);
+  const forecastCard=page.locator("#finops .metric").filter({has:page.locator(".label").filter({hasText:/^Proyección de cierre$/i})});
   assert.equal(await forecastCard.count(),1);
   assert.equal(await forecastCard.locator(".label").textContent(),"Proyección de cierre");
   assert.match(await forecastCard.locator("strong").innerText(),/USD\s+10,3333/);
-  assert.equal(await page.locator("#p1 progress").count(),7);
+  assert.equal(await page.locator("#finops progress").count(),7);
   await page.locator("#planning-budget").fill("5");
-  assert.match(await page.locator("#p1").innerText(),/40\.0 %/);
-  assert.match(await page.locator("#p1").innerText(),/Proyección supera la referencia/);
+  assert.match(await page.locator("#finops").innerText(),/40\.0 %/);
+  assert.match(await page.locator("#finops").innerText(),/Proyección supera la referencia/);
   await page.locator("#planning-budget").fill("");
 
   assert.match(await page.locator("#p2").innerText(),/Agentes BBA · QA/);
@@ -161,7 +259,7 @@ try{
   assert.match(await page.locator("#p2").innerText(),/Intelligence es el propietario del embudo/);
   assert.doesNotMatch(await page.locator("#p2").innerText(),/Productos filtrados|Rentabilidad evaluada/);
   assert.equal(await page.locator('#p2 a[href="https://bakata.store/wp-admin/admin.php?page=bakata-funnel"]').count(),1);
-  assert.match(await page.locator("#p2").innerText(),/Errores de runtime: Alarma activa/);
+  assert.match(await page.locator("#alerts").innerText(),/Errores de runtime: Alarma activa/);
   const alerts=page.locator("#alert-center");
   assert.equal(await alerts.locator('[data-level="critical"]').count(),0);
   assert.match(await alerts.locator('[data-level="warning"]').filter({hasText:"Errores de runtime"}).innerText(),/BBA QA/);
@@ -190,18 +288,22 @@ try{
   assert.match(await cards.nth(1).innerText(),/<script>fixture<\/script>/);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   assert.equal(await cards.nth(0).getByRole("link",{name:"Administración"}).getAttribute("href"),"https://bakata.store/wp-admin/");
-  await page.screenshot({path:new URL("inventory-desktop.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-desktop.png",reports)),fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-  await page.screenshot({path:new URL("inventory-mobile.png",reports).pathname,fullPage:true});
+  await page.screenshot({path:fileURLToPath(new URL("inventory-mobile.png",reports)),fullPage:true});
   mode="stale-repository";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
   assert.match(await page.locator("#p1").innerText(),/Sin muestra reciente de pull requests/);
   assert.doesNotMatch(await page.locator("#p1").innerText(),/v3\.0\.0/);
+  assert.match(await releases.innerText(),/CI exacto de main: sin verificar/);
+  assert.equal(await releases.locator("a:not(#release-commits a)").count(),1);
+  assert.equal(await version.inputValue(),"");
+  assert.equal(await version.isDisabled(),true);
   mode="stale-billing";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
-  assert.match(await page.locator("#p1").innerText(),/Facturación vencida/);
-  assert.equal(await page.locator("#p1 progress").count(),0);
+  assert.match(await page.locator("#finops").innerText(),/Facturación vencida/);
+  assert.equal(await page.locator("#finops progress").count(),0);
   for(const state of ["stale-catalog","missing-catalog","empty-catalog"]){
     mode=state;
     await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario actualizado.");
@@ -223,12 +325,15 @@ try{
   assert.doesNotMatch(await page.locator("#p0").innerText(),/Checkout montado de producción/);
   assert.match(await metrics.nth(0).innerText(),/Sin verificar/);
   assert.match(await metrics.nth(1).innerText(),/0 \/ 3/);
+  assert.equal(await releases.locator("a:not(#release-commits a)").count(),0);
+  assert.match(await releases.innerText(),/Sin evidencia suficiente/);
   assert.equal(await page.locator("#finops").count(),1);
   mode="unavailable";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
   assert.equal(await cards.count(),0);
   assert.equal(await page.locator("#capture").innerText(),"");
   assert.equal(await metrics.count(),0);
+  assert.equal(await releases.locator("*").count(),0);
   mode="duplicate";
   await page.getByRole("button",{name:"Actualizar inventario"}).click();await waitStatus("Inventario no disponible.");
   assert.equal(await cards.count(),0);
@@ -249,6 +354,7 @@ try{
   await page.getByRole("button",{name:"Cerrar sesión"}).click();
   await waitStatus("Acceso requerido.");
   assert.equal(logoutCount,1);assert.equal(await cards.count(),0);assert.equal(await metrics.count(),0);
+  assert.equal(await releases.locator("*").count(),0);
   assert.deepEqual(await storage(),{session:[],local:[],url:""});
   assert.deepEqual(unexpected,[]);
   assert.deepEqual(errors,[]);

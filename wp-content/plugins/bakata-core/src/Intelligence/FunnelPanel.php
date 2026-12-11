@@ -13,14 +13,17 @@ final class FunnelPanel
         return $v===null?'Desconocido':'COP '.number_format($v/100,2,',','.');
     }
     /** Local observations are evidence for review, never synthetic fixtures or approval. */
-    public static function observedCandidate(array $row,int $now): array
+    public static function observedCandidate(array $row,int $now,bool $marketEvidence=false,bool $shippingReviewed=false,bool $acquisitionCostReviewed=false): array
     {
         if (isset($row['digest'])&&!hash_equals($row['digest'],hash('sha256',$row['payload']))) throw new \RuntimeException('Observation digest');
         $v=json_decode($row['payload'],true,12,JSON_THROW_ON_ERROR);
         $at=new \DateTimeImmutable($row['observed_at']);
         $identity=hash('sha256',json_encode([$v['store'],$v['external_id']],JSON_THROW_ON_ERROR));
         if (!hash_equals($identity,$row['identity'])) throw new \RuntimeException('Observation identity');
-        $flags=['currency-unverified','acquisition-cost-unknown','variant-unresolved','market-evidence-missing','shipping-cost-unknown'];
+        $flags=['currency-unverified','variant-unresolved'];
+        if (!$acquisitionCostReviewed) $flags[]='acquisition-cost-unknown';
+        if (!$marketEvidence) $flags[]='market-evidence-missing';
+        if (!$shippingReviewed) $flags[]='shipping-cost-unknown';
         $status='review';
         if ($at->getTimestamp()>$now) { $flags[]='future-observation';$status='blocked'; }
         elseif ($now-$at->getTimestamp()>86400) { $flags[]='stale-observation';$status='blocked'; }
@@ -75,17 +78,17 @@ final class FunnelPanel
     private const OBSERVED_SORTS=['recent'=>'Más recientes','price_low'=>'Precio: menor a mayor','price_high'=>'Precio: mayor a menor','stock'=>'Mayor stock','stock_low'=>'Menor stock','spread'=>'Mayor diferencia de precios','price_change'=>'Mayor cambio de precio','stock_change'=>'Mayor cambio de stock'];
     private static function observedFilterForm(array $f): void
     {
-        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">';
+        echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" class="bk-card bk-product-filters"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
         foreach (['bk_q'=>'Producto, ID o SKU','bk_category'=>'Categoría exacta','bk_warehouse'=>'Bodega exacta'] as $k=>$label) {
-            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<br><input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<input id="'.esc_attr($k).'" name="'.esc_attr($k).'" maxlength="120" value="'.esc_attr($f[$k]).'"></label>';
         }
         $choices=['bk_status'=>[''=>'Todos','review'=>'Por investigar','blocked'=>'Retener'],'bk_stock'=>[''=>'Todo el stock','positive'=>'Con stock','zero'=>'Sin stock','unknown'=>'Desconocido'],'bk_sort'=>self::OBSERVED_SORTS];
         foreach (['bk_status'=>'Estado','bk_stock'=>'Disponibilidad','bk_sort'=>'Orden'] as $k=>$label) {
-            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<br><select id="'.esc_attr($k).'" name="'.esc_attr($k).'">';
+            echo '<label for="'.esc_attr($k).'">'.esc_html($label).'<select id="'.esc_attr($k).'" name="'.esc_attr($k).'">';
             foreach ($choices[$k] as $value=>$text) echo '<option value="'.esc_attr($value).'"'.selected($f[$k],$value,false).'>'.esc_html($text).'</option>';
             echo '</select></label>';
         }
-        echo '<div>';
+        echo '<div class="bk-product__actions">';
         submit_button('Aplicar filtros','primary','bk_filter',false);
         echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar</a></div></div></form>';
     }
@@ -116,19 +119,134 @@ final class FunnelPanel
         finally { echo '</section>'; }
     }
 
+    /** Read-only observed ranking publication; never a coverage or sale claim. */
+    /** Observed commercial funnel publication; candidates only, never a sale. */
+    private static function renderCommercialFunnel(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-commercial-funnel"><h3>Embudo comercial observado</h3>';
+        if (!CommercialFunnelPublishedView::enabled()) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+            return;
+        }
+        try { $read=CommercialFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
+        $status=$read['status']??'invalid';
+        if ($status!=='fresh') {
+            echo '<p role="status">Sin publicación fresca del embudo ('.esc_html($status).').</p></section>';
+            return;
+        }
+        $data=$read['data'];
+        echo '<p class="bk-muted">Captura: '.esc_html(gmdate('Y-m-d H:i:s',$data['as_of'])).' UTC · Candidatos comerciales, no productos aprobados.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Identidades','value'=>number_format($data['quality']['identities'],0,',','.'),'hint'=>'Catálogo observado','tone'=>'primary'],
+            ['label'=>'Listos para selección','value'=>number_format($data['selection_ready'],0,',','.'),'hint'=>'Bandas prioritarias o de validación','tone'=>'accent'],
+            ['label'=>'Bloqueados','value'=>number_format($data['policy']['counts']['states']['blocked'],0,',','.'),'hint'=>'Requisito excluyente','tone'=>'error'],
+            ['label'=>'Prioritarios','value'=>number_format($data['policy']['counts']['bands']['priority-candidate'],0,',','.'),'hint'=>'Banda 85-100','tone'=>'success'],
+        ]);
+        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto</th><th>Estado</th><th>Banda</th><th>Total</th><th>Margen bps</th><th>CPA máx</th><th>Equilibrio</th><th>Bloqueos</th></tr></thead><tbody>';
+        foreach ($data['candidates'] as $candidate) {
+            echo '<tr><td>'.esc_html($candidate['title']).'<br><span class="bk-muted">'.esc_html($candidate['product_ref']).'</span></td>'
+                .'<td>'.esc_html($candidate['policy_state']).'</td>'
+                .'<td>'.esc_html($candidate['policy_band']??'Sin clasificar').'</td>'
+                .'<td>'.esc_html($candidate['policy_total']===null?'-':(string)$candidate['policy_total']).'</td>'
+                .'<td>'.esc_html($candidate['margin_bps']===null?'-':(string)$candidate['margin_bps']).'</td>'
+                .'<td>'.esc_html($candidate['max_cpa_minor']===null?'-':self::money($candidate['max_cpa_minor'])).'</td>'
+                .'<td>'.esc_html($candidate['break_even_price_minor']===null?'-':self::money($candidate['break_even_price_minor'])).'</td>'
+                .'<td>'.esc_html(implode(', ',array_slice($candidate['blockers'],0,3))).'</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
+    private static function renderRecommendationPolicy(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-recommendation-policy"><h3>Política de recomendación comercial</h3>';
+        if (!RecommendationPolicyPublishedView::enabled()) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+            return;
+        }
+        try { $read=RecommendationPolicyPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
+        $status=$read['status']??'invalid';
+        if ($status!=='fresh') {
+            echo '<p role="status">Sin informe de candidatos frescos ('.esc_html($status).').</p></section>';
+            return;
+        }
+        $data=$read['data'];
+        $bands=$data['counts']['bands'];
+        $states=$data['counts']['states'];
+        echo '<p class="bk-muted">Política '.esc_html($data['policy_version']).' · '.esc_html(substr($data['policy_sha256'],0,12)).' · '.esc_html(gmdate('Y-m-d H:i:s',$data['as_of'])).' UTC · Candidatos comerciales, no recomendaciones autorizadas.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Candidatos','value'=>number_format(count($data['candidates']),0,',','.'),'hint'=>'Máximo 20','tone'=>'primary'],
+            ['label'=>'Prioritarios','value'=>number_format($bands['priority-candidate'],0,',','.'),'hint'=>'Banda 85-100','tone'=>'accent'],
+            ['label'=>'Para validación','value'=>number_format($bands['validation-candidate'],0,',','.'),'hint'=>'Banda 70-84'],
+            ['label'=>'Bloqueados','value'=>number_format($states['blocked'],0,',','.'),'hint'=>'Requisito excluyente','tone'=>'error'],
+        ]);
+        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>Producto</th><th>Estado</th><th>Banda</th><th>Total</th><th>Bloqueos</th></tr></thead><tbody>';
+        foreach ($data['candidates'] as $candidate) {
+            echo '<tr><td>'.esc_html($candidate['product_ref']).'</td><td>'.esc_html($candidate['state']).'</td>'
+                .'<td>'.esc_html($candidate['band']??'Sin clasificar').'</td>'
+                .'<td>'.esc_html($candidate['total']===null?'-':(string)$candidate['total']).'</td>'
+                .'<td>'.esc_html(implode(', ',array_slice($candidate['blockers'],0,3))).'</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
+    private static function renderObservedRanking(int $now): void
+    {
+        echo '<section class="bk-card" id="bk-observed-ranking"><h3>Ranking observado</h3>';
+        if (!ObservedFunnelPublishedView::enabled()) {
+            echo '<p class="bk-muted">Publicación automática no habilitada.</p></section>';
+            return;
+        }
+        try { $read=ObservedFunnelPublishedView::read(); } catch (\Throwable) { $read=['status'=>'invalid']; }
+        $status=$read['status']??'invalid';
+        if ($status!=='fresh') {
+            echo '<p role="status">Sin publicación observada fresca ('.esc_html($status).').</p></section>';
+            return;
+        }
+        $data=$read['data'];
+        echo '<p class="bk-muted">Captura: '.esc_html(gmdate('Y-m-d H:i:s',$data['as_of'])).' UTC · Cobertura no certificada · Sin autorización comercial.</p>';
+        echo AdminCharts::kpis([
+            ['label'=>'Evaluados','value'=>number_format($data['evaluated'],0,',','.'),'hint'=>'Máximo 60 por página','tone'=>'primary'],
+            ['label'=>'Seleccionados','value'=>number_format(count($data['shortlist']),0,',','.'),'hint'=>'Presupuesto de investigación'],
+            ['label'=>'En revisión','value'=>number_format($data['counts']['review'],0,',','.'),'hint'=>'Requieren datos o decisión','tone'=>'warning'],
+            ['label'=>'Bloqueados','value'=>number_format($data['counts']['blocked'],0,',','.'),'hint'=>'Evidencia inválida o vencida','tone'=>'error'],
+        ]);
+        echo '<div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th>#</th><th>Producto</th><th>Estado</th><th>Stock reportado</th><th>Razones</th></tr></thead><tbody>';
+        foreach ($data['ranking'] as $row) {
+            echo '<tr><td>'.esc_html((string)$row['position']).'</td><td>'.esc_html($row['candidate_id']).'</td>'
+                .'<td>'.esc_html($row['state']).'</td><td>'.esc_html($row['stock_reported']===null?'Desconocido':(string)$row['stock_reported']).'</td>'
+                .'<td>'.esc_html(implode(', ',$row['reasons'])).'</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
     private static function renderObserved(): void
     {
         global $wpdb;
         $page=self::observedPageNumber();
-        echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(admin_url('admin.php?page='.VisibleCatalogPanel::SLUG)).'">Abrir catálogo y filtros</a></p>';
+        echo '<section class="bk-card"><h2>Fase 1 · Candidatos reales observados</h2><p>Entrada del catálogo local, independiente de la publicación sintética. No acredita cobertura global, demanda, costo, moneda, variantes ni autorización comercial.</p><p><a class="button" href="'.esc_url(add_query_arg(array_merge(VisibleCatalogPanel::sharedFilters(self::observedFilters()),['page'=>VisibleCatalogPanel::SLUG]),admin_url('admin.php'))).'">Abrir catálogo y filtros</a></p>';
         $prior=$wpdb->suppress_errors(true);
         try {
             $filters=self::observedFilters();
             $now=time();
             self::renderObservedOverview($now);
+            self::renderObservedRanking($now);
+            self::renderRecommendationPolicy($now);
+            self::renderCommercialFunnel($now);
             $result=VisibleCatalogPanel::observedSearch($filters,$page,$now);
             $page=$result['page'];$pages=$result['pages'];
-            $rows=array_map(static fn($r)=>self::observedCandidate($r,$now),$result['rows']);
+            $rows=[];
+            foreach ($result['rows'] as $r) {
+                $market=false;$shipping=false;$acquisition=false;
+                try { $market=ObservedMarketEvidence::entries($r['identity'])!==[]; } catch (\Throwable) {}
+                try {
+                    $cost=ObservedCostReview::current($r['identity'],$now);
+                    if ($cost['status']==='recorded') {
+                        $shipping=($cost['review']['inputs']['shipping_minor']['value']??null)!==null;
+                        $acquisition=($cost['review']['inputs']['supplier_cost_minor']['value']??null)!==null;
+                    }
+                } catch (\Throwable) {}
+                $rows[]=self::observedCandidate($r,$now,$market,$shipping,$acquisition);
+            }
             self::observedFilterForm($filters);
             echo '<p><strong>Candidatos encontrados: '.esc_html((string)$result['total']).'</strong> · 20 por página</p>';
             $review=count(array_filter($rows,static fn($r)=>$r['status']==='review'));

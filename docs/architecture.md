@@ -65,3 +65,5 @@ La evolución BAA-01..11 y sus criterios verificables están en [baa-progress.md
 ## WhatsApp / conversational commerce
 
 [BCC-01 foundation](whatsapp-foundation.md): simulation-only contracts and receipt design in Bakatá Core; no live provider, database migration or message dispatch enabled.
+
+La evolución BCS se registra en [bcs-backlog.md](bcs-backlog.md). Decisiones: canal Meta Cloud API directa ([ADR BCS-001](bcs-provider-decision.md)), costos reproducibles ([modelo](bcs-cost-model.md)), proyección agregada a Control ([contrato](bcs-control-contract.md)) y activación por gates ([GO/NO-GO](bcs-go-no-go.md)). El plano asíncrono AWS opcional vive en `infra/bcs/` y permanece inactivo por defecto.

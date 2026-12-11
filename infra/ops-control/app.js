@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let config=null, access=null, expires=0, generation=0, expiryTimer=null, pollTimer=null, evidence=null;
 const STORE="bco-pkce-v1";
-let planningBudget="";
+let planningBudget="", selectedRelease=null, selectedArtifact=null, releasePage=1;
 function status(value){$("status").textContent=value;}
 const colombia=new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"medium"});
 function localDate(value){const ms=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(ms)?colombia.format(ms)+" (Colombia)":"Sin verificar";}
@@ -24,6 +24,13 @@ function renderSummary(data){
     metric("Respaldos",b?.state==="inventory-complete"?"Completo":b?"Incompleto":"Sin verificar",b?"Inventario · restauración sin verificar":"Sin inventario reciente"),
     metric("Costos AWS",Number.isSafeInteger(cost?.usd_micros)?money.format(cost.usd_micros/1000000):"Sin verificar",cost?cost.start+" a "+cost.end_exclusive+" (fin exclusivo)"+(cost.estimated?" · estimado":""):"Cuenta completa"),
     metric("Agentes BBA · QA",a?.schedule==="ENABLED"?"Habilitada":a?.schedule==="DISABLED"?"Deshabilitada":"Sin verificar","Programación diaria, no resultados comerciales"));
+  const github=data.github,githubState=github?.state==="available"
+    ? ({app:"App autenticada",public:"pública",injected:"verificada"}[github.auth]||"sin verificar")
+    : github?.auth==="failed"?"fallo de autenticación":"no disponible";
+  const freshness=element("p",["P0 "+(p0?"fresca":"obsoleta"),"P1 "+(p1?"fresca":"obsoleta"),
+    "P2 "+(p2?"fresca":"obsoleta"),"GitHub "+githubState].join(" · "),"note");
+  freshness.id="freshness";
+  panel.append(freshness);
 }
 function toggleTheme(){
   const dark=document.documentElement.dataset.theme!=="dark";
@@ -34,7 +41,7 @@ function toggleTheme(){
 function base64url(bytes){return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
 function random(){return base64url(crypto.getRandomValues(new Uint8Array(32)));}
 function element(tag,value,cls){const el=document.createElement(tag);if(value!=null)el.textContent=String(value);if(cls)el.className=cls;return el;}
-function clearSession(){planningBudget="";alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
+function clearSession(){planningBudget="";selectedRelease=null;selectedArtifact=null;releasePage=1;alertFilter="all";clearTimeout(pollTimer);pollTimer=null;evidence=null;clearTimeout(expiryTimer);expiryTimer=null;generation++;access=null;expires=0;$("overview").hidden=true;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("logout").hidden=true;$("access").hidden=false;}
 function validConfig(c){return c&&c.origin===location.origin&&/^https:\/\/[a-z0-9-]+\.auth\.[a-z0-9-]+\.amazoncognito\.com$/.test(c.authOrigin)&&/^[a-z0-9]{10,128}$/.test(c.clientId)&&(c.loginLanguage===undefined||c.loginLanguage==="es");}
 async function login(){
   if(!config)return;
@@ -171,6 +178,15 @@ function renderRepository(container,data){
   const release=recent?repo.release:null;
   container.append(element("p",release?release.tag+" · "+localDate(release.published_at):"Sin release verificado; no significa que no existan releases."));
   container.append(link("Releases en GitHub","https://github.com/donardi-1997/bakata/releases"));
+  container.append(element("h3","Paquete de Intelligence · inventario de main"));
+  const census=recent?repo.census_artifact:null;
+  const labels={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+  if(census?.scope==="inventory-only"&&validSha(census.sha)&&Number.isSafeInteger(census.run_id)&&census.run_id>0&&Object.hasOwn(labels,census.artifact_state)){
+    const line=element("div",null,"actions");
+    line.append(element("span",labels[census.artifact_state]+" · CI "+census.ci_state+" · intento "+census.attempt),commitLink(census.sha),link("Ver ejecución","https://github.com/donardi-1997/bakata/actions/runs/"+census.run_id));
+    container.append(line);
+  }else container.append(element("p","Sin inventario reciente del paquete de Intelligence.","note"));
+  container.append(element("p","Metadatos únicamente: no certifican la integridad, autorización o instalación del paquete.","note"));
   if(recent)container.append(element("p","Captura del repositorio: "+localDate(repo.captured),"note"));
 }
 function backupAgeLabel(value){
@@ -179,12 +195,200 @@ function backupAgeLabel(value){
   const hours=Math.floor(age/3600000);
   return hours+" h "+Math.floor(age%3600000/60000)+" min"+(age>86400000?" · mayor de 24 h":"");
 }
+// BCO-12: read-only GitHub inventory. CI state never certifies an artifact.
+function renderReleaseCenter(panel,data){
+  const gh=data.github;
+  panel.append(heading("Versiones y commits de main","release-center"));
+  if(!gh||gh.state!=="available"){
+    panel.append(element("p","Inventario GitHub no disponible en este momento; se reintenta en la próxima actualización. No se infiere el estado de los commits ni de los ambientes.","note"));
+    return;
+  }
+  const ciStates={success:"CI exitoso",failed:"CI fallido",running:"CI en ejecución",queued:"CI en cola",none:"Sin CI",unknown:"CI sin verificar"};
+  const artifactStates={listed:"Artefacto listado",missing:"Artefacto ausente",expired:"Artefacto caducado",unknown:"Artefacto sin verificar"};
+  const deployed=gh.deployed||{}, targets=gh.targets||{};
+  const grid=element("div",null,"grid");grid.id="release-environments";
+  for(const id of ["production","qa"]){
+    const target=targets[id]||{}, row=deployed[id]||{};
+    const card=element("article",null,"card");card.dataset.releaseTarget=id;
+    const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[target.activation]||"sin verificar";
+    card.append(element("h3",id==="production"?"Producción (PROD)":"Pruebas (TEST)"),
+      element("p","Activación: "+activation+(target.workflow?" · workflow "+target.workflow:" · sin workflow de despliegue"),"note"));
+    const dl=element("dl");
+    dl.append(element("dt","Versión observada"),element("dd",validSha(row.sha)?row.sha.slice(0,12):"Sin verificar"));
+    dl.append(element("dt","Estado"),element("dd",row.state||"sin verificar"));
+    dl.append(element("dt","Registrada"),element("dd",row.created_at?localDate(row.created_at):"Sin verificar"));
+    card.append(dl);grid.append(card);
+  }
+  panel.append(grid);
+  const list=element("div",null,"commit-list");list.id="release-commits";
+  for(const c of Array.isArray(gh.commits)?gh.commits:[]){
+    if(!c||!validSha(c.sha))continue;
+    const row=element("article",null,"commit");
+    const top=element("div",null,"toolbar");
+    top.append(commitLink(c.sha),element("span",ciStates[c.ci?.state]||"CI sin verificar","note"));
+    row.append(top,element("p",c.message||"Sin mensaje"));
+    const meta=[c.author||"Autor sin verificar",c.date?localDate(c.date):"Fecha sin verificar"];
+    meta.push(Array.isArray(c.deployed_to)&&c.deployed_to.length?"Desplegado en: "+c.deployed_to.map(t=>t==="production"?"PROD":"TEST").join(", "):"Sin despliegue observado");
+    meta.push(artifactStates[c.artifact]||"Artefacto sin verificar");
+    meta.push(c.full_ci_verified===true?"Full CI verificado":"Full CI no verificado en esta vista");
+    row.append(element("p",meta.join(" · "),"note"));
+    list.append(row);
+  }
+  panel.append(list.childElementCount?list:element("p","Sin commits en esta página.","note"));
+  const actions=element("div",null,"actions");
+  if(Number.isSafeInteger(gh.page)&&gh.page>1){
+    const back=element("button","Volver a los más recientes","secondary");back.type="button";
+    back.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=1;refresh();});
+    actions.append(back);
+  }
+  if(Number.isSafeInteger(gh.next_page_estimate)&&gh.next_page_estimate>1){
+    const more=element("button","Ver commits anteriores","secondary");more.type="button";
+    more.addEventListener("click",()=>{if(!access||Date.now()>=expires){expireIfNeeded();return;}releasePage=gh.next_page_estimate;refresh();});
+    actions.append(more);
+  }
+  if(actions.childElementCount)panel.append(actions);
+  panel.append(element("p","Inventario de solo lectura con caché de diez minutos. El estado de CI no certifica el artefacto y ningún botón autoriza una instalación.","note"));
+  const auth={app:"GitHub: autenticación temporal de la App verificada.",public:"GitHub: acceso público sin credencial (solo lectura anónima).",failed:"GitHub: falló la autenticación de la App ("+(typeof gh.auth_error==="string"&&/^[a-z0-9-]{3,40}$/.test(gh.auth_error)?gh.auth_error:"sin código")+"); no se muestran datos públicos como autenticados."}[gh.auth];
+  panel.append(element("p",auth||"GitHub: modo de acceso sin verificar.","note"));
+}
+// BCO-09a: observation only. Each environment is an independent destination.
+function renderReleases(data){
+  const panel=$("releases");panel.replaceChildren();
+  panel.append(element("h2","Centro de despliegues"),element("p","Producción (PROD) y QA (TEST) son destinos independientes. El modelo objetivo no exige pasar primero por QA.","note"));
+  renderReleaseCenter(panel,data);
+  const repo=freshEvidence(data.p1,3600000)?data.p1.repository:null;
+  const repoAge=Date.now()-Date.parse(repo?.captured||"");
+  const main=Number.isFinite(repoAge)&&repoAge>=-30000&&repoAge<=3600000&&validSha(repo?.main?.sha)?repo.main.sha:null;
+  const p0=freshEvidence(data.p0,300000)?data.p0:null;
+  const prod=p0?.production;
+  const host=prod?.commit_basis==="mounted-checkout"&&validSha(prod.commit)?prod.commit:null;
+  const ci=Array.isArray(p0?.workflows)?p0.workflows.find(r=>r.workflow==="foundation"):null;
+  // Bounded observed history, not a complete main ancestry or eligibility check.
+  const observedRuns=Array.isArray(ci?.history)?[ci,...ci.history]:ci?[ci]:[];
+  const candidates=new Map();
+  if(main)candidates.set(main,null);
+  if(main){
+    for(const run of observedRuns){
+      if(run?.workflow!=="foundation"||!validSha(run.head_sha)||!["push","workflow_dispatch"].includes(run.event)
+          ||!Number.isSafeInteger(run.run_id)||run.run_id<=0||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<=0)continue;
+      const existing=candidates.get(run.head_sha);
+      if(!existing||run.run_id>existing.run_id||(run.run_id===existing.run_id&&run.run_attempt>existing.run_attempt))
+        candidates.set(run.head_sha,run);
+    }
+  }
+  if(selectedRelease===null)selectedRelease=main||"";
+  if(!candidates.has(selectedRelease))selectedRelease="";
+  const chosen=selectedRelease||null, selected=chosen?candidates.get(chosen):null;
+  const summary=element("div",null,"metric");summary.append(element("div","Último main observado","label"));
+  summary.append(main?commitLink(main):element("strong","Sin verificar"));
+  const exact=main?candidates.get(main):null;
+  summary.append(element("p",exact?"CI exacto observado: "+(exact.status==="completed"?(exact.conclusion||"sin conclusión"):exact.status):"CI exacto de main: sin verificar","note"));
+  if(exact)summary.append(link("Consultar CI","https://github.com/donardi-1997/bakata/actions/runs/"+exact.run_id));
+  summary.append(element("p","El resultado de CI no certifica el artefacto ni autoriza una instalación.","note"));
+  const label=element("label","Versión candidata");label.htmlFor="release-version";
+  const picker=element("select");picker.id="release-version";picker.disabled=candidates.size===0;
+  const placeholder=element("option","Selecciona un SHA observado");placeholder.value="";picker.append(placeholder);
+  for(const [sha,run] of candidates){
+    const state=run?(run.status==="completed"?(run.conclusion||"sin conclusión"):run.status):"CI sin verificar";
+    const option=element("option",sha.slice(0,12)+(sha===main?" · main actual":" · historial")+" · "+state);
+    option.value=sha;picker.append(option);
+  }
+  picker.value=selectedRelease;
+  picker.addEventListener("change",()=>{
+    if(!access||Date.now()>=expires){expireIfNeeded();return;}
+    selectedRelease=candidates.has(picker.value)?picker.value:"";selectedArtifact=null;
+    renderReleases(data);
+    $("release-version").focus();
+  });
+  summary.append(label,picker,element("p","Muestra acotada de ejecuciones observadas de main. Un SHA histórico requiere revalidar ancestry y CI exacto en el preparador autenticado.","note"));
+  let pinned=null;
+  if(chosen){
+    summary.append(element("p","SHA seleccionado: "+chosen,"note"));
+    if(selected&&selected!==exact)summary.append(link("CI de la versión seleccionada","https://github.com/donardi-1997/bakata/actions/runs/"+selected.run_id));
+    const store=Array.isArray(repo?.store_artifacts)?repo.store_artifacts.filter(r=>r?.scope==="inventory-only"&&r.sha===chosen&&Number.isSafeInteger(r.run_id)&&r.run_id>0&&Number.isSafeInteger(r.attempt)&&r.attempt>0):[];
+    const states={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+    const selectable=new Map();
+    if(store.length){
+      for(const r of store){
+        const expiry=Date.parse(r.expires_at);
+        const state=r.artifact_state==="listed"?(!Number.isFinite(expiry)?"unknown":expiry<=Date.now()?"expired":"listed"):r.artifact_state;
+        summary.append(element("p","Artefacto tienda (BPR): "+(states[state]||"Sin verificar")+" · publisher "+r.publisher_state+" · intento "+r.attempt,"note"),
+          link("Ejecución BPR #"+r.run_id,"https://github.com/donardi-1997/bakata/actions/runs/"+r.run_id));
+        if(state==="listed"&&Number.isSafeInteger(r.artifact_id)&&r.artifact_id>0&&/^sha256:[a-f0-9]{64}$/.test(r.github_digest||"")){
+          if(r.publisher_state==="success"&&selected?.status==="completed"&&selected.conclusion==="success"){
+            const key=[chosen,r.run_id,r.attempt,r.artifact_id,r.github_digest].join(":");
+            selectable.set(key,r);
+          }
+          summary.append(element("p","ID "+r.artifact_id+" · SHA-256 contenedor GitHub: "+r.github_digest+" · vence "+localDate(r.expires_at),"note"));
+        }
+      }
+    }else summary.append(element("p","Artefacto tienda (BPR): sin inventario para el SHA seleccionado; no implica ausencia.","note"));
+    summary.append(element("p","Inventario únicamente: no verifica bytes internos, procedencia ni autorización de instalación.","note"),
+      link("Consultar empaquetado BPR","https://github.com/donardi-1997/bakata/actions/workflows/bpr-release-artifact.yml"));
+    if(selectedArtifact===null&&selectable.size===1)selectedArtifact=selectable.keys().next().value;
+    if(!selectable.has(selectedArtifact))selectedArtifact="";
+    pinned=selectable.get(selectedArtifact)||null;
+    if(selectable.size){
+      const artifactLabel=element("label","Paquete BPR para preparar");artifactLabel.htmlFor="release-artifact";
+      const artifactPicker=element("select");artifactPicker.id="release-artifact";
+      const blank=element("option","Selecciona el paquete exacto");blank.value="";artifactPicker.append(blank);
+      for(const [key,r] of selectable){
+        const option=element("option","Run #"+r.run_id+" · intento "+r.attempt+" · artefacto "+r.artifact_id);
+        option.value=key;artifactPicker.append(option);
+      }
+      artifactPicker.value=selectedArtifact;
+      artifactPicker.addEventListener("change",()=>{
+        if(!access||Date.now()>=expires){expireIfNeeded();return;}
+        selectedArtifact=selectable.has(artifactPicker.value)?artifactPicker.value:"";
+        renderReleases(data);$("release-artifact")?.focus();
+      });
+      summary.append(artifactLabel,artifactPicker);
+    }
+    const census=repo?.census_artifact;
+    const labels={listed:"Listado",missing:"Ausente",expired:"Caducado",unknown:"Sin verificar"};
+    if(census?.scope==="inventory-only"&&census.sha===chosen&&Object.hasOwn(labels,census.artifact_state)
+        &&Number.isSafeInteger(census.run_id)&&census.run_id>0){
+      summary.append(element("p","Intelligence census: "+labels[census.artifact_state]+" · inventario, no verificación de bytes","note"),
+        link("Ejecución del censo","https://github.com/donardi-1997/bakata/actions/runs/"+census.run_id));
+    }else summary.append(element("p","Intelligence census: sin inventario para el SHA seleccionado.","note"));
+  }
+  if(!chosen)selectedArtifact=null;
+  panel.append(summary);
+  const destinations=element("div",null,"grid");
+  for(const [id,name,observed,policy] of [["production","Producción",host,"Destino independiente · ejecución aún no habilitada."],["qa","QA",null,"Destino independiente · QA sigue en pausa."]]){
+    const card=element("article",null,"card");card.dataset.target=id;
+    card.append(element("h3",name),element("p",policy,"note"));
+    const dl=element("dl");const dd=element("dd");
+    dd.append(observed?commitLink(observed):element("span","Sin verificar"));
+    dl.append(element("dt","Checkout observado"),dd);
+    const candidate=element("dd");candidate.append(chosen?commitLink(chosen):element("span","Sin verificar"));
+    dl.append(element("dt","Candidato seleccionado"),candidate);
+    dl.append(element("dt","Comparación"),element("dd",chosen&&observed?(chosen===observed?"SHA coincidente":"SHA distinto; no certifica instalación"):"Sin evidencia suficiente"));
+    dl.append(element("dt","Autorización"),element("dd","NO-GO · adaptador y gates pendientes"));
+    card.append(dl);
+    if(pinned){
+      const commandLabel=element("label","Preparar plan para "+name+" (manual)");commandLabel.htmlFor="prepare-"+id;
+      const command=element("textarea");command.id="prepare-"+id;command.readOnly=true;command.rows=4;
+      command.value="gh workflow run ops-release-plan.yml --repo donardi-1997/bakata --ref main -f source="+chosen+
+        " -f target="+id+" -f component=store -f publisher_run="+pinned.run_id+" -f publisher_attempt="+pinned.attempt+
+        " -f expected_artifact_id="+pinned.artifact_id+" -f expected_github_digest="+pinned.github_digest;
+      card.append(commandLabel,command,element("p","Solo prepara y revalida el paquete en GitHub Actions. No despliega. El comando requiere sesión GitHub autorizada.","note"));
+    }
+    const actions=element("div",null,"actions");
+    for(const label of ["Desplegar a "+name,"Rollback "+name]){
+      const button=element("button",label,"secondary");button.type="button";button.disabled=true;actions.append(button);
+    }
+    card.append(actions);destinations.append(card);
+  }
+  panel.append(destinations,element("p","Dev: destino futuro, no habilitado. No se reutiliza la ruta Dev histórica.","note"),element("p","Preparación pendiente: procedencia del artefacto, destino, backup/restore, lock, aprobación y smoke/rollback.","note"));
+}
+
 function renderP1(data){
   const container=$("p1");container.replaceChildren();
   const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
-  container.append(element("h2","Releases, respaldos y costos"));
+  container.append(element("h2","Releases y respaldos"));
   if(e?.state!=="fresh"||!Number.isFinite(age)||age< -30000||age>3600000){
-    container.append(element("p","Sin evidencia P1 reciente. Despliegues bloqueados.","note"),heading("Costos AWS · cuenta completa","finops"),element("p","Sin datos de facturación recientes.","note"));return;
+    container.append(element("p","Sin evidencia P1 reciente. Despliegues bloqueados.","note"));return;
   }
   container.append(element("p","Captura: "+localDate(e.captured),"note"));
   container.append(element("h3","Control de despliegues"));
@@ -192,6 +396,9 @@ function renderP1(data){
   container.append(element("p",release.decision==="review-required"?"Manifiesto estructuralmente válido; requiere verificación y aprobación humana.":"Despliegue bloqueado: sin manifiesto elegible."));
   if(release.decision==="review-required"&&/^[a-f0-9]{40}$/.test(release.commit||""))container.append(element("p","Candidato: "+release.commit,"note"));
   container.append(link("Revisar GitHub Actions","https://github.com/donardi-1997/bakata/actions"));
+  const marker=freshEvidence(data.p0,300000)?data.p0.production?.release_marker:null;
+  container.append(element("p",marker==="clear"?"Marcador histórico de release: libre (no certifica ausencia de otros bloqueos).":marker==="present"?"Marcador histórico de release: presente; requiere reconciliación.":"Marcador histórico de release: sin verificar.","note"));
+  container.append(element("p","Instalación Intelligence y rollback: sin recibo operativo verificado. No se infieren del CI.","note"));
   renderRepository(container,data);
   container.append(element("h3","Respaldos de producción"));
   const b=e.backup;
@@ -200,9 +407,24 @@ function renderP1(data){
     for(const [label,value] of [["Conjuntos encontrados",b.count],["Última captura",localDate(b.latest)],["Antigüedad",backupAgeLabel(b.latest)],["Archivos esperados",b.files+" / 6"],["Tamaño",Number.isSafeInteger(b.bytes)?(b.bytes/1000000).toFixed(2)+" MB":"Sin verificar"],["Inventario",b.state==="inventory-complete"?"Completo":"Incompleto"],["Integridad y restauración","Sin verificar"]])dl.append(element("dt",label),element("dd",value));
     container.append(dl);
   }else container.append(element("p","Sin inventario de respaldos verificado.","note"));
-  container.append(heading("Costos AWS · cuenta completa","finops"));
-  renderFinops(container,e.costs);
 
+}
+
+// BCO-12g: FinOps and alerts are independent modules, not nested panels.
+function renderFinopsPanel(data){
+  const container=$("finops");container.replaceChildren();
+  container.append(element("h2","Costos AWS · cuenta completa"));
+  const e=data.p1, age=Date.now()-Date.parse(e?.captured||"");
+  if(e?.state!=="fresh"||!Number.isFinite(age)||age< -30000||age>3600000){
+    container.append(element("p","Sin datos de facturación recientes.","note"));return;
+  }
+  renderFinops(container,e.costs);
+}
+
+function renderAlertsPanel(data){
+  const container=$("alerts");container.replaceChildren();
+  container.append(element("h2","Centro de alertas"));
+  const center=element("section");center.id="alert-center";container.append(center);renderAlerts(data);
 }
 
 
@@ -421,8 +643,109 @@ function renderP2(data){
     link("Embudo de inteligencia","https://bakata.store/wp-admin/admin.php?page=bakata-funnel"),
     link("Centro comercial","https://bakata.store/wp-admin/admin.php?page=bakata-commercial-center"));
   container.append(links,element("p","Los enlaces requieren acceso WordPress independiente. Sin autorización de gasto, pruebas comerciales ni ejecución de agentes desde el portal.","note"));
-  container.append(heading("Alertas operativas","alerts"));
-  const center=element("section");center.id="alert-center";container.append(center);renderAlerts(data);
+}
+
+// BCO-12f: configuration module. Only observed or contract values; no secrets.
+function renderConfig(data){
+  const container=$("config");container.replaceChildren();
+  container.append(element("h2","Configuración del portal"));
+  const dl=element("dl");
+  dl.append(element("dt","Modo"),element("dd","Solo lectura"+(data.deploy_enabled===false?" · despliegues deshabilitados":"")));
+  dl.append(element("dt","Alcance del inventario"),element("dd",typeof data.scope==="string"?data.scope:"Sin verificar"));
+  dl.append(element("dt","Captura"),element("dd",localDate(data.captured)));
+  // Environment inventory lives in the Infraestructura module; no duplication here.
+  container.append(dl,link("Ver ambientes observados","#environments"),heading("Destinos de despliegue","config-targets"));
+  const targets=element("dl"),gh=data.github;
+  if(gh?.state==="available"&&gh.targets){
+    for(const id of ["production","qa"]){
+      const t=gh.targets[id]||{};
+      const activation={active:"activa",paused:"pausada","blocked":"bloqueada","not-configured":"no configurada"}[t.activation]||"sin verificar";
+      targets.append(element("dt",t.label||id),element("dd","Activación: "+activation+(t.workflow?" · "+t.workflow:" · sin workflow")));
+    }
+    targets.append(element("dt","Autenticación GitHub"),element("dd",{app:"App (token temporal)",public:"Público (sin credencial)",failed:"Fallo de autenticación"}[gh.auth]||"Sin verificar"));
+  }else targets.append(element("dt","Destinos"),element("dd","Inventario GitHub no disponible"));
+  container.append(targets,element("p","Solo valores observados o contractuales; este módulo no edita configuración ni contiene credenciales.","note"));
+}
+
+// BCO-BCS: Customer Service module. Aggregates only; simulated fixtures never
+// count as production evidence and an absent projection is shown as unavailable.
+function renderBcs(data){
+  const container=$("bcs");container.replaceChildren();
+  container.append(element("h2","Customer Service (BCS)"));
+  const b=data.bcs;
+  if(!b||b.state==="unavailable"){
+    container.append(element("p","Proyección no disponible: el transporte autorizado aún no está instalado en producción. No se muestran datos simulados como reales.","note"));
+    return;
+  }
+  const doc=b.document||{},health=doc.health||{},c=doc.conversations||{},m=doc.messages||{},
+    q=doc.quality||{},commerce=doc.commerce||{},activation=doc.activation||{};
+  const count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Estado WhatsApp",health.ok===true?"Operativo":health.ok===false?"Con incidencia":"Sin verificar","Agregado BCS, no prueba de entrega"),
+    metric("Conversaciones abiertas",count(c.open),"Total "+count(c.total)),
+    metric("Atención humana",count(c.human),"Handoffs "+count(c.handoffs)),
+    metric("Mensajes registrados",count(m.recorded),"Fallidos "+count(m.failed)+" · ambiguos "+count(m.ambiguous)),
+    metric("Fallbacks IA",count(q.ai_fallbacks),"Automatización/Bedrock"),
+    metric("Costo BCS",Number.isSafeInteger(commerce.cost_minor)?commerce.cost_minor+" minor":"Sin verificar",commerce.profitability_minor==null?"Beneficio: sin COGS":"Beneficio disponible"));
+  container.append(grid);
+  const flags=Object.entries(activation).filter(([,v])=>v===true).map(([k])=>k);
+  container.append(element("p","Activación observada: "+(flags.length?flags.join(", "):"ninguna bandera activa")+".","note"));
+  const stamp=Number.isSafeInteger(doc.generated_at)&&doc.generated_at>0?localDate(new Date(doc.generated_at*1000).toISOString()):"Sin verificar";
+  container.append(element("p","Proyección agregada de BCS (sin PII) generada "+stamp+" · estado: "+(b.state||"sin verificar")+".","note"));
+}
+
+// BCO-AS: Action Scheduler module. Read-only aggregate; the runner is never activated.
+function renderActionScheduler(data){
+  const container=$("action-scheduler");container.replaceChildren();
+  container.append(element("h2","Action Scheduler"));
+  const a=data.action_scheduler;
+  const count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  if(!a||a.state==="unknown"){
+    container.append(element("p","No disponible: sin agregado verificado del productor. No se muestran ceros simulados.","note"));
+    return;
+  }
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Pendientes",count(a.pending),"Tareas en cola"),
+    metric("Vencidas",count(a.past_due),"Pendientes con hora pasada"),
+    metric("Fallidas",count(a.failed),"No se reintentan desde Control"),
+    metric("Runner",{active:"Activo",disabled:"Deshabilitado",unknown:"Sin verificar"}[a.runner]||"Sin verificar","Estado observado, nunca activado"),
+    metric("Policy hold",count(a.policy_hold),"Retenidas por política"),
+    metric("Última ejecución",Number.isSafeInteger(a.last_execution)?localDate(new Date(a.last_execution*1000).toISOString()):"Sin verificar","Agregado, no historial"));
+  container.append(grid);
+  if(a.state==="stale")container.append(element("p","Agregado vencido: se muestra con la marca de antigüedad, sin ocultarlo.","note"));
+  const alerts=Array.isArray(a.alerts)?a.alerts.filter(x=>x&&typeof x.code==="string").slice(0,6):[];
+  if(alerts.length){
+    const list=element("div",null,"alert-list");
+    for(const alert of alerts)list.append(element("article",alert.code+" (señal read-only)","alert-item"));
+    container.append(list);
+  }
+  container.append(element("p","Solo lectura: Control no activa el runner ni ejecuta tareas.","note"));
+}
+
+// BAB: Agents module. Registered is not active; absent aggregate is unavailable.
+function renderAgents(data){
+  const container=$("agents");container.replaceChildren();
+  container.append(element("h2","Agents (BAB)"));
+  const a=data.agents;
+  if(!a||a.state==="unknown"){
+    container.append(element("p","No disponible: sin agregado verificado de BAB. No se muestran datos simulados.","note"));
+    return;
+  }
+  const counts=a.counts||{},count=v=>Number.isSafeInteger(v)?v:"Sin verificar";
+  const grid=element("div",null,"metrics");
+  grid.append(metric("Agentes registrados",count(counts.registered),"Presencia declarada"),
+    metric("Sesiones activas",count(counts.active),"Distinto de registrado"),
+    metric("Bloqueos",count(counts.blockers),"Abiertos reportados"),
+    metric("Mensajes pendientes",count(counts.pending_messages),"Sin cuerpos ni PII"),
+    metric("Frescura",a.state==="fresh"?"Reciente":"Vencido",Number.isSafeInteger(a.captured)?localDate(new Date(a.captured*1000).toISOString()):"Sin verificar"));
+  container.append(grid);
+  const list=element("dl");
+  for(const row of Array.isArray(a.agents)?a.agents:[]){
+    if(!row||typeof row.id!=="string"||!/^A[1-9][0-9]?$/.test(row.id))continue;
+    const session=row.active_session===true?"Sesión activa":row.registered===true?"Solo registrado":"Ausente";
+    list.append(element("dt",row.id),element("dd",session+" · tarea: "+(row.task||"sin declarar")+" · bloqueos "+count(row.blockers)+" · pendientes "+count(row.pending_messages)));
+  }
+  container.append(list,element("p","Un agente registrado no implica una sesión activa. Solo se muestran metadatos agregados: sin secretos, PII ni comandos.","note"));
 }
 
 function render(data){
@@ -439,14 +762,15 @@ function render(data){
     const actions=element("div",null,"actions");actions.append(link("Abrir tienda",url+"/"),link("Administración",url+"/wp-admin/"));
     card.append(dl,actions);environments.append(card);
   }
-  renderSummary(data);renderP0(data);renderP1(data);renderP2(data);$("overview").hidden=false;status("Inventario actualizado.");
+  renderSummary(data);renderP0(data);renderReleases(data);renderP1(data);renderP2(data);renderFinopsPanel(data);renderAlertsPanel(data);renderConfig(data);renderBcs(data);renderActionScheduler(data);renderAgents(data);$("overview").hidden=false;status("Inventario actualizado.");
 }
 async function refresh(){
   const g=++generation;
   if(!access||Date.now()>=expires){clearSession();status("Sesión vencida. Inicia sesión nuevamente.");return;}
   $("refresh").disabled=true;status("Consultando inventario…");
   try{
-    const r=await fetch("/api/overview",{headers:{Authorization:"Bearer "+access},credentials:"omit",cache:"no-store",redirect:"error"});
+    const url="/api/overview"+(releasePage>1?"?page="+releasePage:"");
+    const r=await fetch(url,{headers:{Authorization:"Bearer "+access},credentials:"omit",cache:"no-store",redirect:"error"});
     if(g!==generation)return;
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(r.status===401||r.status===403){clearSession();status("Acceso no autorizado o sesión vencida.");return;}
@@ -456,7 +780,7 @@ async function refresh(){
     if(!access||Date.now()>=expires){expireIfNeeded();return;}
     if(!validInventory(data))throw Error("data");
     evidence=data;render(data);
-  }catch{if(g===generation){evidence=null;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("p2").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
+  }catch{if(g===generation){evidence=null;selectedRelease="";selectedArtifact=null;releasePage=1;$("metrics").replaceChildren();$("environments").replaceChildren();$("p0").replaceChildren();$("p1").replaceChildren();$("releases").replaceChildren();$("p2").replaceChildren();$("finops").replaceChildren();$("alerts").replaceChildren();$("config").replaceChildren();$("bcs").replaceChildren();$("action-scheduler").replaceChildren();$("agents").replaceChildren();$("capture").textContent="";$("overview").hidden=false;status("Inventario no disponible. Puedes actualizar.");}}
   finally{$("refresh").disabled=false;}
 }
 function schedulePoll(){
@@ -465,7 +789,7 @@ function schedulePoll(){
   pollTimer=setTimeout(async()=>{
     expireIfNeeded();if(!access)return;
     if(!document.hidden){
-      if(evidence){renderSummary(evidence);renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+      if(evidence){renderSummary(evidence);renderP0(evidence);renderReleases(evidence);renderP1(evidence);renderP2(evidence);}
       if(!$("refresh").disabled)await refresh();
     }
     schedulePoll();
@@ -474,7 +798,7 @@ function schedulePoll(){
 function onVisible(){
   expireIfNeeded();
   if(access&&!document.hidden){
-    if(evidence){renderSummary(evidence);renderP0(evidence);renderP1(evidence);renderP2(evidence);}
+    if(evidence){renderSummary(evidence);renderP0(evidence);renderReleases(evidence);renderP1(evidence);renderP2(evidence);}
     if(!$("refresh").disabled)void refresh();
   }
 }

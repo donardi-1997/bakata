@@ -8,7 +8,6 @@ Type=oneshot
 User=root
 Group=root
 Environment=HOME=/root
-Environment=AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials
 Environment=GIT_OPTIONAL_LOCKS=0
 ExecStart=/usr/bin/python3 /opt/bakata-control/host_observer.py
 TimeoutStartSec=50

@@ -114,6 +114,59 @@ class MarketDropiTests(unittest.TestCase):
         self.assertEqual(candidate["supplier_page_sha256"], expected_sha)
         self.assertEqual(candidate["supplier_approval_ref"], expected_approval)
 
+    def test_shared_approval_reference_contract_roundtrip(self):
+        from intelligence.market_publish import project, encode
+        from intelligence.market_run import run
+        from intelligence.market_store import open_store
+        from unittest.mock import Mock
+
+        # Use the actual bridge writer, not a hand-edited production archive.
+        for length in (70, 128):
+            with self.subTest(length=length):
+                path = Path(self.tmp.name) / f"bridge-{length}.sqlite"
+                approval = "grant-" + "a" * (length - 6)
+                with closing(sqlite3.connect(path)) as db:
+                    archive = BridgeArchive(db)
+                    captured = datetime.now(timezone.utc).replace(microsecond=0)
+                    row = {"external_id":"17","sku":"A-17","title":"Lámpara de escritorio",
+                           "type":"simple","base_price":"12000","suggested_price":"17000",
+                           "simple_stock":None,"categories":["Iluminación"],"warehouse":"Fixture"}
+                    page = {"schema":"bakata-dropify-bridge-v1",
+                            "captured_at":captured.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "store_id":"7","page":1,"page_size":10,"offset":0,
+                            "possible_next":False,"approval_ref":approval,
+                            "query_sha256":hashlib.sha256(b"").hexdigest(),"rows":[row]}
+                    raw = json.dumps(page).encode()
+                    archive.ingest(raw, "fixture", captured)
+                before = path.read_bytes()
+                candidates = catalog_candidates(path, "7")
+                self.assertEqual(candidates[0]["supplier_approval_ref"], approval)
+                self.assertEqual(candidates[0]["supplier_page_sha256"], hashlib.sha256(raw).hexdigest())
+                facts = load(path, "7", candidates, captured)
+                self.assertIsNone(facts[candidates[0]["id"]]["simple_stock"])
+                fetcher = Mock()
+                with closing(open_store(":memory:")) as market:
+                    report = run(market, candidates, [], fetcher, {}, dropi=facts)
+                projection = json.loads(encode(project(report)))
+                self.assertEqual(projection["candidates"][0]["dropi_approval_ref"], approval)
+                self.assertEqual(projection["candidates"][0]["dropi_capture_sha256"], hashlib.sha256(raw).hexdigest())
+                self.assertFalse(projection["approval_granted"])
+                self.assertIsNone(projection["candidates"][0]["dropi_stock"])
+                self.assertIsNone(projection["candidates"][0]["margin_pct"])
+                fetcher.get.assert_not_called()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_bridge_rejects_invalid_archived_approval_references(self):
+        # Tamper only a disposable fixture, bypassing the writer to exercise the reader.
+        for invalid in ("", "a"*129, "a/b", "a b", "a\n", "á"):
+            with self.subTest(invalid=invalid):
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("UPDATE pages SET approval_ref=?", (invalid,))
+                before = self.path.read_bytes()
+                with self.assertRaises(ValueError):
+                    catalog_candidates(self.path, "7")
+                self.assertEqual(self.path.read_bytes(), before)
+
     def test_bridge_candidate_pagination_and_provenance_are_required(self):
         with self.assertRaises(ValueError):
             catalog_candidates(self.path, "7", limit=61)

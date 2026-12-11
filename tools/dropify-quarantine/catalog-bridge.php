@@ -25,6 +25,36 @@ function bakata_catalog_decimal($value)
         ? $value : null;
 }
 
+// Strict numeric quantities; do not truncate floats, negative or opaque values.
+function bakata_catalog_stock_quantity($raw)
+{
+    if (!is_int($raw) && !(is_string($raw) && preg_match('/\A(?:0|[1-9][0-9]{0,6})\z/D', $raw))) {
+        return null;
+    }
+    return (int)$raw >= 0 && (int)$raw <= 1000000 ? (int)$raw : null;
+}
+
+// A single reported warehouse quantity needs no summation. It is still
+// reported stock, not confirmed availability, a reservation or a destination.
+function bakata_catalog_simple_stock($item)
+{
+    if (($item->type ?? '') !== 'SIMPLE') { return null; }
+    $direct = $item->stock ?? null;
+    if (!property_exists($item, 'warehouse_product')) {
+        return bakata_catalog_stock_quantity($direct);
+    }
+    $warehouses = $item->warehouse_product;
+    // Empty, null, malformed and multi-warehouse shapes remain unknown.
+    if (!is_array($warehouses) || count($warehouses) !== 1 || array_keys($warehouses) !== [0]
+        || !is_object($warehouses[0])) { return null; }
+    $reported = bakata_catalog_stock_quantity($warehouses[0]->stock ?? null);
+    if ($reported === null) { return null; }
+    if ($direct !== null && bakata_catalog_stock_quantity($direct) !== $reported) {
+        return null;
+    }
+    return $reported;
+}
+
 function bakata_catalog_project($items, $storeId, $page, $size, $approvalRef, $query)
 {
     $offset = bakata_catalog_offset($page, $size);
@@ -46,13 +76,7 @@ function bakata_catalog_project($items, $storeId, $page, $size, $approvalRef, $q
         }
         $seen[$id] = true;
         $type = ($item->type ?? '') === 'SIMPLE' ? 'simple' : 'unresolved';
-        $stock = null;
-        if ($type === 'simple' && !isset($item->warehouse_product)) {
-            $raw = $item->stock ?? null;
-            if (is_int($raw) || (is_string($raw) && preg_match('/\A(?:0|[1-9][0-9]{0,6})\z/D', $raw))) {
-                if ((int)$raw >= 0 && (int)$raw <= 1000000) { $stock = (int)$raw; }
-            }
-        }
+        $stock = bakata_catalog_simple_stock($item);
         $categories = array();
         if (isset($item->categories) && is_array($item->categories)) {
             foreach (array_slice($item->categories, 0, 20) as $category) {

@@ -23,6 +23,10 @@ try{
   file_put_contents($path,trim($raw));chmod($path,0640);touch($path,$now);
   ck(V::read($path,$now)['status']==='fresh');
   ck(V::read($path,$now+901)['status']==='stale');
+    $midnight=strtotime($d['as_of'].'T23:59:59Z');
+    touch($path,$midnight);
+    ck(V::read($path,$midnight+2)['status']==='stale');
+    touch($path,$now);
   chmod($path,0666);ck(V::read($path,$now)['status']==='invalid');
   chmod($path,0640);file_put_contents($path,'{}');touch($path,$now);
   ck(V::read($path,$now)['status']==='invalid');
@@ -53,5 +57,12 @@ ck($paid['retained_revenue_minor']===array_sum(array_column($d['variants'],'reta
 ck(P::paidSummary([])===['ad_spend_minor'=>0,'placed_orders'=>0,'retained_orders'=>0,'retained_revenue_minor'=>0]);
 ck(P::filterVariants($d['variants'],'missing','')===[]);
 ck(P::filterVariants($d['variants'],'','')===$d['variants']);
+$selection=['bk_product'=>$d['product_ref'],'bk_experiment'=>$d['experiment_ref'],'bk_evaluation'=>$d['evaluation_sha256']];
+ck(P::matchesSelection($d,$selection));
+foreach ($selection as $key=>$value) {
+    $bad=$selection;unset($bad[$key]);ck(!P::matchesSelection($d,$bad));
+    $bad=$selection;$bad[$key]='different';ck(!P::matchesSelection($d,$bad));
+    $bad=$selection;$bad[$key]=[$value];ck(!P::matchesSelection($d,$bad));
+}
 ck(P::reviewTone('suspend-review')==='error'&&P::reviewTone('invalid')==='muted');
 echo "Marketing center contract passed\n";

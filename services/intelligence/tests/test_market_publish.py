@@ -37,6 +37,34 @@ class MarketPublishTests(unittest.TestCase):
         self.assertFalse(p["approval_granted"])
         json.loads(encode(p))
 
+    def test_optional_acquisition_minimization_and_legacy_default(self):
+        source = report()
+        source["acquisition_metrics"] = {"schema":"bakata-market-acquisition-metrics-v1",
+            "scope":"structured-market-run-and-jsonld-enrichment","coverage_verified":False,
+            "model_calls":0,"elapsed_ns":1500000000,
+            "total":{"operations":3,"ok":2,"blocked":1,"http_error":0,"unparseable":0,
+                     "other":0,"unique_observed":2,"logical_gets":3,"budgeted_opener_attempts":None},
+            "by_host":{"private.example":{"secret":"do not publish"}}}
+        source["observation_delta"] = {"schema":"bakata-market-observation-delta-v1","run_id":1,
+            "coverage_verified":False,"absence_evaluated":False,
+            "total":{"observed":2,"first_observed":1,"changed":0,"unchanged":1}}
+        self.assertNotIn("acquisition", project(source))
+        self.assertNotIn("acquisition", project(report(), include_acquisition=True))
+        projection = project(source, include_acquisition=True)
+        a = projection["acquisition"]
+        self.assertEqual(a["elapsed_ms"],1500)
+        self.assertEqual(a["model_calls"],0)
+        self.assertIsNone(a["budgeted_opener_attempts"])
+        self.assertNotIn("private.example",encode(projection).decode())
+        self.assertFalse(projection["approval_granted"])
+        source["observation_delta"]["total"]["unchanged"] = 2
+        with self.assertRaises(ValueError):
+            project(source,include_acquisition=True)
+        source["observation_delta"]["total"]["unchanged"] = 1
+        source["acquisition_metrics"]["model_calls"] = True
+        with self.assertRaises(ValueError):
+            project(source,include_acquisition=True)
+
     def test_projection_keeps_dropi_capture_provenance(self):
         source = report()
         candidate = source["candidates"][0]
@@ -56,6 +84,19 @@ class MarketPublishTests(unittest.TestCase):
         self.assertEqual(c["dropi_approval_ref"], "owner-read-100")
         self.assertEqual(c["dropi_stock_reported"], 0)
         self.assertEqual(c["dropi_stock"], 0)
+
+    def test_projection_preserves_shared_reference_boundaries(self):
+        source = report()
+        for length in (64, 70, 128):
+            with self.subTest(length=length):
+                approval = "r" * length
+                source["candidates"][0]["supplier_approval_ref"] = approval
+                self.assertEqual(json.loads(encode(project(source)))["candidates"][0]["dropi_approval_ref"], approval)
+        for invalid in ("", "r"*129, "r/r", "r r", "r\n", "é", True):
+            with self.subTest(invalid=invalid):
+                source["candidates"][0]["supplier_approval_ref"] = invalid
+                with self.assertRaises(ValueError):
+                    project(source)
 
     def test_atomic_private_publish_idempotent_and_no_rollback(self):
         with tempfile.TemporaryDirectory() as parent:

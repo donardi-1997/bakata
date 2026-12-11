@@ -52,6 +52,33 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.publish(read,p.ACCOUNT_ID,"fixture-bucket",{"account":"verified"},e,Path("."),True)
         self.assertEqual(read.call_count,1)
+    def test_publisher_uses_real_source_topology_selector(self):
+        from test_bci_topology import fixture_source
+        from bpr_provenance import REQUIRED_CI_JOBS, CI_WORKFLOW
+        source = "a" * 40
+        ci_run = {"id": 3, "run_attempt": 1, "run_number": 3,
+                  "path": CI_WORKFLOW, "head_branch": "main", "head_sha": source,
+                  "event": "push", "status": "completed", "conclusion": "success",
+                  "repository": {"full_name": p.REPOSITORY}}
+        portal_run = dict(ci_run, id=5, run_number=5, path=p.WORKFLOW)
+        ci_jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+                   for name in REQUIRED_CI_JOBS]
+        portal_jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+                       for name in ("offline", "browser", "package")]
+        artifact = {"id": 7, "name": f"bakata-control-portal-{source}-5-1",
+                    "expired": False, "size_in_bytes": 100, "digest": "sha256:"+"b"*64}
+        api = Mock()
+        api.json.side_effect = lambda endpoint: fixture_source(endpoint, source)
+        api.pages.side_effect = [[ci_run, portal_run], ci_jobs, portal_jobs, [artifact]]
+        self.assertEqual(p.source_artifact(api, source)["artifact_id"], 7)
+        self.assertEqual(api.json.call_count, 2)
+        api = Mock()
+        api.json.return_value = {}
+        api.pages.side_effect = [[ci_run, portal_run]]
+        with self.assertRaisesRegex(p.ProvenanceError, "ci-source-topology-unverified"):
+            p.source_artifact(api, source)
+        self.assertEqual(api.pages.call_count, 1)
+
     def test_artifact_requires_latest_successful_portal_run(self):
         source="a"*40
         run={"id":5,"run_attempt":1,"run_number":5,"path":p.WORKFLOW,"head_branch":"main",

@@ -83,6 +83,63 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((rows[0].price_minor, rows[0].list_price_minor), (5990000, 6990000))
         self.assertIsNone(rows[1].price_minor)
 
+    def test_structured_registry_and_operation_gate(self):
+        from intelligence.market_adapters import ADAPTERS, adapter_for
+        self.assertEqual(set(ADAPTERS), {"vtex-search", "shopify-suggest", "woocommerce-store-api", "shopify-catalog"})
+        self.assertEqual(adapter_for(SHOP, "search").collection_path, ("resources", "results", "products"))
+        from unittest.mock import Mock
+        transport = Mock()
+        for source in (CAT, by_name("olimpica"), by_name("falabella")):
+            with self.assertRaises(ValueError):
+                search(source, "termo", transport)
+        transport.get.assert_not_called()
+
+    def test_empty_distinct_from_structural_drift(self):
+        from unittest.mock import Mock
+        for source, valid_empty in ((VTEX, []), (WOO, []), (SHOP, shop_payload())):
+            transport = Mock()
+            transport.get.return_value = Response(200, "application/json", json.dumps(valid_empty).encode())
+            self.assertEqual(search(source, "termo", transport).status, "ok")
+            transport.get.return_value = Response(200, "application/json", b'{"unexpected":[]}')
+            self.assertEqual(search(source, "termo", transport).status, "unparseable")
+            self.assertEqual(transport.get.call_count, 2)
+        transport = Mock()
+        transport.get.return_value = Response(200, "application/json", b'[{}]')
+        self.assertEqual(search(VTEX, "termo", transport).status, "unparseable")
+        transport.get.assert_called_once()
+
+    def test_invalid_json_media_duplicate_keys_and_nonfinite(self):
+        from unittest.mock import Mock
+        for mime, body in (("text/html", b'[]'),
+                           ("application/json", b'{"resources":{"results":{"products":[],"products":[]}}}'),
+                           ("application/json", b'{"resources":{"results":{"products":[NaN]}}}')):
+            transport = Mock()
+            transport.get.return_value = Response(200, mime, body)
+            self.assertEqual(search(SHOP, "termo", transport).status, "unparseable")
+            transport.get.assert_called_once()
+
+    def test_conflicting_identity_and_blocked_http_no_fallback(self):
+        from unittest.mock import Mock
+        transport = Mock()
+        payload = [vtex_product("1", "Termo", 1000), vtex_product("1", "Termo", 2000)]
+        transport.get.return_value = Response(200, "application/json", json.dumps(payload).encode())
+        result = search(VTEX, "termo", transport)
+        self.assertEqual((result.status, result.listings), ("unparseable", ()))
+        transport.get.assert_called_once()
+        transport.reset_mock()
+        payload = [vtex_product("1", "Termo", 1000), vtex_product("1", "Termo", 1000)]
+        transport.get.return_value = Response(200, "application/json", json.dumps(payload).encode())
+        result = search(VTEX, "termo", transport)
+        self.assertEqual((result.status, len(result.listings)), ("ok", 1))
+        self.assertEqual(result.listings[0].price_minor, 100000)
+        transport.get.assert_called_once()
+        for status in (401, 403, 429):
+            transport.reset_mock()
+            transport.get.return_value = Response(status, "text/html", b'blocked')
+            result = search(VTEX, "termo", transport)
+            self.assertEqual((result.status, result.listings), ("blocked", ()))
+            transport.get.assert_called_once()
+
     def test_search_url_encodes_query_and_robots_block_is_recorded(self):
         self.assertIn("ft=termo%20acero", search_url(VTEX, "termo acero"))
         web = Web()
@@ -112,6 +169,37 @@ class CatalogTests(unittest.TestCase):
                          (4769100, 5990000, "00660902607495", True))
         self.assertEqual(first.url, "https://ct.example.co/products/termo-500")
         self.assertIsNone(kit.price_minor)
+
+    def test_filtered_full_page_does_not_stop_catalogue(self):
+        web = Web()
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        web.routes[prefix + "1"] = {"products": [{}] * 250}
+        web.routes[prefix + "2"] = {"products": [
+            {"id": 9, "title": "Termo", "handle": "termo", "variants": []}]}
+        result = fetch_catalog(CAT, fetcher(web))
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0].listings, ())
+        self.assertEqual(result[0].status, "unparseable")
+        self.assertEqual(result[1].listings[0].external_id, "9")
+
+    def test_invalid_catalogue_shape_not_successful_empty_page(self):
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        for payload in ({}, {"products": {}}, {"products": [{}] * 251}):
+            web = Web()
+            web.routes[prefix + "1"] = payload
+            result = fetch_catalog(CAT, fetcher(web))
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0].status, "unparseable")
+            self.assertEqual(result[0].listings, ())
+
+    def test_catalogue_respects_source_page_budget(self):
+        from dataclasses import replace
+        web = Web()
+        prefix = "https://ct.example.co/products.json?limit=250&page="
+        web.routes[prefix + "1"] = {"products": [{}] * 250}
+        self.assertEqual(len(fetch_catalog(replace(CAT, max_queries_per_run=1), fetcher(web))), 1)
+        with self.assertRaises(ValueError):
+            fetch_catalog(VTEX, fetcher(web))
 
     def test_run_matches_catalog_without_per_candidate_requests(self):
         web = Web()
@@ -189,6 +277,105 @@ class EconomicsTests(unittest.TestCase):
         self.assertEqual(saturation(9, 2, 1), "alta")
 
 
+class AcquisitionMetricsTests(unittest.TestCase):
+    def test_scope_and_exact_logical_counts_with_reused_fetcher(self):
+        from intelligence.acquisition_metrics import AcquisitionMetrics
+        from intelligence.market_adapters import SearchResult
+        from intelligence.store_probe import Blocked
+        routes = {
+            "https://sh.example.co/robots.txt": Response(200, "text/plain", b"User-agent: *\nDisallow: /private"),
+            "https://sh.example.co/a": Response(200, "application/json", b"[]"),
+        }
+        fetch = PoliteFetcher(open=lambda u,t: routes[u], clock=lambda:0.0, sleep=lambda s:None)
+        fetch.get("https://sh.example.co/a")  # earlier run; robots already cached
+        ticks = iter((0,10,30,40,70,100))
+        metrics = AcquisitionMetrics(fetch, clock=lambda:next(ticks))
+        self.assertEqual(metrics.get("https://sh.example.co/a").body, b"[]")
+        with self.assertRaises(Blocked):
+            metrics.get("https://sh.example.co/private")
+        metrics.record_result(SearchResult("sh","a","https://sh.example.co/a","ok","fixture","a"*64,()))
+        metrics.record_result(SearchResult("sh","b","https://sh.example.co/private","blocked","fixture",None,()))
+        report = metrics.summary(unique_observed=0)
+        total = report["total"]
+        self.assertEqual((total["logical_gets"],total["budgeted_opener_attempts"],total["responses"]), (2,1,1))
+        self.assertEqual((total["blocked_exceptions"],total["returned_body_bytes"],total["get_elapsed_ns"]), (1,2,50))
+        self.assertEqual((total["operations"],total["ok"],total["blocked"],total["body_digest_receipts"]), (2,1,1,1))
+        self.assertEqual(report["elapsed_ns"],100)
+        self.assertNotIn("/private", json.dumps(report))
+        self.assertFalse(report["coverage_verified"])
+
+    def test_generic_transport_does_not_invent_opener_counts_or_costs(self):
+        from intelligence.acquisition_metrics import AcquisitionMetrics
+        from unittest.mock import Mock
+        fetch = Mock()
+        fetch.get.return_value = Response(200,"application/json",b"[]")
+        metrics = AcquisitionMetrics(fetch)
+        metrics.get("https://sh.example.co/a")
+        fetch.get.side_effect = RuntimeError("fixture")
+        with self.assertRaises(RuntimeError):
+            metrics.get("https://sh.example.co/b")
+        report = metrics.summary(unique_observed=0)
+        self.assertEqual(report["total"]["other_exceptions"],1)
+        self.assertIsNone(report["total"]["budgeted_opener_attempts"])
+        self.assertIsNone(report["provider_token_usage"])
+        self.assertIsNone(report["cost"])
+        self.assertEqual(fetch.get.call_count,2)
+
+
+class ObservationDeltaTests(unittest.TestCase):
+    def test_completed_history_unknown_transitions_and_absence(self):
+        from dataclasses import replace
+        from intelligence.market_adapters import MarketListing, SearchResult
+        from intelligence.market_store import begin_run, finish_run, record_search, observation_delta, previous_listing
+        with closing(open_store(":memory:")) as db:
+            base = MarketListing("sh", "1", "Termo", "https://sh.example.co/products/t", None, None,
+                                 None, "COP", 100000, None, True, 5)
+            def write(rows, status):
+                ident = begin_run(db, ["sh"], 1)
+                result = SearchResult("sh", "termo", base.url, "ok", "fixture", "a"*64, tuple(rows))
+                record_search(db, ident, result)
+                finish_run(db, ident, status)
+                return ident
+            first = write([base, replace(base, external_id="2"), replace(base, external_id="3"),
+                           replace(base, external_id="4")], "completed")
+            failed = write([replace(base, price_minor=900000)], "failed")
+            current = write([replace(base, price_minor=120000, available=False, stock_reported=0),
+                             replace(base, external_id="2", price_minor=None, stock_reported=None, brand="Marca"),
+                             replace(base, external_id="3", currency="USD", price_minor=1000),
+                             replace(base, external_id="5")], "completed")
+            delta = observation_delta(db, current)
+            self.assertEqual(delta, observation_delta(db, current))
+            self.assertEqual(delta["total"], {"observed":4, "first_observed":1, "changed":3, "unchanged":0,
+                "price_changed":1, "availability_changed":1, "stock_changed":1,
+                "information_gained":1, "information_lost":1})
+            self.assertEqual(delta["by_source"]["sh"], delta["total"])
+            self.assertFalse(delta["absence_evaluated"])
+            self.assertFalse(delta["coverage_verified"])
+            self.assertEqual(previous_listing(db, current, "sh", "1")[0], 100000)
+            self.assertEqual(observation_delta(db, first)["total"]["first_observed"], 4)
+            self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone()[0], 3)
+            with self.assertRaises(ValueError):
+                observation_delta(db, failed+100)
+
+    def test_empty_run_and_same_identity_across_sources(self):
+        from dataclasses import replace
+        from intelligence.market_adapters import MarketListing, SearchResult
+        from intelligence.market_store import begin_run, finish_run, record_search, observation_delta
+        with closing(open_store(":memory:")) as db:
+            row = MarketListing("sh", "1", "Termo", "https://sh.example.co/products/t", None, None,
+                                None, "COP", 100000, None, None, None)
+            first = begin_run(db, ["sh","vt"], 1)
+            for item in (row, replace(row, source="vt", url="https://vt.example.co/1/p")):
+                result = SearchResult(item.source, "termo", item.url, "ok", "fixture", "a"*64, (item,))
+                record_search(db, first, result)
+                record_search(db, first, result)
+            finish_run(db, first, "completed")
+            self.assertEqual(observation_delta(db, first)["total"]["observed"], 2)
+            empty = begin_run(db, ["sh"], 1)
+            self.assertEqual(observation_delta(db, empty)["total"]["observed"], 0)
+            self.assertEqual(observation_delta(db, empty)["by_source"], {})
+
+
 class RunTests(unittest.TestCase):
     def test_cli_reads_persistent_bridge_without_candidate_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,7 +424,7 @@ class RunTests(unittest.TestCase):
                   "&resources%5Btype%5D=product&resources%5Blimit%5D=10")
         web.routes[q_vtex] = [vtex_product("1", "Termo Acero Inoxidable 500 ml", 25600.0),
                               vtex_product("2", "Termo Acero Inoxidable 1 L", 30000.0, ean="4006381333931"),
-                              vtex_product("1", "dup", 1.0)]
+                              vtex_product("1", "Termo Acero Inoxidable 500 ml", 25600.0)]  # identical duplicate
         web.routes[q_shop] = shop_payload({"id": 9, "title": "Termo acero inoxidable 500ml", "url": "/products/t",
                                            "price_min": "47691.00", "price_max": "47691.00", "vendor": "TECNO",
                                            "available": True})
@@ -248,12 +435,29 @@ class RunTests(unittest.TestCase):
             first = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
             c = first["candidates"][0]
             self.assertEqual(c["matched"], 2)               # 500 ml listings only
+            self.assertEqual(first["observation_delta"]["total"]["first_observed"], 3)
+            self.assertEqual(first["review_triage"]["counts"]["evidence-review"], 1)
+            self.assertFalse(first["review_triage"]["model_dispatch_authorized"])
+            self.assertEqual(first["review_triage"]["shortlist"], [])
+            metrics = first["acquisition_metrics"]
+            self.assertEqual(metrics["total"]["operations"], 3)
+            self.assertEqual(metrics["total"]["logical_gets"], 3)
+            self.assertEqual(metrics["total"]["budgeted_opener_attempts"], 5)  # two robots + three gets
+            self.assertEqual(metrics["total"]["unique_observed"], 3)
+            self.assertEqual(metrics["by_source"]["vt"]["listing_rows"], 2)
+            self.assertEqual(metrics["model_calls"], 0)
+            self.assertIsNone(metrics["cost"])
             self.assertEqual(c["rejected_similar"], 1)       # the 1 L product
             self.assertEqual(c["economics"]["market"]["min"], 2560000)
             self.assertIsNone(c["economics"]["scenarios"])
             self.assertEqual(c["competition"], "media")
-            web.routes[q_vtex][0]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
+            # Both copies describe the same product and must agree on the new price.
+            for idx in (0, 2):
+                web.routes[q_vtex][idx]["items"][0]["sellers"][0]["commertialOffer"]["Price"] = 23040.0
             second = run(db, candidates, [VTEX, SHOP], fetcher(web), {})
+            self.assertIn("material-price-change", second["review_triage"]["items"][0]["signals"])
+            delta = second["observation_delta"]["total"]
+            self.assertEqual((delta["observed"], delta["changed"], delta["unchanged"], delta["price_changed"]), (3, 1, 2, 1))
             changed = [l for l in second["candidates"][0]["listings"] if l["price_change_pct"] is not None]
             self.assertEqual([(l["source"], l["price_change_pct"]) for l in changed], [("vt", -10.0)])
             self.assertEqual(db.execute("SELECT count(*) FROM listings WHERE run_id=1").fetchone()[0], 3)

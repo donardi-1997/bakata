@@ -460,3 +460,41 @@
   .bk-intel .bk-workspace-nav__links{gap:0 .1rem;}
   .bk-intel .bk-workspace-nav__link{padding:.25rem .45rem;min-height:44px;}
 }
+
+/* Module switcher and active-module tabs share the same responsive link style. */
+.bk-intel .bk-workspace-nav__link.bk-module-active { border-color: var(--bk-primary); font-weight: 700; }
+.bk-intel .bk-workspace-tabs { margin-top: -.5rem; }
+@media (forced-colors: active) { .bk-intel .bk-workspace-nav__link.bk-module-active { outline: 2px solid Highlight; } }
+
+/* Consistent product controls; wrap without changing filter semantics. */
+.bk-intel .bk-product-filters .bk-filters { gap: .65rem 1rem; }
+.bk-intel .bk-product-filters label { min-width: 0; max-width: 100%; }
+.bk-intel .bk-product-filters input, .bk-intel .bk-product-filters select { max-width: 100%; }
+.bk-intel #bk-catalog-actions, .bk-intel #bk-dossier-actions { margin: 0 0 1rem; }
+@media(max-width:782px) { .bk-intel .bk-product-filters .bk-filters label { flex: 1 1 100%; } .bk-intel .bk-product-filters .bk-filters input, .bk-intel .bk-product-filters .bk-filters select { width: 100%; } }
+
+/* Dossier: visible decision states, compact navigation and native disclosures. */
+.bk-intel #bk-product-progress .bk-dossier-status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.6rem; margin:.65rem 0 0; padding:0; list-style:none; }
+.bk-intel #bk-product-progress .bk-dossier-status-grid li { display:flex; flex-direction:column; align-items:flex-start; gap:.4rem; min-width:0; margin:0; padding:.65rem; border:1px solid var(--bk-border); border-radius:var(--bk-radius); }
+.bk-intel #bk-product-progress .bk-dossier-status-grid a { font-weight:600; }
+.bk-intel .bk-dossier-disclosure { margin:.6rem 0; padding:.55rem .7rem; border:1px solid var(--bk-border); border-radius:var(--bk-radius); overflow-wrap:anywhere; }
+.bk-intel .bk-dossier-disclosure > summary { cursor:pointer; font-weight:600; min-height:1.6rem; }
+.bk-intel .bk-dossier-disclosure[open] > summary { margin-bottom:.65rem; }
+@media(max-width:782px) { .bk-intel .bk-dossier-disclosure > summary { min-height:44px; } }
+
+/* Market and archived alerts share responsive read-only search controls. */
+.bk-intel .bk-market-filters .bk-filters label { min-width:0; max-width:100%; }
+.bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { max-width:100%; }
+.bk-intel .bk-market-search-links { overflow-wrap:anywhere; }
+@media(max-width:782px) { .bk-intel .bk-market-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { width:100%; } }
+
+/* Commerce: consistent product-reference filters without mixing snapshot scopes. */
+.bk-intel .bk-commerce-filters .bk-filters label { min-width:0;max-width:100%; }
+.bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { max-width:100%; }
+.bk-intel .bk-commerce-search { overflow-wrap:anywhere; }
+@media(max-width:782px) { .bk-intel .bk-commerce-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { width:100%; } }
+
+/* Marketing: responsive filters for reviewed publications. */
+.bk-intel .bk-marketing-filters .bk-filters label { min-width:0;max-width:100%; }
+.bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { max-width:100%; }
+@media(max-width:782px) { .bk-intel .bk-marketing-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { width:100%; } }

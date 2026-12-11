@@ -165,6 +165,7 @@ final class FixtureWebhookProvider implements MercadoPagoCanonicalPaymentProvide
 final class FixtureWebhookReconciler implements MercadoPagoPaymentOrderReconciler
 {
     public array $applied = [];
+    public array $history = [];
 
     public function reconcile(string $paymentId, array $payment, string $sellerId): void
     {
@@ -176,6 +177,7 @@ final class FixtureWebhookReconciler implements MercadoPagoPaymentOrderReconcile
         ], true)) {
             throw new MercadoPagoWebhookWorkFailure('payment-status-unsupported', false);
         }
+        $this->history[] = ['payment_id' => $paymentId, 'status' => $status];
         $this->applied[$paymentId] = [
             'status' => $status,
             'refunded' => $payment['transaction_amount_refunded'] ?? 0,
@@ -408,6 +410,45 @@ webhookCheck(count($reconciler->applied) === count($statuses), 'native adapter s
 webhookCheck($reconciler->applied['123456789105']['refunded'] === 1000, 'partial refund amount retained');
 webhookCheck($reconciler->applied['123456789106']['status'] === 'refunded', 'full refund state retained');
 webhookCheck($reconciler->applied['123456789107']['status'] === 'charged_back', 'chargeback state retained');
+
+// Out-of-order deliveries: the work item intentionally carries no event
+// status, so every delivery re-reads the current canonical payment. An old
+// notification arriving after a newer one can never roll the order back.
+$itemProperties = array_map(
+    static fn(ReflectionProperty $property): string => $property->getName(),
+    (new ReflectionClass(MercadoPagoWebhookWorkItem::class))->getProperties(),
+);
+webhookCheck(
+    $itemProperties === ['deliveryKey', 'paymentId', 'attempt', 'leaseToken'],
+    'queue item carries no event status or payload that could be replayed out of order',
+);
+$outOfOrderQueue = new WebhookMemoryQueue();
+$outOfOrderProvider = new FixtureWebhookProvider();
+$outOfOrderReconciler = new FixtureWebhookReconciler();
+$outOfOrderProvider->payments['123456789204'] = ['status' => 'approved', 'transaction_amount_refunded' => 0];
+$outOfOrderQueue->enqueue('123456789204', 'newer-approved-event', $now);
+$outOfOrderQueue->enqueue('123456789204', 'older-pending-event', $now);
+$outOfOrderSummary = (new MercadoPagoWebhookWorker(
+    $outOfOrderQueue,
+    $outOfOrderProvider,
+    $outOfOrderReconciler,
+))->run($now, 5);
+webhookCheck($outOfOrderSummary['completed'] === 2, 'both out-of-order deliveries reconcile from canonical state');
+webhookCheck(
+    $outOfOrderProvider->fetches === ['123456789204', '123456789204'],
+    'each delivery refetches the canonical payment instead of trusting event order',
+);
+$outOfOrderStatuses = array_column(
+    array_values(array_filter(
+        $outOfOrderReconciler->history,
+        static fn(array $row): bool => $row['payment_id'] === '123456789204',
+    )),
+    'status',
+);
+webhookCheck(
+    $outOfOrderStatuses === ['approved', 'approved'],
+    'a stale pending notification never regresses an approved payment',
+);
 
 $retryQueue = new WebhookMemoryQueue();
 $retryProvider = new FixtureWebhookProvider();

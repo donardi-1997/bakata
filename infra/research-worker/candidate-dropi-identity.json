@@ -1,0 +1,28 @@
+{
+  "schema": "bakata-candidate-dropi-identity-v1",
+  "account": "765761474007",
+  "region": "us-east-1",
+  "candidate": "bakata-prod-2gb",
+  "writer_role": "BakataCandidateDropiCredentialWriter",
+  "trust_anchor_id": "76815eb8-033f-4bdc-9fe3-552797737012",
+  "profile_id": "0f0408cd-2908-4988-8640-9a0e34379230",
+  "ca_certificate_sha256": "f2d97e92047ab1b710336a0d53390bd621f6e2885e1a75e2480180d7d67c7d82",
+  "certificate_subject_cn": "bakata-prod-dropi-credential-broker",
+  "duration_seconds": 900,
+  "secret_name": "bakata/candidate/research/dropify/intelligence",
+  "required_tag": {
+    "key": "environment",
+    "value": "candidate"
+  },
+  "actions": [
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:PutSecretValue"
+  ],
+  "enabled": false,
+  "identity_test_performed": false,
+  "commercial_secret_write_allowed": false,
+  "legacy_anchor_modified": false,
+  "provisioning": "operator-preprovisioned-empty-tagged-resource",
+  "secret_provisioned": false,
+  "role_policy_reconciled": false
+}

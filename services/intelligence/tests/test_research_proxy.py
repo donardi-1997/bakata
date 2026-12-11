@@ -75,6 +75,18 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         await self.finish(w)
         self.assertEqual(self.dial.await_count,MAX_ATTEMPTS)
 
+    async def test_explicit_extended_budget_still_stops_at_ten(self):
+        # Same loopback transport; no provider DNS or connection.
+        self.proxy.max_attempts=10
+        for _ in range(10):
+            r,w=await self.connect()
+            self.assertIn(b"200",await asyncio.wait_for(r.readuntil(b"\r\n\r\n"),2))
+            await self.finish(w)
+        r,w=await self.connect()
+        self.assertIn(b"503",await asyncio.wait_for(r.readuntil(b"\r\n\r\n"),2))
+        await self.finish(w)
+        self.assertEqual(self.dial.await_count,10)
+
     async def test_mixed_dns_denied_and_consumed(self):
         self.resolve.return_value=["8.8.8.8","127.0.0.1"]
         r,w=await self.connect()

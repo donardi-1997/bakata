@@ -1,0 +1,133 @@
+name: Bakatá Control deploy
+run-name: BCO deploy ${{ inputs.target }} ${{ inputs.source }}
+concurrency:
+  # One release per environment: a second request waits, never runs in parallel.
+  group: ops-deploy-${{ inputs.target }}
+  cancel-in-progress: false
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Full main SHA with successful Full CI
+        required: true
+        type: string
+      target:
+        description: Destination environment
+        type: choice
+        options: [production, qa]
+        default: production
+        required: true
+      publisher_run:
+        description: BPR publisher run for the exact store artifact
+        required: true
+        type: string
+      publisher_attempt:
+        description: BPR publisher run attempt
+        required: true
+        type: string
+      expected_artifact_id:
+        description: Exact BPR artifact ID from the verified handoff
+        required: true
+        type: string
+      expected_github_digest:
+        description: Exact GitHub container digest sha256:...
+        required: true
+        type: string
+      authorization:
+        description: Type the exact phrase for the target shown by the preparation plan
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 scripts/test_bakata_ops_deploy.py
+          python3 scripts/test_bakata_ops_release_center.py
+          python3 scripts/test_bakata_ops_release.py
+          python3 scripts/test_bci_release_targets.py
+          python3 scripts/test_bakata_ops_release_identity.py
+          python3 scripts/test_bakata_ops_release_ledger.py
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: offline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticated preparation plan for the exact SHA and artifact
+        env:
+          SOURCE_SHA: ${{ inputs.source }}
+          TARGET_ENV: ${{ inputs.target }}
+          PUBLISHER_RUN: ${{ inputs.publisher_run }}
+          PUBLISHER_ATTEMPT: ${{ inputs.publisher_attempt }}
+          EXPECTED_ARTIFACT_ID: ${{ inputs.expected_artifact_id }}
+          EXPECTED_GITHUB_DIGEST: ${{ inputs.expected_github_digest }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$PUBLISHER_RUN" =~ ^[1-9][0-9]*$ && "$PUBLISHER_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_GITHUB_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          python3 scripts/bakata_ops_release.py --source "$SOURCE_SHA" --target "$TARGET_ENV" --component store \
+            --publisher-run "$PUBLISHER_RUN" --publisher-attempt "$PUBLISHER_ATTEMPT" \
+            --expected-artifact-id "$EXPECTED_ARTIFACT_ID" --expected-github-digest "$EXPECTED_GITHUB_DIGEST" \
+            --repository-root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ops-release-plan.json"
+      - name: Immutable deploy request (never authorized by this step)
+        env:
+          AUTHORIZATION: ${{ inputs.authorization }}
+          TARGET_ENV: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          rehearsal=()
+          if [[ "$TARGET_ENV" == "production" ]]; then
+            rehearsal=(--ssm-rehearsal-output "$RUNNER_TEMP/ops-ssm-rehearsal.json")
+          fi
+          python3 scripts/bakata_ops_deploy.py --plan "$RUNNER_TEMP/ops-release-plan.json" \
+            --authorization "$AUTHORIZATION" --output "$RUNNER_TEMP/ops-deploy-request.json" "${rehearsal[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ops-deploy-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ops-release-plan.json
+            ${{ runner.temp }}/ops-deploy-request.json
+            ${{ runner.temp }}/ops-ssm-rehearsal.json
+          if-no-files-found: ignore
+          retention-days: 7
+  approve-production:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'production'
+    needs: prepare
+    environment: production
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record the protected job result (non-authorizing)
+        env:
+          CANDIDATE_SHA: ${{ inputs.source }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          sha = os.environ["CANDIDATE_SHA"]
+          if not re.fullmatch(r"[a-f0-9]{40}", sha):
+              raise SystemExit("invalid candidate SHA")
+          receipt = {"schema": "bakata-bco-deploy-approval-v1", "candidate_sha": sha,
+                     "workflow_sha": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                     "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "actor_id": os.environ["GITHUB_ACTOR_ID"],
+                     "environment": "production", "protected_job_reached": True,
+                     "approval_identity_verified": False, "deployment_authorized": False,
+                     "deployment_performed": False}
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write("Protected deploy approval only; no AWS call and no deployment.\n\n")
+              stream.write("```json\n" + json.dumps(receipt, sort_keys=True) + "\n```\n")
+          PY

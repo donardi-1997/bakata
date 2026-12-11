@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Resolve only the reviewed, isolated WordPress instance for the local proxy.
+
+The resolver is a root oneshot, not a Docker API for the network-facing
+process. It never reads container environments or credential files.
+"""
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import subprocess
+import re
+import tempfile
+
+HOST = "ip-172-26-0-229"
+WP = "bakata-recovery-wp-v3-20261208"
+DB = "bakata-recovery-db-v3-20261208"
+NETWORK = "bakata-recovery-internal-v3-20261208"
+SUBNET = ipaddress.ip_network("172.20.0.0/16")
+WP_IMAGE = "wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5"
+DB_IMAGE = "mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5"
+RELEASES = Path("/srv/bakata/releases")
+CURRENT = Path("/srv/bakata/current")
+MANIFEST = "runtime-manifest.json"
+MAX_MANIFEST = 16 * 1024 * 1024
+RELEASE_NAME = re.compile(r"[0-9a-f]{40}-[0-9a-f]{64}")
+CODE_MOUNTS = ("wp-content/themes/bakata", "wp-content/plugins/bakata-core")
+OPTIONAL_MOUNTS = ("wp-content/plugins/woocommerce-mercadopago",)
+STATE = Path("/run/bakata-wordpress-upstream")
+PURPOSE = "isolated-wp-recovery"
+FORMAT = ('{"id":{{json .Id}},"name":{{json .Name}},'
+          '"image":{{json .Config.Image}},'
+          '"purpose":{{json (index .Config.Labels "bakata.purpose")}},'
+          '"running":{{json .State.Running}},'
+          '"network":{{json .HostConfig.NetworkMode}},'
+          '"ports":{{json .HostConfig.PortBindings}},'
+          '"networks":{{json .NetworkSettings.Networks}},'
+          '"mounts":{{json .Mounts}}}')
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def resolve_release(current=CURRENT, releases=RELEASES, owner=0):
+    """Resolve the sole release pointer and bind its exact manifest identity.
+
+    Read-only and fail closed; no container state or credentials are consulted.
+    """
+    current, releases = Path(current), Path(releases)
+    require(current.is_symlink(), "unexpected-release-pointer")
+    target = Path(os.readlink(current))
+    require(target.is_absolute() and not target.is_symlink() and target.is_dir(),
+            "unexpected-release-target")
+    require(target.parent == releases.resolve() and RELEASE_NAME.fullmatch(target.name),
+            "unexpected-release-custody")
+    pointer, release, parent = current.lstat(), target.lstat(), releases.lstat()
+    # A symlink's own mode is meaningless (0777); its owner and the writable
+    # custody directory are the controls. The target itself must be root-owned.
+    require(pointer.st_uid == owner and release.st_uid == owner and parent.st_uid == owner
+            and not parent.st_mode & 0o022, "untrusted-release-custody")
+    path = target / MANIFEST
+    require(path.is_file() and not path.is_symlink(), "missing-runtime-manifest")
+    raw = path.read_bytes()
+    require(0 < len(raw) <= MAX_MANIFEST, "invalid-runtime-manifest")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate-runtime-manifest-key")
+            result[key] = value
+        return result
+    manifest = json.loads(raw, object_pairs_hook=unique)
+    commit, identity = target.name.split("-")
+    require(type(manifest) is dict and manifest.get("schema") == "bakata-composite-runtime-v1"
+            and manifest.get("source_commit") == commit
+            and hashlib.sha256(raw).hexdigest() == identity,
+            "runtime-manifest-identity-mismatch")
+    return target
+
+
+def resolve(net, wp, db, release):
+    """Pure validator: inventory is not an authorization or live attestation."""
+    release = PurePosixPath(str(release))
+    require(release.is_absolute() and RELEASE_NAME.fullmatch(release.name),
+            "invalid-release-identity")
+    require(net["Name"] == NETWORK and net["Internal"] is True
+            and net["Driver"] == "bridge", "unexpected-network")
+    require(len(net["IPAM"]["Config"]) == 1
+            and net["IPAM"]["Config"][0]["Subnet"] == str(SUBNET),
+            "unexpected-subnet")
+    endpoints = net["Containers"]
+    require(wp["id"] != db["id"] and set(endpoints) == {wp["id"], db["id"]},
+            "unexpected-network-members")
+    addresses = []
+    for row, name, image, volume, dest in (
+            (wp, WP, WP_IMAGE, "bakata-recovery-wp-data-v3-20261208", "/var/www/html"),
+            (db, DB, DB_IMAGE, "bakata-recovery-db-data-v3-20261208", "/var/lib/mysql")):
+        require(row["name"] == "/" + name and row["image"] == image
+                and row["purpose"] == PURPOSE and row["running"] is True
+                and row["network"] == NETWORK and row["ports"] == {}
+                and set(row["networks"]) == {NETWORK}, "unexpected-container")
+        binding = row["networks"][NETWORK]
+        ip = ipaddress.ip_address(binding["IPAddress"])
+        require(ip.version == 4 and ip in SUBNET
+                and ip not in (SUBNET.network_address, SUBNET.broadcast_address)
+                and binding["NetworkID"] == net["Id"]
+                and endpoints[row["id"]]["Name"] == name
+                and ipaddress.ip_interface(endpoints[row["id"]]["IPv4Address"]).ip == ip,
+                "unexpected-endpoint")
+        addresses.append(ip)
+        mounts = {m["Destination"]: m for m in row["mounts"]}
+        require(len(mounts) == len(row["mounts"]), "duplicate-mount")
+        expected = {dest}
+        if name == WP:
+            for relative in CODE_MOUNTS:
+                path = dest + "/" + relative
+                expected.add(path)
+                m = mounts[path]
+                require(m["Type"] == "bind" and m["Source"] == str(release / relative)
+                        and m["RW"] is False, "immutable-mount-drift")
+            for relative in OPTIONAL_MOUNTS:
+                path = dest + "/" + relative
+                if path in mounts:
+                    expected.add(path)
+                    m = mounts[path]
+                    require(m["Type"] == "bind" and m["Source"] == str(release / relative)
+                            and m["RW"] is False, "immutable-mount-drift")
+        require(set(mounts) == expected and mounts[dest]["Type"] == "volume"
+                and mounts[dest]["Name"] == volume, "volume-drift")
+    require(addresses[0] != addresses[1], "duplicate-ip")
+    return str(addresses[0]) + ":80"
+
+
+def inspect():
+    release = resolve_release()
+    raw = subprocess.check_output(
+        ["/usr/bin/docker", "network", "inspect", NETWORK], timeout=10)
+    nets = json.loads(raw)
+    require(len(nets) == 1, "ambiguous-network")
+    rows = []
+    for name in (WP, DB):
+        rows.append(json.loads(subprocess.check_output(
+            ["/usr/bin/docker", "inspect", "--type=container", "--format", FORMAT, name],
+            timeout=10)))
+    return resolve(nets[0], *rows, release)
+
+
+def main():
+    require(os.geteuid() == 0 and Path("/proc/sys/kernel/hostname").read_text().strip() == HOST,
+            "wrong-host")
+    state = STATE.lstat()
+    require(stat.S_ISDIR(state.st_mode) and state.st_uid == 0
+            and not state.st_mode & 0o022, "unsafe-runtime-directory")
+    endpoint = inspect()
+    fd, temporary = tempfile.mkstemp(prefix=".endpoint-", dir=STATE)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write("BAKATA_UPSTREAM=" + endpoint + "\n")
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+        os.replace(temporary, STATE / "endpoint.env")
+        directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    print("wordpress-upstream-resolved")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception:
+        print("wordpress-upstream-blocked")
+        raise SystemExit(2)

@@ -23,6 +23,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 import zlib
 
+from bci_topology import resolve_source
 from bpr_qa_artifact import build as build_release_artifact
 from bpr_qa_artifact import inspect as inspect_release_artifact
 
@@ -39,6 +40,15 @@ REQUIRED_CI_JOBS = frozenset({
     "browser_commerce",
     "checks",
 })
+
+# The currently reviewed six-lane topology. Serial controls are optional
+# diagnostics, not substitutes for required parallel jobs. New topologies
+# must be explicitly bound to the source commit before admission.
+CI_TOPOLOGY = "foundation-six-v1"
+OPTIONAL_CI_JOBS = frozenset(
+    "serial_" + name for name in REQUIRED_CI_JOBS if name != "checks"
+) | {"serial_control_gate"}
+
 PROVENANCE_SCHEMA = "bakata-bpr-run-bound-provenance-v1"
 RECEIPT_SCHEMA = "bakata-bpr-handoff-verification-v1"
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -140,7 +150,7 @@ def _validate_run_identity(run, *, workflow, run_id=None, run_attempt=None):
     return run
 
 
-def validate_ci_run(runs, jobs_by_run, source_commit: str) -> dict:
+def validate_ci_run(runs, jobs_by_run, source_commit: str, *, fetch_source) -> dict:
     """Select newest main CI run for this exact SHA and require every gate."""
     if not COMMIT.fullmatch(source_commit) or not isinstance(runs, list):
         raise ProvenanceError("ci-run-query-invalid")
@@ -166,6 +176,10 @@ def validate_ci_run(runs, jobs_by_run, source_commit: str) -> dict:
         key=lambda row: (row["run_number"], row["run_attempt"]),
     )
     _validate_run_identity(latest, workflow=CI_WORKFLOW)
+    try:
+        topology = resolve_source(fetch_source, source_commit)
+    except ValueError:
+        raise ProvenanceError("ci-source-topology-unverified") from None
     jobs = jobs_by_run(latest["id"], latest["run_attempt"])
     if not isinstance(jobs, list):
         raise ProvenanceError("ci-jobs-query-invalid")
@@ -173,8 +187,13 @@ def validate_ci_run(runs, jobs_by_run, source_commit: str) -> dict:
     for job in jobs:
         if not isinstance(job, dict) or not isinstance(job.get("name"), str):
             raise ProvenanceError("ci-jobs-query-invalid")
-        by_name.setdefault(job["name"], []).append(job)
-    for required in REQUIRED_CI_JOBS:
+        name = job["name"]
+        if name not in topology.required_jobs and name not in topology.optional_jobs:
+            raise ProvenanceError("ci-job-topology-unsupported")
+        if name in by_name:
+            raise ProvenanceError("required-ci-job-not-successful")
+        by_name[name] = [job]
+    for required in topology.required_jobs:
         rows = by_name.get(required, [])
         if len(rows) != 1 or rows[0].get("status") != "completed" or rows[0].get(
             "conclusion"
@@ -444,6 +463,7 @@ def verify_bundle(
     ci_runs: list,
     jobs_by_run,
     source_is_main_ancestor: bool,
+    fetch_source,
 ) -> tuple[dict, dict[str, bytes]]:
     """Verify the run-bound artifact and its exact source CI evidence."""
     _validate_repo(repository)
@@ -474,7 +494,7 @@ def verify_bundle(
         raise ProvenanceError("provenance-run-binding-mismatch")
 
     ci = validate_ci_run(
-        ci_runs, jobs_by_run, provenance["source_commit"]
+        ci_runs, jobs_by_run, provenance["source_commit"], fetch_source=fetch_source
     )
     if (
         ci["run_id"] != provenance["ci"]["run_id"]
@@ -586,7 +606,7 @@ def publish(
         lambda run_id, attempt: api.pages(
             f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"
         ),
-        source_commit,
+        source_commit, fetch_source=api.json,
     )
     artifact_path = output_dir / "bakata-release.zip"
     release_report = build_release_artifact(
@@ -719,6 +739,7 @@ def verify_from_api(
             "jobs"
         ),
         source_is_main_ancestor=source_is_main,
+        fetch_source=api.json,
     )
     receipt["verifier"] = {
         "workflow": HANDOFF_WORKFLOW,

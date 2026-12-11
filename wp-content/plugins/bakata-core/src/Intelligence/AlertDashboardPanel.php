@@ -73,7 +73,7 @@ final class AlertDashboardPanel
                 try { $data=AlertDashboardSnapshot::decode($raw,time()); } catch (\Throwable $e) { $data=null; }
             }
         }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Radar comercial','Bandeja histórica de alertas archivadas. Solo lectura; sin consultas a proveedor, notificaciones o cambios comerciales.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Radar comercial','Alertas históricas de precio, stock y calidad de captura. Independientes de los comparables de mercado. Solo lectura, sin notificaciones ni cambios comerciales.');
         if ($auto) {
             $messages=['fresh'=>'Proyección local actualizada.','missing'=>'Sin proyección local disponible.','stale'=>'Proyección local vencida.','invalid'=>'Proyección local inválida.'];
             echo '<p role="status"><strong>'.esc_html($messages[$published['status']]).'</strong>';
@@ -95,7 +95,7 @@ final class AlertDashboardPanel
             submit_button('Eliminar vista','secondary','bk_alert_clear',false);
             echo '</form>';
         }
-        echo '<h2>Resumen de esta página</h2><p>Archivo: '.esc_html($data['archive_ref']).' · Tienda: '.esc_html($data['store_id']).' · Exportado UTC: '.esc_html($data['exported_at']).' · Umbral: '.esc_html(number_format($data['price_threshold_bps']/100,2,',','.')).'%</p>';
+        echo '<h2>Resumen de esta página</h2><details class="bk-card bk-collapsible"><summary>Procedencia y umbral de la página archivada</summary><p>Archivo: '.esc_html($data['archive_ref']).' · Tienda: '.esc_html($data['store_id']).' · Exportado UTC: '.esc_html($data['exported_at']).' · Umbral: '.esc_html(number_format($data['price_threshold_bps']/100,2,',','.')).'%</p></details>';
         if (time()-strtotime($data['exported_at'])>86400) { echo '<p class="notice notice-warning">Exportación antigua: los estados pueden haber cambiado.</p>'; }
         echo '<p>Total de esta página: <strong>'.esc_html((string)count($data['rows'])).'</strong>';
         foreach (AlertDashboardSnapshot::STATES as $state=>$label) { echo ' · '.esc_html($label).': <strong>'.esc_html((string)$data['counts'][$state]).'</strong>'; }
@@ -126,17 +126,22 @@ final class AlertDashboardPanel
         if (!isset(AlertDashboardSnapshot::STATES[$state])) { $state=''; }
         if (!isset(AlertDashboardSnapshot::PRIORITIES[$priority])) { $priority=''; }
         $rows=AlertDashboardSnapshot::filter($data['rows'],$state,$priority,$query);
-        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
-        echo '<label for="bk-alert-query">Buscar producto o SKU</label> <input id="bk-alert-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"> ';
+        echo '<form class="bk-card bk-market-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<label for="bk-alert-query">Producto, ID o SKU<input id="bk-alert-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"></label>';
         foreach (['bk_state'=>['Estado',AlertDashboardSnapshot::STATES,$state],'bk_priority'=>['Prioridad',AlertDashboardSnapshot::PRIORITIES,$priority]] as $name=>$v) {
-            echo '<label for="'.esc_attr($name).'">'.esc_html($v[0]).'</label> <select id="'.esc_attr($name).'" name="'.esc_attr($name).'"><option value="">Todas</option>';
+            echo '<label for="'.esc_attr($name).'">'.esc_html($v[0]).'<select id="'.esc_attr($name).'" name="'.esc_attr($name).'"><option value="">Todas</option>';
             foreach ($v[1] as $k=>$label) { echo '<option value="'.esc_attr($k).'"'.selected($v[2],$k,false).'>'.esc_html($label).'</option>'; }
-            echo '</select> ';
+            echo '</select></label>';
         }
+        echo '<div class="bk-product__actions">';
         submit_button('Filtrar alertas','secondary','bk_alert_filter',false);
-        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a></form><h2>Alertas observadas</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($data['rows'])).' alertas de esta página.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto</th><th scope="col">Señal</th><th scope="col">Prioridad</th><th scope="col">Estado archivado</th><th scope="col">Evidencia</th></tr></thead><tbody>';
+        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a></div></div></form><h2>Alertas observadas</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($data['rows'])).' alertas de esta página.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto</th><th scope="col">Señal</th><th scope="col">Prioridad</th><th scope="col">Estado archivado</th><th scope="col">Evidencia</th></tr></thead><tbody>';
         foreach ($rows as $r) {
-            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>ID: '.esc_html($r['external_id']).' · SKU: '.esc_html($r['sku']).'</td><td>'.esc_html(AlertDashboardSnapshot::CODES[$r['code']]);
+            echo '<tr><td><strong>'.esc_html($r['title']).'</strong><br>ID: '.esc_html($r['external_id']).' · SKU: '.esc_html($r['sku']);
+            if ($r['sku']!=='' && strlen($r['sku'])<=120) {
+                echo '<p class="bk-market-search-links"><a href="'.esc_url($link(['page'=>'bakata-visible-catalog','bk_q'=>$r['sku']])).'">Buscar en catálogo</a> · <a href="'.esc_url($link(['page'=>'bakata-market','bk_q'=>$r['sku']])).'">Buscar comparables</a></p><p class="bk-muted">Búsqueda por SKU; no acredita identidad.</p>';
+            }
+            echo '</td><td>'.esc_html(AlertDashboardSnapshot::CODES[$r['code']]);
             if ($r['field']!==null) {
                 $labels=['sku'=>'SKU','type'=>'Tipo','warehouse'=>'Bodega','base_price'=>'Precio base reportado','suggested_price'=>'Precio sugerido reportado','simple_stock'=>'Stock simple reportado'];
                 echo '<br>'.esc_html($labels[$r['field']]).': '.esc_html(self::field($r['previous'])).' → '.esc_html(self::field($r['current']));

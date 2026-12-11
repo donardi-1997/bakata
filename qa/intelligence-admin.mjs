@@ -3,7 +3,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
-const base = 'http://localhost:8080';
+const base = (process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080').replace(/\/$/, '');
 const url = base+'/wp-admin/admin.php?page=bakata-intelligence';
 const env = Object.fromEntries((await readFile('.env','utf8')).split(/\r?\n/).filter(l=>/^[A-Z_]+=/.test(l)).map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));
 const password = process.env.BAKATA_CI_INTELLIGENCE_PASSWORD;
@@ -55,9 +55,10 @@ try {
   assert.equal((await rp.goto(operationalUrl))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_operational_center_clear'}})).status(),403);
   const visibleUrl=base+'/wp-admin/admin.php?page=bakata-visible-catalog';
+  const captureUrl=base+'/wp-admin/admin.php?page=bakata-catalog-capture';
   const funnelUrl=base+'/wp-admin/admin.php?page=bakata-funnel';
   const inboxUrl=base+'/wp-admin/admin.php?page=bakata-bcc-inbox';
-  for(const target of [visibleUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
+  for(const target of [visibleUrl,captureUrl,funnelUrl,inboxUrl]) assert.equal((await rp.goto(target))?.status(),403);
   assert.equal((await restricted.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_bcc_mode',conversation_id:'1',mode:'ai'}})).status(),403);
   const connectionUrl=base+'/wp-admin/admin.php?page=bakata-dropi-connection';
   assert.equal((await rp.goto(connectionUrl))?.status(),403);
@@ -83,31 +84,105 @@ try {
   await page.locator('#bk-operational-file').setInputFiles('/tmp/bakata-operational-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_operational_notice')==='loaded'),page.locator('#bk_operational_load').click()]);
   await page.getByRole('heading',{name:'Presupuesto experimental'}).waitFor();
+  const opFilter=page.locator('.bk-commerce-filters');
+  assert.equal(await opFilter.count(),1);
+  const opDecision=new URL(await page.locator('#bk-operational-products').getByRole('link',{name:'Buscar decisión'}).first().getAttribute('href'));
+  assert.equal(opDecision.searchParams.get('page'),'bakata-commercial-center');
+  assert(opDecision.searchParams.get('bk_q'));
+  const opBudget=page.locator('#bk-operational-budget-detail');
+  assert.equal(await opBudget.locator('table').count(),1);
+  await page.setViewportSize({width:390,height:844});
+  assert(await opFilter.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'commerce operational filters fit mobile');
+  await page.setViewportSize({width:1440,height:900});
   assert((await page.locator('#bk-operational-products').innerText()).includes('Experimentación registrada'));
   await page.locator('#bk-operational-products summary').click();
   assert((await page.locator('#bk-operational-products details').innerText()).includes('new-test'));
   await page.locator('#bk-operational-state').selectOption('discarded');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='discarded'),page.locator('#bk_operational_filter').click()]);
   await page.getByText('No hay productos para estos filtros.').waitFor();
+  const opSource=page.locator('#bk-operational-source');
+  if (!(await opSource.evaluate(el=>el.open))) await opSource.locator('summary').click();
   await page.locator('#bk_operational_clear').click();
   await page.getByRole('heading',{name:'Sin vista operativa cargada'}).waitFor();
   await page.goto(url);
   await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Resumen ejecutivo'}).locator('.bk-kpi').count(),3);
-  const workspace=page.getByRole('navigation',{name:'Navegación de Intelligence'});
-  assert.equal(await workspace.getByRole('link').count(),12);
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  const modules=[
+    ['Resumen',['bakata-intelligence']],
+    ['Productos',['bakata-visible-catalog','bakata-catalog-capture','bakata-catalog-review','bakata-funnel']],
+    ['Mercado',['bakata-market','bakata-alert-dashboard']],
+    ['Marketing',['bakata-marketing-center','bakata-marketing-portfolio']],
+    ['Comercio',['bakata-commercial-center','bakata-operational-center','bakata-bcc-inbox']],
+    ['Analítica',['bakata-analytics']],
+    ['Configuración',['bakata-dropi-connection']]
+  ];
+  const workspace=page.getByRole('navigation',{name:'Módulos de Intelligence'});
+  const destinations=async locator=>locator.evaluateAll(links=>links.map(a=>new URL(a.href).searchParams.get('page')));
+  const allRoutes=modules.flatMap(([,routes])=>routes);
+  const moduleRoutes=modules.map(([,routes])=>routes[0]);
+  assert.equal(new Set(allRoutes).size,14);
+  assert.deepEqual(await workspace.getByRole('link').allTextContents(),modules.map(([name])=>name));
+  assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
+  const priorities=page.getByRole('navigation',{name:'Colas del catálogo observado'});
+  assert.equal(await priorities.getByRole('link').count(),2);
+  assert.equal(new URL(await priorities.getByRole('link').nth(0).getAttribute('href')).searchParams.get('bk_status'),'review');
+  assert.equal(new URL(await priorities.getByRole('link').nth(1).getAttribute('href')).searchParams.get('bk_status'),'blocked');
+  const workspaces=page.locator('#bk-commercial-workspaces');
+  assert.deepEqual(await workspaces.locator('h3').allTextContents(),['Productos','Mercado','Marketing','Comercio','Analítica']);
+  assert.deepEqual(await destinations(workspaces.getByRole('link')),allRoutes.filter(slug=>!['bakata-intelligence','bakata-dropi-connection'].includes(slug)));
+  assert.equal(await page.locator('link#bakata-intelligence-admin-css').count(),1);
+  const sidebar=page.locator('#toplevel_page_bakata-intelligence .wp-submenu a');
+  const checkSidebar=async expected=>{
+    const known=(await destinations(sidebar)).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(known,moduleRoutes,'only seven known module entries in the WordPress sidebar');
+    const selected=(await destinations(page.locator('#toplevel_page_bakata-intelligence .wp-submenu li.current a'))).filter(slug=>allRoutes.includes(slug));
+    assert.deepEqual(selected,[expected],'active WordPress module');
+  };
+  // Visit each original slug directly: hidden submenu pages must still resolve
+  // to their real callback and show exactly one current section.
+  for(const [name,routes] of modules){
+    for(const slug of routes){
+      const response=await page.goto(base+'/wp-admin/admin.php?page='+slug);
+      assert.equal(response?.status(),200,'registered deep link: '+slug);
+      assert.equal(new URL(page.url()).searchParams.get('page'),slug);
+      await workspace.waitFor();
+      assert.deepEqual(await destinations(workspace.getByRole('link')),moduleRoutes);
+      assert.equal(await workspace.locator('.bk-module-active').innerText(),name);
+      const tabs=page.getByRole('navigation',{name:'Secciones de '+name,exact:true});
+      if(routes.length>1){
+        assert.deepEqual(await destinations(tabs.getByRole('link')),routes);
+        assert.equal(new URL(await tabs.locator('[aria-current="page"]').getAttribute('href')).searchParams.get('page'),slug);
+      }else{
+        assert.equal(await tabs.count(),0);
+        assert.equal(await workspace.locator('[aria-current="page"]').innerText(),name);
+      }
+      await checkSidebar(routes[0]);
+    }
+  }
+  // Exercise real module and section links, not just direct URLs.
+  await workspace.getByRole('link',{name:'Productos',exact:true}).click();
+  await page.getByRole('navigation',{name:'Secciones de Productos'}).getByRole('link',{name:'Captura',exact:true}).click();
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await workspace.getByRole('link',{name:'Resumen',exact:true}).click();
+  await page.getByRole('heading',{name:'Resumen ejecutivo'}).waitFor();
+  assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#bk-intel-diagnostics').evaluate(el=>el.open),false);
   await page.setViewportSize({width:390,height:844});
-  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Inicio');
+  assert.equal(await workspace.locator('[aria-current="page"]').innerText(),'Resumen');
   assert(await workspace.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'workspace navigation fits mobile');
   await page.screenshot({path:new URL('intelligence-admin-mobile.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:1440,height:900});
+  await page.locator('#bk-intel-diagnostics > summary').click();
   await page.getByRole('heading',{name:'Diagnóstico local de Dropify'}).waitFor();
   await page.getByText('No se detectó el conector en la ruta estándar.').waitFor();
+  await page.locator('#bk-intel-lab > summary').click();
   await page.getByRole('heading',{name:'Sin evaluaciones cargadas'}).waitFor();
   await page.locator('#bk-snapshot').setInputFiles('/tmp/bakata-intelligence-preview.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_notice')==='loaded'),page.locator('#bk_upload').click()]);
   await page.getByRole('heading',{name:'Resumen de datos simulados'}).waitFor();
+  assert.equal(await page.locator('#bk-intel-lab').evaluate(el=>el.open),true);
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert((await page.locator('table.widefat').innerText()).includes('77,77'));
   await page.locator('table.widefat summary').first().click();
@@ -165,6 +240,18 @@ try {
   assert.equal(await page.locator('table.widefat tbody tr').count(),2);
   assert.equal(await page.locator('table.widefat tbody script').count(),0);
   await page.getByText('Fixture <script>unsafe</script>',{exact:true}).first().waitFor();
+  assert.equal(await page.locator('.bk-market-filters .bk-filters').count(),1);
+  const alertLinks=page.locator('.bk-market-search-links').first();
+  const catalogSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar en catálogo'}).getAttribute('href'));
+  const marketSearch=new URL(await alertLinks.getByRole('link',{name:'Buscar comparables'}).getAttribute('href'));
+  assert.equal(catalogSearch.searchParams.get('page'),'bakata-visible-catalog');
+  assert.equal(marketSearch.searchParams.get('page'),'bakata-market');
+  assert(catalogSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.get('bk_q'),marketSearch.searchParams.get('bk_q'));
+  assert.equal(catalogSearch.searchParams.has('bk_research'),false);
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.locator('.bk-market-filters').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'market alert filters fit mobile');
+  await page.setViewportSize({width:1440,height:900});
   const alertQueues=page.getByRole('navigation',{name:'Colas de alertas'});
   assert.equal(await alertQueues.getByRole('link').count(),4);
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_state')==='open'&&u.searchParams.get('bk_priority')==='review-first'),alertQueues.getByRole('link',{name:/Abiertas prioritarias/}).click()]);
@@ -184,6 +271,10 @@ try {
   await page.locator('#bk-center-file').setInputFiles('/tmp/bakata-commercial-center.json');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='loaded'),page.locator('#bk_center_load').click()]);
   await page.getByRole('heading',{name:'Resumen comercial'}).waitFor();
+  assert.equal(await page.locator('.bk-commerce-filters').count(),1);
+  const decisionOp=new URL(await page.getByRole('link',{name:'Buscar seguimiento'}).first().getAttribute('href'));
+  assert.equal(decisionOp.searchParams.get('page'),'bakata-operational-center');
+  assert(decisionOp.searchParams.get('bk_q'));
   assert.equal(await page.locator('table.widefat tbody tr').count(),1);
   assert((await page.locator('table.widefat tbody').innerText()).includes('COP 250.000,00'));
   assert((await page.locator('table.widefat tbody').innerText()).includes('Escalar'));
@@ -198,12 +289,50 @@ try {
   await page.locator('#bk-center-action').selectOption('scale');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='scale'),page.locator('#bk_center_filter').click()]);
   await page.screenshot({path:new URL('commercial-center.png',reports).pathname,fullPage:true});
+  const centerSource=page.locator('#bk-commercial-source');
+  if (!(await centerSource.evaluate(el=>el.open))) await centerSource.locator('summary').click();
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_center_notice')==='cleared'),page.locator('#bk_center_clear').click()]);
   await page.getByRole('heading',{name:'Sin vista comercial cargada'}).waitFor();
+  // Capture control and telemetry reuse the existing request/status contracts;
+  // fixtures never dispatch AWS or contact the provider.
+  await page.goto(captureUrl);
+  await page.getByRole('heading',{name:'Captura de productos',exact:true}).waitFor();
+  assert.equal(await page.locator('#bk-capture-progress .bk-kpi').count(),3);
+  assert.equal(await page.locator('#bk-capture-reference-progress').getAttribute('max'),'9999');
+  const telemetry=page.locator('#bk-capture-telemetry');
+  await telemetry.getByRole('heading',{name:'Telemetría del coordinador'}).waitFor();
+  assert.equal(await telemetry.locator('.bk-kpi').count(),8);
+  const telemetryText=await telemetry.innerText();
+  assert(telemetryText.includes('Descubiertos'));
+  assert(telemetryText.includes('1.200 prod/h'));
+  assert(telemetryText.includes('1 h 0 min'));
+  assert(telemetryText.includes('Deshabilitado y verificado'));
+  assert(!telemetryText.includes('Sin telemetría publicada'));
+  assert.equal(await telemetry.locator('table.widefat tbody tr').count(),1);
+  assert.equal((await admin.request.post(base+'/wp-admin/admin-post.php',{form:{action:'bakata_catalog_census_request',bk_census_action:'start'}})).status(),403);
+  const controls=page.locator('#bk-capture-controls');
+  await controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Iniciar captura completa',exact:true}).click()]);
+  assert.equal(new URL(page.url()).searchParams.get('page'),'bakata-catalog-capture');
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Reanudar',exact:true}).waitFor();
+  await controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Reanudar',exact:true}).click()]);
+  await controls.getByRole('button',{name:'Pausar',exact:true}).waitFor();
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Pausar',exact:true}).click()]);
+  await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),controls.getByRole('button',{name:'Cancelar de forma segura',exact:true}).click()]);
+  await page.getByText(/Cancelación registrada/).waitFor();
+  assert.equal(await controls.getByRole('button').count(),0);
   // Actual local observed catalog, distinct from synthetic exports.
   await page.goto(visibleUrl+'&bk_q=UX-CI-961');
   await page.getByRole('heading',{name:'Últimas observaciones por producto'}).waitFor();
   assert.equal(await page.locator('.bk-intel table.widefat tbody tr').count(),1);
+  const catalogDossier=await page.getByRole('link',{name:'Abrir expediente',exact:true}).getAttribute('href');
+  assert.equal(new URL(catalogDossier).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(new URL(await page.getByRole('link',{name:'Ver candidatos en el embudo'}).getAttribute('href')).searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(await page.locator('.bk-product-filters .bk-filters').count(),1);
+  assert(/^[a-f0-9]{64}$/.test(new URL(catalogDossier).searchParams.get('bk_research')));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards' && u.searchParams.get('bk_q')==='UX-CI-961',{waitUntil:'domcontentloaded'}),page.getByRole('navigation',{name:'Vista del catálogo'}).getByRole('link',{name:'Tarjetas'}).click()]);
   await page.getByRole('heading',{name:'UX fixture candidato'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
@@ -212,20 +341,92 @@ try {
   assert(await page.locator('.bk-product-grid').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'catalog cards fit mobile');
   await page.screenshot({path:new URL('intelligence-catalog-mobile.png',reports).pathname,fullPage:true});
   await page.getByRole('link',{name:'Ver historial',exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.getByRole('heading',{name:'Historial del producto'}).waitFor();
+  assert.equal(new URL(await page.getByRole('link',{name:'Abrir expediente actual'}).getAttribute('href')).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_view')==='cards',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al catálogo',exact:true}).click()]);
   await page.locator('.bk-product-grid').waitFor({state:'visible'});
   assert.equal(new URL(page.url()).searchParams.get('bk_view'),'cards');
+  assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
   await page.goto(funnelUrl+'&bk_q=UX-CI-961&bk_status=review');
+  const filteredCatalog=new URL(await page.getByRole('link',{name:'Abrir catálogo y filtros'}).getAttribute('href'));
+  assert.equal(filteredCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  assert.equal(filteredCatalog.searchParams.has('bk_status'),false);
   await page.getByRole('link',{name:'Abrir expediente'}).waitFor();
   assert.equal(await page.locator('.bk-funnel-research-summary').count(),1);
   assert((await page.locator('.bk-funnel-research-summary').innerText()).includes('Solicitud registrada'));
   await page.getByRole('link',{name:'Abrir expediente'}).click();
   await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await page.getByRole('heading',{name:'Investigación con IA · Solicitud'}).waitFor();
-  await page.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('bk_research'),new URL(catalogDossier).searchParams.get('bk_research'));
+  const dossierCatalog=new URL(await page.locator('#bk-dossier-actions').getByRole('link',{name:'Volver al catálogo'}).getAttribute('href'));
+  assert.equal(dossierCatalog.searchParams.get('bk_q'),'UX-CI-961');
+  const detailNav=page.getByRole('navigation',{name:'Secciones del expediente'});
+  for(const anchor of await detailNav.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href')))) assert.equal(await page.locator(anchor).count(),1);
+  const provenance=page.locator('#bk-product-provenance');
+  assert.equal(await provenance.evaluate(el=>el.open),false);
+  await provenance.locator('summary').click();
+  assert.equal(await provenance.evaluate(el=>el.open),true);
+  assert.equal(await provenance.getByRole('link',{name:'Historial del producto'}).count(),1);
+  await provenance.locator('summary').click();
+  const editor=page.locator('#bk-product-reference-editor');
+  assert.equal(await editor.evaluate(el=>el.open),false);
+  await detailNav.getByRole('link',{name:'Registrar referencia',exact:true}).click();
+  await editor.locator('summary').click();
+  assert.equal(await editor.evaluate(el=>el.open),true);
+  assert.equal(await editor.getByRole('button',{name:'Guardar referencia de mercado'}).count(),1);
+  await editor.locator('summary').click();
+  assert.equal(await editor.evaluate(el=>el.open),false);
+  const researchTrace=page.locator('#bk-research-trace');
+  assert.equal(await researchTrace.evaluate(el=>el.open),false);
+  await researchTrace.locator('summary').click();
+  assert.equal(await researchTrace.evaluate(el=>el.open),true);
+  await researchTrace.locator('summary').click();
+  const progress=page.locator('#bk-product-progress');
+  assert.equal(await progress.locator('.bk-dossier-status-grid li').count(),6);
+  assert(await progress.evaluate(el=>el.scrollWidth<=el.clientWidth+2),'dossier status fits mobile');
+  assert.match(await progress.innerText(),/Solicitud registrada · no enviada/);
+  assert.match(await progress.innerText(),/Consultar revisión y cálculo/);
+  assert.equal(await progress.getByRole('link',{name:'Evaluación económica'}).getAttribute('href'),'#bk-cost-review');
+  assert.match(await progress.innerText(),/Sin autorización comercial/);
+  for(const target of await progress.getByRole('link').evaluateAll(links=>links.map(a=>a.getAttribute('href'))))
+    assert.equal(await page.locator(target).count(),1);
+
+  await progress.getByText('Sin autorización comercial',{exact:true}).waitFor();
+  await page.locator('#bk-product-decision').getByText('Sin autorización comercial',{exact:true}).waitFor();
   assert(await page.locator('.bk-product-detail').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'product dossier fits mobile');
   await page.screenshot({path:new URL('intelligence-dossier-mobile.png',reports).pathname,fullPage:true});
+  // Cost review POST, server actor, successor and revocation; all on disposable fixture.
+  const costDossierUrl=page.url();
+  const costSection=page.locator('#bk-cost-review');
+  await costSection.getByText('Sin revisión registrada',{exact:true}).waitFor();
+  const costForm=costSection.locator('#bk-cost-record');
+  await costForm.locator('[name="variant_ref"]').fill('fixture-variant');
+  await costForm.locator('[name="variant_evidence_ref"]').fill('fixture-variant-review');
+  await costForm.locator('[name="sale_price_minor"]').fill('129900.01');
+  await costForm.locator('[name="sale_price_minor_ref"]').fill('fixture-price');
+  await costForm.locator('[name="fixed_fee_minor"]').fill('0');
+  await costForm.locator('[name="fixed_fee_minor_ref"]').fill('fixture-zero-fee');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_cost_result')==='saved',{waitUntil:'domcontentloaded'}),costForm.getByRole('button',{name:'Guardar revisión económica'}).click()]);
+  await costSection.getByText('Revisión registrada · no verificada',{exact:true}).waitFor();
+  assert.match(await costSection.innerText(),/129900\.01 COP/);
+  assert.match(await costSection.innerText(),/0\.00 COP/);
+  assert.equal(await costSection.locator('.bk-cost-history').count(),1);
+  await costSection.getByText('Registrar nueva revisión de costos',{exact:true}).click();
+  await costForm.locator('[name="supplier_cost_minor"]').fill('45000');
+  await costForm.locator('[name="supplier_cost_minor_ref"]').fill('fixture-supplier');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_cost_result')==='saved',{waitUntil:'domcontentloaded'}),costForm.getByRole('button',{name:'Guardar revisión económica'}).click()]);
+  await costSection.locator('.bk-cost-history').nth(1).waitFor();
+  assert.equal(await costSection.locator('.bk-cost-history').count(),2);
+  const currentCostHistory=costSection.locator('.bk-cost-history').first();
+  await currentCostHistory.locator('summary').click();
+  await currentCostHistory.locator('[name="reason"]').fill('fixture-correction');
+  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_cost_result')==='revoked',{waitUntil:'domcontentloaded'}),currentCostHistory.getByRole('button',{name:'Revocar revisión'}).click()]);
+  await costSection.getByText('Revisión revocada',{exact:true}).last().waitFor();
+  assert.equal(await costSection.locator('.bk-cost-history').count(),2);
+  assert.equal(await costForm.locator('[name="sale_price_minor"]').inputValue(),'');
+  await page.goto(costDossierUrl);
+  await page.getByRole('heading',{name:'UX fixture candidato',exact:true}).waitFor();
   await Promise.all([page.waitForURL(u=>u.searchParams.get('page')==='bakata-funnel' && u.searchParams.get('bk_q')==='UX-CI-961' && u.searchParams.get('bk_status')==='review',{waitUntil:'domcontentloaded'}),page.getByRole('link',{name:'Volver al embudo',exact:true}).click()]);
   await page.getByRole('link',{name:'Abrir expediente'}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('bk_q'),'UX-CI-961');
@@ -265,20 +466,59 @@ try {
   await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   assert.equal(await page.locator('.bk-kpi').count(),4);
   await page.getByText('Solo pedidos atribuidos a publicidad',{exact:true}).first().waitFor();
+  const marketingFilters=page.locator('.bk-marketing-filters');
+  assert.equal(await marketingFilters.count(),1);
+  assert.equal(await page.locator('#bk-marketing-breakdown').evaluate(el=>el.open),false);
+  assert.equal(await page.locator('#bk-marketing-nonpaid').evaluate(el=>el.open),false);
+  const campaignLink=new URL(await page.getByRole('link',{name:'Ver creatividades'}).first().getAttribute('href'));
+  assert.equal(campaignLink.hash,'#bk-marketing-variants');
+  assert(campaignLink.searchParams.get('bk_campaign'));
+  const mismatch=new URL(campaignLink);
+  mismatch.searchParams.set('bk_evaluation','0'.repeat(64));
+  await page.goto(mismatch.href);
+  await page.getByRole('heading',{name:'Experimento seleccionado no disponible'}).waitFor();
+  assert.equal(await page.locator('.bk-kpi').count(),0);
+  await page.goto(campaignLink.href);
+  await page.getByRole('heading',{name:'Resultado del experimento'}).waitFor();
   const campaign=page.locator('#bk-marketing-campaign');
-  const campaignId=await campaign.locator('option').nth(1).getAttribute('value');
-  assert(campaignId);
-  await campaign.selectOption(campaignId);
-  await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId),page.getByRole('button',{name:'Filtrar creatividades'}).click()]);
+  const campaignId=campaignLink.searchParams.get('bk_campaign');
   const variants=page.locator('table').filter({has:page.locator('caption',{hasText:'Creatividades'})});
-  assert((await variants.locator('tbody tr').count())>0);
-  for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
-  await page.getByRole('link',{name:'Limpiar filtros',exact:true}).click();
+  const assertFilteredCampaign=async()=>{
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),campaignId);
+    assert((await variants.locator('tbody tr').count())>0);
+    for(const row of await variants.locator('tbody th').all()) assert((await row.innerText()).startsWith(campaignId+' / '));
+    for(const key of ['bk_product','bk_experiment','bk_evaluation']) assert.equal(new URL(page.url()).searchParams.get(key),campaignLink.searchParams.get(key));
+  };
+  await assertFilteredCampaign();
+  const clearMarketingFilters=async()=>{
+    await Promise.all([
+      page.waitForURL(u=>!u.searchParams.has('bk_campaign')&&u.searchParams.get('bk_evaluation')===campaignLink.searchParams.get('bk_evaluation'),{waitUntil:'domcontentloaded'}),
+      page.getByRole('link',{name:'Limpiar filtros',exact:true}).click()
+    ]);
+    await variants.locator('tbody th').first().waitFor({state:'visible'});
+    assert.equal(await campaign.inputValue(),'');
+  };
+  // Start from the unfiltered URL so waitForURL cannot resolve on the old document.
+  await clearMarketingFilters();
+  await campaign.selectOption(campaignId);
+  await Promise.all([
+    page.waitForURL(u=>u.searchParams.get('bk_campaign')===campaignId,{waitUntil:'domcontentloaded'}),
+    page.getByRole('button',{name:'Filtrar creatividades'}).click()
+  ]);
+  await assertFilteredCampaign();
+  await clearMarketingFilters();
   await page.screenshot({path:new URL('intelligence-marketing-desktop.png',reports).pathname,fullPage:true});
   await page.setViewportSize({width:390,height:844});
   assert(await page.locator('.bk-intel .bk-kpis').first().evaluate(el=>el.scrollWidth<=el.clientWidth+2),'marketing KPIs fit mobile');
   await page.screenshot({path:new URL('intelligence-marketing-mobile.png',reports).pathname,fullPage:true});
   await page.goto(portfolioUrl);
+  await page.locator('.bk-marketing-filters').waitFor();
+  const evaluationLink=new URL(await page.getByRole('link',{name:'Consultar evaluación publicada'}).first().getAttribute('href'));
+  assert(evaluationLink.searchParams.get('bk_product'));
+  assert(evaluationLink.searchParams.get('bk_experiment'));
+  assert.match(evaluationLink.searchParams.get('bk_evaluation'),/^[a-f0-9]{64}$/);
+  assert(await page.locator('.bk-marketing-filters').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'portfolio filters fit mobile');
   await page.getByText('No se calculan totales globales:',{exact:false}).waitFor();
   await page.locator('#bk-portfolio-action').selectOption('hold-review');
   await Promise.all([page.waitForURL(u=>u.searchParams.get('bk_action')==='hold-review'),page.getByRole('button',{name:'Filtrar experimentos'}).click()]);

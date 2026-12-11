@@ -55,6 +55,13 @@ foreach($rows as $row) {
     $ck($c['mode']==='observed-visible' && $c['commercial_authorized']===false && $c['currency']===null && $c['acquisition_cost_minor']===null);
     $ck($c['payload_sha256']===hash('sha256',$row['payload']));
     $ck($c['status']===($c['external_id']==='98'?'review':'blocked'));
+    $ck(in_array('market-evidence-missing',$c['flags'],true) && in_array('shipping-cost-unknown',$c['flags'],true));
+    $ck(in_array('acquisition-cost-unknown',$c['flags'],true));
+    $evidenced=$observed::observedCandidate($row,$now+3,true,true,true);
+    $ck(!in_array('market-evidence-missing',$evidenced['flags'],true) && !in_array('shipping-cost-unknown',$evidenced['flags'],true)
+        && !in_array('acquisition-cost-unknown',$evidenced['flags'],true));
+    $costed=$observed::observedCandidate($row,$now+3,false,false,true);
+    $ck(!in_array('acquisition-cost-unknown',$costed['flags'],true) && in_array('market-evidence-missing',$costed['flags'],true));
     $stale=$observed::observedCandidate($row,$now+86410);
     $ck($stale['status']==='blocked' && in_array('stale-observation',$stale['flags'],true));
     $future=$observed::observedCandidate($row,$now-60);
@@ -194,6 +201,40 @@ $ck(str_contains($markup,'Sin autorización comercial') && str_contains($markup,
 $ck(str_contains($markup,'Moneda sin verificar') && str_contains($markup,'Historial del producto'));
 $ck(str_contains($markup,'#bk-product-research') && str_contains($markup,'#bk-product-references'));
 $ck($market::referenceSummary($new,[])===['current'=>0,'historical'=>0]);
+$q=$market::referenceQuality($new,[$entries[0],$older]);
+$ck($q===['current'=>1,'historical'=>1,'listings'=>1,'hosts'=>1,'price_reported'=>1,'availability_reported'=>0,'conflicting'=>0]);
+$duplicate=$entries[0];$v=json_decode($duplicate['payload'],true,12,JSON_THROW_ON_ERROR);
+$v['notes']='Otra nota para el mismo anuncio';$duplicate['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$ck($market::referenceQuality($new,[$entries[0],$duplicate])['listings']===1);
+$v['price_cop']=49900;$v['availability']='available';$duplicate['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$q=$market::referenceQuality($new,[$entries[0],$duplicate]);
+$ck($q['current']===2 && $q['listings']===1 && $q['price_reported']===0 && $q['availability_reported']===1 && $q['conflicting']===1);
+$another=$duplicate;$v['url']='https://shop.example.com/otro';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$q=$market::referenceQuality($new,[$entries[0],$duplicate,$another,$older]);
+$ck($q['listings']===2 && $q['hosts']===1 && $q['price_reported']===1 && $q['historical']===1);
+$v['url']='https://market.example.com/otro';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+$ck($market::referenceQuality($new,[$entries[0],$another])['hosts']===2);
+$ck($market::referenceQuality($new,[])===['current'=>0,'historical'=>0,'listings'=>0,'hosts'=>0,'price_reported'=>0,'availability_reported'=>0,'conflicting'=>0]);
+$v['equivalence']='confirmed';$another['payload']=json_encode($v,JSON_THROW_ON_ERROR);
+try {$market::referenceQuality($new,[$another]);throw new LogicException('Unverified provenance accepted');} catch(RuntimeException) {}
+$ck(str_contains($market::productOverview($new,$c,[$another]),'Calidad de evidencia no disponible'));
+$ck(str_contains($markup,'#bk-product-reference-quality') && str_contains($markup,'Equivalencia, demanda y cobertura de mercado siguen sin verificar'));
+$context=$request::dossierContext($new);
+$ck($context['available']===true && $context['request']['request_id']===$snapshot['request_id'] && $context['attempt']['state']==='completed');
+$progress=$market::dossierProgress($new,$c,$entries,$context);
+$ck(count($progress)===6 && $progress[0]['value']==='Por investigar' && $progress[1]['value']==='Búsqueda finalizada · por revisar');
+$ck($progress[2]['value']==='Referencias manuales por validar' && $progress[3]['value']==='Sin evaluación vinculada' && $progress[4]['value']==='Sin autorización comercial' && $progress[5]['value']==='Sin resultados vinculados');
+$ck($market::dossierProgress($new,$c,[$older],$context)[2]['value']==='Sin comparables actuales');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>false])[1]['value']==='Estado no disponible');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>['state'=>'uncertain']])[1]['value']==='Resultado incierto');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>['state'=>'reserved']])[1]['value']==='Intento reservado · sin confirmar');
+$ck($market::dossierProgress($new,$c,$entries,['available'=>true,'request'=>$context['request'],'attempt'=>null])[1]['value']==='Solicitud registrada · no enviada');
+$ck($market::dossierProgress($new,$c,[$another],$context)[2]['value']==='Evidencia no disponible');
+$badCandidate=$c;$badCandidate['payload_sha256']=str_repeat('0',64);
+try {$market::dossierProgress($new,$badCandidate,$entries,$context);throw new LogicException('Wrong observation accepted');} catch(InvalidArgumentException) {}
+$progressMarkup=$market::productOverview($new,$c,$entries,$context);
+$ck(str_contains($progressMarkup,'id="bk-product-progress"') && str_contains($progressMarkup,'Búsqueda finalizada · por revisar'));
+$ck(str_contains($progressMarkup,'no se enlazan por nombre o SKU'));
 echo "Observed product dossier presentation and evidence binding PASS\n";
 
 /* Bounded current-observation research states; old requests are not carried forward. */
@@ -218,6 +259,12 @@ $afterOverview=$panel::observedOverview($now+9);
 $ck($afterOverview['research']['completed']===0);
 $ck($afterOverview['research']['requested']===$beforeOverview['research']['requested']-1);
 $ck($afterOverview['research']['manual']===$beforeOverview['research']['manual']-1);
+$nextContext=$request::dossierContext($next);
+$ck($nextContext===['available'=>true,'request'=>null,'attempt'=>null]);
+$nextProgress=$market::dossierProgress($next,$observed::observedCandidate($next,$now+9),$market::entries($next['identity']),$nextContext);
+$ck($nextProgress[1]['value']==='Sin solicitud' && $nextProgress[2]['value']==='Sin comparables actuales');
+$ck($nextProgress[3]['value']==='Sin evaluación vinculada');
+
 
 try {$request::pageRequests(array_fill(0,21,$observed::observedCandidate($next,$now+9)));throw new LogicException('Unbounded request batch');} catch(InvalidArgumentException) {}
 try {$attempt::pageAttempts(array_fill(0,21,$snapshot['request_id']));throw new LogicException('Unbounded attempt batch');} catch(InvalidArgumentException) {}

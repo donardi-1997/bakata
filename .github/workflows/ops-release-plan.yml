@@ -7,6 +7,17 @@ on:
   pull_request:
     paths:
       - 'scripts/bakata_ops_release.py'
+      - 'scripts/bakata_ops_targets.py'
+      - 'scripts/test_bci_release_targets.py'
+      - 'scripts/bakata_ops_direct_release.py'
+      - 'scripts/bakata_ops_direct_engine.py'
+      - 'scripts/test_bakata_ops_direct_engine.py'
+      - 'scripts/test_bakata_ops_direct_release.py'
+      - 'scripts/bakata_ops_release_identity.py'
+      - 'scripts/test_bakata_ops_release_identity.py'
+      - 'infra/iam/bakata-release-identity.proposed.json'
+      - 'scripts/bakata_ops_census_artifact.py'
+      - 'scripts/test_bakata_ops_census_artifact.py'
       - 'scripts/test_bakata_ops_release.py'
       - 'scripts/test_bakata_ops_release_rehearsal.py'
       - 'scripts/bpr_promotion.py'
@@ -15,6 +26,11 @@ on:
       - 'scripts/bpr_release_gate.py'
       - 'scripts/test_bpr_release_gate.py'
       - 'scripts/bpr_provenance.py'
+      - 'scripts/bakata_ops_deploy.py'
+      - 'scripts/test_bakata_ops_deploy.py'
+      - 'scripts/test_bakata_ops_release_center.py'
+      - 'infra/ops-control/release_center.py'
+      - '.github/workflows/ops-deploy.yml'
       - '.github/workflows/ops-release-plan.yml'
   workflow_dispatch:
     inputs:
@@ -22,6 +38,33 @@ on:
         description: Full candidate SHA already on main
         type: string
         required: true
+      component:
+        description: Artifact component (preparation only)
+        type: choice
+        options: [store, intelligence-census]
+        default: store
+        required: true
+      publisher_run:
+        description: Optional BPR publisher run or exact main CI run for census
+        type: string
+        required: false
+      publisher_attempt:
+        description: Optional exact artifact run attempt
+        type: string
+        required: false
+      expected_artifact_id:
+        description: Optional selected BPR artifact ID (requires digest and publisher)
+        type: string
+        required: false
+      expected_github_digest:
+        description: Optional selected GitHub container digest sha256:...
+        type: string
+        required: false
+      approval_rehearsal:
+        description: Rehearse manual production approval without AWS or deployment
+        type: boolean
+        default: false
+        required: false
       target:
         description: Logical environment (preparation only)
         type: choice
@@ -42,8 +85,17 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          python3 scripts/test_bpr_release_gate.py
+          python3 scripts/test_bakata_ops_direct_release.py
+          python3 scripts/test_bpr_promotion.py
+          python3 scripts/test_bakata_ops_direct_engine.py
+          python3 scripts/test_bci_release_targets.py
           python3 scripts/test_bakata_ops_release.py
+          python3 scripts/test_bakata_ops_release_identity.py
+          python3 scripts/test_bakata_ops_census_artifact.py
           python3 scripts/test_bakata_ops_release_rehearsal.py
+          python3 scripts/test_bakata_ops_deploy.py
+          python3 scripts/test_bakata_ops_release_center.py
   prepare:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: offline
@@ -58,9 +110,24 @@ jobs:
         env:
           SOURCE_SHA: ${{ inputs.source }}
           TARGET_ENV: ${{ inputs.target }}
+          COMPONENT: ${{ inputs.component }}
+          PUBLISHER_RUN: ${{ inputs.publisher_run }}
+          PUBLISHER_ATTEMPT: ${{ inputs.publisher_attempt }}
+          EXPECTED_ARTIFACT_ID: ${{ inputs.expected_artifact_id }}
+          EXPECTED_GITHUB_DIGEST: ${{ inputs.expected_github_digest }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/bakata_ops_release.py --source "$SOURCE_SHA" --target "$TARGET_ENV" --repository-root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ops-release-plan.json"
+          set -euo pipefail
+          args=()
+          if [[ -n "$PUBLISHER_RUN" || -n "$PUBLISHER_ATTEMPT" ]]; then
+            [[ "$PUBLISHER_RUN" =~ ^[1-9][0-9]*$ && "$PUBLISHER_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+            args+=(--publisher-run "$PUBLISHER_RUN" --publisher-attempt "$PUBLISHER_ATTEMPT")
+          fi
+          if [[ -n "$EXPECTED_ARTIFACT_ID" || -n "$EXPECTED_GITHUB_DIGEST" ]]; then
+            [[ "$COMPONENT" == store && "$EXPECTED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED_GITHUB_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            args+=(--expected-artifact-id "$EXPECTED_ARTIFACT_ID" --expected-github-digest "$EXPECTED_GITHUB_DIGEST")
+          fi
+          python3 scripts/bakata_ops_release.py --source "$SOURCE_SHA" --target "$TARGET_ENV" --component "$COMPONENT" --repository-root "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ops-release-plan.json" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -68,3 +135,37 @@ jobs:
           path: ${{ runner.temp }}/ops-release-plan.json
           if-no-files-found: ignore
           retention-days: 7
+  approval_rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target == 'production' && inputs.approval_rehearsal == true
+    needs: prepare
+    environment: production
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record non-authorizing protected job result
+        env:
+          CANDIDATE_SHA: ${{ inputs.source }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          sha = os.environ["CANDIDATE_SHA"]
+          if not re.fullmatch(r"[a-f0-9]{40}", sha):
+              raise SystemExit("invalid candidate SHA")
+          receipt = {
+              "schema": "bakata-bco-approval-rehearsal-v1",
+              "candidate_sha": sha,
+              "workflow_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "actor_id": os.environ["GITHUB_ACTOR_ID"],
+              "environment": "production",
+              "protected_job_reached": True,
+              "approval_identity_verified": False,
+              "deployment_authorized": False,
+              "deployment_performed": False,
+          }
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write("Protected approval rehearsal only; no AWS or deployment.\n\n")
+              stream.write("```json\n" + json.dumps(receipt, sort_keys=True) + "\n```\n")
+          PY

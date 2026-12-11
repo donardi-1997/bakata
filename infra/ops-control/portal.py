@@ -2,13 +2,28 @@
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 
+import bab_aggregate
+import github_app
+import release_center
 from bakata_ops_inventory import ENVIRONMENTS, REGION, network_summary
 
 ROOT = Path(__file__).resolve().parent
 GROUP = "bakata-control-readers"
 SCOPE = "bakata-control/read"
+GITHUB_CACHE = Path("/tmp/bakata-release-center.json")
+GITHUB_TTL_SECONDS = 600
+GITHUB_MAX_BYTES = 1048576
+GITHUB_TOKEN_CACHE = {}
+GITHUB_AUTH_REASON = None
+GITHUB_APP_PERMISSIONS = []
+GITHUB_AUTH_REASONS = frozenset({
+    "invalid-key", "unsupported-key", "invalid-installation-token",
+    "expired-installation-token", "installation-permissions-not-read-only",
+    "installation-repository-mismatch", "invalid-repository-selection",
+    "invalid-app-id", "invalid-time", "invalid-installation", "invalid-token-expiry"})
 
 def response(status, body, content_type="application/json", auth_origin=None):
     csp = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"
@@ -216,6 +231,7 @@ def p0_evidence(value, now):
                     and host.get("release_marker") == "clear")
         health = {k:host.get(k) if host.get(k) in P0_STATES else "unknown"
                   for k in ("wordpress","database","storefront","woo_store_api")}
+        health["release_marker"] = host.get("release_marker") if host.get("release_marker") in ("clear","present") else "unknown"
         health["commit"] = commit if verified else None
         health["commit_basis"] = "mounted-checkout" if verified else "unknown"
         health["resources"]=resource_evidence(host.get("resources"),captured,now)
@@ -293,7 +309,38 @@ def repository_evidence(value,captured,now):
     if type(value) is not dict: return None
     stamp=devops_stamp(value.get("captured"),captured)
     if stamp is None or not -30<=(now-stamp).total_seconds()<=3600: return None
-    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None}
+    result={"captured":stamp.isoformat(),"pulls":None,"release":None,"main":None,"census_artifact":None,"store_artifacts":None}
+    rows=value.get("store_artifacts")
+    if type(rows) is list and len(rows)<=2:
+        clean=[]; seen=set()
+        for row in rows:
+            if (type(row) is not dict or not all(type(row.get(k)) is int and 0<row[k]<10**16 for k in ("run_id","attempt"))
+                or row["run_id"] in seen or not all(isinstance(row.get(k),str) and re.fullmatch("[a-f0-9]{40}",row[k]) for k in ("sha","builder_sha"))
+                or row.get("publisher_state") not in ("success","failure","cancelled","timed_out","pending","unknown")
+                or row.get("artifact_state") not in ("listed","missing","expired","unknown")
+                or (row["publisher_state"]!="success" and row["artifact_state"]!="unknown")): break
+            item={k:row[k] for k in ("sha","builder_sha","run_id","attempt","publisher_state","artifact_state")}
+            item.update(scope="inventory-only",artifact_id=None,github_digest=None,expires_at=None)
+            if row["artifact_state"]=="listed":
+                try: expiry=dt.datetime.fromisoformat(row["expires_at"])
+                except (KeyError,TypeError,ValueError,OverflowError): break
+                if (expiry.tzinfo is None or type(row.get("artifact_id")) is not int or not 0<row["artifact_id"]<10**16
+                    or not isinstance(row.get("github_digest"),str) or not re.fullmatch("sha256:[a-f0-9]{64}",row["github_digest"])): break
+                if expiry<=now: item["artifact_state"]="expired"
+                else: item.update(artifact_id=row["artifact_id"],github_digest=row["github_digest"],expires_at=expiry.isoformat())
+            elif any(row.get(k) is not None for k in ("artifact_id","github_digest","expires_at")): break
+            seen.add(row["run_id"]); clean.append(item)
+        else: result["store_artifacts"]=clean
+    a=value.get("census_artifact")
+    if (type(a) is dict and all(type(a.get(k)) is int and 0<a[k]<10**16 for k in ("run_id","attempt"))
+        and isinstance(a.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",a["sha"])
+        and a.get("ci_state") in ("success","failure","cancelled","timed_out","pending","unknown")
+        and a.get("artifact_state") in ("listed","missing","expired","unknown")
+        and (a["artifact_state"]=="unknown" or a["ci_state"]=="success")
+        and ((a["artifact_state"]=="listed" and type(a.get("artifact_id")) is int and 0<a["artifact_id"]<10**16)
+             or (a["artifact_state"]!="listed" and a.get("artifact_id") is None))):
+        result["census_artifact"]={k:a[k] for k in ("run_id","attempt","sha","ci_state","artifact_state","artifact_id")}
+        result["census_artifact"]["scope"]="inventory-only"
     main=value.get("main")
     if type(main) is dict and isinstance(main.get("sha"),str) and re.fullmatch(r"[a-f0-9]{40}",main["sha"]):
         result["main"]={"sha":main["sha"]}
@@ -396,6 +443,7 @@ def read_p1(client,bucket,now):
 
 
 P2_KEY="observability/p2/current.json"
+BAB_KEY="observability/bab/current.json"
 P2_ALARMS=("blocked-agents","runtime-errors","dropped-invocations","schedule-target-errors")
 P2_EXECUTIONS=("RUNNING","SUCCEEDED","FAILED","TIMED_OUT","ABORTED","PENDING_REDRIVE")
 
@@ -454,9 +502,191 @@ def read_p2(client,bucket,now):
     except Exception:
         return unknown
 
+def github_fetch(path, method="GET", body=None, authorization=None):
+    """Fixed api.github.com origin, bounded response, backend-only credential."""
+    import urllib.request
+    if not isinstance(path, str) or not path or any(x in path for x in ("://", "..", "\n", "\r")):
+        raise ValueError("invalid-github-path")
+    if path.startswith("contents/"):
+        # Only the two CI source files, at a full immutable SHA. No generic
+        # file browser, caller-selected repository, anonymous fallback or write.
+        if not re.fullmatch(
+            r"contents/(?:\.github/workflows/ci\.yml|docs/ci/required-step-manifest\.json)\?ref=[0-9a-f]{40}", path
+        ):
+            raise ValueError("invalid-github-path")
+        if method != "GET" or body is not None:
+            raise ValueError("invalid-github-method")
+        if not isinstance(authorization, str) or not authorization:
+            raise ValueError("github-source-auth-required")
+    elif not path.startswith(("commits?", "actions/", "deployments", "compare/", "app/installations/")):
+        raise ValueError("invalid-github-path")
+    if method not in ("GET", "POST"):
+        raise ValueError("invalid-github-method")
+    url = "https://api.github.com/repos/" + release_center.REPO + "/" + path
+    if path.startswith("app/installations/"):
+        url = "https://api.github.com/" + path
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "bakata-control-portal"})
+    if authorization is not None:
+        if not isinstance(authorization, str) or not authorization:
+            raise ValueError("invalid-github-authorization")
+        request.add_header("Authorization", "Bearer " + authorization)
+    with urllib.request.urlopen(request, timeout=8) as stream:  # no redirects to other origins
+        raw = stream.read(GITHUB_MAX_BYTES + 1)
+    if len(raw) > GITHUB_MAX_BYTES:
+        raise ValueError("github-response-too-large")
+    return json.loads(raw)
+
+
+def github_auth(now):
+    """Return (installation token or None, mode).
+
+    Modes are explicit: ``app`` (validated temporary token), ``public``
+    (no App configured, anonymous reads only) and ``failed`` (App configured
+    but authentication failed; callers must not present public data as
+    authenticated). GITHUB_AUTH_REASON carries a fixed, non-secret code.
+    """
+    global GITHUB_AUTH_REASON, GITHUB_APP_PERMISSIONS
+    GITHUB_AUTH_REASON = None
+    GITHUB_APP_PERMISSIONS = []
+    arn = os.environ.get("GITHUB_APP_SECRET_ARN")
+    if not arn:
+        return None, "public"
+    if arn != github_app.SECRET_ARN:
+        GITHUB_AUTH_REASON = "secret-arn-mismatch"
+        GITHUB_TOKEN_CACHE.clear()
+        return None, "failed"
+    try:
+        import boto3
+        secret = boto3.client("secretsmanager", region_name=REGION).get_secret_value(
+            SecretId=arn)["SecretString"]
+    except Exception:
+        GITHUB_AUTH_REASON = "secret-read-failed"
+        GITHUB_TOKEN_CACHE.clear()
+        return None, "failed"
+    try:
+        result = github_app.installation_token(
+            github_fetch, app_id=os.environ["GITHUB_APP_ID"],
+            installation_id=int(os.environ["GITHUB_INSTALLATION_ID"]), pem=secret,
+            now=int(now.timestamp()), cache=GITHUB_TOKEN_CACHE)
+        GITHUB_APP_PERMISSIONS = list(result.get("permissions") or [])
+        return result["token"], "app"
+    except ValueError as exc:
+        code = str(exc)
+        GITHUB_AUTH_REASON = code if code in GITHUB_AUTH_REASONS else "token-validation-failed"
+    except Exception as exc:
+        import urllib.error
+        GITHUB_AUTH_REASON = ("token-request-http-" + str(exc.code)
+                              if isinstance(exc, urllib.error.HTTPError) else "token-request-failed")
+    # Never log the PEM, token or exception text.
+    GITHUB_TOKEN_CACHE.clear()
+    return None, "failed"
+
+
+def _cache_read(cache_path, now):
+    try:
+        data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+        if (type(data) is dict and type(data.get("fetched")) is int
+                and 0 <= now - data["fetched"] <= GITHUB_TTL_SECONDS
+                and type(data.get("pages")) is dict):
+            return data["pages"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _cache_write(cache_path, now, pages):
+    try:
+        Path(cache_path).write_text(json.dumps({"fetched": now, "pages": pages},
+                                               sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def release_center_evidence(fetch=None, now=None, page=1, artifacts=None,
+                            cache_path=GITHUB_CACHE, cache=True):
+    """Sanitized GitHub inventory for the Despliegues view; cached for ten minutes.
+
+    Read-only: no dispatch, no artifact download, no token in the payload.
+    """
+    now_dt = now or dt.datetime.now(dt.timezone.utc)
+    stamp = int(now_dt.timestamp())
+    if type(page) is not int or not 1 <= page <= 20:
+        raise ValueError("invalid-page")
+    pages = _cache_read(cache_path, stamp) if cache else None
+    if pages and str(page) in pages:
+        return pages[str(page)]
+    if fetch is None:
+        authorization, auth = github_auth(now_dt)
+        if auth == "failed":
+            return {"state": "unavailable", "reason": "github-auth-failed",
+                    "auth": "failed", "auth_error": GITHUB_AUTH_REASON}
+        fetch = lambda path, method="GET", body=None: github_fetch(path, method, body, authorization)
+    else:
+        auth = "injected"
+    deployed = {}
+    for target in release_center.TARGETS:
+        try:
+            deployed[target] = release_center.deployed(fetch, target)
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
+            deployed[target] = {"target": target, "deployment_id": None, "sha": None,
+                                "state": "unknown", "created_at": None}
+    overview = release_center.release_overview(fetch, page=page, deployed=deployed,
+                                               artifacts=artifacts, now=now_dt)
+    overview["state"] = "available"
+    overview["auth"] = auth
+    if auth == "app":
+        overview["app_permissions"] = list(GITHUB_APP_PERMISSIONS)
+    if cache:
+        pages = dict(pages or {})
+        pages[str(page)] = overview
+        _cache_write(cache_path, stamp, pages)
+    return overview
+
+
+def read_agents(client,bucket,now):
+    unknown=bab_aggregate.aggregate(None)
+    if not bucket:
+        return unknown
+    try:
+        obj=client.get_object(Bucket=bucket,Key=BAB_KEY,ExpectedBucketOwner=os.environ["AWS_ACCOUNT_ID"])
+        stream=obj["Body"]
+        try:
+            if not 0 < obj.get("ContentLength",0) <= P0_MAX_BYTES:
+                return unknown
+            raw=stream.read(P0_MAX_BYTES+1)
+        finally:
+            stream.close()
+        if len(raw)>P0_MAX_BYTES:
+            return unknown
+        return bab_aggregate.aggregate(json.loads(raw),now)
+    except Exception:
+        return unknown
+
+
+def failure_reason(exc):
+    """Fixed, non-secret classification of a backend failure."""
+    import re
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return "github-http-" + str(exc.code)
+    if isinstance(exc, ValueError) and re.fullmatch(r"[a-z0-9-]{3,40}", str(exc)):
+        code = str(exc)
+        return code if code.startswith("github-") else "github-" + code
+    name = "".join(ch for ch in type(exc).__name__.lower() if ch.isalnum())[:30]
+    return "github-" + (name or "unavailable")
+
+
 def overview(event, context):
     if not authorized(event):
         return response(403,{"error":"forbidden"})
+    params = event.get("queryStringParameters") or {}
+    page = params.get("page", "1") if isinstance(params, dict) else "1"
+    if not isinstance(page, str) or not page.isdigit() or not 1 <= int(page) <= 20:
+        return response(400, {"error": "invalid_page"})
+    page = int(page)
     try:
         import boto3
         data=collect(boto3.client("lightsail",region_name=REGION))
@@ -472,6 +702,16 @@ def overview(event, context):
             data["p2"]=read_p2(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
         except Exception:
             data["p2"]=p2_evidence(None,dt.datetime.now(dt.timezone.utc))
+        try:
+            artifacts=(data["p1"].get("repository") or {}).get("store_artifacts")
+            data["github"] = release_center_evidence(page=page, artifacts=artifacts)
+        except Exception as exc:
+            # Never leak exception text, tokens or raw responses.
+            data["github"] = {"state": "unavailable", "reason": failure_reason(exc)}
+        try:
+            data["agents"]=read_agents(boto3.client("s3",region_name=REGION),os.environ.get("P0_BUCKET"),dt.datetime.now(dt.timezone.utc))
+        except Exception:
+            data["agents"]=bab_aggregate.aggregate(None)
         return response(200,data)
     except Exception:
         # No SDK exception text, credential, request or token in response/logs.

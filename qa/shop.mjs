@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 const require = createRequire(import.meta.url);
 assert.equal(process.env.BAKATA_CI_FIXTURES,'1');
-const base = new URL('http://localhost:8080/');
+const base = new URL(process.env.BAKATA_QA_BASE_URL || process.env.BAKATA_QA_URL || 'http://localhost:8080/');
 const reportDir = new URL('./reports/',import.meta.url);
 await mkdir(reportDir,{recursive:true});
 const browser = await chromium.launch();
 const results = [];
 const failures = [];
-const output = name => new URL(name,reportDir).pathname;
+const output = name => fileURLToPath(new URL(name,reportDir));
 const cardSelector = '.bk-shop ul.products li.product';
 async function waitForCards(page, expected, message) {
   await page.waitForFunction(({selector, count}) =>

@@ -29,6 +29,10 @@ require_once __DIR__ . '/src/WhatsApp/Admin.php';
 require_once __DIR__ . '/src/WhatsApp/Automation.php';
 require_once __DIR__ . '/src/WhatsApp/Runtime.php';
 require_once __DIR__ . '/src/WhatsApp/AgentProviders.php';
+require_once __DIR__ . '/src/WhatsApp/Bedrock.php';
+require_once __DIR__ . '/src/WhatsApp/Control.php';
+require_once __DIR__ . '/src/WhatsApp/Assist.php';
+require_once __DIR__ . '/src/WhatsApp/Catalog.php';
 add_action('plugins_loaded', static function (): void { if (class_exists(\Bakata\Core\WhatsApp\Admin::class)) \Bakata\Core\WhatsApp\Admin::register(); }, 30);
 add_action('plugins_loaded', [\Bakata\Core\WhatsApp\Runtime::class, 'register'], 30);
 add_action('plugins_loaded', static function (): void {
@@ -43,7 +47,31 @@ add_action('rest_api_init', static function (): void {
     (new \Bakata\Core\WhatsApp\Migrator($db))->migrate();
     $store = new \Bakata\Core\WhatsApp\Store($db, new \Bakata\Core\WhatsApp\SystemClock(), $config);
     $policy = new \Bakata\Core\WhatsApp\Policy($store, $config, new \Bakata\Core\WhatsApp\SystemClock());
-    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy)))->register();
+    $commerceAgent = new \Bakata\Core\WhatsApp\Agent(
+        new \Bakata\Core\WhatsApp\CommerceAgent(
+            new \Bakata\Core\WhatsApp\IntentEngine(),
+            new \Bakata\Core\WhatsApp\CatalogResponder(
+                new \Bakata\Core\WhatsApp\CompositeCatalogGateway(
+                    new \Bakata\Core\WhatsApp\WooCatalogGateway($config),
+                    new \Bakata\Core\WhatsApp\IntelligenceCatalogSource()
+                ),
+                new \Bakata\Core\WhatsApp\GroundedRecommender($config)
+            ),
+            \Bakata\Core\WhatsApp\FaqCatalog::fromWordPress()->responder(),
+            new \Bakata\Core\WhatsApp\RuleBasedAgent(),
+            new \Bakata\Core\WhatsApp\SecureOrderLookup(
+                new \Bakata\Core\WhatsApp\OrderActions(new \Bakata\Core\WhatsApp\WooOrderGateway(), $store, $config)
+            )
+        ),
+        $config,
+        $store,
+        new \Bakata\Core\WhatsApp\RuleBasedAgent()
+    );
+    $mediaIngestor = new \Bakata\Core\WhatsApp\CloudMediaIngestor(
+        new \Bakata\Core\WhatsApp\CloudApi($config, new \Bakata\Core\WhatsApp\WpHttpTransport()),
+        new \Bakata\Core\WhatsApp\MediaProcessor($config, new \Bakata\Core\WhatsApp\DisabledMediaInterpreter())
+    );
+    (new \Bakata\Core\WhatsApp\Rest($config, $store, new \Bakata\Core\WhatsApp\InboundProcessor($store, $config, $policy, $commerceAgent, $mediaIngestor, new \Bakata\Core\WhatsApp\Satisfaction($store))))->register();
 });
 
 require_once __DIR__ . '/src/Suppliers/Contracts.php';
@@ -80,6 +108,7 @@ require_once __DIR__ . '/src/Payments/MercadoPagoWebhookWorkQueue.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoWebhookWorker.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoWebhookReceiver.php';
 require_once __DIR__ . '/src/Payments/MercadoPagoWebhookRuntime.php';
+require_once __DIR__ . '/src/Payments/MercadoPagoAdminGuard.php';
 require_once __DIR__ . '/src/Intelligence/PreviewSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/AdminCharts.php';
 require_once __DIR__ . '/src/Intelligence/AdminPanel.php';
@@ -99,6 +128,9 @@ require_once __DIR__ . '/src/Intelligence/AlertDashboardSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/AlertDashboardPanel.php';
 
+require_once __DIR__ . '/src/Suppliers/ProviderHttpAccess.php';
+
+Suppliers\ProviderHttpAccess::register();
 Intelligence\AdminPanel::register();
 Analytics\AdminPanel::register();
 Analytics\Runtime::register();
@@ -108,6 +140,11 @@ add_action('init', [Analytics\Runtime::class, 'ensureSchedule']);
 add_action(Analytics\AnalyticsPrivacy::CRON, [Analytics\Runtime::class, 'retention']);
 Intelligence\CatalogReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/VisibleCatalogPanel.php';
+require_once __DIR__ . '/src/Intelligence/RecommendationAuthorization.php';
+require_once __DIR__ . '/src/Intelligence/ObservedFunnelPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/CommercialFunnelPublishedView.php';
+require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
 Intelligence\DropiCredentialPanel::register();
@@ -115,6 +152,7 @@ Intelligence\ProfitabilityPanel::register();
 Intelligence\AlertDashboardPanel::register();
 require_once __DIR__ . '/src/Intelligence/CommercialCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterIngest.php';
+require_once __DIR__ . '/src/Intelligence/CommercialCenterPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CommercialCenterPanel.php';
 Intelligence\CommercialCenterPanel::register();
 Intelligence\CommercialCenterIngest::register();
@@ -130,6 +168,9 @@ Intelligence\ObservedMarketEvidence::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchRequest.php';
 Intelligence\ObservedResearchRequest::register();
 require_once __DIR__ . '/src/Intelligence/ObservedResearchAttempt.php';
+require_once __DIR__ . '/src/Intelligence/ObservedCostReview.php';
+require_once __DIR__ . '/src/Intelligence/ObservedCostReviewPanel.php';
+Intelligence\ObservedCostReviewPanel::register();
 require_once __DIR__ . '/src/Intelligence/MarketingCenterSnapshot.php';
 require_once __DIR__ . '/src/Intelligence/MarketingPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/MarketingCenterPanel.php';
@@ -159,12 +200,25 @@ add_action('admin_enqueue_scripts', static function (): void {
     ]);
 });
 
+// Product list styling: preserve WooCommerce and extension columns without modifying vendor code.
+add_action('admin_enqueue_scripts', static function (string $hook): void {
+    if ($hook !== 'edit.php') {
+        return;
+    }
+    $screen = get_current_screen();
+    if (!$screen || $screen->id !== 'edit-product' || $screen->post_type !== 'product') {
+        return;
+    }
+    $css = __DIR__ . '/assets/product-list-admin.css';
+    wp_enqueue_style('bakata-product-list-admin', plugins_url('assets/product-list-admin.css', __FILE__), [],
+        (string) (filemtime($css) ?: '1'));
+}, 100);
+
 // Bakatá Intelligence admin styling: only on its own pages, local asset, no external requests.
 add_action('admin_enqueue_scripts', static function (): void {
     $page = isset($_GET['page']) && is_string($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-    // BCC WhatsApp reuses the Intelligence design system but has its own submenu slug.
-    if ((!in_array($page, Intelligence\AdminPanel::PAGES, true) && $page !== \Bakata\Core\WhatsApp\Admin::SLUG)
-        || !current_user_can(\Bakata\Core\WhatsApp\Admin::CAP)) {
+    $capability = Intelligence\AdminNavigation::capability($page);
+    if ($capability === null || !current_user_can($capability)) {
         return;
     }
     $css = __DIR__ . '/assets/intelligence-admin.css';
@@ -196,5 +250,6 @@ add_action('plugins_loaded', static function (): void {
 
     // Contratos de proveedores disponibles; ningún adaptador comercial registrado.
     \Bakata\Core\Payments\MercadoPagoWebhookRuntime::register();
+    \Bakata\Core\Payments\MercadoPagoAdminGuard::register();
     do_action('bakata_core_ready');
 });

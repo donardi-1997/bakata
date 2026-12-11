@@ -20,8 +20,9 @@ import zipfile
 
 MODULES="services/intelligence/intelligence/"
 UNITS="infra/research-worker/systemd/"
+# The legacy live-pilot recovery unit is retired for the effective host (A1).
 NAMES=("bakata-guarded-boot-stop.service","bakata-live-egress-stop.service",
-       "bakata-guarded-boot-recovery.service","bakata-live-pilot-recovery.service")
+       "bakata-guarded-boot-recovery.service")
 SCRIPTS=("research_live_guarded_service.py","research_live_staged_service.py","research_live_pki.py")
 ROOT="/opt/bakata/research-boot/releases/"
 SHA=re.compile(r"[0-9a-f]{40}")
@@ -35,14 +36,13 @@ def git(*args):
     return subprocess.check_output(["git",*args],timeout=20)
 
 
-def collect(commit):
+def collect_modules(commit, module_names, script_names):
     if not SHA.fullmatch(commit) or git("rev-parse",commit+"^{commit}").decode().strip()!=commit:
         raise ValueError("Exact commit required")
     files={}
     # Include transitive package-local imports, including function-local imports.
-    queue=[MODULES+n+".py" for n in ("__init__","research_live_guarded_boot_stop",
-                                     "research_live_stop","research_live_recovery")]
-    queue += ["scripts/"+s for s in SCRIPTS]
+    queue=[MODULES+n+".py" for n in module_names]
+    queue += ["scripts/"+s for s in script_names]
     available=set(git("ls-tree","-r","--name-only",commit,"services/intelligence/intelligence","scripts").decode().splitlines())
     while queue:
         path=queue.pop()
@@ -68,6 +68,13 @@ def collect(commit):
                     mod=item.name
                     if mod.startswith("intelligence."):queue.append(MODULES+mod.removeprefix("intelligence.").replace(".","/")+".py")
                     elif "scripts/"+mod+".py" in available:queue.append("scripts/"+mod+".py")
+    return files
+
+
+def collect(commit):
+    files=collect_modules(commit, ("__init__","research_live_guarded_boot_stop",
+                                     "research_live_stop","research_live_recovery","research_live_historical_stop"),
+                          SCRIPTS)
     result={"release/"+path:raw for path,raw in files.items()}
     for name in NAMES:
         raw=git("show",commit+":"+UNITS+name)
@@ -183,7 +190,7 @@ def rollback_fixture(root):
 
 
 def rehearsal(files,commit):
-    for fail in (None,1,2,3,4):
+    for fail in (None,*range(1,len(NAMES)+1)):
         with tempfile.TemporaryDirectory(prefix="bk-boot-package-") as temp:
             root=Path(temp).resolve()
             units=root/"etc/systemd/system"

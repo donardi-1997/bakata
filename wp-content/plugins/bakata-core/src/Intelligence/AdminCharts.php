@@ -2,6 +2,8 @@
 declare(strict_types=1);
 namespace Bakata\Core\Intelligence;
 
+require_once __DIR__.'/AdminNavigation.php';
+
 /**
  * Server-side, dependency-free SVG charts for Bakatá Intelligence admin pages.
  *
@@ -175,25 +177,27 @@ final class AdminCharts
         return '<span class="bk-badge bk-tone-'.self::tone($tone).'">'.self::e($text).'</span>';
     }
 
-    /** Navigation follows the commercial workflow. Only fixed, registered page slugs are linked. */
-    public static function navigation(string $current, callable $url): string
+    /** Compact module switcher followed by tabs for the active module only. */
+    public static function navigation(string $current, callable $url, ?callable $can=null): string
     {
-        $groups=[
-            'Descubrir'=>['bakata-intelligence'=>'Inicio','bakata-visible-catalog'=>'Catálogo Dropi','bakata-dropi-connection'=>'Conexión Dropi','bakata-market'=>'Mercado','bakata-funnel'=>'Embudo'],
-            'Decidir y operar'=>['bakata-catalog-review'=>'Revisión de catálogo','bakata-alert-dashboard'=>'Alertas','bakata-commercial-center'=>'Centro comercial','bakata-operational-center'=>'Operaciones'],
-            'Crecer y medir'=>['bakata-marketing-center'=>'Marketing','bakata-marketing-portfolio'=>'Portafolio','bakata-analytics'=>'Analítica'],
-        ];
-        if (!in_array($current,array_keys(array_merge(...array_values($groups))),true)) { return ''; }
-        $html='<nav class="bk-workspace-nav" aria-label="Navegación de Intelligence">';
-        foreach ($groups as $label=>$links) {
-            $html.='<div class="bk-workspace-nav__group"><span class="bk-workspace-nav__label">'.self::e($label).'</span><ul class="bk-workspace-nav__links">';
-            foreach ($links as $slug=>$name) {
-                $html.='<li><a class="bk-workspace-nav__link" href="'.self::e($url($slug)).'"'
-                    .($slug===$current?' aria-current="page"':'').'>'.self::e($name).'</a></li>';
-            }
-            $html.='</ul></div>';
+        $group=AdminNavigation::group($current);
+        $groups=AdminNavigation::groups($can);
+        if ($group===null || !isset($groups[$group][$current])) return '';
+        $html='<nav class="bk-workspace-nav" aria-label="Módulos de Intelligence"><div class="bk-workspace-nav__group"><ul class="bk-workspace-nav__links">';
+        foreach (AdminNavigation::modules($can) as $label=>$slug) {
+            $active=$label===$group;
+            $single=count($groups[$label])===1;
+            $html.='<li><a class="bk-workspace-nav__link'.($active?' bk-module-active':'').'" href="'.self::e($url($slug)).'"'
+                .($active&&$single?' aria-current="page"':'').'>'.self::e($label).'</a></li>';
         }
-        return $html.'</nav>';
+        $html.='</ul></div></nav>';
+        if (count($groups[$group])===1) return $html;
+        $html.='<nav class="bk-workspace-nav bk-workspace-tabs" aria-label="'.self::e('Secciones de '.$group).'"><div class="bk-workspace-nav__group"><ul class="bk-workspace-nav__links">';
+        foreach ($groups[$group] as $slug=>$name) {
+            $html.='<li><a class="bk-workspace-nav__link" href="'.self::e($url($slug)).'"'
+                .($slug===$current?' aria-current="page"':'').'>'.self::e($name).'</a></li>';
+        }
+        return $html.'</ul></div></nav>';
     }
 
     /** Page header band shared by all Intelligence pages. */
@@ -201,7 +205,8 @@ final class AdminCharts
     {
         $page=$_GET['page']??'';
         $nav=is_string($page) && function_exists('admin_url')
-            ? self::navigation($page,static fn(string $slug):string=>admin_url('admin.php?page='.$slug)) : '';
+            ? self::navigation($page,static fn(string $slug):string=>admin_url('admin.php?page='.$slug),
+                function_exists('current_user_can')?static fn(string $cap):bool=>current_user_can($cap):null) : '';
         return '<header class="bk-intel__header"><div><p class="bk-intel__eyebrow">Bakatá Intelligence</p><h1>'.self::e($title).'</h1>'
             .'<p class="bk-intel__lead">'.self::e($lead).'</p></div>'.($status!==''?'<div class="bk-intel__status">'.$status.'</div>':'').'</header>'
             // WordPress moves admin notices after this marker instead of into the first <h1>.

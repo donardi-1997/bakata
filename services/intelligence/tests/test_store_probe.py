@@ -109,6 +109,54 @@ class StoreProbeTests(unittest.TestCase):
         f, _, _ = fetcher({"https://n.example.co/robots.txt": OSError("reset")})
         self.assertEqual(f.robots("n.example.co")["status"], "error")
 
+    def test_robots_denial_and_throttling_are_not_missing(self):
+        for status in (202, 301, 302, 400, 401, 403, 429, 503):
+            with self.subTest(status=status):
+                root = "https://s.example.co"
+                f, web, _ = fetcher({root+"/robots.txt": Response(status, "text/plain", b"")})
+                self.assertEqual(f.robots("s.example.co")["status"], "error")
+                for _ in range(2):
+                    with self.assertRaises(Blocked):
+                        f.get(root+"/product")
+                self.assertEqual(web.calls, [root+"/robots.txt"])
+                self.assertEqual(f.request_counts(), {"s.example.co": 1})
+
+    def test_robots_delay_is_never_shortened(self):
+        root = "https://s.example.co"
+        f, web, clock = fetcher({root+"/robots.txt": Response(
+            200, "text/plain", b"User-agent: *\nCrawl-delay: 120\n")})
+        state = f.robots("s.example.co")
+        self.assertEqual(state["status"], "error")
+        self.assertEqual(state["delay"], 120)
+        with self.assertRaises(Blocked):
+            f.get(root+"/product")
+        self.assertEqual(web.calls, [root+"/robots.txt"])
+        self.assertEqual(clock.slept, [])
+
+    def test_access_stop_is_host_scoped_and_preserves_first_receipt(self):
+        root, other = "https://s.example.co", "https://other.example.co"
+        for status in (202, 301, 302, 307, 401, 403, 429):
+            with self.subTest(status=status):
+                f, web, _ = fetcher({root+"/first": Response(status, "text/html", b"stop"),
+                                     other+"/product": Response(200, "application/json", b"[]")})
+                self.assertEqual(f.get(root+"/first").status, status)
+                for path in ("/first", "/another", "/robots.txt"):
+                    with self.assertRaisesRegex(Blocked, "host stopped"):
+                        f.get(root+path)
+                self.assertEqual(f.get(other+"/product").status, 200)
+                self.assertEqual(web.calls, [root+"/robots.txt", root+"/first",
+                                             other+"/robots.txt", other+"/product"])
+                self.assertEqual(f.request_counts(), {"s.example.co": 2, "other.example.co": 2})
+
+    def test_default_redirect_handler_refuses_same_and_cross_host(self):
+        from intelligence.store_probe import _NoRedirect
+        from urllib.request import Request
+        handler = _NoRedirect()
+        request = Request("https://s.example.co/a")
+        for target in ("https://s.example.co/b", "https://other.example.co/b",
+                       "https://s.example.co:8443/b"):
+            self.assertIsNone(handler.redirect_request(request, None, 302, "redirect", {}, target))
+
     def test_invalid_host_rejected(self):
         f, _, _ = fetcher({})
         for host in ("Example.com", "localhost", "a_b.example.co", "example.co/path"):

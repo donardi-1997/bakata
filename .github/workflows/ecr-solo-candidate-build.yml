@@ -1,0 +1,14 @@
+name: ECR solo candidate build (no AWS access)
+on:
+  push:
+    branches: [release/ecr-solo-candidate]
+permissions:
+  contents: read
+concurrency:
+  group: ecr-solo-candidate-build-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  solo_validation:
+    name: Solo candidate security validation
+    if: ${{ github.repository == 'donardi-1997/bakata' && github.ref == 'refs/heads/release/ecr-solo-candidate' }}
+    uses: ./.github/workflows/security-supply-chain.yml

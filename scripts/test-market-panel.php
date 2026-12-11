@@ -34,6 +34,12 @@ check($byId['BK-CAND-901']['dropi_status']==='fresh' && $byId['BK-CAND-901']['dr
     && $byId['BK-CAND-901']['market_to_base_ratio']==='3.23','fresh Dropi facts and ratio');
 check($byId['BK-CAND-902']['dropi_status']==='stale' && $byId['BK-CAND-902']['dropi_base_price_minor']===null
     && $byId['BK-CAND-902']['market_to_base_ratio']===null,'stale Dropi data not shown');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_q'=>'bk-cand-901']),'id')===['BK-CAND-901'],'case-insensitive ID search');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_market_status'=>'no_evidence']),'id')===['BK-CAND-903'],'status filter');
+check(array_column(Panel::filterCandidates($d['candidates'],['bk_availability'=>'unknown']),'id')===array_values(array_column(array_filter($d['candidates'],static fn($c)=>$c['dropi_status']!=='fresh'||$c['dropi_stock']===null),'id')),'stale stock unknown');
+check(Panel::filterCandidates($d['candidates'],['bk_q'=>'no-such-candidate'])===[],'empty filter');
+check(Panel::filterCandidates($d['candidates'],['bk_q'=>['bad'],'bk_competition'=>'invalid','bk_availability'=>'invalid','bk_market_status'=>'invalid'])===$d['candidates'],'invalid filters ignored');
+check(Panel::filters(['bk_q'=>str_repeat('x',481)])['bk_q']==='','bounded search');
 $staleIdx=array_search('BK-CAND-902',array_column($d['candidates'],'id'),true);
 $bad=$d; $bad['candidates'][$staleIdx]['dropi_base_price_minor']=900000; reject($bad,'stale Dropi price shown');
 $bad=$d; $bad['candidates'][$staleIdx]['dropi_status']='trusted'; reject($bad,'dropi status enum');
@@ -48,6 +54,35 @@ $bad=$d; $bad['candidates'][0]['listings'][0]['url']='http://shop.example.co/x';
 $bad=$d; $bad['candidates'][0]['status']='buy_now'; reject($bad,'status enum');
 $bad=$d; $bad['candidates'][0]['market']['min']=99999999; reject($bad,'min above median');
 $bad=$d; $bad['candidates'][0]['token']='x'; reject($bad,'extra key');
+
+foreach ([64,70,128] as $length) {
+    $fixture=$d;
+    $fixture['candidates'][$noCosts]['dropi_approval_ref']=str_repeat('a',$length);
+    $decodedRef=Snapshot::decode(json_encode($fixture,JSON_THROW_ON_ERROR));
+    check($decodedRef['candidates'][$noCosts]['dropi_approval_ref']===str_repeat('a',$length),'exact approval reference');
+}
+foreach (['',str_repeat('a',129),'a/b','a b',"a\n",'é',true] as $invalid) {
+    $bad=$d; $bad['candidates'][$noCosts]['dropi_approval_ref']=$invalid; reject($bad,'invalid approval reference');
+}
+$bad=$d; $bad['candidates'][$noCosts]['id']=str_repeat('a',65); reject($bad,'candidate ID bound unchanged');
+
+$extended=$d;
+$extended['acquisition']=['blocked'=>1,'budgeted_opener_attempts'=>null,'changed'=>1,
+    'coverage_verified'=>false,'elapsed_ms'=>1500,'first_observed'=>1,'http_error'=>0,
+    'logical_gets'=>3,'model_calls'=>0,'ok'=>2,'operations'=>3,'other'=>0,
+    'unchanged'=>2,'unique_observed'=>4,'unparseable'=>0];
+ksort($extended);
+$decoded=Snapshot::decode(json_encode($extended,JSON_THROW_ON_ERROR));
+check($decoded['acquisition']['unique_observed']===4,'optional acquisition counters');
+$bad=$extended; $bad['acquisition']['unique_observed']=5; reject($bad,'acquisition inconsistent totals');
+$bad=$extended; $bad['acquisition']['model_calls']=1; reject($bad,'acquisition inference scope');
+$bad=$extended; $bad['acquisition']['coverage_verified']=true; reject($bad,'acquisition coverage claim');
+$bad=$extended; $bad['acquisition']['token']='secret'; reject($bad,'acquisition extra key');
+$bad=$extended; $bad['acquisition']['elapsed_ms']=-1; reject($bad,'acquisition negative duration');
+$method=new ReflectionMethod(Panel::class,'acquisitionCharts');
+ob_start(); $method->invoke(null,$decoded['acquisition']); $acqHtml=ob_get_clean();
+check(str_contains($acqHtml,'Adquisición determinista') && str_contains($acqHtml,'Desconocido')
+    && str_contains($acqHtml,'No incluye Dropi ni AgentCore'),'acquisition display scope');
 
 $path=tempnam(sys_get_temp_dir(),'bk-market-');
 $link=$path.'-l';

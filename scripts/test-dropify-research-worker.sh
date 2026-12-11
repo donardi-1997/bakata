@@ -2,13 +2,22 @@
 # Disposable hosted CI only. No AWS actions or supplier credentials.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
-[[ ( $# == 3 || $# == 4 ) && -f $1 && -f $2 && -f $3 ]]
+prebuilt=""
+if [[ ${1:-} == --prebuilt ]]; then
+  [[ $# == 3 || $# == 4 ]]
+  prebuilt="$2"
+  db_image="$3"
+  shard=${4:-normal}
+else
+  [[ ( $# == 3 || $# == 4 ) && -f $1 && -f $2 && -f $3 ]]
+  shard=${4:-all}
+fi
 # Each shard runs on a separate disposable hosted runner. Keep related
 # windows in the same shard: their durable ledger must never be exported.
-shard=${4:-all}
 case "$shard" in
   all) scenarios=(normal crash window1 window2 window1-recovery window2-crash window1-missing window2-missing) ;;
   normal) scenarios=(normal) ;;
+  container-smoke) scenarios=() ;;
   crash) scenarios=(crash) ;;
   windows) scenarios=(window1 window2) ;;
   recovery) scenarios=(window1-recovery window2-crash) ;;
@@ -37,22 +46,29 @@ cleanup() {
   rm -rf -- "$temp"
 }
 trap cleanup EXIT
-sha=$(sha256sum "$2" | cut -d ' ' -f 1)
-python3 "$repo/scripts/prepare-dropify-research-context.py" "$1" "$2" "$3" "$temp/context" --candidate-sha256 "$sha"
-for base in mariadb:11.4 wordpress:php8.3-apache wordpress:cli-php8.3; do
-  docker pull "$base" >/dev/null
-done
-docker build --network none --tag "$image" "$temp/context"
+if [[ -n "$prebuilt" ]]; then
+  docker image inspect "$prebuilt" >/dev/null
+  docker image inspect "$db_image" >/dev/null
+  docker tag "$prebuilt" "$image"
+else
+  sha=$(sha256sum "$2" | cut -d ' ' -f 1)
+  python3 "$repo/scripts/prepare-dropify-research-context.py" "$1" "$2" "$3" "$temp/context" --candidate-sha256 "$sha"
+  for base in mariadb:11.4 wordpress:php8.3-apache wordpress:cli-php8.3; do
+    docker pull "$base" >/dev/null
+  done
+  db_image=mariadb:11.4
+  docker build --network none --tag "$image" "$temp/context"
+fi
 test "$(docker image inspect --format '{{.Config.User}}' "$image")" = 33:33
 # No runtime flag => no WordPress bootstrap.
 if docker run --rm --network none "$image"; then echo 'Expected disabled worker'; exit 1; fi
 docker network create --internal --subnet 172.30.254.0/28 "$net" >/dev/null
 test "$(docker network inspect --format '{{.Internal}}' "$net")" = true
 # The normal shard owns the standalone CLI smoke. All mode retains legacy coverage.
-if [[ "$shard" == all || "$shard" == normal ]]; then
+if [[ "$shard" == all || "$shard" == normal || "$shard" == container-smoke ]]; then
 docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
   -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-research-only \
-  -e MARIADB_ROOT_PASSWORD=ci-research-root-only mariadb:11.4 >/dev/null
+  -e MARIADB_ROOT_PASSWORD=ci-research-root-only "$db_image" >/dev/null
 for i in $(seq 1 60); do
   if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
   test "$i" -lt 60
@@ -60,7 +76,8 @@ for i in $(seq 1 60); do
 done
 # Shared network namespace models Fargate task-local localhost communication.
 # No published ports, production mounts, external routes or Docker socket.
-common=(--pull=never --network "container:$db" --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+tmpfs_mount=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+common=(--pull=never --network "container:$db" --read-only --tmpfs "$tmpfs_mount" \
   --memory 768m --cpus .75 --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges \
   -e BAKATA_RESEARCH_FIXTURE=1)
 timeout 180 docker run --name "$worker" "${common[@]}" "$image" > "$temp/pages.jsonl"
@@ -117,7 +134,7 @@ for scenario in "${scenarios[@]}"; do
   sudo -n chmod 0700 "$temp/exchange" "$temp/receipts"
   docker run -d --pull=never --name "$db" --network "$net" --ip 172.30.254.3 --memory 512m --cpus .5 \
     -e MARIADB_DATABASE=fixture -e MARIADB_USER=fixture -e MARIADB_PASSWORD=ci-research-only \
-    -e MARIADB_ROOT_PASSWORD=ci-research-root-only mariadb:11.4 >/dev/null
+    -e MARIADB_ROOT_PASSWORD=ci-research-root-only "$db_image" >/dev/null
   for i in $(seq 1 60); do
     if docker exec "$db" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then break; fi
     test "$i" -lt 60

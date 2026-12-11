@@ -46,6 +46,15 @@ class SecurityTest(unittest.TestCase):
         self.assertTrue(inspect_workflow("research-image-publish.yml", "jobs:\n  other:\n    permissions:\n      id-token: write", ALLOWED))
         self.assertTrue(inspect_workflow("research-image-publish.yml", "permissions:\n  contents: write", ALLOWED))
 
+    def test_retired_deployment_route_cannot_return(self):
+        for reference in ("BakataGitHubDeployDevRole", "Bakata-DeployDev",
+                          "/usr/local/sbin/bakata-deploy-dev", "DEPLOY_DEV_ROLE",
+                          "deploy_dev"):
+            with self.subTest(reference=reference):
+                self.assertTrue(any("retired Dev deployment route" in issue
+                    for issue in inspect_workflow("x.yml", "      - run: echo " + reference, ALLOWED)))
+        self.assertFalse(inspect_workflow("x.yml", "# Bakata-DeployDev retired", ALLOWED))
+
     def test_ecr_publisher_does_not_grant_other_writes(self):
         name = "ecr-candidate-publish.yml"
         for permission in ("contents", "actions", "packages"):

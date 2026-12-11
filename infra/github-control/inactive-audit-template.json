@@ -1,0 +1,128 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "BGC-03b inactive audit boundary; no secret access, approval or GitHub writes.",
+  "Resources": {
+    "AuditLog": {
+      "Type": "AWS::Logs::LogGroup",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "LogGroupName": "/aws/lambda/bakata-github-control-audit",
+        "RetentionInDays": 30
+      }
+    },
+    "AuditRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ExactAuditLogStreams",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/bakata-github-control-audit:log-stream:*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AuditFunction": {
+      "Type": "AWS::Lambda::Function",
+      "DependsOn": [
+        "AuditLog"
+      ],
+      "Properties": {
+        "FunctionName": "bakata-github-control-audit",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Role": {
+          "Fn::GetAtt": [
+            "AuditRole",
+            "Arn"
+          ]
+        },
+        "Timeout": 5,
+        "MemorySize": 128,
+        "Code": {
+          "ZipFile": "def handler(event, context):\n    # No secret, network, storage or administrative operation is supported.\n    if type(event) is dict and set(event) == {\"operation\"} and event[\"operation\"] == \"health\":\n        return {\"status\": \"inactive\", \"component\": \"bgc-audit\", \"administrative_writes\": False, \"credential_access\": False}\n    return {\"status\": \"blocked\", \"reason\": \"bootstrap-health-only\"}\n"
+        }
+      }
+    },
+    "AuditVersion": {
+      "Type": "AWS::Lambda::Version",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "AuditFunction"
+        },
+        "Description": "BGC-03b inactive health-only bootstrap"
+      }
+    },
+    "AuditAlias": {
+      "Type": "AWS::Lambda::Alias",
+      "Properties": {
+        "Name": "bootstrap",
+        "FunctionName": {
+          "Ref": "AuditFunction"
+        },
+        "FunctionVersion": {
+          "Fn::GetAtt": [
+            "AuditVersion",
+            "Version"
+          ]
+        }
+      }
+    },
+    "UnattachedCallerPolicy": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Properties": {
+        "Description": "Unattached invoke-only candidate; not a security boundary for the existing AWS administrator.",
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "lambda:InvokeFunction",
+              "Resource": {
+                "Ref": "AuditAlias"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "BootstrapAliasArn": {
+      "Value": {
+        "Ref": "AuditAlias"
+      }
+    },
+    "UnattachedCallerPolicyArn": {
+      "Value": {
+        "Ref": "UnattachedCallerPolicy"
+      }
+    }
+  }
+}

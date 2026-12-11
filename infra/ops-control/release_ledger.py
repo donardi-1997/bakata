@@ -1,0 +1,237 @@
+"""BCO-12m: durable release ledger for Bakata Control.
+
+Append-only JSON lines with a closed state machine. The ledger is the
+persistent history and audit trail of deploy requests; it never contains
+tokens, credentials or free text. The reviewed deploy adapter is its only
+writer (fixed S3 key below); the browser can never write it.
+"""
+import datetime as dt
+import hashlib
+import json
+import re
+
+SCHEMA = "bakata-control-release-ledger-entry-v1"
+STORAGE_KEY = "observability/releases/ledger.jsonl"
+TARGETS = ("production", "qa")
+STATES = ("requested", "validated", "blocked", "dispatched", "running",
+          "verifying", "succeeded", "failed", "rolled-back")
+TRANSITIONS = {
+    "requested": ("validated", "blocked"),
+    "validated": ("dispatched", "blocked"),
+    "blocked": ("validated",),
+    "dispatched": ("running", "failed"),
+    "running": ("verifying", "failed"),
+    "verifying": ("succeeded", "failed"),
+    "succeeded": ("rolled-back",),
+    "failed": ("rolled-back",),
+    "rolled-back": (),
+}
+SHA = re.compile(r"[a-f0-9]{40}")
+CID = re.compile(r"[a-f0-9]{64}")
+NOTE = re.compile(r"[a-z0-9-]{0,40}")
+MAX_ENTRIES = 10000
+MAX_LINE = 4096
+REQUIRED = ("schema", "correlation_id", "sha", "target", "state", "verified", "created")
+
+
+def _positive(value):
+    return type(value) is int and value > 0
+
+
+def validate(entry):
+    if type(entry) is not dict or entry.get("schema") != SCHEMA:
+        raise ValueError("invalid-entry")
+    sha, cid = entry.get("sha"), entry.get("correlation_id")
+    if (not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or not isinstance(cid, str) or not CID.fullmatch(cid)):
+        raise ValueError("invalid-entry")
+    if entry.get("target") not in TARGETS or entry.get("state") not in STATES:
+        raise ValueError("invalid-entry")
+    if type(entry.get("verified")) is not bool or (entry["verified"] and entry["state"] != "succeeded"):
+        raise ValueError("invalid-entry")
+    if not isinstance(entry.get("created"), str) or not entry["created"]:
+        raise ValueError("invalid-entry")
+    clean = {key: entry[key] for key in REQUIRED}
+    if set(entry) - set(REQUIRED) - {"run_id", "run_attempt", "artifact_id", "rollback_of", "note"}:
+        raise ValueError("invalid-entry")
+    for key in ("run_id", "run_attempt", "artifact_id"):
+        if key in entry:
+            if not _positive(entry[key]):
+                raise ValueError("invalid-entry")
+            clean[key] = entry[key]
+    if "rollback_of" in entry:
+        if not isinstance(entry["rollback_of"], str) or not SHA.fullmatch(entry["rollback_of"]):
+            raise ValueError("invalid-entry")
+        clean["rollback_of"] = entry["rollback_of"]
+    if "note" in entry:
+        if not isinstance(entry["note"], str) or not NOTE.fullmatch(entry["note"]):
+            raise ValueError("invalid-entry")
+        clean["note"] = entry["note"]
+    return clean
+
+
+def parse(text):
+    if not isinstance(text, str):
+        raise ValueError("invalid-ledger")
+    rows = []
+    for line in text.splitlines():
+        if len(line) > MAX_LINE:
+            raise ValueError("line-too-large")
+        if not line.strip():
+            continue
+        try:
+            rows.append(validate(json.loads(line)))
+        except ValueError:
+            raise
+        except (TypeError, json.JSONDecodeError):
+            raise ValueError("invalid-entry")
+    if len(rows) > MAX_ENTRIES:
+        raise ValueError("too-many-entries")
+    return rows
+
+
+def serialize(entry):
+    return json.dumps(validate(entry), sort_keys=True, separators=(",", ":"))
+
+
+def append(text, entry):
+    """Idempotent append with a closed state machine; returns the new text."""
+    entry = validate(entry)
+    rows = parse(text) if text else []
+    history = [row for row in rows if row["correlation_id"] == entry["correlation_id"]]
+    if history:
+        last = history[-1]
+        if last["sha"] != entry["sha"] or last["target"] != entry["target"]:
+            raise ValueError("conflicting-request")
+        if last == entry:
+            return text
+        if last["state"] == entry["state"] or entry["state"] not in TRANSITIONS[last["state"]]:
+            raise ValueError("invalid-transition")
+    elif entry["state"] != "requested":
+        raise ValueError("request-must-start")
+    prefix = text if (not text or text.endswith("\n")) else text + "\n"
+    return prefix + serialize(entry) + "\n"
+
+
+def latest(rows, target):
+    if target not in TARGETS:
+        raise ValueError("unsupported-release-target")
+    found = [row for row in rows or [] if type(row) is dict and row.get("target") == target]
+    return found[-1] if found else None
+
+
+def state(rows, correlation_id):
+    found = [row for row in rows or [] if type(row) is dict and row.get("correlation_id") == correlation_id]
+    return found[-1]["state"] if found else None
+
+
+def rollback_target(rows, target, current_sha):
+    """Most recent independently verified success for the same target."""
+    if target not in TARGETS:
+        raise ValueError("unsupported-release-target")
+    for row in reversed(list(rows or [])):
+        if (type(row) is dict and row.get("target") == target and row.get("state") == "succeeded"
+                and row.get("verified") is True and isinstance(row.get("sha"), str)
+                and SHA.fullmatch(row["sha"]) and row["sha"] != current_sha):
+            return row["sha"]
+    return None
+
+
+def summary(rows):
+    counts = dict.fromkeys(STATES, 0)
+    for row in rows or []:
+        if type(row) is dict and row.get("state") in counts:
+            counts[row["state"]] += 1
+    targets = {}
+    for target in TARGETS:
+        last = latest(rows, target)
+        targets[target] = None if last is None else {"sha": last["sha"], "state": last["state"],
+                                                    "verified": last["verified"]}
+    return {"entries": len(rows or []), "counts": counts, "targets": targets}
+
+
+# BCO production evidence admission. This is a pure contract, not an
+# authenticated evidence transport or authority to append a success.
+PROD_RECEIPT_SCHEMA = "bakata-control-prod-receipt-v1"
+PROD_NODE = "mi-071156ed6317fad48"
+PROD_DOCUMENT = "Bakata-Prod-Deploy"
+PROD_CHECKS = frozenset(("runtime_inventory", "wordpress", "woocommerce",
+                         "mariadb", "bakata_core", "proxy", "security"))
+COMMAND_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+PROD_BINDING = frozenset(("sha", "correlation_id", "target", "ci_run",
+                          "ci_attempt", "artifact_id", "github_digest",
+                          "runtime_digest", "run_id", "run_attempt",
+                          "command_id", "managed_node", "document", "document_version"))
+PROD_FIELDS = PROD_BINDING | {"schema", "state", "observed_at",
+    "backup_receipt_sha256", "restore_receipt_sha256", "previous_runtime_digest",
+    "observed_runtime_digest", "checks", "commercial_recovery_verified"}
+
+
+def _hex(value, regex):
+    return isinstance(value, str) and regex.fullmatch(value) is not None
+
+
+def _utc_stamp(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError("invalid-receipt-time")
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("invalid-receipt-time") from None
+    if stamp.tzinfo is None:
+        raise ValueError("invalid-receipt-time")
+    return stamp.astimezone(dt.timezone.utc)
+
+
+def match_production_receipt(receipt, expected, *, started_at, now):
+    """Check evidence against an independently authenticated request context.
+
+    The caller must obtain expected from the durable request and trusted run,
+    command and runtime-manifest records; receipt from a restricted host
+    evidence channel. This function does not authenticate either source,
+    verify the referenced backup/restore receipts or append to the ledger.
+    """
+    if (type(receipt) is not dict or set(receipt) != PROD_FIELDS
+            or receipt.get("schema") != PROD_RECEIPT_SCHEMA
+            or type(expected) is not dict or set(expected) != PROD_BINDING):
+        raise ValueError("invalid-production-receipt")
+    for key in ("ci_run", "ci_attempt", "artifact_id", "run_id", "run_attempt"):
+        if not _positive(receipt[key]) or not _positive(expected[key]):
+            raise ValueError("invalid-receipt-reference")
+    if any(type(receipt[k]) is not type(expected[k]) or receipt[k] != expected[k]
+           for k in PROD_BINDING):
+        raise ValueError("receipt-binding-mismatch")
+    if (receipt["target"] != "production" or receipt["managed_node"] != PROD_NODE
+            or receipt["document"] != PROD_DOCUMENT or receipt["document_version"] != "1"
+            or not _hex(receipt["sha"], SHA)
+            or not _hex(receipt["correlation_id"], CID)
+            or not _hex(receipt["command_id"], COMMAND_ID)
+            or not _hex(receipt["github_digest"], re.compile(r"sha256:[0-9a-f]{64}"))):
+        raise ValueError("invalid-receipt-reference")
+    identity = {key: receipt[key] for key in
+                ("sha", "target", "ci_run", "ci_attempt", "artifact_id")}
+    correlation = hashlib.sha256(json.dumps(identity, sort_keys=True,
+                          separators=(",", ":")).encode()).hexdigest()
+    if correlation != receipt["correlation_id"]:
+        raise ValueError("receipt-correlation-mismatch")
+    for key in ("runtime_digest", "observed_runtime_digest",
+                "previous_runtime_digest", "backup_receipt_sha256", "restore_receipt_sha256"):
+        if not _hex(receipt[key], CID):
+            raise ValueError("invalid-receipt-digest")
+    if receipt["observed_runtime_digest"] != receipt["runtime_digest"]:
+        raise ValueError("receipt-runtime-mismatch")
+    if (receipt["state"] != "succeeded"
+            or receipt["commercial_recovery_verified"] is not False
+            or type(receipt["checks"]) is not dict
+            or set(receipt["checks"]) != PROD_CHECKS
+            or any(value != "pass" for value in receipt["checks"].values())):
+        raise ValueError("receipt-success-unverified")
+    started, observed, current = map(_utc_stamp, (started_at, receipt["observed_at"], now))
+    if not started <= observed <= current:
+        raise ValueError("receipt-time-outside-request")
+    # Exact matching only. No claim of provenance or deployment success.
+    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    return {"contract_matched": True, "deployment_verified": False,
+            "receipt_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+            "correlation_id": correlation, "sha": receipt["sha"],
+            "target": "production", "state": "verifying"}

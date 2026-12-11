@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bakata.co/contracts/bcs/control-projection-v1.schema.json",
+  "title": "Bakatá Customer Service → Control Bakatá aggregate projection",
+  "description": "Aggregate-only operational document. It must never contain phone numbers, BSUIDs, names, emails, addresses or message bodies.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "generated_at", "period", "activation", "health", "conversations",
+    "messages", "quality", "commerce", "ai", "unknown_inputs", "privacy"
+  ],
+  "properties": {
+    "schema": { "type": "string", "const": "bakata-bcs-control-v1" },
+    "generated_at": { "type": "integer", "minimum": 0 },
+    "period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since", "until"],
+      "properties": {
+        "since": { "type": "integer", "minimum": 0 },
+        "until": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["live_send", "campaigns", "order_writes", "ai_external", "ai_provider", "kill_switch", "meta_configured", "webhook_configured"],
+      "properties": {
+        "live_send": { "type": "boolean" },
+        "campaigns": { "type": "boolean" },
+        "order_writes": { "type": "boolean" },
+        "ai_external": { "type": "boolean" },
+        "ai_provider": { "type": "string", "enum": ["rules", "openai_compatible", "anthropic", "bedrock"] },
+        "kill_switch": { "type": "boolean" },
+        "meta_configured": { "type": "boolean" },
+        "webhook_configured": { "type": "boolean" }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "dead_inbox", "failed_outbox", "ambiguous_outbox", "breaker_open", "identity_locked"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "dead_inbox": { "type": "integer", "minimum": 0 },
+        "failed_outbox": { "type": "integer", "minimum": 0 },
+        "ambiguous_outbox": { "type": "integer", "minimum": 0 },
+        "breaker_open": { "type": "boolean" },
+        "identity_locked": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "conversations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "open", "closed", "ai", "human", "paused", "assigned", "handoffs"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "open": { "type": "integer", "minimum": 0 },
+        "closed": { "type": "integer", "minimum": 0 },
+        "ai": { "type": "integer", "minimum": 0 },
+        "human": { "type": "integer", "minimum": 0 },
+        "paused": { "type": "integer", "minimum": 0 },
+        "assigned": { "type": "integer", "minimum": 0 },
+        "handoffs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "messages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recorded", "inbound", "outbound", "sent", "delivered", "read", "failed", "ambiguous"],
+      "properties": {
+        "recorded": { "type": "integer", "minimum": 0 },
+        "inbound": { "type": "integer", "minimum": 0 },
+        "outbound": { "type": "integer", "minimum": 0 },
+        "sent": { "type": "integer", "minimum": 0 },
+        "delivered": { "type": "integer", "minimum": 0 },
+        "read": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "ambiguous": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["avg_response_seconds", "unsupported_inbound", "injection_blocked", "ai_fallbacks"],
+      "properties": {
+        "avg_response_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "unsupported_inbound": { "type": "integer", "minimum": 0 },
+        "injection_blocked": { "type": "integer", "minimum": 0 },
+        "ai_fallbacks": { "type": "integer", "minimum": 0 },
+        "satisfaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["responses", "average", "distribution"],
+          "properties": {
+            "responses": { "type": "integer", "minimum": 0 },
+            "average": { "type": ["number", "null"], "minimum": 0, "maximum": 5 },
+            "distribution": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["1", "2", "3", "4", "5"],
+              "properties": {
+                "1": { "type": "integer", "minimum": 0 },
+                "2": { "type": "integer", "minimum": 0 },
+                "3": { "type": "integer", "minimum": 0 },
+                "4": { "type": "integer", "minimum": 0 },
+                "5": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "commerce": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversions", "revenue_minor", "recovered_revenue_minor", "cost_minor", "contribution_minor", "profitability_minor"],
+      "properties": {
+        "conversions": { "type": "integer", "minimum": 0 },
+        "revenue_minor": { "type": "integer", "minimum": 0 },
+        "recovered_revenue_minor": { "type": "integer", "minimum": 0 },
+        "cost_minor": { "type": "integer", "minimum": 0 },
+        "contribution_minor": { "type": "integer" },
+        "profitability_minor": { "type": ["integer", "null"] }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resolution_rate", "first_response_seconds", "csat_average", "cost_per_resolution_minor", "messages_per_conversation"],
+      "description": "Optional period aggregates derived from the sections above; null means unknown, never zero.",
+      "properties": {
+        "resolution_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "first_response_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "csat_average": { "type": ["number", "null"], "minimum": 0, "maximum": 5 },
+        "cost_per_resolution_minor": { "type": ["integer", "null"], "minimum": 0 },
+        "messages_per_conversation": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "budget_micros_usd", "spent_micros_usd"],
+      "properties": {
+        "provider": { "type": "string", "enum": ["rules", "openai_compatible", "anthropic", "bedrock"] },
+        "budget_micros_usd": { "type": "integer", "minimum": 0 },
+        "spent_micros_usd": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unknown_inputs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "enum": ["cogs", "refunds", "payment_fees", "ad_spend"] }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aggregate_only", "contains_pii"],
+      "properties": {
+        "aggregate_only": { "type": "boolean", "const": true },
+        "contains_pii": { "type": "boolean", "const": false }
+      }
+    }
+  }
+}
