@@ -21,6 +21,7 @@ SCRIPTS = (
     "backup_status", "bakata_composite_runtime", "bakata_scheduler_runner",
     "bakata_c1_access_fence", "bakata_c1_boot_handoff", "bakata_c1_descriptor",
     "bakata_c1_fenced_release", "bakata_c1_host_containment",
+    "bakata_c1_application_evidence", "bakata_c1_live_collector",
     "bakata_c1_initial_activation", "bakata_c1_initial_backend",
     "bakata_c1_initial_executor", "bakata_c1_initial_profile",
     "bakata_c1_native_backend", "bakata_c1_release_callbacks",
