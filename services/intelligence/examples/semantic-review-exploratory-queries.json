@@ -1,0 +1,402 @@
+[
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-01",
+      "title": "Bomba eléctrica de vacío portátil",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-02",
+      "title": "Cepillo eléctrico de limpieza",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-03",
+      "title": "Botella térmica de acero 500 ml",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-04",
+      "title": "Botella térmica de acero 1 litro",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-05",
+      "title": "Organizador de zapatos apilable",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-06",
+      "title": "Bolsa de almacenamiento al vacío",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-07",
+      "title": "Lámpara LED recargable",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-08",
+      "title": "Dispensador automático de jabón",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-09",
+      "title": "Soporte ajustable para celular",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-10",
+      "title": "Organizador de cables adhesivo",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-11",
+      "title": "Cortador de verduras manual",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-12",
+      "title": "Cepillo quitapelusas reutilizable",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-13",
+      "title": "Báscula digital de cocina 5 kg",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-14",
+      "title": "Funda impermeable para celular",
+      "aliases": []
+    }
+  },
+  {
+    "language": "es",
+    "query": {
+      "query_ref": "explore-es-15",
+      "title": "Filtro de agua para grifo",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-01",
+      "title": "Portable electric vacuum pump",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-02",
+      "title": "Electric cleaning brush",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-03",
+      "title": "Insulated steel bottle 500 ml",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-04",
+      "title": "Insulated steel bottle 1 liter",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-05",
+      "title": "Stackable shoe organizer",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-06",
+      "title": "Vacuum storage bag",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-07",
+      "title": "Rechargeable LED lamp",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-08",
+      "title": "Automatic soap dispenser",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-09",
+      "title": "Adjustable phone stand",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-10",
+      "title": "Adhesive cable organizer",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-11",
+      "title": "Manual vegetable chopper",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-12",
+      "title": "Reusable lint remover brush",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-13",
+      "title": "Digital kitchen scale 5 kg",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-14",
+      "title": "Waterproof phone pouch",
+      "aliases": []
+    }
+  },
+  {
+    "language": "en",
+    "query": {
+      "query_ref": "explore-en-15",
+      "title": "Faucet water filter",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-01",
+      "title": "Bomba elétrica a vácuo portátil",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-02",
+      "title": "Escova elétrica de limpeza",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-03",
+      "title": "Garrafa térmica de aço 500 ml",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-04",
+      "title": "Garrafa térmica de aço 1 litro",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-05",
+      "title": "Organizador de sapatos empilhável",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-06",
+      "title": "Saco de armazenamento a vácuo",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-07",
+      "title": "Lâmpada LED recarregável",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-08",
+      "title": "Dispenser automático de sabonete",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-09",
+      "title": "Suporte ajustável para celular",
+      "aliases": []
+    }
+  },
+  {
+    "language": "pt",
+    "query": {
+      "query_ref": "explore-pt-10",
+      "title": "Organizador adesivo de cabos",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-01",
+      "title": "Tragbare elektrische Vakuumpumpe",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-02",
+      "title": "Elektrische Reinigungsbürste",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-03",
+      "title": "Edelstahl-Thermoflasche 500 ml",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-04",
+      "title": "Edelstahl-Thermoflasche 1 Liter",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-05",
+      "title": "Stapelbarer Schuhorganizer",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-06",
+      "title": "Vakuum-Aufbewahrungsbeutel",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-07",
+      "title": "Wiederaufladbare LED-Lampe",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-08",
+      "title": "Automatischer Seifenspender",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-09",
+      "title": "Verstellbarer Handyhalter",
+      "aliases": []
+    }
+  },
+  {
+    "language": "de",
+    "query": {
+      "query_ref": "explore-de-10",
+      "title": "Selbstklebender Kabelorganizer",
+      "aliases": []
+    }
+  }
+]
