@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import bakata_c1_bridge_maintenance as m
 import bakata_c1_swap_journal as j
 from bakata_c1_descriptor import PreparedStore, require_boot_clear, select_boot_route
+from bakata_prod_release_executor import c1_marker_bytes
 from test_bci_c1_swap_journal import record, ident
 
 
@@ -41,10 +42,11 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.journal.read()["phase"],"prepared")
         self.assertEqual(PreparedStore(self.ledger).read(tx),self.prepared)
         self.events.append("close")
-        self.fence.path.write_text(tx)
+        self.fence.path.write_bytes(c1_marker_bytes(tx))
+        self.fence.path.chmod(0o600)
 
     def closed(self,tx):
-        if not self.fence.path.exists() or self.fence.path.read_text()!=tx:
+        if not self.fence.path.exists() or self.fence.path.read_bytes()!=c1_marker_bytes(tx):
             raise ValueError("fence-drift")
 
     def stop_original(self):
