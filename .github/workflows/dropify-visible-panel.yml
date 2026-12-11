@@ -15,6 +15,11 @@ on:
       - 'services/intelligence/tests/test_catalog_export_input.py'
       - 'services/intelligence/tests/test_semantic_vector_cache.py'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketEvidence.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketReturn.php'
+      - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedMarketFixtureReceipt.php'
+      - 'services/intelligence/intelligence/observed_market_return.py'
+      - 'services/intelligence/intelligence/observed_market_journal.py'
+      - 'services/intelligence/intelligence/observed_market_batch.py'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchRequest.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedResearchAttempt.php'
       - 'wp-content/plugins/bakata-core/src/Intelligence/ObservedCostReview.php'
@@ -80,6 +85,37 @@ jobs:
       - uses: ./.github/actions/bci-store-bootstrap
       - name: Persistence on disposable MariaDB
         run: docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 cli wp eval "$(tail -n +2 scripts/test-visible-catalog-persistence-ci.php)"
+      - name: Signed market evidence receipt across Python and WordPress (fixtures)
+        run: |
+          set -euo pipefail
+          umask 077
+          packet=$(mktemp)
+          signed=$(mktemp)
+          trap 'rm -f "$packet" "$signed"; unset BAKATA_MARKET_FIXTURE_KEY_HEX' EXIT
+          export BAKATA_MARKET_FIXTURE_KEY_HEX=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+          code="$(tail -n +2 scripts/test-visible-catalog-market-return-ci.php)"
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_MARKET_FIXTURE_MODE=export cli wp eval "$code" > "$packet"
+          PYTHONPATH=services/intelligence python3 - "$packet" > "$signed" <<'PY'
+          import json,os,sys,tempfile
+          from pathlib import Path
+          from intelligence.observed_market_journal import ObservedMarketJournal
+          from intelligence.observed_market_return import sign
+          from intelligence.market_adapters import SearchResult,search_url
+          with open(sys.argv[1],encoding="utf-8") as f:
+              packet=json.load(f)
+          snap,now=packet["snapshot"],packet["now"]
+          def fixture(source,query):
+              return SearchResult(source.source,query,search_url(source,query),"ok","fixture","a"*64,())
+          with tempfile.TemporaryDirectory() as tmp:
+              journal=ObservedMarketJournal.initialize(Path(tmp)/"journal.sqlite",budget=1)
+              try:
+                  result=journal.run_fixture([snap],["easy"],now=now,search_budget=1,searcher=fixture)
+                  env=sign(journal,result["batch_id"],snap,now=now,key=bytes.fromhex(os.environ["BAKATA_MARKET_FIXTURE_KEY_HEX"]))
+                  print(json.dumps(env))
+              finally:
+                  journal.close()
+          PY
+          docker compose run --rm -T -e BAKATA_CI_FIXTURES=1 -e BAKATA_MARKET_FIXTURE_MODE=receive -e BAKATA_MARKET_FIXTURE_KEY_HEX cli wp eval "$code" < "$signed"
       - name: Observed pilot read-only readiness preflight
         run: |
           set -euo pipefail

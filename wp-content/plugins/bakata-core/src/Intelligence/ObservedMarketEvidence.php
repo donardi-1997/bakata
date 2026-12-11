@@ -169,6 +169,63 @@ final class ObservedMarketEvidence
             'conflicting'=>$conflicting];
     }
 
+    /** Presentation only. Production callers cannot read or inject fixture receipts. */
+    public static function automatedMarketMarkup(?array $receipt=null): string
+    {
+        $h='<section class="bk-card" id="bk-product-market-auto"><h3>Investigación determinista de mercado</h3>';
+        if ($receipt===null) {
+            return $h.AdminCharts::badge('Integración operativa no habilitada','muted')
+                .'<p>Las consultas automáticas y la recepción comercial de evidencia todavía no están habilitadas. Las referencias manuales conservan su procedencia y revisión independiente.</p></section>';
+        }
+        // Never expose the disposable receipt archive in the browser or production.
+        ObservedMarketReturn::fixtureOperator();
+        if (($receipt['schema']??null)!=='bakata-fixture-market-receipt-v1'
+            ||($receipt['fixture_only']??null)!==true
+            ||!in_array($receipt['state']??null,['current-fixture','historical-fixture'],true))
+            throw new \InvalidArgumentException('Fixture presentation');
+        foreach (['commercial_authorized','dispatch_authorized','spend_authorized','persistence_authorized'] as $flag)
+            if (($receipt[$flag]??null)!==false) throw new \InvalidArgumentException('Fixture authority');
+        $e=$receipt['evidence'];
+        $labels=['ok'=>'Respuesta recibida','blocked'=>'Fuente bloqueada','http_error'=>'Error HTTP',
+            'unparseable'=>'Respuesta no interpretable','unconfirmed'=>'Resultado incierto','not-attempted'=>'No intentada'];
+        $h.=AdminCharts::badge('SOLO PRUEBAS · NO ES EVIDENCIA COMERCIAL','warning')
+            .'<p>'.esc_html($receipt['state']==='current-fixture'?'Vinculada a la observación actual de prueba.':'Histórica · no corresponde a la observación vigente de prueba.')
+            .' No acredita equivalencia, cobertura, demanda ni disponibilidad real.</p>';
+        $h.='<details class="bk-dossier-disclosure" id="bk-market-fixture-trace"><summary>Trazabilidad del recibo de prueba</summary><dl class="bk-detail-facts">';
+        foreach (['Solicitud'=>$e['binding']['request_id'],'Observación UTC'=>$e['binding']['observed_at'],
+            'SHA-256 observación'=>$e['binding']['observation_digest'],'Lote'=>$e['batch_id'],
+            'Recepción UTC'=>gmdate('Y-m-d H:i:s',$receipt['accepted_at']),
+            'SHA-256 proyección'=>$receipt['payload_sha256'],'SHA-256 primer paquete'=>$receipt['first_envelope_payload_sha256']] as $k=>$v)
+            $h.='<div><dt>'.esc_html($k).'</dt><dd>'.esc_html($v).'</dd></div>';
+        $h.='</dl></details>';
+        foreach ($e['slots'] as $slot) {
+            $state=$slot['state'];
+            if (!isset($labels[$state])) throw new \InvalidArgumentException('Fixture slot');
+            $h.='<details class="bk-dossier-disclosure"><summary>'.esc_html($slot['source'].' · '.$labels[$state]).'</summary>';
+            if ($slot['returned']===null) $h.='<p>Sin conteo confirmado; no se puede concluir ausencia de competidores.</p>';
+            elseif ($state==='ok') $h.='<p>'.esc_html((string)$slot['returned']).' resultados devueltos · '.esc_html((string)count($slot['references'])).' referencias probables. Una respuesta vacía no demuestra ausencia de mercado.</p>';
+            else $h.='<p>Sin referencias utilizables de esta respuesta; no implica ausencia de mercado.</p>';
+            if ($slot['journal_receipt_sha256']!==null)
+                $h.='<p class="bk-muted">Recibo del journal: <code>'.esc_html($slot['journal_receipt_sha256']).'</code></p>';
+            if ($slot['references']!==[]) {
+                $h.='<div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Referencia de prueba</th><th scope="col">Precio declarado</th><th scope="col">Disponibilidad reportada</th><th scope="col">Equivalencia</th></tr></thead><tbody>';
+                foreach ($slot['references'] as $ref) {
+                    $minor=$ref['price_minor'];
+                    $price=$minor===null?'Desconocido':($ref['currency']==='COP'
+                        ?number_format(intdiv($minor,100),0,',','.').','.str_pad((string)($minor%100),2,'0',STR_PAD_LEFT).' COP'
+                        :(string)$minor.' unidades menores · moneda sin verificar');
+                    $availability=$ref['available']===null?'Desconocida':($ref['available']?'Disponible (declarada)':'No disponible (declarada)');
+                    // Fixture URLs are text, not navigable external links.
+                    $h.='<tr><td>'.esc_html($ref['title']).'<br>'.esc_html($ref['url']).'</td><td>'.esc_html($price)
+                        .'</td><td>'.esc_html($availability).'</td><td>Sin confirmar</td></tr>';
+                }
+                $h.='</tbody></table></div>';
+            }
+            $h.='</details>';
+        }
+        return $h.'</section>';
+    }
+
     private static function qualityMarkup(array $row,array $entries): string
     {
         $h='<section class="bk-card" id="bk-product-reference-quality"><h3>Calidad de evidencia de mercado</h3>';
@@ -240,7 +297,7 @@ final class ObservedMarketEvidence
             $h.='<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($value!==''?$value:'Sin dato').'</dd></div>';
         }
         $h.='</dl><div class="bk-product__actions"><a class="button" href="'.esc_url(add_query_arg(['page'=>VisibleCatalogPanel::SLUG,'bk_history'=>$c['identity']],admin_url('admin.php'))).'">Historial del producto</a></div></details></section>';
-        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-origin">Origen</a><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#'.($costPanel?'bk-cost-review':'bk-product-economics').'">Evaluación económica</a><a href="#bk-product-decision">Decisión</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
+        $h.='<nav class="bk-detail-nav" aria-label="Secciones del expediente"><a href="#bk-product-origin">Origen</a><a href="#bk-product-research">Investigación IA</a><a href="#bk-product-reference-quality">Calidad de evidencia</a><a href="#bk-product-market-auto">Investigación de mercado</a><a href="#'.($costPanel?'bk-cost-review':'bk-product-economics').'">Evaluación económica</a><a href="#bk-product-decision">Decisión</a><a href="#bk-product-references">Referencias ('.esc_html((string)count($entries)).')</a><a href="#bk-product-add-reference">Registrar referencia</a></nav>';
         $h.=self::progressMarkup($row,$c,$entries,$research,$costPanel);
         $h.='<div class="bk-grid"><section class="bk-card" id="bk-product-decision"><h3>Preparación comercial</h3>'.AdminCharts::badge('Sin autorización comercial','warning')
             .'<p>'.($held?'Actualiza o revisa la observación antes de solicitar investigación.':'Completa y valida evidencia antes de decidir una prueba.').'</p>'
@@ -253,7 +310,7 @@ final class ObservedMarketEvidence
             $h.='<div><dt>'.esc_html($label).'</dt><dd>Sin verificar</dd></div>';
         }
         $h.='</dl><p class="bk-muted">No se estiman métricas a partir de precios mostrados ni de referencias sin equivalencia confirmada. Los expedientes económicos archivados requieren un vínculo de procedencia verificado; no se enlazan por nombre o SKU.</p></details></section></div>';
-        return $h.self::qualityMarkup($row,$entries);
+        return $h.self::qualityMarkup($row,$entries).self::automatedMarketMarkup();
     }
 
     public static function render(): void {
