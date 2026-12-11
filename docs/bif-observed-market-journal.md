@@ -38,3 +38,22 @@ resolverse antes de conectar un consumidor en vivo.
 Pruebas: registro y replay exacto tras reapertura, cuota y solapamientos,
 error con evidencia previa, interrupción, fallo de escritura, inmutabilidad
 y permisos del archivo. No llamadas reales.
+
+## Reconciliación explícita (esquema v2 de fixtures)
+
+El operador obtiene `reconciliation_preview(batch_id)` y entrega su
+`inspected_sha256` exacto a `reconcile_fixture` con referencia local del
+operador, tiempo UTC y motivo enumerado. Se exige un bloqueo flock Linux
+exclusivo no bloqueante del inode, compartido por todos los ejecutores de
+esta versión. Mientras un callback esté activo, la reconciliación se rechaza.
+El bloqueo es cooperativo, no una prueba distribuida de muerte del worker;
+no se admite sustituir el archivo ni ejecutar procesos de otras versiones.
+Los recibos confirmados permanecen idénticos; un inicio sin recibo recibe
+estado unconfirmed y los no iniciados permanecen not-attempted. Cierre y
+registro de reconciliación se escriben atómicamente. No se restituye presupuesto
+ni se permite repetir ninguna pareja ya asignada. Se admiten lotes nuevos,
+no solapados, dentro del cupo restante. No se entrega evidencia a WordPress.
+
+El nuevo esquema es v2 y rechaza un archivo v1 sin modificarlo. Solo se han
+previsto fixtures desechables; si existe un v1 que deba conservarse, se requiere
+una migración offline revisada, nunca reinicializar para recuperar cupo.
