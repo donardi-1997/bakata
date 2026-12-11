@@ -145,6 +145,9 @@ class SupplyChainTests(unittest.TestCase):
         result = inventory(ROOT)
         refs = {entry["image"] for entry in result["include"]}
         self.assertEqual(len(refs), 6)
+        import json
+        manifest = json.loads((ROOT / "docs/ci/required-step-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([entry["image"] for entry in result["include"]], manifest["security_inventory"])
         self.assertIn(
             "ghcr.io/dgcosenza/mariadb@sha256:ae27b880423b6a4499b65b37c6864cea7aa5a3dd94ced9ae938f09e5b12839f7",
             refs,
