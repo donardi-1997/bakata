@@ -49,7 +49,16 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-sudo mkdir -p /opt/bakata
+# GitHub-hosted disposable runner ships /opt world-writable. Reproduce
+# production custody rather than weakening the installer's ancestor check.
+test "$(stat -c %u /opt)" = 0
+test ! -L /opt
+sudo chmod go-w /opt
+sudo install -d -o root -g root -m 0755 /opt/bakata
+test ! -L /opt/bakata
+test "$(stat -c %u /opt/bakata)" = 0
+sudo chmod go-w /opt/bakata
+receipt fixture_custody_hardened
 sudo git -c safe.directory="$GITHUB_WORKSPACE" clone --no-hardlinks --local "$GITHUB_WORKSPACE" "$root"
 sudo git -C "$root" checkout --detach "$candidate"
 test "$(sudo git -C "$root" rev-parse HEAD)" = "$candidate"
