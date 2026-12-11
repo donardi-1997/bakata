@@ -291,10 +291,29 @@ async function requestFetch(path,method,body,token){
   const options={method,headers,credentials:"omit",cache:"no-store",redirect:"error"};
   if(body!==undefined){headers["Content-Type"]="application/json";options.body=JSON.stringify(body);}
   const r=await fetch(path,options);
-  if(!r.ok)return {status:r.status,row:null};
+  if(!r.ok){
+    let error=null;
+    try{const raw=await r.text();if(raw.length<=8192)error=JSON.parse(raw)?.error;}catch{}
+    return {status:r.status,row:null,error:typeof error==="string"?error:null};
+  }
   const raw=await r.text();
   if(raw.length>8192)throw Error("response too large");
   return {status:r.status,row:JSON.parse(raw)};
+}
+function prepareFailure(status,error){
+  // Fixed messages only: never display arbitrary backend error strings.
+  const messages={
+    "not-on-main":"El SHA ya no pertenece a main.",
+    "full-ci-not-verified":"No se pudo verificar el Full CI exacto.",
+    "artifact-not-listed":"El artefacto BPR no está disponible.",
+    "release-pin-unavailable":"Las referencias del paquete no pudieron verificarse.",
+    "request_storage_unverified":"No se pudieron verificar las protecciones del almacenamiento.",
+    "github_auth_unavailable":"No se pudo autenticar la App de GitHub.",
+    "request_unavailable":"El servicio de solicitudes no está disponible.",
+    "invalid_request":"El backend rechazó la preparación."
+  };
+  if(status===401||status===403)return "Acceso a solicitudes denegado. Renueva la sesión.";
+  return Object.hasOwn(messages,error)?messages[error]+" (HTTP "+status+").":"No se pudo preparar la solicitud (HTTP "+status+").";
 }
 function redrawRequests(){if(evidence&&access&&Date.now()<expires)renderReleases(evidence);}
 async function releaseRequestAction(action,selection,confirmation){
@@ -308,9 +327,10 @@ async function releaseRequestAction(action,selection,confirmation){
   try{
     if(action==="prepare"){
       state.pins=null;state.cid=null;state.row=null;
-      const {status,row}=await requestFetch("/api/releases/prepare","POST",{sha:selection.sha,target:"production"},token);
+      const {status,row,error}=await requestFetch("/api/releases/prepare","POST",{sha:selection.sha,target:"production"},token);
       if(!alive())return;
-      if(status!==200||!samePins(row,selection)||row.deployment_authorized!==false
+      if(status!==200){state.message=prepareFailure(status,error);return;}
+      if(!samePins(row,selection)||row.deployment_authorized!==false
           ||row.artifact_bytes_verified!==false||row.execution_enabled!==false){
         state.message="Preparación no verificada o referencias cambiaron. Actualiza el inventario.";return;
       }
