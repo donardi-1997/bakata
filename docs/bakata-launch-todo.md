@@ -1,0 +1,47 @@
+# Bakatá — TO-DO para primera venta
+
+Fecha: 2026-12-11. Objetivo: primera venta rentable, cobrada, conciliada y entregada. Alcance: preparación comercial, no autorización de publicar, cobrar o enviar pedidos automáticamente. Complementa docs/blv-launch-pilot.md; no reemplaza sus criterios de aceptación.
+
+## Fase 1 — WooCommerce funcional (6/9)
+- [x] Conexión permanente con Dropi.
+- [x] Consulta del catálogo.
+- [x] Importación de productos simples.
+- [x] Descarga automática de imágenes (producto 21: cuatro originales y miniaturas).
+- [x] Reimportación tras eliminación (implementación y 19 pruebas; ciclo automático real aún por confirmar).
+- [x] Asignación de categorías (producto 21 en Hogar).
+- [ ] P0: visualización de imágenes desde navegador autenticado.
+- [ ] Prueba real de importación de producto variable.
+- [ ] Vista previa y biblioteca multimedia funcionales.
+
+## Fase 2 — Preparación comercial (0/6)
+- [ ] Seleccionar tres productos iniciales.
+- [ ] Validar costos y existencias con proveedor.
+- [ ] Calcular precio y margen neto de contribución con transporte, comisiones, publicidad y devoluciones.
+- [ ] Configurar zonas y tarifas reales de envío.
+- [ ] Preparar descripciones y creatividades verificadas.
+- [ ] Confirmar vendedor, facturación aplicable, garantías, devoluciones, privacidad y soporte.
+
+## Fase 3 — Flujo de compra (0/6)
+- [ ] Validar carrito y checkout en entorno de prueba.
+- [ ] Configurar Mercado Pago y validar primero en sandbox.
+- [ ] Verificar notificación autenticada, correlación, repetición y conciliación.
+- [ ] Validar despacho con Dropi (manual inicialmente si procede).
+- [ ] Comprobar actualización de inventario y evitar sobreventa.
+- [ ] Prueba integral de compra, incluyendo cancelación y recuperación; ninguna operación real sin autorización.
+
+## Fase 4 — Lanzamiento (0/6)
+- [ ] Publicar solo productos aprobados.
+- [ ] Retirar Coming soon con autorización comercial.
+- [ ] Verificar medición y consentimientos.
+- [ ] Preparar anuncios.
+- [ ] Activar primera campaña con presupuesto y límite de pérdida aprobados.
+- [ ] Conciliar y despachar primera venta.
+
+## Inicio y evidencias del 11 de diciembre
+P0 en curso: las imágenes son legibles por Apache y por el vhost de loopback, pero el vhost público prelaunch devuelve 503. Propuesta 07b8455781480dde45123e42021e132535e54e69 conserva autorización WordPress y alcance exacto de imágenes. La instalación anterior se revirtió tras un fallo de staging y la siguiente fue rechazada por los controles de la herramienta. No instalada. No repetir la operación bloqueada ni retirar guardas de seguridad. Antes de aceptar cualquier cambio al límite de exposición, revisar la política y realizar despliegue mediante procedimiento autorizado, con pruebas positivas autenticadas y negativas anónimas, preservando prelaunch y rollback. Foundation 48795019518: test_public_routes_and_native_auth_contract falla por prohibición explícita de uploads; no eliminar esa prueba para conseguir verde. BQI 48795019555: repositorio de paquetes de Microsoft devuelve 403 durante instalación de navegador. Panel y validación de catálogo pasaron. PR 574 sigue abierto; no merge automático.
+
+P1 iniciado en paralelo: SSM de solo lectura 96e47e56-e6a0-4c0f-a361-6296650379a8 SUCCESS. Producto 21, SKU HM-03, fuente 99, borrador oculto, costo observado COP 28000, sugerido 38000, stock de detalle vacío, precio activo vacío, stock local cero, cuatro imágenes, categoría 17 Hogar. Diferencia bruta COP 10000 (26.32% sobre venta), antes de transporte/comisiones/publicidad/devoluciones/impuestos. No aprobar SKU para anuncios sin validar margen y existencias. Moneda COP, ningún gateway activo, cero zonas de envío configuradas, coming_soon=yes, guest_checkout=no, tienda HTTP 200. No se mutó PROD durante esta auditoría.
+
+Próximos pasos: resolver el acceso multimedia con la revisión y aceptación requerida; en paralelo seleccionar candidatos y recopilar costos de despacho reales antes de fijar precios. No añadir arquitectura o agentes innecesarios. Mantener autenticación, aislamiento, secretos, no publicación/pagos/pedidos hasta aceptación correspondiente.
+
+Progreso de tareas: 6/27, no porcentaje de preparación ni probabilidad de éxito comercial. Las verificaciones pendientes se conservan explícitamente.
