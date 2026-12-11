@@ -20,3 +20,23 @@ def patch_model(data):
 
 
 """.replace("\\\\","\\")+text[end:]).encode()
+
+def patch_ui(data):
+    text=data.decode()
+    old="JPIODFW_showAlert('Felicidades!', 'El producto ha sido sincronizado con dropi exitosamente', 'success', 'Ok');"
+    if text.count(old)!=1:
+        raise ValueError("unexpected Dropify success message")
+    return text.replace(old,"JPIODFW_showAlert('Borrador creado', response.message, 'success', 'Ok');").encode()
+
+def patch_bulk(data):
+    text=data.decode()
+    anchor="    public function process_bulk_action()\n    {"
+    if text.count(anchor)!=1:
+        raise ValueError("unexpected Dropify bulk entry")
+    return text.replace(anchor,anchor+"""
+        if (in_array($this->current_action(), ['import','bulk-import'], true)
+            || ($_POST['action'] ?? '')==='bulk-import'
+            || ($_POST['action2'] ?? '')==='bulk-import') {
+            wp_die('Usa la importación individual desde Dropify para crear un borrador.', '', ['response'=>403]);
+        }
+""").encode()
