@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 5e38c32617f86de67a4939f09beea9e9b49fc7b2
-          test "$(git rev-parse HEAD)" = 5e38c32617f86de67a4939f09beea9e9b49fc7b2
+          git checkout --detach d12374f6e496c4f6ee4911785d983530e0fda940
+          test "$(git rev-parse HEAD)" = d12374f6e496c4f6ee4911785d983530e0fda940
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
@@ -50,6 +50,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_bci_c1_fenced_recovery.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_boot_handoff.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_host_containment.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_c1_release_entry.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_scheduler_runner.py' -v
           php -l wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php
           for mode in unset false enabled; do php scripts/test-bci-c1-scheduler-containment.php "$mode"; done
@@ -109,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 5e38c32617f86de67a4939f09beea9e9b49fc7b2
+          git checkout --detach d12374f6e496c4f6ee4911785d983530e0fda940
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
 
@@ -132,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 5e38c32617f86de67a4939f09beea9e9b49fc7b2
+          git checkout --detach d12374f6e496c4f6ee4911785d983530e0fda940
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_COLD_PHASE python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
 
@@ -148,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_access_fence.py "$RUNNER_TEMP/"
-          git checkout --detach 5e38c32617f86de67a4939f09beea9e9b49fc7b2
+          git checkout --detach d12374f6e496c4f6ee4911785d983530e0fda940
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_access_fence.py" "$GITHUB_WORKSPACE"
 
   woo-scheduler:
@@ -163,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_woo_scheduler.sh "$RUNNER_TEMP/"
-          git checkout --detach 5e38c32617f86de67a4939f09beea9e9b49fc7b2
+          git checkout --detach d12374f6e496c4f6ee4911785d983530e0fda940
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$RUNNER_TEMP/woocommerce.zip"
           echo "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  $RUNNER_TEMP/woocommerce.zip" | sha256sum -c -
           bash "$RUNNER_TEMP/rehearse_c1_woo_scheduler.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/woocommerce.zip"
