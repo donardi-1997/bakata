@@ -9,7 +9,7 @@ import time
 
 import bakata_prod_upstream as upstream
 from bakata_prod_release_executor import operations_lock
-from bakata_c1_descriptor import require_boot_clear
+from bakata_c1_descriptor import require_normal_boot
 
 FORMAT = upstream.FORMAT[:-1] + ',"restart":{{json .HostConfig.RestartPolicy.Name}}}'
 DOCKER = "/usr/bin/docker"
@@ -108,7 +108,7 @@ def wordpress_ready():
     return code == b"200"
 
 
-def start(*, lock_factory=operations_lock, boot_gate=require_boot_clear):
+def start(*, lock_factory=operations_lock, boot_gate=require_normal_boot):
     # Lock spans eligibility, inventory, readiness and rollback. A competing
     # release cannot move the pointer or change the topology during startup.
     with lock_factory():
