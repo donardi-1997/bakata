@@ -45,7 +45,8 @@ try {
   const panel=page.locator('#bk-session-catalog-pilot');
   const start=panel.getByRole('button',{name:'Iniciar lectura'}),pause=panel.getByRole('button',{name:'Pausar'}),resume=panel.getByRole('button',{name:'Continuar'}),refresh=panel.getByRole('button',{name:'Actualizar estado'});
   const until=panel.getByLabel('Hasta página'),status=panel.locator('[data-bk="state"]');
-  await status.getByText('Revisión pendiente',{exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='reserved');
+  assert.equal(await status.innerText(),'Revisión pendiente');
   assert(await start.isDisabled());assert(await resume.isDisabled());assert(await pause.isDisabled());
   assert.deepEqual(calls.map(x=>x[0]),['status']);
   assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'60.6');
