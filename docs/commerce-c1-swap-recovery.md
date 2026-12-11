@@ -27,3 +27,16 @@ here. Existing host packaging and release gate remain unchanged.
 
 Do not install this file in PROD or create its journal directory until the
 complete executor and recovery protocol are reviewed.
+
+## Outer release commit binding
+
+The optional C1 transaction ID is persisted by the existing release executor
+in every install journal transition, including rollback and reconciliation.
+This is not wired into its CLI or any live adapter. The C1 journal now refuses
+commit without the exact matching outer success receipt and target pointer.
+If the outer receipt is succeeded but the inner phase is verified, recovery
+must verify the new runtime, durably record inner commit, then retire the old
+ID. Missing, stale, mismatched or reconciliation-required evidence blocks all
+actions. The caller must independently validate custody, re-read both journals
+and pointer under the existing lock and coordinate activation-marker state.
+The execution/retirement hooks and host packaging remain unimplemented.

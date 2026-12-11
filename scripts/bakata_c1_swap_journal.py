@@ -71,12 +71,36 @@ def validate(record):
     return record
 
 
-def advance(record, phase, candidate_id=None):
+def outer_decision(record, outer, pointer_release):
+    """Interpret only the exact bound, durable outer receipt, under the shared lock."""
+    if (type(outer) is not dict
+            or outer.get("schema") != "bakata-prod-release-receipt-v1"
+            or outer.get("c1_transaction") != record["transaction"]
+            or outer.get("runtime_required") is not True
+            or outer.get("migration_policy") not in ("no-data-change", "backward-compatible")
+            or outer.get("previous") != str(up.RELEASES / record["old_release"])
+            or outer.get("target") != str(up.RELEASES / record["new_release"])):
+        return "blocked"
+    state = outer.get("state")
+    if state == "succeeded" and pointer_release == record["new_release"]:
+        return "commit"
+    if state in ("switching", "verifying") and pointer_release in (
+            record["old_release"], record["new_release"]):
+        return "rollback"
+    if state == "rolled-back" and pointer_release == record["old_release"]:
+        return "rollback"
+    return "blocked"
+
+
+def advance(record, phase, candidate_id=None, *, outer=None, pointer_release=None):
     """Only adjacent phases; immutable original identity and network pins."""
     validate(record)
     index = PHASES.index(record["phase"])
     require(index + 1 < len(PHASES) and phase == PHASES[index + 1],
             "invalid-c1-swap-transition")
+    if phase == "committed":
+        require(outer_decision(record, outer, pointer_release) == "commit",
+                "outer-release-commit-unverified")
     if phase == "candidate-recorded":
         candidate = candidate_id
     else:
@@ -167,12 +191,14 @@ class Journal:
         require(record.get("phase") == "prepared", "c1-swap-must-start-prepared")
         return self._write(record, None)
 
-    def transition(self, previous, phase, candidate_id=None):
-        return self._write(advance(previous, phase, candidate_id), previous)
+    def transition(self, previous, phase, candidate_id=None, *, outer=None, pointer_release=None):
+        return self._write(advance(previous, phase, candidate_id, outer=outer,
+                                   pointer_release=pointer_release), previous)
 
 
 def recovery_plan(record, *, slots, policy, pointer_release, database_id,
-                  gateway_id, base_network_id, app_network_id, outbound_network_id):
+                  gateway_id, base_network_id, app_network_id, outbound_network_id,
+                  outer=None):
     """Pure intent only. Never execute actions from these strings directly.
 
     Inventory must be independently checked against immutable image, mounts,
@@ -203,13 +229,22 @@ def recovery_plan(record, *, slots, policy, pointer_release, database_id,
         return blocked("unrecognized-topology-policy")
     if pointer_release not in (record["old_release"], record["new_release"]):
         return blocked("unrecognized-release-pointer")
-    if record["phase"] == "committed":
-        if (new_id is None or slots["canonical"] != new_id or slots["next"] is not None
+    decision = outer_decision(record, outer, pointer_release)
+    if decision == "blocked":
+        return blocked("outer-release-evidence-unverified")
+    if record["phase"] == "committed" and decision != "commit":
+        return blocked("outer-inner-commit-conflict")
+    if decision == "commit":
+        if (record["phase"] not in ("verified", "committed") or new_id is None or slots["canonical"] != new_id or slots["next"] is not None
                 or slots["previous"] not in (None, old_id) or policy != expected
                 or pointer_release != record["new_release"]):
             return blocked("committed-state-drift")
-        return {"state": "verify-committed", "actions": [
+        if record["phase"] == "verified" and slots["previous"] != old_id:
+            return blocked("previous-retired-before-commit")
+        return {"state": "verify-committed" if record["phase"] == "committed" else "finalize-commit",
+                "actions": [
             {"action": "verify-canonical-and-upstream", "id": new_id},
+            *([{"action": "persist-inner-commit"}] if record["phase"] == "verified" else []),
             *([{"action": "retire-verified-previous", "id": old_id}]
               if slots["previous"] == old_id else []),
             {"action": "record-terminal-evidence"}]}

@@ -235,7 +235,8 @@ def read_journal(path):
 
 def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
             lock_factory=operations_lock, smoke, now=None, runtime_apply=None,
-            migration_policy="unknown", activation=None, runtime_preflight=None):
+            migration_policy="unknown", activation=None, runtime_preflight=None,
+            c1_transaction=None):
     """One release transaction. Raises on any unmet gate; never half-claims success."""
     now = now or dt.datetime.now(dt.timezone.utc)
     marker = Path(marker)
@@ -245,6 +246,14 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                "migration_policy": migration_policy,
                "verification_scope": "runtime-callback" if runtime_apply else "pointer-only"}
     with lock_factory():
+        if c1_transaction is not None and (
+                not isinstance(c1_transaction, str) or not CID_TEXT.fullmatch(c1_transaction)
+                or runtime_apply is None or runtime_preflight is None):
+            raise ValueError("invalid-c1-release-transaction")
+        def persist(row):
+            if c1_transaction is not None:
+                row = dict(row, c1_transaction=c1_transaction)
+            write_journal(journal, row)
         if runtime_preflight is not None:
             runtime_preflight()
         if runtime_apply is not None and migration_policy not in ("no-data-change", "backward-compatible"):
@@ -269,14 +278,14 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                 if previous is None or not previous.is_absolute():
                     raise ValueError("runtime-previous-release-required")
                 verify_release(previous)
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "switching",
+            persist({"schema": RECEIPT_SCHEMA, "state": "switching",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(Path(os.readlink(current))) if Path(current).is_symlink() else None,
                                     "created": now.isoformat(),
                                     "runtime_required": runtime_apply is not None,
                                     "migration_policy": migration_policy})
             previous = _point(current, Path(release))
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "verifying",
+            persist({"schema": RECEIPT_SCHEMA, "state": "verifying",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
                                     "created": now.isoformat(),
@@ -297,7 +306,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         runtime_apply(previous)
                         smoke()
                 except Exception as failure:
-                    write_journal(journal, {
+                    persist({
                         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
                         "target": str(Path(release).resolve()),
                         "previous": str(previous) if previous else None,
@@ -305,7 +314,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                         "migration_policy": migration_policy,
                         "commercial_recovery_verified": False})
                     raise ValueError("runtime-rollback-unverified") from failure
-                write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "rolled-back",
+                persist({"schema": RECEIPT_SCHEMA, "state": "rolled-back",
                                         "target": str(Path(release).resolve()),
                                         "previous": str(previous) if previous else None,
                                         "created": now.isoformat(),
@@ -314,7 +323,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                                         "migration_policy": migration_policy,
                                         "commercial_recovery_verified": False})
                 raise ValueError("smoke-failed-rolled-back")
-            write_journal(journal, {"schema": RECEIPT_SCHEMA, "state": "succeeded",
+            persist({"schema": RECEIPT_SCHEMA, "state": "succeeded",
                                     "target": str(Path(release).resolve()),
                                     "previous": str(previous) if previous else None,
                                     "created": now.isoformat(),
@@ -327,7 +336,7 @@ def install(*, release, backup, current=CURRENT, journal=JOURNAL, marker=MARKER,
                 except OSError:
                     # The runtime change succeeded but permanent enablement
                     # could not be recorded: never report a clean success.
-                    write_journal(journal, {
+                    persist({
                         "schema": RECEIPT_SCHEMA, "state": "reconciliation-required",
                         "reason": "activation-record-failed",
                         "target": str(Path(release).resolve()),

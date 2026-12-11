@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 import bakata_c1_swap_journal as c1
+import bakata_prod_release_executor as executor
+from test_bakata_prod_release_executor import backup_fixture, release_fixture, NOW
 
 
 def ident(n):
@@ -22,6 +24,13 @@ def record():
             "base_network_id": ident(7), "database_id": ident(8)}
 
 
+def outer_receipt(row, state="verifying"):
+    return {"schema": executor.RECEIPT_SCHEMA, "c1_transaction": row["transaction"],
+            "target": str(c1.up.RELEASES / row["new_release"]),
+            "previous": str(c1.up.RELEASES / row["old_release"]),
+            "runtime_required": True, "migration_policy": "no-data-change", "state": state}
+
+
 def plan(row, slots=None, policy=None, **overrides):
     p = row["old_policy"]
     args = dict(slots=slots if slots is not None else
@@ -29,7 +38,8 @@ def plan(row, slots=None, policy=None, **overrides):
                 policy=p if policy is None else policy, pointer_release=row["old_release"],
                 database_id=row["database_id"], gateway_id=p["gateway_id"],
                 base_network_id=row["base_network_id"], app_network_id=p["app_network_id"],
-                outbound_network_id=p["outbound_network_id"])
+                outbound_network_id=p["outbound_network_id"],
+                outer=outer_receipt(row, "succeeded" if row["phase"] == "committed" else "verifying"))
     args.update(overrides)
     return c1.recovery_plan(row, **args)
 
@@ -70,8 +80,10 @@ class RecoveryPlanTests(unittest.TestCase):
         self.assertEqual(result["state"], "rollback-required")
 
     def test_committed_only_retires_exact_previous_after_verification(self):
-        row = c1.advance(c1.advance(c1.advance(c1.advance(record(), "candidate-recorded", ident(9)),
-                         "policy-updated"), "verified"), "committed")
+        verified = c1.advance(c1.advance(c1.advance(record(), "candidate-recorded", ident(9)),
+                              "policy-updated"), "verified")
+        row = c1.advance(verified, "committed", outer=outer_receipt(verified, "succeeded"),
+                         pointer_release=verified["new_release"])
         result = plan(row, {"canonical": ident(9), "previous": ident(2), "next": None},
                       dict(row["old_policy"], wordpress_id=ident(9)),
                       pointer_release=row["new_release"])
@@ -79,6 +91,37 @@ class RecoveryPlanTests(unittest.TestCase):
         self.assertEqual(result["actions"][0]["id"], ident(9))
         self.assertEqual(result["actions"][1], {"action":"retire-verified-previous", "id":ident(2)})
         self.assertEqual(plan(row)["state"], "reconciliation-required")
+
+    def test_outer_commit_after_inner_verified_never_rolls_back(self):
+        row = c1.advance(c1.advance(c1.advance(record(), "candidate-recorded", ident(9)),
+                                    "policy-updated"), "verified")
+        slots = {"canonical": ident(9), "previous": ident(2), "next": None}
+        policy = dict(row["old_policy"], wordpress_id=ident(9))
+        result = plan(row, slots, policy, pointer_release=row["new_release"],
+                      outer=outer_receipt(row, "succeeded"))
+        self.assertEqual(result["state"], "finalize-commit")
+        self.assertEqual([x["action"] for x in result["actions"]],
+                         ["verify-canonical-and-upstream", "persist-inner-commit",
+                          "retire-verified-previous", "record-terminal-evidence"])
+        self.assertEqual(plan(row, {**slots, "previous": None}, policy,
+                             pointer_release=row["new_release"],
+                             outer=outer_receipt(row, "succeeded"))["actions"], [])
+
+    def test_missing_stale_or_failed_outer_evidence_blocks(self):
+        row = record()
+        for evidence in (None, {**outer_receipt(row), "c1_transaction": ident(99)},
+                         outer_receipt(row, "reconciliation-required"),
+                         {**outer_receipt(row), "target": "/foreign"}):
+            self.assertEqual(plan(row, outer=evidence)["actions"], [])
+
+    def test_commit_requires_outer_success_and_target_pointer(self):
+        row = c1.advance(c1.advance(c1.advance(record(), "candidate-recorded", ident(9)),
+                                    "policy-updated"), "verified")
+        for outer, pointer in ((None, row["new_release"]),
+                               (outer_receipt(row), row["new_release"]),
+                               (outer_receipt(row, "succeeded"), row["old_release"])):
+            with self.assertRaisesRegex(ValueError, "outer-release-commit-unverified"):
+                c1.advance(row, "committed", outer=outer, pointer_release=pointer)
 
     def test_drift_blocks_without_actions(self):
         row = record()
@@ -101,6 +144,39 @@ class RecoveryPlanTests(unittest.TestCase):
                 c1.validate(dict(row, **change))
 
 
+@unittest.skipUnless(os.name == "posix", "POSIX release pointer")
+class OuterJournalTests(unittest.TestCase):
+    def test_real_executor_binds_every_receipt_to_transaction(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                old = release_fixture(root / "releases", "old")
+                new = release_fixture(root / "releases", "new")
+                backup = backup_fixture(root / "backups")
+                pointer, journal, marker = (root / name for name in ("current", "journal", "marker"))
+                executor._point(pointer, old)
+                seen = []
+                def apply(release):
+                    seen.append(executor.read_journal(journal)["c1_transaction"])
+                    if fail and release == new:
+                        raise RuntimeError("injected")
+                args = dict(release=new, backup=backup, current=pointer, journal=journal,
+                            marker=marker, lock_factory=lambda: executor.operations_lock(root/"lock"),
+                            smoke=lambda: None, now=NOW, runtime_apply=apply,
+                            runtime_preflight=lambda: None, migration_policy="no-data-change",
+                            c1_transaction=ident(1))
+                if fail:
+                    with self.assertRaisesRegex(ValueError, "smoke-failed-rolled-back"):
+                        executor.install(**args)
+                else:
+                    executor.install(**args)
+                self.assertEqual(seen, [ident(1)] * (2 if fail else 1))
+                receipt = executor.read_journal(journal)
+                self.assertEqual(receipt["c1_transaction"], ident(1))
+                self.assertEqual(receipt["state"], "rolled-back" if fail else "succeeded")
+                self.assertEqual(pointer.resolve(), old if fail else new)
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX journal custody")
 class JournalTests(unittest.TestCase):
     def test_reopen_after_each_durable_transition_and_cas(self):
@@ -113,7 +189,9 @@ class JournalTests(unittest.TestCase):
                 journal.begin(record())
             old = row
             for phase in c1.PHASES[1:]:
-                row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None)
+                row = journal.transition(row, phase, ident(9) if phase == "candidate-recorded" else None,
+                                         outer=outer_receipt(row, "succeeded") if phase == "committed" else None,
+                                         pointer_release=row["new_release"])
                 self.assertEqual(c1.Journal(path).read(), row)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             with self.assertRaises(ValueError):
