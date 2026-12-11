@@ -95,3 +95,12 @@ recovery after archive sealing or active-record cleanup verifies without
 replaying mutations. Tests use a synthetic backend with actual journal files.
 Native legacy/candidate profile, real Docker activation proof, cold startup,
 boot integration and independent containment remain required. No live CLI.
+
+InitialRuntime is a separate same-release profile: legacy can have dynamic
+base IP, no commercial mount/network; candidate has exact static base/app
+endpoints, transaction label and root-managed read-only PKI. Reuses the
+immutable runtime builder and anonymous memfd, requires --pull=never.
+The original's endpoint/aliases must be preserved or durably bound for
+rollback by the next native backend. It does not enable commercial HTTP or
+modify config constants. The reviewed release and effective application
+configuration are still prerequisites. No live Docker operations performed.
