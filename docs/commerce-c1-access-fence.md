@@ -66,3 +66,11 @@ upstream unit digests and inactive scheduler. No policy generated or installed.
 This evidence is only one layer: effective application constants, AS execution
 endpoints/claims, other host writers and the currently deployed package must
 still be reviewed. Do not treat a matching snapshot as complete containment.
+
+The fixed-input release candidate callable selects exactly one composite release
+by SHA, checks the newest backup without fallback, binds transaction/correlation
+ID to the inspected live topology, and passes the prepared descriptor into the
+existing fenced executor under the same operations lock. No live CLI routing
+or activation authority is added. Effective application containment must still
+be implemented and independently reviewed; the initial C1 activation remains
+separate. The existing legacy release gate remains unchanged.
