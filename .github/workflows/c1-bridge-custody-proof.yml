@@ -1,0 +1,29 @@
+name: C1 bridge stopped custody native proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-bridge-custody]
+    paths:
+      - 'scripts/rehearse_c1_bridge_custody.sh'
+      - '.github/workflows/c1-bridge-custody-proof.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Actual stopped enrollment, restart, rollback and synthetic media
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_bridge_custody.sh "$RUNNER_TEMP/"
+          git checkout --detach 3a98daa334497fd59d02cf3fc2be8f72b45d2682
+          test "$(git rev-parse HEAD)" = 3a98daa334497fd59d02cf3fc2be8f72b45d2682
+          bash -n "$RUNNER_TEMP/rehearse_c1_bridge_custody.sh"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 --max-time 90 --max-filesize 52428800 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$RUNNER_TEMP/woocommerce.zip"
+          echo "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  $RUNNER_TEMP/woocommerce.zip" | sha256sum -c -
+          bash "$RUNNER_TEMP/rehearse_c1_bridge_custody.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/woocommerce.zip"
