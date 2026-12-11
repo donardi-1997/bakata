@@ -32,11 +32,14 @@ final class ObservedMarketReturn
             ||!in_array($ref['currency'],[null,'COP'],true)||($ref['available']!==null&&!is_bool($ref['available'])))
             throw new \InvalidArgumentException('Amounts');
     }
-    public static function verify(string $raw,string $key,int $now): array {
+    public static function fixtureOperator(): void {
         if (!defined('WP_CLI')||!WP_CLI||getenv('BAKATA_CI_FIXTURES')!=='1'
             ||!in_array(wp_parse_url(home_url(),PHP_URL_HOST),['localhost','127.0.0.1'],true)
             ||get_current_user_id()<1||!current_user_can(AdminPanel::CAPABILITY))
             throw new \InvalidArgumentException('Fixture operator only');
+    }
+    public static function verify(string $raw,string $key,int $now): array {
+        self::fixtureOperator();
         if (strlen($key)!==32||strlen($raw)>262144||$now<1||$now>=4102444800)
             throw new \InvalidArgumentException('Envelope');
         $env=json_decode($raw,true,12,JSON_THROW_ON_ERROR);
@@ -97,7 +100,8 @@ final class ObservedMarketReturn
         }
         // Read-only verification; no acceptance ledger or replay claim.
         return ['schema'=>'bakata-fixture-market-return-verification-v1','payload_sha256'=>hash('sha256',$env['payload']),
-            'binding'=>$b,'slots'=>$v['slots'],'fixture_only'=>true,'persistence_authorized'=>false,
+            'batch_id'=>$v['batch_id'],'closed_at'=>$v['closed_at'],'binding'=>$b,'slots'=>$v['slots'],
+            'fixture_only'=>true,'persistence_authorized'=>false,
             'commercial_authorized'=>false,'dispatch_authorized'=>false,'spend_authorized'=>false];
     }
 }
