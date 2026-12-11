@@ -64,7 +64,12 @@ chmod 644 "$temp/"*
 dbimage='mariadb@sha256:3142de550b6cd60c30636e2b260eb2f923fe10a5675e88dc86a8ea09eacda8c5'
 wpimage='wordpress@sha256:5514072bf6fadd563e98959724880fbc0afb99455a8644e878d373aabf7706d5'
 cliimage='wordpress@sha256:fc50189ac8d3256891d0d964f8d80cf62189eb6262f53c7fd8bfc40debd71029'
-for image in "$dbimage" "$wpimage" "$cliimage"; do docker pull "$image" >/dev/null; done
+for image in "$dbimage" "$wpimage" "$cliimage"; do
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    docker pull "$image" >/dev/null
+  fi
+  docker image inspect "$image" | python3 -c 'import json,sys; x=json.load(sys.stdin)[0]; assert x["Os"]=="linux" and x["Architecture"]=="amd64"; assert any(v.endswith("@"+sys.argv[1].split("@",1)[1]) for v in x["RepoDigests"])' "$image"
+done
 docker network create --internal "$network" >/dev/null
 test "$(docker network inspect --format '{{.Internal}}' "$network")" = true
 docker volume create "$wpvol" >/dev/null

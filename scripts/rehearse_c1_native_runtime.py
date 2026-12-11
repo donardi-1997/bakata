@@ -406,8 +406,15 @@ def main():
         old, new = release("old"), release("new")
         verify_release(old)
         verify_release(new)
-        f.docker("pull", WP, timeout=600)
-        f.docker("pull", DB, timeout=600)
+        # A previous isolated scenario may have left only its immutable
+        # image cache. Require the exact digest, never use a mutable tag.
+        for image in (WP, DB):
+            if f.docker("image", "inspect", image, check=False).returncode:
+                f.docker("pull", image, timeout=600)
+            info = f.one("image", image)
+            digest = image.split("@", 1)[1]
+            assert any(value.endswith("@" + digest) for value in info["RepoDigests"]), "image digest drift"
+            assert info["Os"] == "linux" and info["Architecture"] == "amd64"
         gateway = setup_gateway(fixture)
         f.docker("network", "create", "--internal", "--subnet", str(up.SUBNET), up.NETWORK)
         for name in (f.WPVOL, f.DBVOL):
