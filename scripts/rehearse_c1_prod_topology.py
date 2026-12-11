@@ -1,5 +1,7 @@
 """Real Docker inventory proof; disposable GitHub-hosted runner only."""
 import json
+import secrets
+import signal
 import os
 from pathlib import Path
 import shutil
@@ -8,7 +10,7 @@ import sys
 import tempfile
 import time
 
-TOPOLOGY = "7f1ccb3530c49ef5cf34ea502f6cbcc4d535fd40"
+TOPOLOGY = "3edd089c60e32161c52070597e64ae4a05bc09e0"
 GATEWAY = "b1220f8d244dd864b6d47d41d677c03155580f7c"
 ROOT, SOURCE = map(Path, sys.argv[1:])
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -16,6 +18,9 @@ sys.path.insert(0, str(SOURCE / "services/commerce-proxy"))
 import bakata_prod_upstream as up
 import bakata_prod_boot as boot
 from provision_pki import provision
+import bakata_c1_swap_journal as ledger_module
+from bakata_c1_swap_executor import Swap, DockerIdentity
+import bakata_prod_release_executor as outer
 
 STATE = Path("/etc/bakata-commerce")
 PROJECT = "bakata-commerce-proxy"
@@ -25,6 +30,7 @@ BASE = "c1-topology-proof:base"
 FIXTURE = "c1-topology-proof:fixture"
 FOREIGN = "c1-topology-proof-foreign"
 PREVIOUS = up.WP + "-c1-previous"
+NEXT = up.WP + "-c1-next"
 SERVICE = SOURCE / "services/commerce-proxy"
 ENV = dict(os.environ)
 COMPOSE = ["docker", "compose", "-f", str(SERVICE / "compose.yaml"), "-p", PROJECT]
@@ -80,7 +86,7 @@ def safe_preflight():
         assert run("git", "-c", "safe.directory=" + str(path), "-C", str(path),
                    "rev-parse", "HEAD").stdout.strip() == sha
     assert not STATE.exists() and not STATE.is_symlink()
-    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS)),
+    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS, NEXT)),
                         ("network", (up.NETWORK, up.C1_APP, up.C1_OUT)),
                         ("volume", (WPVOL, DBVOL)), ("image", (BASE, FIXTURE))):
         for name in names:
@@ -174,6 +180,211 @@ def rehearse_swap(old_release, new_release, failure=None):
         assert up.read_commerce_policy() == original
         mark("rollback_" + failure + "_pass")
         return old_release
+
+
+class RealFixtureBackend:
+    """Hosted-runner-only backend. No production image, release or credentials."""
+    def __init__(self, root, record):
+        self.root = root
+        self.record = record
+        self.current = root / "current"
+        self.outer_path = root / "outer.json"
+        self.identity = DockerIdentity(docker, self.inspect, self.profile)
+
+    def inspect(self, identity):
+        # Query exact name/ID only; distinguish absent from daemon errors.
+        result = docker("container", "inspect", identity, check=False)
+        if result.returncode:
+            assert "No such container" in result.stderr or "No such object" in result.stderr
+            return None
+        rows = json.loads(result.stdout)
+        assert len(rows) == 1
+        return rows[0]
+
+    def profile(self, info, record, role):
+        candidate = role == "candidate"
+        expected = record["candidate_id"] if candidate else record["old_policy"]["wordpress_id"]
+        assert info["Id"] == expected
+        assert info["Image"] == one("image", BASE)["Id"]
+        assert info["Name"] in ("/"+up.WP, "/"+PREVIOUS, "/"+NEXT)
+        host, config = info["HostConfig"], info["Config"]
+        assert host["NetworkMode"] == up.NETWORK
+        assert host["Privileged"] is False and not host["CapAdd"] and not host["Devices"]
+        assert host["RestartPolicy"]["Name"] == "no" and not host["PortBindings"]
+        assert config["Labels"]["bakata.purpose"] == up.PURPOSE
+        if candidate:
+            assert config["Labels"]["bakata.c1.transaction"] == record["transaction"]
+        release = up.RELEASES / record["new_release" if candidate else "old_release"]
+        mounts = {m["Destination"]: m for m in info["Mounts"]}
+        assert len(mounts) == len(info["Mounts"])
+        assert set(mounts) == {"/var/www/html", up.C1_CLIENT_TARGET,
+                               *("/var/www/html/"+p for p in up.CODE_MOUNTS)}
+        assert mounts["/var/www/html"]["Name"] == WPVOL and mounts["/var/www/html"]["RW"] is True
+        for target, source in [(up.C1_CLIENT_TARGET, up.C1_CLIENT_SOURCE),
+                               *(("/var/www/html/"+p, str(release/p)) for p in up.CODE_MOUNTS)]:
+            assert mounts[target]["Type"] == "bind" and mounts[target]["Source"] == source
+            assert mounts[target]["RW"] is False
+        nets = info["NetworkSettings"]["Networks"] or {}
+        assert set(nets) <= {up.NETWORK, up.C1_APP}
+        for network, nid, address in ((up.NETWORK, record["base_network_id"], record["base_ip"]),
+                                       (up.C1_APP, record["old_policy"]["app_network_id"], "172.30.246.3")):
+            if network in nets:
+                binding = nets[network]
+                assert binding["NetworkID"] == nid
+                assert (binding.get("IPAMConfig") or {}).get("IPv4Address") == address
+                if info["State"]["Running"]:
+                    assert binding["IPAddress"] == address
+
+    def inventory(self, record):
+        slots = {}
+        for role, name in (("canonical", up.WP), ("previous", PREVIOUS), ("next", NEXT)):
+            info = self.inspect(name)
+            slots[role] = info["Id"] if info else None
+            if info and info["Id"] == record["old_policy"]["wordpress_id"]:
+                self.profile(info, record, "original")
+            elif info and info["Id"] == record["candidate_id"]:
+                self.profile(info, record, "candidate")
+        base, app, out = (one("network", n) for n in (up.NETWORK, up.C1_APP, up.C1_OUT))
+        db = one("container", up.DB)
+        gateway = one("container", record["old_policy"]["gateway_id"])
+        allowed = {record["old_policy"]["wordpress_id"], record["candidate_id"]}
+        assert base["Internal"] and app["Internal"] and not out["Internal"]
+        assert set(base.get("Containers") or {}) <= allowed | {db["Id"]}
+        assert set(app.get("Containers") or {}) <= allowed | {gateway["Id"]}
+        assert set(out.get("Containers") or {}) <= {gateway["Id"]}
+        assert gateway["Image"] == record["old_policy"]["gateway_image"]
+        return dict(slots=slots, policy=up.read_commerce_policy(),
+                    pointer_release=self.current.resolve(strict=True).name,
+                    outer=outer.read_journal(self.outer_path), database_id=db["Id"],
+                    gateway_id=gateway["Id"], base_network_id=base["Id"],
+                    app_network_id=app["Id"], outbound_network_id=out["Id"])
+
+    def verify_original(self, record):
+        self.profile(one("container", up.WP), record, "original")
+        validate(up.RELEASES / record["old_release"], active=True)
+
+    def verify_candidate(self, record):
+        self.profile(one("container", up.WP), record, "candidate")
+        validate(up.RELEASES / record["new_release"], active=True)
+        docker("exec", "-u", "33:33", record["candidate_id"], "/bin/sh", "-c",
+               "test -r /run/bakata-commerce-client/config.json && test ! -w /run/bakata-commerce-client/config.json")
+
+    def detach_and_park(self, identity, record):
+        self.identity.stop(identity, record, "original")
+        self.identity.disconnect(identity, record, "original", up.C1_APP, record["old_policy"]["app_network_id"])
+        self.identity.disconnect(identity, record, "original", up.NETWORK, record["base_network_id"])
+        self.identity.rename(identity, record, "original", PREVIOUS)
+
+    def create_candidate(self, record):
+        release = up.RELEASES / record["new_release"]
+        args = ["create", "--name", NEXT, "--network", up.NETWORK,
+                "--ip", record["base_ip"], "--restart", "no",
+                "--label", "bakata.purpose="+up.PURPOSE,
+                "--label", "bakata.c1.transaction="+record["transaction"],
+                "--mount", f"type=volume,source={WPVOL},target=/var/www/html"]
+        for relative in up.CODE_MOUNTS:
+            args += ["--mount", f"type=bind,source={release/relative},target=/var/www/html/{relative},readonly"]
+        args += ["--mount", f"type=bind,source={up.C1_CLIENT_SOURCE},target={up.C1_CLIENT_TARGET},readonly"]
+        identity = docker(*args, "--entrypoint", "/bin/sleep", BASE, "900").stdout.strip()
+        info = one("container", identity)
+        assert not info["State"]["Running"]
+        assert up.C1_APP not in info["NetworkSettings"]["Networks"]
+        return identity
+
+    def attach_and_promote(self, identity, record):
+        self.identity.connect(identity, record, "candidate", up.C1_APP,
+                              record["old_policy"]["app_network_id"], "172.30.246.3")
+        self.identity.rename(identity, record, "candidate", up.WP)
+
+    def replace_policy(self, previous, policy, record):
+        assert up.read_commerce_policy() == previous
+        assert policy in (record["old_policy"],
+                          dict(record["old_policy"], wordpress_id=record["candidate_id"]))
+        replace_policy(policy)
+
+    def start(self, identity, record):
+        self.identity.start(identity, record,
+                            "original" if identity == record["old_policy"]["wordpress_id"] else "candidate")
+
+    def remove_candidate(self, identity, record):
+        self.identity.stop(identity, record, "candidate")
+        self.identity.remove_stopped(identity, record, "candidate")
+
+    def restore_original(self, identity, record):
+        self.identity.rename(identity, record, "original", up.WP)
+        self.identity.connect(identity, record, "original", up.NETWORK, record["base_network_id"], record["base_ip"])
+        self.identity.connect(identity, record, "original", up.C1_APP, record["old_policy"]["app_network_id"], "172.30.246.3")
+
+    def retire_previous(self, identity, record):
+        assert record["phase"] == "committed"
+        self.identity.remove_stopped(identity, record, "original")
+
+
+def prove_executor(old_release, new_release, fixture):
+    up.RELEASES = old_release.parent
+    for checkpoint in ("after-detach", "candidate-recorded", "after-policy-before-record", "verified",
+                       "committed", "after-create-before-record"):
+        if checkpoint == "after-create-before-record":
+            # After the committed trial reverse the target names for this trial.
+            old_release, new_release = new_release, old_release
+        root = fixture / ("transaction-" + checkpoint)
+        root.mkdir(mode=0o700)
+        policy = up.read_commerce_policy()
+        record = {"schema": ledger_module.SCHEMA, "transaction": secrets.token_hex(32),
+                  "phase": "prepared", "old_release": old_release.name, "new_release": new_release.name,
+                  "old_policy": policy, "candidate_id": None, "base_ip": "172.20.0.3",
+                  "base_network_id": one("network", up.NETWORK)["Id"], "database_id": row(up.DB)["id"]}
+        backend = RealFixtureBackend(root, record)
+        ledger = ledger_module.Journal(root / "transaction.json")
+        outer._point(backend.current, new_release)
+        receipt = {"schema": outer.RECEIPT_SCHEMA, "c1_transaction": record["transaction"],
+                   "target": str(new_release), "previous": str(old_release), "runtime_required": True,
+                   "migration_policy": "no-data-change", "state": "verifying"}
+        outer.write_journal(backend.outer_path, receipt)
+
+        def kill_here(phase):
+            if phase == checkpoint:
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                with outer.operations_lock(root / "lock"):
+                    swap = Swap(ledger, backend, kill_here)
+                    swap.stage(record)
+                    if checkpoint == "committed":
+                        outer.write_journal(backend.outer_path, dict(receipt, state="succeeded"))
+                        swap.recover()
+                os._exit(3)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                os._exit(2)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, checkpoint
+        # Reopen both journal and backend; no child-process memory is available.
+        backend = RealFixtureBackend(root, record)
+        ledger = ledger_module.Journal(root / "transaction.json")
+        with outer.operations_lock(root / "lock"):
+            if checkpoint != "committed":
+                outer._point(backend.current, old_release)
+            swap = Swap(ledger, backend)
+            if checkpoint == "after-create-before-record":
+                unknown = one("container", NEXT)
+                try:
+                    swap.recover()
+                except (ValueError, AssertionError):
+                    assert one("container", NEXT)["Id"] == unknown["Id"]
+                    assert one("container", PREVIOUS)["Id"] == policy["wordpress_id"]
+                    mark("executor_unknown_candidate_latched_pass")
+                    continue
+                raise AssertionError("unknown candidate was accepted")
+            result = swap.recover()
+            assert result["state"] == ("committed" if checkpoint == "committed" else "rolled-back")
+            # Repeated recovery must be safe.
+            assert swap.recover() == result
+        mark("executor_SIGKILL_" + checkpoint + "_pass")
+    mark("executor_real_docker_recovery_pass")
 
 
 def main():
@@ -284,10 +495,11 @@ def main():
         assert rehearse_swap(release, next_release) == next_release
         validate(next_release, active=True)
         mark("dual_network_transaction_proof_pass")
+        prove_executor(next_release, release, fixture)
 
 
 def cleanup():
-    for name in (FOREIGN, up.WP, up.DB, PREVIOUS):
+    for name in (FOREIGN, up.WP, up.DB, PREVIOUS, NEXT):
         docker("rm", "-f", name, check=False)
     run(*COMPOSE, "down", check=False)
     for name in (up.C1_APP, up.C1_OUT, up.NETWORK):
@@ -296,7 +508,7 @@ def cleanup():
         docker("volume", "rm", name, check=False)
     for name in (FIXTURE, BASE):
         docker("image", "rm", name, check=False)
-    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS)),
+    for kind, names in (("container", (up.WP, up.DB, FOREIGN, PREVIOUS, NEXT)),
                         ("network", (up.NETWORK, up.C1_APP, up.C1_OUT)),
                         ("volume", (WPVOL, DBVOL))):
         for name in names:

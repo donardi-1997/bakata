@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py "$RUNNER_TEMP/rehearse_c1_prod_topology.py"
-          git checkout --detach 7f1ccb3530c49ef5cf34ea502f6cbcc4d535fd40
+          git checkout --detach 3edd089c60e32161c52070597e64ae4a05bc09e0
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_prod_topology.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
   journal:
@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 925d32ac9ed5072d8b49a5ccd545d811f50d661b
-          test "$(git rev-parse HEAD)" = 925d32ac9ed5072d8b49a5ccd545d811f50d661b
+          git checkout --detach 3edd089c60e32161c52070597e64ae4a05bc09e0
+          test "$(git rev-parse HEAD)" = 3edd089c60e32161c52070597e64ae4a05bc09e0
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
