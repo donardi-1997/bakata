@@ -224,13 +224,13 @@ class ReceiptTransportTests(unittest.TestCase):
         self.client.put_object.side_effect = TimeoutError("untrusted diagnostic")
         with self.assertRaisesRegex(ValueError, "^receipt-publication-reconciliation-required$"):
             self.publish()
-        self.assertEqual(self.client.put_object.call_count,2)
+        self.client.put_object.assert_called_once()
         self.client.get_object.assert_not_called()
         self.client.put_object.reset_mock(side_effect=True)
         self.client.put_object.return_value["VersionId"] = "null"
         with self.assertRaisesRegex(ValueError, "reconciliation-required"):
             self.publish()
-        self.assertEqual(self.client.put_object.call_count,2)
+        self.client.put_object.assert_called_once()
 
     def test_reject_drift_and_close_body(self):
         import io
