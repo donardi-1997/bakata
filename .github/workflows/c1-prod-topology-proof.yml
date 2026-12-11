@@ -2,7 +2,7 @@ name: C1 production topology proof
 on:
   pull_request:
     branches: [chatgpt/c1-prod-topology-contract]
-    paths: ['scripts/rehearse_c1_prod_topology.py', '.github/workflows/c1-prod-topology-proof.yml']
+    paths: ['scripts/rehearse_c1_prod_topology.py', '.github/workflows/c1-prod-topology-proof.yml', 'scripts/rehearse_c1_native_runtime.py']
 permissions:
   contents: read
 jobs:
@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach da3338a1bf5fd0be041ea04746c29d81e16a8fe0
-          test "$(git rev-parse HEAD)" = da3338a1bf5fd0be041ea04746c29d81e16a8fe0
+          git checkout --detach 9158e27b7fb9967db5c580c69370fb249ba2533d
+          test "$(git rev-parse HEAD)" = 9158e27b7fb9967db5c580c69370fb249ba2533d
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
@@ -81,3 +81,19 @@ jobs:
                       assert plan(row)["state"] == "rollback-required"
                   print("C1_JOURNAL_SIGKILL", phase, "PASS", flush=True)
           PY
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Real WordPress and MariaDB C1 replacement and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
+          git checkout --detach 9158e27b7fb9967db5c580c69370fb249ba2533d
+          git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
