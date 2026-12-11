@@ -57,7 +57,12 @@ def release_policy(release):
 
 def entrypoint(argv=None, *, runtime_apply=None, migration_policy=None, smoke=None):
     """The deployed callable; injection exists only for isolated sandbox proofs."""
-    return main(argv, runtime_apply=runtime_apply or RuntimeAdapter().apply,
+    if runtime_apply is not None:
+        return main(argv, runtime_apply=runtime_apply,
+                    migration_policy=migration_policy or release_policy, smoke=smoke)
+    adapter = RuntimeAdapter()
+    return main(argv, runtime_apply=adapter.apply,
+                runtime_preflight=adapter.release_preflight,
                 migration_policy=migration_policy or release_policy, smoke=smoke)
 
 

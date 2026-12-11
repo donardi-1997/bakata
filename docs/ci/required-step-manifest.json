@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "ci_workflow_sha256": "7ae1f08067946de27f89999f3bc953e386b19d98cbfa41c2460cbc1047f13470",
+  "ci_workflow_sha256": "9ce9c58879d2f18f522d3a378ba63986e42738ab7662216c099884d1b922c744",
   "required_steps": [
     "Installed runtime wrapper — native isolated transaction and rollback",
     "Intelligence acquisition — offline deterministic DOM fixture",

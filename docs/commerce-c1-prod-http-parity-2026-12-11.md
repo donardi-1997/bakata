@@ -1,0 +1,5 @@
+# C1 production HTTP transport parity — 2026-12-11
+
+Production operator confirmed Dropify rendered live catalog after the reversible HTTP parity patch. Both authenticated requests changed from 401 Access denied to 200 with isSuccess=true: products/index returned 10 objects, categories/ returned 30 objects. The existing integration key, proxy authentication and both TLS verification layers were unchanged. The patch preserves the original WordPress User-Agent and Requests HTTP/1.1 and compression. All three settings were applied together; individual causation is not isolated.
+
+PROD SSM invocation a766b96a-9f80-42d8-9c9a-b9b52c2fe59f: PHP lint PASS, storefront HTTP 200. Original adapter SHA256 cfea67297d8ed801a61142730cf7698e491720e2359fef5d73764c6ae78d087a; installed patch SHA256 fbb4eba95a210b0045583fa544a84915293734d78d33612e09d97f8574c89e4d. Root-private rollback copy under wp-integration-preparation. This evidence does not certify imports, orders or scheduled jobs; those routes remain outside the catalog-only allowlist. No claim about exact catalog total.
