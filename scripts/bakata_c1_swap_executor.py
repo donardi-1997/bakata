@@ -45,9 +45,10 @@ class Swap:
         self.checkpoint("prepared")
         self.backend.detach_and_park(old_id, record)
         self.checkpoint("after-detach")
-        # create_candidate MUST create stopped, attach neither commercial nor
-        # base endpoint until its identity is durably recorded, and label it
-        # with the transaction ID. No name-only destructive operations.
+        # create_candidate MUST create stopped, with the pinned base network
+        # configured (not running), no commercial attachment, and a transaction
+        # label. Record its identity before connecting C1 or starting it.
+        # No name-only destructive operations.
         candidate = self.backend.create_candidate(record)
         self.checkpoint("after-create-before-record")
         record = self.ledger.transition(record, "candidate-recorded", candidate)
