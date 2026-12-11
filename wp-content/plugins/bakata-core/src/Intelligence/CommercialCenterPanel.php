@@ -55,23 +55,24 @@ final class CommercialCenterPanel
         $d=CommercialCenterIngest::snapshot(); $raw=get_transient(self::key());
         $persistent=$d!==null;
         if (!$persistent && is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro comercial Bakatá','Revisión offline · No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro comercial Bakatá','Decisiones y portafolio de experimentos · revisión offline. No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
         $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
         $notice=self::param('bk_center_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }
+        echo '<details class="bk-card bk-collapsible" id="bk-commercial-source"'.($d===null||isset($notices[$notice])?' open':'').'><summary>Gestionar vista comercial</summary>';
         echo '<form method="post" enctype="multipart/form-data" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::LOAD).'">';
         wp_nonce_field(self::LOAD,'bk_center_nonce',false);
         echo '<label for="bk-center-file">Exportación JSON (máximo 256 KiB)</label> <input id="bk-center-file" name="snapshot" type="file" accept=".json,application/json" required> ';
         submit_button('Cargar vista','primary','bk_center_load',false);
         echo '</form><p>Vista temporal individual de 15 minutos. No cargar datos personales ni secretos.</p>';
-        if ($d===null) { echo '<h2>Sin vista comercial cargada</h2></div>'; return; }
+        if ($d===null) { echo '</details><h2>Sin vista comercial cargada</h2></div>'; return; }
         echo $persistent
             ? '<p><strong>Fuente:</strong> exportación persistida recibida por endpoint interno firmado; la firma autentica el productor, no la revisión humana.</p>'
             : '<p><strong>Fuente:</strong> carga manual temporal; no está conectada a una fuente persistente.</p>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="'.esc_attr(self::CLEAR).'">';
         wp_nonce_field(self::CLEAR,'bk_center_nonce',false);
         submit_button('Eliminar vista','secondary','bk_center_clear',false);
-        echo '</form><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
+        echo '</form></details><h2>Resumen comercial</h2><p>Fecha de revisión UTC: '.esc_html($d['as_of']).' · Referencia: '.esc_html($d['review_ref']).'</p>';
         echo '<p>Instantánea histórica; no confirma condiciones vigentes. Los recuentos cubren solo los productos cargados.</p>';
         $actionTones=['suspend'=>'error','discard'=>'error','optimize'=>'warning','hold'=>'primary','scale'=>'success'];
         $link=static fn(array $filters):string=>add_query_arg(array_merge(['page'=>self::SLUG],$filters),admin_url('admin.php'));
@@ -93,26 +94,26 @@ final class CommercialCenterPanel
                 $budget[]=['label'=>$label,'value'=>$value,'display'=>AdminCharts::money($value),'tone'=>$tone];
             }
         }
-        echo '<div class="bk-grid"><section class="bk-card">'.AdminCharts::bars('Recomendaciones por acción',$actions).'</section>'
-            .'<section class="bk-card">'.AdminCharts::bars('Presupuesto experimental',$budget,'Montos modelados, no gasto real ni autorización.').'</section></div>';
+        echo '<details class="bk-card bk-collapsible"><summary>Distribución de recomendaciones</summary>'.AdminCharts::bars('Recomendaciones por acción',$actions).'</details>';
         echo '<h2>Portafolio experimental</h2>';
         if ($d['portfolio']===null) { echo '<p>Sin portafolio evaluado.</p>'; }
         else {
             $p=$d['portfolio'];
-            echo '<p>Política: '.esc_html($p['policy_ref']).' · Seleccionados para revisión: '.esc_html((string)$p['selected_count']).'</p><p>Gasto directo: '.self::money($p['direct_spend_minor']).' · Pérdida máxima modelada: '.self::money($p['loss_minor']).'</p><p>Gasto restante: '.self::money($p['remaining_spend_minor']).' · Capacidad de pérdida restante: '.self::money($p['remaining_loss_minor']).'</p>';
+            echo '<p>Política: '.esc_html($p['policy_ref']).' · Seleccionados para revisión: '.esc_html((string)$p['selected_count']).'</p><section class="bk-card">'.AdminCharts::bars('Presupuesto experimental',$budget,'Montos modelados, no gasto real ni autorización. No es el presupuesto del ledger operativo.').'</section>';
         }
         $action=self::param('bk_action'); $query=substr(self::param('bk_q'),0,128);
         if (!isset(CommercialCenterSnapshot::ACTIONS[$action])) { $action=''; }
         $conflictOnly=self::param('bk_conflict')==='1';
         $rows=CommercialCenterSnapshot::filter($d['rows'],$action,$query);
         if ($conflictOnly) { $rows=array_values(array_filter($rows,static fn($r)=>$r['selection_conflict'])); }
-        echo '<form class="bk-card" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><label for="bk-center-query">Producto</label> <input id="bk-center-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"> <label for="bk-center-action">Recomendación</label> <select id="bk-center-action" name="bk_action"><option value="">Todas</option>';
+        echo '<p class="bk-muted">Decisiones y Operaciones pueden corresponder a revisiones distintas. Las referencias permiten buscar, no certificar la vigencia.</p>';
+        echo '<form class="bk-card bk-commerce-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters"><label for="bk-center-query">Referencia de producto<input id="bk-center-query" name="bk_q" maxlength="128" value="'.esc_attr($query).'"></label><label for="bk-center-action">Recomendación<select id="bk-center-action" name="bk_action"><option value="">Todas</option>';
         foreach (CommercialCenterSnapshot::ACTIONS as $k=>$label) { echo '<option value="'.esc_attr($k).'"'.selected($action,$k,false).'>'.esc_html($label).'</option>'; }
-        echo '</select> <label for="bk-center-conflict">Conflictos</label> <select id="bk-center-conflict" name="bk_conflict"><option value="">Todos</option><option value="1"'.selected($conflictOnly,true,false).'>Solo conflictos</option></select> ';
+        echo '</select></label><label for="bk-center-conflict">Conflictos<select id="bk-center-conflict" name="bk_conflict"><option value="">Todos</option><option value="1"'.selected($conflictOnly,true,false).'>Solo conflictos</option></select></label><div class="bk-product__actions">';
         submit_button('Filtrar','secondary','bk_center_filter',false);
-        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a></form><h2>Productos revisados</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($d['rows'])).' productos cargados.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto / acción</th><th scope="col">Experimentos</th><th scope="col">Demanda / precio</th><th scope="col">Plan próximo</th><th scope="col">Portafolio / evidencia</th></tr></thead><tbody>';
+        echo ' <a class="button" href="'.esc_url($link([])).'">Limpiar filtros</a> <a class="button" href="'.esc_url($link(['page'=>'bakata-operational-center','bk_q'=>$query])).'">Buscar en Operaciones</a></div></div></form><h2>Productos revisados</h2><p class="bk-muted">Mostrando '.esc_html((string)count($rows)).' de '.esc_html((string)count($d['rows'])).' productos cargados.</p><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto / acción</th><th scope="col">Experimentos</th><th scope="col">Demanda / precio</th><th scope="col">Plan próximo</th><th scope="col">Portafolio / evidencia</th></tr></thead><tbody>';
         foreach ($rows as $r) {
-            echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.AdminCharts::badge(CommercialCenterSnapshot::ACTIONS[$r['action']],$actionTones[$r['action']]??'primary').' · para revisión</td><td>Completados: '.esc_html($r['completed'].' / '.$r['submitted']).'<br>Retenidos: '.esc_html($r['retained'].' / '.$r['orders']).'<br>Resultado: '.self::money($r['actual_net_minor']).'<br>Pérdidas brutas: '.self::money($r['gross_loss_minor']).'</td>';
+            echo '<tr><td><strong>'.esc_html($r['product_ref']).'</strong><br>'.AdminCharts::badge(CommercialCenterSnapshot::ACTIONS[$r['action']],$actionTones[$r['action']]??'primary').' · para revisión<p class="bk-commerce-search"><a href="'.esc_url($link(['page'=>'bakata-operational-center','bk_q'=>$r['product_ref']])).'">Buscar seguimiento</a></p></td><td>Completados: '.esc_html($r['completed'].' / '.$r['submitted']).'<br>Retenidos: '.esc_html($r['retained'].' / '.$r['orders']).'<br>Resultado: '.self::money($r['actual_net_minor']).'<br>Pérdidas brutas: '.self::money($r['gross_loss_minor']).'</td>';
             echo '<td>'.esc_html(CommercialCenterSnapshot::DEMAND[$r['demand']??'']??'Sin datos');
             if ($r['pricing']!==null) {
                 $p=$r['pricing'];
