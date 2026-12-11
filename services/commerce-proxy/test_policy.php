@@ -5,6 +5,10 @@ use Bakata\Core\Commerce\CatalogProxy;
 
 $cases = [
     ['https://api.dropi.co/integrations/products/index', 'POST', true],
+    ['https://api.dropi.co/integrations/products/v2/99', 'GET', true],
+    ['https://api.dropi.co/integrations/products/v2/99', 'POST', false],
+    ['https://api.dropi.co/integrations/products/v2/99/extra', 'GET', false],
+    ['https://api.dropi.co/integrations/products/v2/99?x=1', 'GET', false],
     ['https://api.dropi.co:443/integrations/categories/', 'GET', true],
     ['https://api.dropi.co:8443/integrations/categories/', 'GET', false],
     ['https://user@api.dropi.co/integrations/categories/', 'GET', false],

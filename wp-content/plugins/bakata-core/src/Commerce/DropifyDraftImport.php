@@ -1,0 +1,211 @@
+<?php
+declare(strict_types=1);
+
+namespace Bakata\Core\Commerce;
+
+/**
+ * Operator-initiated local draft only. Does not register an endpoint, copy a
+ * credential, publish, download remote images, or acknowledge imports to Dropi.
+ */
+final class DropifyDraftImport
+{
+    private static function text($value, int $limit=200): string
+    {
+        if (!is_scalar($value)) { throw new \RuntimeException('Invalid source text'); }
+        $value = sanitize_text_field((string)$value);
+        if ($value === '' || strlen($value)>$limit) { throw new \RuntimeException('Invalid source text'); }
+        return $value;
+    }
+
+    private static function id($value): int
+    {
+        if (!is_scalar($value) || !preg_match('/\A[1-9][0-9]{0,11}\z/D', (string)$value)) {
+            throw new \RuntimeException('Invalid source ID');
+        }
+        return (int)$value;
+    }
+
+    private static function price($value): string
+    {
+        if (!is_numeric($value) || !is_finite((float)$value) || (float)$value<0 || (float)$value>1000000000) {
+            return '';
+        }
+        return wc_format_decimal($value);
+    }
+
+    private static function stock($value): string
+    {
+        return is_numeric($value) && (float)$value>=0 && (float)$value<=1000000000 ? (string)(int)$value : '';
+    }
+
+    private static function inert(\WC_Product $p): void
+    {
+        $p->set_regular_price('');
+        $p->set_sale_price('');
+        $p->set_price('');
+        $p->set_manage_stock(true);
+        $p->set_stock_quantity(0);
+        $p->set_stock_status('outofstock');
+        $p->set_backorders('no');
+    }
+
+    public static function create($model,$product,$store,$action,$selected,$existing,$chosen): array
+    {
+        $lock = null;
+        $created = 0;
+        $reserved = false;
+        global $wpdb;
+        try {
+            $nonce = $_REQUEST['_wpnonce'] ?? '';
+            if (!wp_doing_ajax() || ($_SERVER['REQUEST_METHOD'] ?? '')!=='POST'
+                || !current_user_can('manage_woocommerce') || !current_user_can('edit_products')
+                || !is_string($nonce) || !wp_verify_nonce($nonce,'sp_import_product')
+                || $action!=='NEW' || !empty($existing)
+                || self::id($_REQUEST['product'] ?? '')!==self::id($product)
+                || !is_array($store) || count($store)!==1 || !is_object($store[0])) {
+                throw new \RuntimeException('Use authenticated single NEW import; no sync or bulk import.');
+            }
+            foreach ((array)$chosen as $choice) {
+                foreach ((array)$choice as $target) {
+                    if ($target!==null && $target!=='') { throw new \RuntimeException('Existing variation mapping denied'); }
+                }
+            }
+            $id=self::id($product);
+            $sid=self::id($store[0]->id ?? '');
+            if ($sid!==self::id($_REQUEST['store'] ?? '')) { throw new \RuntimeException('Store mismatch'); }
+            $storeName=self::text($store[0]->store ?? '');
+            $lock='bk_draft_'.substr(hash('sha256',DB_NAME.':'.$wpdb->prefix.':'.$sid.':'.$id),0,48);
+            if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,0)',$lock))!=='1') {
+                $lock=null; throw new \RuntimeException('Import already running');
+            }
+            $active=$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->prefix}wc_webhooks WHERE status=%s",'active'));
+            if ($wpdb->last_error || $active===null || (int)$active!==0
+                || !defined('DISABLE_WP_CRON') || !DISABLE_WP_CRON
+                || apply_filters('action_scheduler_allow_async_request_runner',true)) {
+                throw new \RuntimeException('Local draft containment not ready');
+            }
+            $receipt='bk_dropify_draft_'.$sid.'_'.$id;
+            if (get_option($receipt,null)!==null) { throw new \RuntimeException('Existing import receipt; review WooCommerce drafts'); }
+            $source=$model->getProduct($id,$store[0]->token);
+            if (!is_object($source) || self::id($source->id ?? '')!==$id) { throw new \RuntimeException('Provider detail unavailable'); }
+            $name=self::text($source->name ?? '');
+            $sku=self::text($source->sku ?? '',100);
+            $type=$source->type ?? '';
+            if (!in_array($type,['SIMPLE','VARIABLE'],true) || wc_get_product_id_by_sku($sku)) {
+                throw new \RuntimeException('Unsupported product type or existing SKU');
+            }
+            $description=$source->description ?? '';
+            if (!is_string($description) || strlen($description)>200000) { throw new \RuntimeException('Invalid description'); }
+            $categories=[];
+            foreach ((array)($source->categories ?? []) as $cat) {
+                if (is_object($cat) && isset($cat->name)) { $categories[]=self::text($cat->name); }
+            }
+            $photoUrls=[];
+            foreach (array_slice((array)($source->photos ?? []),0,20) as $photo) {
+                if (!is_object($photo)) { continue; }
+                $cdn=!empty($photo->urlS3);
+                $path=$cdn?$photo->urlS3:($photo->url ?? '');
+                if (is_string($path) && strlen($path)<1024 && preg_match('~\A/?[A-Za-z0-9._/%-]+\z~D',$path)
+                    && !str_contains(rawurldecode($path),'..') && !str_contains(rawurldecode($path),'\\')) {
+                    $photoUrls[]=($cdn?'https://d39ru7awumhhs2.cloudfront.net/':'https://api.dropi.co/').ltrim($path,'/');
+                }
+            }
+            $rows=[]; $attributes=[]; $seen=[]; $tuples=[];
+            if ($type==='VARIABLE') {
+                if (!is_array($selected) || count($selected)<1 || count($selected)>100) { throw new \RuntimeException('Select 1–100 variants'); }
+                $wanted=array_map([self::class,'id'],$selected);
+                if (count(array_unique($wanted))!==count($wanted)) { throw new \RuntimeException('Duplicate selection'); }
+                foreach ((array)($source->variations ?? []) as $variant) {
+                    $vid=self::id($variant->id ?? '');
+                    if (!in_array($vid,$wanted,true)) { continue; }
+                    if (isset($rows[$vid])) { throw new \RuntimeException('Duplicate provider variant'); }
+                    $vsku=self::text($variant->sku ?? '',100);
+                    $key=strtolower($vsku);
+                    if ($key===strtolower($sku) || isset($seen[$key]) || wc_get_product_id_by_sku($vsku)) {
+                        throw new \RuntimeException('Variation SKU conflict');
+                    }
+                    $seen[$key]=true; $values=[];
+                    foreach ((array)($variant->attribute_values ?? []) as $attr) {
+                        $label=self::text($attr->attribute_name ?? '',100);
+                        $slug=sanitize_title($label);
+                        $value=self::text($attr->value ?? '',100);
+                        if (!$slug || isset($values[$slug]) || (isset($attributes[$slug]) && $attributes[$slug]['name']!==$label)) {
+                            throw new \RuntimeException('Ambiguous variation attributes');
+                        }
+                        $values[$slug]=$value;
+                        $attributes[$slug]['name']=$label;
+                        $attributes[$slug]['options'][$value]=$value;
+                    }
+                    if (!$values) { throw new \RuntimeException('Missing variation attributes'); }
+                    ksort($values);
+                    $tuple=wp_json_encode($values);
+                    if (isset($tuples[$tuple])) { throw new \RuntimeException('Duplicate variation attributes'); }
+                    $tuples[$tuple]=true;
+                    $rows[$vid]=[$vsku,$values,self::price($variant->suggested_price ?? null),self::stock($variant->stock ?? null)];
+                }
+                if (count($rows)!==count($wanted)) { throw new \RuntimeException('Unknown selected variation'); }
+                foreach ($rows as $row) {
+                    if (count($row[1])!==count($attributes)) { throw new \RuntimeException('Incomplete variation attributes'); }
+                }
+            } elseif (!empty($selected)) { throw new \RuntimeException('Simple product has no variants'); }
+            if (!add_option($receipt,['state'=>'pending','source_id'=>$id,'store_id'=>$sid],'',false)) {
+                throw new \RuntimeException('Cannot reserve import');
+            }
+            $reserved=true;
+            // Deny additional WordPress HTTP I/O for this request after detail retrieval.
+            add_filter('pre_http_request',static fn()=>new \WP_Error('bakata_draft_local_only','Draft creation is local only.'),PHP_INT_MAX,3);
+            $p=$type==='VARIABLE'?new \WC_Product_Variable():new \WC_Product_Simple();
+            $p->set_name($name); $p->set_sku($sku);
+            $p->set_description(wp_kses_post($description));
+            $p->set_status('draft'); $p->set_catalog_visibility('hidden');
+            self::inert($p);
+            $p->update_meta_data('_bakata_dropi_source_id',(string)$id);
+            $p->update_meta_data('_bakata_dropi_store_id',(string)$sid);
+            $p->update_meta_data('_bakata_dropi_store',$storeName);
+            $p->update_meta_data('_bakata_dropi_observed_price',self::price($source->sale_price ?? null));
+            $p->update_meta_data('_bakata_dropi_suggested_price',self::price($source->suggested_price ?? null));
+            $p->update_meta_data('_bakata_dropi_observed_stock',self::stock($source->stock ?? null));
+            $p->update_meta_data('_bakata_dropi_source_categories',wp_json_encode($categories));
+            $p->update_meta_data('_bakata_dropi_photo_urls',wp_json_encode($photoUrls));
+            $p->update_meta_data('_bakata_dropi_observed_at',gmdate(DATE_ATOM));
+            if ($attributes) {
+                $wcAttrs=[]; $pos=0;
+                foreach ($attributes as $attr) {
+                    $a=new \WC_Product_Attribute(); $a->set_id(0); $a->set_name($attr['name']);
+                    $a->set_options(array_values($attr['options'])); $a->set_position($pos++);
+                    $a->set_visible(true); $a->set_variation(true); $wcAttrs[]=$a;
+                }
+                $p->set_attributes($wcAttrs);
+            }
+            $created=(int)$p->save();
+            if ($created<1) { throw new \RuntimeException('Draft save failed'); }
+            foreach ($rows as $vid=>[$vsku,$values,$price,$stock]) {
+                $v=new \WC_Product_Variation(); $v->set_parent_id($created); $v->set_sku($vsku);
+                $v->set_status('private'); $v->set_attributes($values); self::inert($v);
+                $v->update_meta_data('_bakata_dropi_variation_id',(string)$vid);
+                $v->update_meta_data('_bakata_dropi_suggested_price',$price);
+                $v->update_meta_data('_bakata_dropi_observed_stock',$stock);
+                $child=(int)$v->save(); $stored=wc_get_product($child);
+                if (!$stored || $stored->get_parent_id()!==$created || $stored->get_status()!=='private'
+                    || $stored->is_purchasable() || $stored->get_price()!=='' || (int)$stored->get_stock_quantity()!==0) {
+                    throw new \RuntimeException('Variation requires manual review');
+                }
+            }
+            $q=wc_get_product($created);
+            if (!$q || $q->get_status()!=='draft' || $q->get_catalog_visibility()!=='hidden'
+                || $q->is_purchasable() || $q->get_price()!=='' || (int)$q->get_stock_quantity()!==0
+                || $q->get_meta('_dropi_token') || $q->get_meta('_dropi_product')) {
+                throw new \RuntimeException('Draft requires manual review');
+            }
+            if (!update_option($receipt,['state'=>'succeeded','product_id'=>$created,'source_id'=>$id,'store_id'=>$sid],false)) {
+                throw new \RuntimeException('Receipt requires manual review');
+            }
+            return ['success'=>true,'message'=>'Borrador local #'.$created.' creado. Imágenes pendientes de carga; no se notificó a Dropi.'];
+        } catch (\Throwable $e) {
+            // No raw provider payloads or transport exceptions in logs/responses.
+            return ['success'=>false,'message'=>$reserved?'Importación reservada; revisar borrador y no repetir. ID: '.$created:'Importación rechazada: verificar permisos, selección NEW, SKU, datos y contención.'];
+        } finally {
+            if ($lock!==null) { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
+        }
+    }
+}

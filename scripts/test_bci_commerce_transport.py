@@ -21,7 +21,7 @@ class CommerceTransportTests(unittest.TestCase):
 
     def test_catalog_policy(self):
         self.run_contract("test_policy.php", {
-            "status": "PASS", "policy_cases": 10, "prior_decision_cases": 5,
+            "status": "PASS", "policy_cases": 14, "prior_decision_cases": 5,
         })
 
     def test_transport_configuration_faults(self):

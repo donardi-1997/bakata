@@ -26,6 +26,9 @@ final class CatalogProxy
             || (isset($parts['port']) && $parts['port'] !== 443)) {
             return false;
         }
+        if ($method === 'GET' && preg_match('~\A/integrations/products/v2/[1-9][0-9]{0,11}\z~D', $parts['path'] ?? '')) {
+            return true;
+        }
         return in_array($method . ' ' . ($parts['path'] ?? ''), [
             'POST /integrations/products/index',
             'GET /integrations/categories/',
