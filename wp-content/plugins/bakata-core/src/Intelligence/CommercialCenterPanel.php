@@ -55,7 +55,7 @@ final class CommercialCenterPanel
         $d=CommercialCenterIngest::snapshot(); $raw=get_transient(self::key());
         $persistent=$d!==null;
         if (!$persistent && is_string($raw)) { try { $d=CommercialCenterSnapshot::decode($raw); } catch (\Throwable $e) { $d=null; } }
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Centro comercial Bakatá','Decisiones y portafolio de experimentos · revisión offline. No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Decisiones comerciales','Decisiones y portafolio de experimentos · revisión offline. No autoriza inversión, ejecución ni publicación. La evidencia no está autenticada; verificar antes de decidir.');
         $notices=['loaded'=>'Vista comercial cargada.','invalid'=>'Archivo inválido o caché no disponible.','cleared'=>'Vista comercial eliminada.'];
         $notice=self::param('bk_center_notice');
         if (isset($notices[$notice])) { echo '<div class="notice notice-info" role="status"><p>'.esc_html($notices[$notice]).'</p></div>'; }

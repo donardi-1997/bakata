@@ -19,7 +19,7 @@ final class MarketingPortfolioPanel
     private static function cell(string $v):void {echo '<td>'.esc_html($v).'</td>';}
     public static function render():void {
         if(!current_user_can(AdminPanel::CAPABILITY))wp_die('Acceso no autorizado.','',['response'=>403]);
-        echo '<div class="wrap bk-intel">'.AdminCharts::header('Portafolio de marketing Bakatá','Solo lectura. Evaluaciones históricas seleccionadas; no autorizan gasto ni ejecución.');
+        echo '<div class="wrap bk-intel">'.AdminCharts::header('Portafolio de marketing','Solo lectura. Evaluaciones históricas seleccionadas; no autorizan gasto ni ejecución.');
         if(!MarketingPortfolioView::enabled()){
             echo '<p>Publicación del portafolio no habilitada.</p></div>';return;
         }

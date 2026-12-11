@@ -468,10 +468,15 @@
 
 /* Consistent product controls; wrap without changing filter semantics. */
 .bk-intel .bk-product-filters .bk-filters { gap: .65rem 1rem; }
-.bk-intel .bk-product-filters label { min-width: 0; max-width: 100%; }
-.bk-intel .bk-product-filters input, .bk-intel .bk-product-filters select { max-width: 100%; }
+/* Shared filter primitives; scope-specific class names remain stable for QA. */
+.bk-intel :is(.bk-product-filters,.bk-market-filters,.bk-commerce-filters,.bk-marketing-filters) .bk-filters label { min-width:0; max-width:100%; }
+.bk-intel :is(.bk-product-filters,.bk-market-filters,.bk-commerce-filters,.bk-marketing-filters) :is(input,select) { max-width:100%; }
+.bk-intel :is(.bk-market-search-links,.bk-commerce-search) { overflow-wrap:anywhere; }
 .bk-intel #bk-catalog-actions, .bk-intel #bk-dossier-actions { margin: 0 0 1rem; }
-@media(max-width:782px) { .bk-intel .bk-product-filters .bk-filters label { flex: 1 1 100%; } .bk-intel .bk-product-filters .bk-filters input, .bk-intel .bk-product-filters .bk-filters select { width: 100%; } }
+@media(max-width:782px) {
+  .bk-intel :is(.bk-product-filters,.bk-market-filters,.bk-commerce-filters,.bk-marketing-filters) .bk-filters label { flex:1 1 100%; }
+  .bk-intel :is(.bk-product-filters,.bk-market-filters,.bk-commerce-filters,.bk-marketing-filters) .bk-filters :is(input,select) { width:100%; }
+}
 
 /* Dossier: visible decision states, compact navigation and native disclosures. */
 .bk-intel #bk-product-progress .bk-dossier-status-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr)); gap:.6rem; margin:.65rem 0 0; padding:0; list-style:none; }
@@ -482,26 +487,12 @@
 .bk-intel .bk-dossier-disclosure[open] > summary { margin-bottom:.65rem; }
 @media(max-width:782px) { .bk-intel .bk-dossier-disclosure > summary { min-height:44px; } }
 
-/* Market and archived alerts share responsive read-only search controls. */
-.bk-intel .bk-market-filters .bk-filters label { min-width:0; max-width:100%; }
-.bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { max-width:100%; }
-.bk-intel .bk-market-search-links { overflow-wrap:anywhere; }
-@media(max-width:782px) { .bk-intel .bk-market-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-market-filters input, .bk-intel .bk-market-filters select { width:100%; } }
-
-/* Commerce: consistent product-reference filters without mixing snapshot scopes. */
-.bk-intel .bk-commerce-filters .bk-filters label { min-width:0;max-width:100%; }
-.bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { max-width:100%; }
-.bk-intel .bk-commerce-search { overflow-wrap:anywhere; }
-@media(max-width:782px) { .bk-intel .bk-commerce-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-commerce-filters input,.bk-intel .bk-commerce-filters select { width:100%; } }
-
-/* Marketing: responsive filters for reviewed publications. */
-.bk-intel .bk-marketing-filters .bk-filters label { min-width:0;max-width:100%; }
-.bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { max-width:100%; }
-@media(max-width:782px) { .bk-intel .bk-marketing-filters .bk-filters label { flex:1 1 100%; } .bk-intel .bk-marketing-filters input,.bk-intel .bk-marketing-filters select { width:100%; } }
-
 /* Analytics overview: local aggregates first; settings remain accessible. */
 .bk-intel .bk-analytics-fields { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:0 1rem; }
 .bk-intel .bk-analytics-fields input { width:100%;max-width:100%; }
 .bk-intel .bk-analytics-status { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:.6rem; }
 .bk-intel .bk-analytics-status li { display:flex;flex-direction:column;align-items:flex-start;gap:.25rem;min-width:0; }
 .bk-intel .bk-analytics-status .bk-badge { white-space:normal;overflow-wrap:anywhere; }
+
+/* Keep the four analytics destinations clear of the WordPress toolbar. */
+.bk-intel :is(#bk-analytics-conversion,#bk-analytics-attribution,#bk-analytics-profit,#bk-analytics-measurement) { scroll-margin-top:5rem; }

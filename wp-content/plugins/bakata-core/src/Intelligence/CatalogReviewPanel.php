@@ -136,13 +136,13 @@ final class CatalogReviewPanel
         $query=substr(self::param('bk_q'),0,120);
         $stock=self::param('bk_stock');
         if (!isset($labels[$stock])) { $stock=''; }
-        echo '<form class="bk-card bk-product-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'">';
-        echo '<label for="bk-catalog-query">Buscar ID, SKU, nombre o categoría</label> <input id="bk-catalog-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"> ';
-        echo '<label for="bk-catalog-stock">Existencias reportadas</label> <select name="bk_stock" id="bk-catalog-stock"><option value="">Todas</option>';
+        echo '<form class="bk-card bk-product-filters" method="get" action="'.esc_url(admin_url('admin.php')).'"><input type="hidden" name="page" value="'.esc_attr(self::SLUG).'"><div class="bk-filters">';
+        echo '<label for="bk-catalog-query">Buscar ID, SKU, nombre o categoría<input id="bk-catalog-query" name="bk_q" maxlength="120" value="'.esc_attr($query).'"></label>';
+        echo '<label for="bk-catalog-stock">Existencias reportadas<select name="bk_stock" id="bk-catalog-stock"><option value="">Todas</option>';
         foreach ($labels as $state=>$label) { echo '<option value="'.esc_attr($state).'"'.selected($stock,$state,false).'>'.esc_html($label).'</option>'; }
-        echo '</select> ';
+        echo '</select></label><div class="bk-product__actions">';
         submit_button('Filtrar catálogo','secondary','bk_catalog_filter',false);
-        echo '</form><h2>Candidatos observados</h2><div style="overflow-x:auto"><table class="widefat striped"><thead><tr><th scope="col">Producto / ID / SKU</th><th scope="col">Precio base reportado</th><th scope="col">Precio sugerido reportado</th><th scope="col">Stock simple reportado</th><th scope="col">Categorías / bodega</th><th scope="col">Revisión comercial</th></tr></thead><tbody>';
+        echo ' <a class="button" href="'.esc_url(admin_url('admin.php?page='.self::SLUG)).'">Limpiar filtros</a></div></div></form><h2>Candidatos observados</h2><div class="bk-scroll"><table class="widefat striped"><thead><tr><th scope="col">Producto / ID / SKU</th><th scope="col">Precio base reportado</th><th scope="col">Precio sugerido reportado</th><th scope="col">Stock simple reportado</th><th scope="col">Categorías / bodega</th><th scope="col">Revisión comercial</th></tr></thead><tbody>';
         $rows=CatalogReviewSnapshot::filter($s['rows'],$query,$stock);
         foreach ($rows as $row) {
             echo '<tr><td><strong>'.esc_html($row['title']).'</strong><br>ID: '.esc_html($row['external_id']).' · SKU: '.esc_html($row['sku']).'</td>';

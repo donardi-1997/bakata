@@ -118,13 +118,13 @@ final class MarketPanel
             .'margen, CPA y ROAS solo aparecen con costos revisados. No autoriza compras, publicación ni gasto.';
         echo '<div class="wrap bk-intel">';
         if (!MarketPublishedView::enabled()) {
-            echo AdminCharts::header('Radar de mercado',$lead,AdminCharts::badge('Automático no habilitado','muted'));
+            echo AdminCharts::header('Competencia y precios',$lead,AdminCharts::badge('Automático no habilitado','muted'));
             echo '<p>Publicación privada no habilitada.</p></div>'; return;
         }
         $p=MarketPublishedView::read();
         $labels=['fresh'=>'Publicación disponible','missing'=>'Sin publicación','stale'=>'Publicación vencida (más de 8 días)','invalid'=>'Publicación inválida'];
         $tones=['fresh'=>'success','missing'=>'muted','stale'=>'warning','invalid'=>'error'];
-        echo AdminCharts::header('Radar de mercado',$lead,AdminCharts::badge($labels[$p['status']],$tones[$p['status']]));
+        echo AdminCharts::header('Competencia y precios',$lead,AdminCharts::badge($labels[$p['status']],$tones[$p['status']]));
         echo '<p role="status"><strong>'.esc_html($labels[$p['status']]).'</strong>';
         if ($p['published_at']!==null) { echo ' · Publicado UTC: '.esc_html(gmdate('Y-m-d H:i',$p['published_at'])); }
         echo '</p>';
