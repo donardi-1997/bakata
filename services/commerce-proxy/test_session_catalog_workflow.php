@@ -54,10 +54,20 @@ ck(!op('step')->ok&&$calls===[0],'cooldown');
 $state['at']=time()-11;$r=op('step');ck($r->ok&&$r->data['unique']===20&&$calls===[0,10],'page two');
 $state['at']=time()-11;$r=op('step');ck($r->ok&&$r->data['state']==='done'&&$r->data['unique']===30&&$saved===30,'page three');
 ck(!op('step')->ok&&$calls===[0,10,20],'cap');
+ck(op('status')->data['can_extend']===true,'extension available');
+$r=op('extend');ck($r->ok&&$r->data['target_pages']===10&&$r->data['unique']===30&&count($calls)===3,'extension preserves prior observations and makes no provider call');
+ck(!op('extend')->ok,'no repeated extension');
+for($i=3;$i<10;$i++){
+ $state['at']=time()-11;
+ $r=op('step');ck($r->ok&&$r->data['unique']===($i+1)*10&&end($calls)===$i*10,'next page');
+}
+ck($r->data['state']==='done'&&$saved===100&&count($calls)===10&&!$r->data['can_extend'],'100 limit');
+ck(!op('step')->ok&&!op('extend')->ok&&count($calls)===10,'no overrun');
+
 $state=null;$provider_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===0,'provider fail');
 $provider_fail=false;$before=count($calls);ck(!op('step')->ok&&count($calls)===$before,'uncertain no retry');
 $state=null;$persist_fail=true;ck(!op('step')->ok&&$state['state']==='reserved'&&$state['ids']===[],'persist fail');
 $persist_fail=false;$state=null;ck(op('step')->ok,'repeat setup');$state['at']=time()-11;$repeat=true;
 ck(!op('step')->ok&&$state['state']==='reserved'&&$state['pages']===1,'repeated page stops');
-echo "SESSION_CATALOG_WORKFLOW_PASS 14\n";
+echo "SESSION_CATALOG_WORKFLOW_PASS 26\n";
 }
