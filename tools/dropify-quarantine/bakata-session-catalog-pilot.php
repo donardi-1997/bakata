@@ -16,6 +16,8 @@ final class BakataSessionCatalogPilot {
     private const EXTENDED_PAGES=100;
     private const FULL_PAGES=1000;
     private const COOLDOWN=10;
+    // Last durable stage, not proof of the remote outcome. No exception text or provider payload.
+    private const ATTEMPT_PHASES=['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'];
 
     public static function allowed(): bool {
         return is_user_logged_in() && current_user_can('manage_options') && current_user_can('manage_woocommerce');
@@ -104,6 +106,7 @@ final class BakataSessionCatalogPilot {
             $prior=(int)$id;
         }
         if ($s['state']!=='done'&&($s['pages']>=$target||count($s['ids'])!==$s['pages']*self::PAGE_SIZE)) throw new RuntimeException('Checkpoint count');
+        if (array_key_exists('attempt_phase',$s)&&($s['state']!=='reserved'||!in_array($s['attempt_phase'],self::ATTEMPT_PHASES,true))) throw new RuntimeException('Checkpoint attempt phase');
         $keys=['range_start','range_end','paused'];
         $present=count(array_filter($keys,static fn($key)=>array_key_exists($key,$s)));
         if ($present!==0) {
@@ -158,6 +161,14 @@ final class BakataSessionCatalogPilot {
         if (self::rangePage($_POST['from_page']??null)!==$s['range_start']
             ||self::rangePage($_POST['to_page']??null)!==$s['range_end']) throw new RuntimeException('Range changed');
     }
+    private static function advanceAttempt(array $s,string $phase,string $lock): array {
+        global $wpdb;
+        $i=array_search($s['attempt_phase']??null,self::ATTEMPT_PHASES,true);
+        if ($s['state']!=='reserved'||$i===false||(self::ATTEMPT_PHASES[$i+1]??null)!==$phase
+            ||(string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+        $s['attempt_phase']=$phase;self::saveState($s);
+        return $s;
+    }
     private static function publicState(?array $s): array {
         $target=$s['target_pages']??self::INITIAL_PAGES;
         $active=self::activeRange($s);
@@ -169,6 +180,7 @@ final class BakataSessionCatalogPilot {
             'authorization_required'=>(($s['target_pages']??0)===self::PAGES&&($s['pages']??0)===self::PAGES&&!self::extendedAuthorized())||(($s['target_pages']??0)===self::EXTENDED_PAGES&&($s['pages']??0)===self::EXTENDED_PAGES&&!self::fullAuthorized())||!self::authorizedTarget($target),
             'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0))),
             'range_start'=>$s['range_start']??null,'range_end'=>$s['range_end']??null,'paused'=>$s['paused']??false,
+            'attempt_phase'=>($s['state']??null)==='reserved'?($s['attempt_phase']??'legacy-unknown'):null,
             'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null,
             'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false)];
     }
@@ -211,12 +223,13 @@ final class BakataSessionCatalogPilot {
                 if (self::rangePage($_POST['expected_page']??null)!==$s['pages']+1) throw new RuntimeException('Checkpoint changed');
                 if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
                 // Reserve before remote I/O; an uncertain failure is never retried.
-                $s['state']='reserved';$s['at']=time();self::saveState($s);
+                $s['state']='reserved';$s['at']=time();$s['attempt_phase']='provider-unconfirmed';self::saveState($s);
                 $r=JPIODFW_ProductsModel::GetInstance()->getProducts(self::PAGE_SIZE,$s['pages']*self::PAGE_SIZE,'','id','asc',null,null,null,null,null,self::STORE,[]);
                 if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) throw new RuntimeException('Provider');
+                $s=self::advanceAttempt($s,'projection-unconfirmed',$lock);
                 $last=$s['ids']?end($s['ids']):null;
                 $page=self::project($r['objects'],$last);
-                if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+                $s=self::advanceAttempt($s,'archive-unconfirmed',$lock);
                 if ($page['rows']) {
                     $payload=wp_json_encode(['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\TH:i:s').'.000Z','rows'=>$page['rows']],JSON_UNESCAPED_UNICODE);
                     $c='Bakata\Core\Intelligence\VisibleCatalogPanel';
@@ -224,7 +237,9 @@ final class BakataSessionCatalogPilot {
                     $saved=$c::persist($decoded,get_current_user_id());
                     if (($saved['inserted']??0)+($saved['replayed']??0)!==count($page['rows'])) throw new RuntimeException('Persistence');
                 }
+                $s=self::advanceAttempt($s,'checkpoint-unconfirmed',$lock);
                 $s['ids']=array_merge($s['ids'],$page['ids']);++$s['pages'];$s['at']=time();
+                unset($s['attempt_phase']);
                 $s['state']=$s['pages']>=($s['target_pages']??self::INITIAL_PAGES)||count($page['rows'])<self::PAGE_SIZE?'done':'ready';
                 self::saveState($s);$out=self::publicState($s);
             }
@@ -300,6 +315,7 @@ final class BakataSessionCatalogPilot {
     const d=result.data;
     if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean')throw Error('Estado incompatible.');
     const hasRange=d.range_start!==null||d.range_end!==null;
+    if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
     if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>d.pages*10||d.next_page!==d.pages+1
       ||d.max_end<1||d.max_end>1000||typeof d.paused!=='boolean'||!Number.isInteger(d.wait)||d.wait<0||d.wait>10
       ||(hasRange&&(!Number.isInteger(d.range_start)||!Number.isInteger(d.range_end)||d.range_start<1||d.range_start>d.range_end||d.range_end>d.target_pages||d.pages<d.range_start-1||d.pages>d.range_end))
@@ -336,7 +352,10 @@ final class BakataSessionCatalogPilot {
     div.dataset.state=state;el('state').textContent=label;controls();
   };
   const explain=()=>{
-    if(s.state==='reserved')msg('Último intento pendiente de revisión. No se puede continuar ni reintentar automáticamente.');
+    if(s.state==='reserved'){
+      const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.'})[s.attempt_phase]||'Etapa del intento no disponible.';
+      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+' No se puede reintentar automáticamente.');
+    }
     else if(s.authorization_required)msg('Ampliación o continuación pendiente de autorización.');
     else if(s.paused)msg('Lectura pausada. Checkpoint conservado.');
     else if(s.state==='done')msg('Lectura finalizada dentro del alcance autorizado.');
