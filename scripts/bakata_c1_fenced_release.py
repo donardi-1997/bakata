@@ -118,6 +118,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
     j.require(type(cold) is bool and type(defer_reopen) is bool and callable(verify_containment)
               and callable(smoke) and callable(lock_factory),
               "c1-fenced-recovery-invalid-contract")
+    j.require(not defer_reopen or cold, "c1-fenced-defer-requires-cold")
     j.require(verify_live is None or callable(verify_live), "c1-live-verifier-invalid")
     with lock_factory():
         ledger.custody()
@@ -161,7 +162,12 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
                                             "previous": None, "next": None}
                       and data["policy"]["wordpress_id"] == evidence["wordpress_id"],
                       "c1-fenced-recovery-terminal-unverified")
-        fence.close(tx)
+        if defer_reopen:
+            # During the runtime oneshot, do not synchronously enqueue jobs
+            # on units that may themselves depend on the runtime oneshot.
+            fence.verify_closed(tx)
+        else:
+            fence.close(tx)
 
         def guarded(fn, *args):
             fence.verify_closed(tx)
