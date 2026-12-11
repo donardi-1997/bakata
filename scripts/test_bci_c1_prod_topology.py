@@ -11,7 +11,7 @@ import bakata_prod_runtime_adapter as adapter
 import bakata_prod_release_executor as executor
 
 REL = Path("/srv/bakata/releases/" + "a"*40 + "-" + "b"*64)
-W, D, G, N, C = ("1"*64, "2"*64, "3"*64, "4"*64, "5"*64)
+W, D, G, N, C, O = ("1"*64, "2"*64, "3"*64, "4"*64, "5"*64, "7"*64)
 
 
 def bind(source, target):
@@ -43,7 +43,8 @@ def fixture(active=False, running=True, gateway_running=True):
     wp["networks"][up.C1_APP] = endpoint(C, "172.30.246.3", True, running)
     wp["mounts"].append(bind(up.C1_CLIENT_SOURCE, up.C1_CLIENT_TARGET))
     policy = {"schema": "bakata-c1-wordpress-topology-v1", "wordpress_id": W,
-              "gateway_id": G, "gateway_image": "sha256:" + "6"*64, "app_network_id": C}
+              "gateway_id": G, "gateway_image": "sha256:" + "6"*64, "app_network_id": C,
+              "outbound_network_id": O}
     app = {"Id": C, "Name": up.C1_APP, "Driver": "bridge", "Internal": True,
            "EnableIPv6": False, "Labels": {"com.docker.compose.project": up.C1_PROJECT},
            "IPAM": {"Config": [{"Subnet": up.C1_SUBNET}]}, "Containers": {}}
@@ -56,11 +57,16 @@ def fixture(active=False, running=True, gateway_running=True):
                                 "com.docker.compose.service": "gateway"}},
           "HostConfig": {"Privileged": False, "ReadonlyRootfs": True, "PortBindings": {},
                          "RestartPolicy": {"Name": "no"}, "CapDrop": ["ALL"],
+                         "SecurityOpt": ["no-new-privileges:true"],
                          "CapAdd": ["NET_ADMIN","NET_BIND_SERVICE","SETUID","SETGID","CHOWN","DAC_OVERRIDE","KILL"]},
+          "Mounts": [bind("/etc/bakata-commerce/pki/proxy", "/run/commerce-secrets")],
           "State": {"Running": gateway_running},
           "NetworkSettings": {"Networks": {up.C1_APP: endpoint(C,"172.30.246.2",True,gateway_running),
-                                         up.C1_OUT: {}}}}
-    return net, wp, db, (policy, app, gw)
+                                         up.C1_OUT: endpoint(O, "172.31.0.2", running=gateway_running)}}}
+    outbound = {"Id": O, "Name": up.C1_OUT, "Driver": "bridge", "Internal": False,
+                "EnableIPv6": False, "Labels": {"com.docker.compose.project": up.C1_PROJECT},
+                "Containers": {G: {"IPv4Address": "172.31.0.2/16"}} if gateway_running else {}}
+    return net, wp, db, (policy, app, gw, outbound)
 
 
 class TopologyContracts(unittest.TestCase):
@@ -149,6 +155,26 @@ class TopologyContracts(unittest.TestCase):
                 point.assert_not_called()
                 write.assert_not_called()
                 self.assertFalse(marker.exists())
+
+    def test_outbound_foreign_endpoint_rejected(self):
+        data = fixture(active=True)
+        data[3][3]["Containers"][W] = {"IPv4Address": "172.31.0.4/16"}
+        self.deny_both(data)
+
+    def test_outbound_network_identity_rejected(self):
+        data = fixture(active=True)
+        data[3][3]["Id"] = "e"*64
+        self.deny_both(data)
+
+    def test_gateway_secret_mount_and_security_options(self):
+        for key in ("mount", "security"):
+            with self.subTest(key=key):
+                data = fixture(active=True)
+                if key == "mount":
+                    data[3][2]["Mounts"][0]["RW"] = True
+                else:
+                    data[3][2]["HostConfig"]["SecurityOpt"] = []
+                self.deny_both(data)
 
     def test_adapter_blocks_before_reconcile_or_release_read(self):
         runtime = adapter.RuntimeAdapter()

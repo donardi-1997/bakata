@@ -123,15 +123,18 @@ def read_commerce_policy():
         return result
     policy = json.loads(raw, object_pairs_hook=unique)
     require(type(policy) is dict and set(policy) == {
-        "schema", "wordpress_id", "gateway_id", "gateway_image", "app_network_id"
+        "schema", "wordpress_id", "gateway_id", "gateway_image", "app_network_id",
+        "outbound_network_id"
     } and policy["schema"] == "bakata-c1-wordpress-topology-v1", "invalid-commerce-policy")
-    for key in ("wordpress_id", "gateway_id", "app_network_id"):
+    for key in ("wordpress_id", "gateway_id", "app_network_id", "outbound_network_id"):
         require(isinstance(policy[key], str) and C1_ID.fullmatch(policy[key]),
                 "invalid-commerce-identity")
     require(isinstance(policy["gateway_image"], str)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", policy["gateway_image"]),
             "invalid-commerce-image")
-    require(policy["wordpress_id"] != policy["gateway_id"], "duplicate-commerce-identity")
+    require(policy["wordpress_id"] != policy["gateway_id"]
+            and policy["app_network_id"] != policy["outbound_network_id"],
+            "duplicate-commerce-identity")
     # Validate only metadata, never read credentials in the host resolver.
     source = Path(C1_CLIENT_SOURCE)
     for parent in (source, *source.parents):
@@ -159,7 +162,8 @@ def commerce_context():
         require(type(rows) is list and len(rows) == 1, "ambiguous-commerce-inventory")
         return rows[0]
     return (policy, one("network", "inspect", C1_APP),
-            one("container", "inspect", policy["gateway_id"]))
+            one("container", "inspect", policy["gateway_id"]),
+            one("network", "inspect", C1_OUT))
 
 
 def expected_networks(name, commerce):
@@ -177,7 +181,7 @@ def commerce_mounts(name, mounts, expected, commerce):
 def validate_commerce(wp, commerce):
     if commerce is None:
         return
-    policy, net, gateway = commerce
+    policy, net, gateway, outbound = commerce
     require(wp["id"] == policy["wordpress_id"], "commerce-wordpress-identity-drift")
     require(net["Id"] == policy["app_network_id"] and net["Name"] == C1_APP
             and net["Internal"] is True and net["Driver"] == "bridge"
@@ -186,6 +190,12 @@ def validate_commerce(wp, commerce):
             and len(net["IPAM"]["Config"]) == 1
             and net["IPAM"]["Config"][0]["Subnet"] == C1_SUBNET,
             "commerce-network-drift")
+    require(outbound["Id"] == policy["outbound_network_id"]
+            and outbound["Name"] == C1_OUT and outbound["Internal"] is False
+            and outbound["Driver"] == "bridge" and outbound.get("EnableIPv6") is False
+            and (outbound.get("Labels") or {}).get("com.docker.compose.project") == C1_PROJECT
+            and set(outbound.get("Containers") or {}) <= {policy["gateway_id"]},
+            "commerce-outbound-network-drift")
     require(gateway["Id"] == policy["gateway_id"] and gateway["Image"] == policy["gateway_image"],
             "commerce-gateway-identity-drift")
     labels = gateway["Config"].get("Labels") or {}
@@ -196,11 +206,29 @@ def validate_commerce(wp, commerce):
             and host.get("PortBindings") in (None, {})
             and (host.get("RestartPolicy") or {}).get("Name") == "no"
             and set(host.get("CapDrop") or []) == {"ALL"}
-            and set(host.get("CapAdd") or []) == {
+            and {cap.removeprefix("CAP_") for cap in host.get("CapAdd") or []} == {
                 "NET_ADMIN", "NET_BIND_SERVICE", "SETUID", "SETGID", "CHOWN", "DAC_OVERRIDE", "KILL"},
             "commerce-gateway-profile-drift")
+    require(set(host.get("SecurityOpt") or []) in ({"no-new-privileges:true"}, {"no-new-privileges"}),
+            "commerce-gateway-security-drift")
+    require(not host.get("Devices") and not host.get("DeviceRequests")
+            and not host.get("PidMode") and not (host.get("IpcMode") or "").startswith("host"),
+            "commerce-gateway-host-access-drift")
+    mounts = gateway.get("Mounts") or []
+    require(len(mounts) == 1 and mounts[0].get("Type") == "bind"
+            and mounts[0].get("Source") == "/etc/bakata-commerce/pki/proxy"
+            and mounts[0].get("Destination") == "/run/commerce-secrets"
+            and mounts[0].get("RW") is False, "commerce-gateway-mount-drift")
     gnets = gateway["NetworkSettings"]["Networks"]
     require(set(gnets) == {C1_APP, C1_OUT}, "commerce-gateway-network-drift")
+    require(gnets[C1_OUT].get("NetworkID") == outbound["Id"]
+            and not gnets[C1_OUT].get("GlobalIPv6Address"), "commerce-outbound-binding-drift")
+    if gateway["State"]["Running"]:
+        binding = gnets[C1_OUT]
+        live = (outbound.get("Containers") or {}).get(gateway["Id"], {})
+        require(bool(binding.get("IPAddress")) and bool(live.get("IPv4Address"))
+                and ipaddress.ip_interface(live["IPv4Address"]).ip
+                == ipaddress.ip_address(binding["IPAddress"]), "commerce-outbound-live-drift")
     endpoints = net.get("Containers") or {}
     require(set(endpoints) <= {wp["id"], gateway["Id"]}, "foreign-commerce-endpoint")
     # Docker retains configured IPAM on stop but may clear live endpoint
