@@ -34,8 +34,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git checkout --detach 9188bcdd92c1b99e2e9694986dea36b8f0fad1df
-          test "$(git rev-parse HEAD)" = 9188bcdd92c1b99e2e9694986dea36b8f0fad1df
+          git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
+          test "$(git rev-parse HEAD)" = aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
           python3 -m unittest discover -s scripts -p 'test_bci_c1_swap_*.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_runtime_profile.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_runtime_adapter.py' -v
@@ -49,6 +49,9 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_bci_c1_fenced_release.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_fenced_recovery.py' -v
           python3 -m unittest discover -s scripts -p 'test_bci_c1_boot_handoff.py' -v
+          python3 -m unittest discover -s scripts -p 'test_bci_scheduler_runner.py' -v
+          php -l wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php
+          for mode in unset false enabled; do php scripts/test-bci-c1-scheduler-containment.php "$mode"; done
           python3 -m unittest discover -s scripts -p 'test_bakata_prod_release_executor.py' -v
           PYTHONPATH=scripts python3 - <<'PY'
           import os
@@ -105,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 9188bcdd92c1b99e2e9694986dea36b8f0fad1df
+          git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
 
@@ -128,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_prod_topology.py scripts/rehearse_c1_native_runtime.py "$RUNNER_TEMP/"
-          git checkout --detach 9188bcdd92c1b99e2e9694986dea36b8f0fad1df
+          git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
           git worktree add --detach "$RUNNER_TEMP/c1-gateway" b1220f8d244dd864b6d47d41d677c03155580f7c
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,C1_COLD_PHASE python3 "$RUNNER_TEMP/rehearse_c1_native_runtime.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/c1-gateway"
 
@@ -144,5 +147,5 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/rehearse_c1_access_fence.py "$RUNNER_TEMP/"
-          git checkout --detach 9188bcdd92c1b99e2e9694986dea36b8f0fad1df
+          git checkout --detach aa5b3f2b3804b6693cc29e85e9d0cdf68ad2dc78
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 "$RUNNER_TEMP/rehearse_c1_access_fence.py" "$GITHUB_WORKSPACE"
