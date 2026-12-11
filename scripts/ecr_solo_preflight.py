@@ -6,7 +6,6 @@ publication. The separate publisher must reverify this evidence and require
 a fresh explicit owner approval. The existing protected OIDC path is unchanged.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -45,7 +44,7 @@ INDEX_FILES = {"index.json", "promotion-plan.json", "SHA256SUMS"}
 
 def gh(path, *, paginate=False):
     # All paths are constructed against the fixed repository, not supplied URLs.
-    require(path.startswith(API), "wrong GitHub repository")
+    require(path == API.rstrip("/") or path.startswith(API), "wrong GitHub repository")
     args = ["gh", "api", "--method", "GET"]
     if paginate:
         args += ["--paginate", "--slurp"]
@@ -196,6 +195,13 @@ def write_new(path, value):
         stream.write("\n")
 
 
+def normalize_security_job_names(jobs):
+    # The solo caller prefix was checked by check_jobs. Only normalize names
+    # for the existing report verifier; never rewrite run/ref metadata.
+    require(all(j["name"].startswith(PREFIX) for j in jobs), "unexpected solo job prefix")
+    return [dict(j, name=j["name"].removeprefix(PREFIX)) for j in jobs]
+
+
 def inspect_files(work, commit, run_id, attempt, jobs, failures, artifacts):
     expected = expected_artifacts(run_id, attempt)
     require(set(artifacts) == set(expected), "incomplete artifact metadata")
@@ -204,7 +210,7 @@ def inspect_files(work, commit, run_id, attempt, jobs, failures, artifacts):
         extract_zip(work / "zips" / (str(artifacts[name]["id"]) + ".zip"),
                     destination, artifacts[name], files)
     receipt = verify_evidence(work / "bundles", work / "evidence", commit, run_id, attempt, verify)
-    baseline = verify_baseline(work / "baseline", jobs, run_id, attempt)
+    baseline = verify_baseline(work / "baseline", normalize_security_job_names(jobs), run_id, attempt)
     require(sum(bool(v["high"] or v["critical"]) for v in baseline.values()) == failures,
             "baseline findings mismatch")
     idx = work / "evidence/index.json"

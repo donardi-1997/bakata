@@ -37,6 +37,11 @@ class SoloPreflightTests(unittest.TestCase):
         run, jobs = run_fixture()
         s.identity(run, SHA, RUN, ATTEMPT)
         self.assertEqual(p.check_jobs(run, jobs, SHA, RUN, ATTEMPT, s.PREFIX), 6)
+        normalized = s.normalize_security_job_names(jobs)
+        self.assertEqual({j["name"] for j in normalized if j["name"].startswith("images (")}, set(p.baseline_names()))
+        self.assertTrue(all(j["head_sha"] == SHA for j in normalized))
+        with self.assertRaises(ValueError):
+            s.normalize_security_job_names(normalized)
         # Existing protected path must NOT accept this source.
         with self.assertRaises(ValueError):
             p.check_run(run, jobs, SHA, RUN, ATTEMPT)
