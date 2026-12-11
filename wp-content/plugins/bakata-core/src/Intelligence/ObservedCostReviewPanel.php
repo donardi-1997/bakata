@@ -107,7 +107,7 @@ final class ObservedCostReviewPanel
             echo '<p><strong>'.esc_html($labels[$current['status']]??'Estado no disponible').'</strong></p>';
             $review=$current['review'];
             if ($review!==null) {
-                echo '<p>Vigencia UTC: '.esc_html(gmdate('Y-m-d H:i:s',$review['valid_until'])).' · Revisión <code>'.esc_html($review['review_ref']).'</code></p><dl class="bk-detail-facts">';
+                echo '<p>Vigencia UTC: '.esc_html(gmdate('Y-m-d H:i:s',$review['valid_until'])).'</p><details class="bk-dossier-disclosure"><summary>Trazabilidad de la revisión económica</summary><p>Revisión <code>'.esc_html($review['review_ref']).'</code></p></details><dl class="bk-detail-facts">';
                 foreach (self::LABELS as $key=>$label) {
                     $item=$review['inputs'][$key];$n=$item['value'];
                     echo '<div><dt>'.esc_html($label).'</dt><dd>'.esc_html($n===null?'Sin dato':self::display($n).($key==='variable_deduction_bps'?' %':' COP')).'</dd><dd>'.esc_html($item['evidence_ref']??'Sin evidencia').'</dd></div>';

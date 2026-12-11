@@ -142,7 +142,7 @@ final class ObservedResearchRequest
             $messages=['saved'=>'Solicitud registrada; no enviada.','replay'=>'La solicitud ya existía; no se duplicó.','invalid'=>'Observación no elegible, desactualizada o cupo agotado.','unavailable'=>'No se confirmó el registro.'];
             if (isset($messages[$result])) echo '<p role="status">'.esc_html($messages[$result]).'</p>';
             if ($r!==null) {
-                echo '<p>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$r['requested_at'])).'<br>Solicitud: <code>'.esc_html($r['request_id']).'</code></p>';
+                echo '<details class="bk-dossier-disclosure" id="bk-research-trace"><summary>Trazabilidad de la solicitud</summary><p>Registro UTC: '.esc_html(gmdate('Y-m-d H:i:s',(int)$r['requested_at'])).'<br>Solicitud: <code>'.esc_html($r['request_id']).'</code></p></details>';
                 ObservedResearchAttempt::renderResult($context['attempt']);
                 if ($candidate['status']!=='review') echo '<p>Observación actualmente retenida; exige revisión antes de cualquier envío.</p>';
             } elseif ($candidate['status']!=='review') {
