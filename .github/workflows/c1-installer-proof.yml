@@ -1,0 +1,19 @@
+name: C1 installer proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-gateway-installer]
+    paths: ['.github/workflows/c1-installer-proof.yml', 'services/commerce-proxy/rehearse-installer.sh']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test real service installation and rollback on disposable runner
+        shell: bash
+        run: bash services/commerce-proxy/rehearse-installer.sh
