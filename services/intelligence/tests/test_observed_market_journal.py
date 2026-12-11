@@ -1,0 +1,113 @@
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from test_observed_market import NOW
+from test_observed_market_batch import candidate, empty
+from intelligence.observed_market_journal import ObservedMarketJournal
+from intelligence.market_adapters import SearchResult, search_url
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "observed.sqlite"
+        self.j = ObservedMarketJournal.initialize(self.path, budget=6)
+        self.addCleanup(self.j.close)
+        self.rows = [candidate(324), candidate(325)]
+        self.sources = ["pepeganga", "easy"]
+
+    def reopen(self):
+        other = ObservedMarketJournal(self.path)
+        self.addCleanup(other.close)
+        return other
+
+    def run_batch(self, searcher, journal=None, rows=None, sources=None):
+        return (journal or self.j).run_fixture(
+            rows or self.rows, sources or self.sources, now=NOW,
+            search_budget=len(rows or self.rows)*len(sources or self.sources), searcher=searcher)
+
+    def test_complete_and_exact_replay(self):
+        searcher = Mock(side_effect=empty)
+        out = self.run_batch(searcher)
+        self.assertEqual(out["state"], "complete")
+        self.assertEqual(searcher.call_count, 4)
+        self.assertEqual(out["quota"], {"limit":6,"allocated":4,"remaining":2})
+        other = self.reopen()
+        replay = Mock()
+        self.assertEqual(self.run_batch(replay, other), out)
+        replay.assert_not_called()
+        for slot in out["slots"]:
+            self.assertEqual(slot["state"], "ok")
+            self.assertEqual(slot["receipt"]["returned"], 0)
+            self.assertEqual(len(slot["receipt_sha256"]),64)
+            self.assertNotIn("payload", slot["binding"])
+        with self.assertRaises(ValueError):
+            self.run_batch(replay, other, rows=[self.rows[0]], sources=["easy"])
+        with self.assertRaises(ValueError):
+            self.run_batch(replay, other, rows=[candidate(326),candidate(327)])
+        replay.assert_not_called()
+
+    def test_failure_keeps_prior_receipts_and_full_allocation(self):
+        def respond(source, query):
+            if source.source == "easy":
+                return SearchResult(source.source, query, search_url(source,query),
+                                    "blocked","fixture",None,())
+            return empty(source,query)
+        searcher = Mock(side_effect=respond)
+        out = self.run_batch(searcher)
+        self.assertEqual(out["state"], "stopped")
+        self.assertEqual([s["state"] for s in out["slots"]], ["ok","blocked","not-attempted","not-attempted"])
+        self.assertEqual(searcher.call_count,2)
+        self.assertEqual(self.reopen().inspect(out["batch_id"]),out)
+        self.assertEqual(out["quota"]["allocated"],4)
+        self.assertFalse(out["dispatch_authorized"])
+        self.assertFalse(out["commercial_authorized"])
+
+    def test_interruption_never_replays_or_admits_new_batch(self):
+        searcher = Mock()
+        # First callback returns a receipt; second simulates abrupt process interruption.
+        def respond(source,query):
+            if source.source == "easy":
+                raise KeyboardInterrupt()
+            return empty(source,query)
+        searcher.side_effect = respond
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_batch(searcher)
+        other = self.reopen()
+        batch_id, = other.db.execute("SELECT id FROM batches").fetchone()
+        result = other.inspect(batch_id)
+        self.assertEqual(result["state"], "open-unreconciled")
+        self.assertEqual([s["state"] for s in result["slots"]], ["ok","unconfirmed","not-attempted","not-attempted"])
+        self.assertEqual(result["quota"]["allocated"],4)
+        replay = Mock()
+        self.assertEqual(self.run_batch(replay, other),result)
+        with self.assertRaises(ValueError):
+            self.run_batch(replay,other,rows=[candidate(326)],sources=["easy"])
+        replay.assert_not_called()
+
+    def test_failed_persistence_stops_before_next_callback(self):
+        searcher = Mock(side_effect=empty)
+        with patch.object(self.j, "_finish", side_effect=sqlite3.OperationalError("fixture")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.run_batch(searcher)
+        self.assertEqual(searcher.call_count,1)
+        other = self.reopen()
+        batch_id, = other.db.execute("SELECT id FROM batches").fetchone()
+        out = other.inspect(batch_id)
+        self.assertEqual(out["state"],"open-unreconciled")
+        self.assertEqual([s["state"] for s in out["slots"]],["unconfirmed","not-attempted","not-attempted","not-attempted"])
+
+    def test_immutable_and_private(self):
+        out = self.run_batch(empty)
+        for sql in ("DELETE FROM slots","UPDATE receipts SET payload='{}'",
+                    "INSERT OR REPLACE INTO scope VALUES (600)"):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.j.db.execute(sql)
+        self.path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            ObservedMarketJournal(self.path)
+        self.path.chmod(0o600)
+        self.assertEqual(self.reopen().inspect(out["batch_id"]),out)
