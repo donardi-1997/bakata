@@ -23,7 +23,7 @@ from test_bci_runtime_manifest import build_release
 from bakata_prod_release_executor import verify_release
 
 up, outer, journal = f.up, f.outer, f.ledger_module
-f.TOPOLOGY = "eb0c6ebdc9bcce2d7c9016a2300549e0906c0713"
+f.TOPOLOGY = "1e007246c3d18778de19c2aa1155a99cca76dc14"
 WP, DB = up.WP_IMAGE, up.DB_IMAGE
 MARKER = "c1-native-data-preserved"
 BOOT_LOCK = Path("/run/lock/bakata-c1-native-boot-proof.lock")
