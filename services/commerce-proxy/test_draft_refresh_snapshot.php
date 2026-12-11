@@ -3,6 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__,2).'/wp-content/plugins/bakata-core/src/Commerce/DropifyDraftImport.php';
 use Bakata\Core\Commerce\DropifyDraftImport as I;
 function sanitize_text_field($s){return trim(strip_tags($s));}
+function sanitize_title($s){return strtolower(trim($s));}
 function wc_format_decimal($n){return number_format((float)$n,2,'.','');}
 class P {
     function __construct(private int $id,private string $sku,private string $type,private array $meta,private int $parent=0,private array $attrs=[],private string $status='private',private bool $buy=false){}
@@ -46,4 +47,10 @@ foreach($cases as [$input,$children]){
  $failed=false;try{I::observationSnapshot($input,$v,$children,$at);}catch(RuntimeException $e){$failed=true;}
  ck($failed,'must reject mismatch');
 }
-echo "DRAFT_REFRESH_SNAPSHOT_PASS ".(count($cases)+3).PHP_EOL;
+$axes=new P(27,'bed-1','variation',['_bakata_dropi_variation_id'=>'7'],26,['color'=>'Rojo','talla'=>'S']);
+$variant->attribute_values=[(object)['attribute_name'=>'Color','value'=>'Rojo'],(object)['attribute_name'=>'Talla','value'=>'S']];
+ck(I::observationSnapshot($source,$v,[$axes],$at)['rows'][27]['sku']==='bed-1','named axes');
+$variant->attribute_values=[(object)['attribute_name'=>'Color','value'=>'S'],(object)['attribute_name'=>'Talla','value'=>'Rojo']];
+$failed=false;try{I::observationSnapshot($source,$v,[$axes],$at);}catch(RuntimeException $e){$failed=true;}
+ck($failed,'swapped axes rejected');
+echo "DRAFT_REFRESH_SNAPSHOT_PASS ".(count($cases)+5).PHP_EOL;

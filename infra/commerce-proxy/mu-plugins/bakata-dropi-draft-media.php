@@ -51,7 +51,7 @@ add_action('woocommerce_process_product_meta',static function($id) {
         // Write only one private snapshot, not active prices, stock, product fields or orders.
         // Deny further WordPress HTTP I/O following the existing provider detail read.
         add_filter('pre_http_request',static fn()=>new \WP_Error('bakata_draft_local_only','Draft observations are local only.'),PHP_INT_MAX,3);
-        update_post_meta($id,'_bakata_dropi_observation_snapshot',$snapshot);
+        update_post_meta($id,'_bakata_dropi_observation_snapshot',wp_slash($snapshot));
         if (get_post_meta($id,'_bakata_dropi_observation_snapshot',true)!==$snapshot) {
             throw new \RuntimeException('Observation snapshot not saved');
         }

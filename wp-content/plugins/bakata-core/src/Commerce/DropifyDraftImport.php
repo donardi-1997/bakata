@@ -162,14 +162,23 @@ final class DropifyDraftImport
                 if (isset($rows[$localId]) || self::text($variant->sku??'',100)!==$child->get_sku()) {
                     throw new \RuntimeException('Observation variant identity mismatch');
                 }
-                // Preserve the exact provider option values; never infer new attributes.
+                // Compare named axes exactly, including single-option fallback.
                 $remoteValues=[];
-                foreach ((array)($variant->attribute_values??[]) as $attr) {
+                $attrs=(array)($variant->attribute_values??[]);
+                $localValues=$child->get_attributes('edit');
+                foreach ($attrs as $attr) {
                     if (!is_object($attr)) { throw new \RuntimeException('Invalid variant attribute'); }
-                    $remoteValues[]=self::text($attr->value??'',100);
+                    $label=self::optionalText($attr->attribute_name??null,100);
+                    $slug=$label!==''?sanitize_title($label):'';
+                    if ($slug==='' && count($attrs)===1 && count($localValues)===1) {
+                        $slug=(string)array_key_first($localValues);
+                    }
+                    if ($slug==='' || isset($remoteValues[$slug])) {
+                        throw new \RuntimeException('Invalid variant attribute name');
+                    }
+                    $remoteValues[$slug]=self::text($attr->value??'',100);
                 }
-                $localValues=array_values($child->get_attributes('edit'));
-                sort($remoteValues,SORT_STRING); sort($localValues,SORT_STRING);
+                ksort($remoteValues); ksort($localValues);
                 if (!$remoteValues || $remoteValues!==$localValues) {
                     throw new \RuntimeException('Observation variant options changed');
                 }
