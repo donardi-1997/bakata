@@ -16,13 +16,14 @@ RUNTIME_UNIT = "bakata-prod-runtime.service"
 
 
 def recover_runtime_for_boot(*, ledger, backend, marker, activation, lock_factory,
-                             verify_containment, smoke, fence_factory=AccessFence):
+                             verify_containment, smoke, fence_factory=AccessFence, verify_live=None):
     """Run from the runtime boot phase, with socket still durably fenced."""
     with lock_factory():
         result = fenced_recover(
             ledger=ledger, backend=backend, marker=marker, activation=activation,
             lock_factory=contextlib.nullcontext, verify_containment=verify_containment,
-            smoke=smoke, cold=True, fence_factory=fence_factory, defer_reopen=True)
+            smoke=smoke, cold=True, fence_factory=fence_factory, defer_reopen=True,
+            verify_live=verify_live)
         j.require(result["state"] in ("succeeded", "rolled-back")
                   and result["access"] == "closed", "c1-boot-recovery-not-closed")
         require_boot_clear(ledger=ledger, outer_path=backend.outer_path, marker=marker,
@@ -42,7 +43,7 @@ def require_runtime_unit_ready(fence):
 
 
 def reopen_after_boot(*, ledger, backend, marker, activation, lock_factory,
-                      verify_containment, smoke, fence_factory=AccessFence):
+                      verify_containment, smoke, fence_factory=AccessFence, verify_live=None):
     """Separate invocation only after runtime systemd start has completed."""
     with lock_factory():
         fence = fence_factory(ledger)
@@ -56,4 +57,5 @@ def reopen_after_boot(*, ledger, backend, marker, activation, lock_factory,
         return fenced_recover(
             ledger=ledger, backend=backend, marker=marker, activation=activation,
             lock_factory=contextlib.nullcontext, verify_containment=guarded_containment,
-            smoke=smoke, cold=False, fence_factory=lambda ledger:fence)
+            smoke=smoke, cold=False, fence_factory=lambda ledger:fence,
+            verify_live=verify_live)

@@ -14,12 +14,15 @@ from bakata_c1_terminal_archive import digest
 
 def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
                    migration_policy, lock_factory, verify_containment, smoke,
-                   now=None, fence_factory=AccessFence, checkpoint=None):
+                   now=None, fence_factory=AccessFence, checkpoint=None, verify_live=None):
     """Hold the same operations lock across fence, release and reopening.
 
     The reviewed caller must establish host identity and writer containment.
     Smoke must probe the private runtime directly, not the fenced listener.
     Any ambiguous failure leaves the durable access latch in place.
+    verify_live(record) is a distinct running-runtime check. None is retained
+    only for earlier isolated coordinator callers; the reviewed release entry
+    supplies it. It is never invoked on a stopped intermediate topology.
     """
     prepared = j.validate(prepared)
     tx = prepared["transaction"]
@@ -31,6 +34,7 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
     j.require(prepared["phase"] == "prepared" and callable(verify_containment)
               and callable(smoke) and callable(lock_factory),
               "c1-fenced-install-invalid-contract")
+    j.require(verify_live is None or callable(verify_live), "c1-live-verifier-invalid")
     j.require(migration_policy in ("no-data-change", "backward-compatible"),
               "migration-compatibility-unverified")
     with lock_factory():
@@ -51,11 +55,20 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
         verify_containment()
         PreparedStore(ledger).save(prepared)
         fence.close(tx)
+        if verify_live is not None:
+            fence.verify_closed(tx)
+            verify_containment()
+            verify_live(prepared)
 
         def guarded(fn, *args):
             fence.verify_closed(tx)
             verify_containment()
             return fn(*args)
+
+        def verified_smoke():
+            smoke()
+            if verify_live is not None:
+                verify_live(callbacks._record() or prepared)
 
         def terminal():
             receipt = read_outer(journal)
@@ -66,6 +79,8 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
             require_boot_clear(ledger=ledger, outer_path=journal, marker=marker)
             callbacks._archived(evidence, receipt)
             verify_containment()
+            if verify_live is not None:
+                verify_live(evidence["record"] or prepared)
 
         try:
             result = outer.install(
@@ -74,7 +89,7 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
                 migration_policy=migration_policy, lock_factory=contextlib.nullcontext,
                 runtime_preflight=lambda: guarded(callbacks.preflight),
                 runtime_apply=lambda path: guarded(callbacks.apply, path),
-                smoke=lambda: guarded(smoke),
+                smoke=lambda: guarded(verified_smoke),
                 c1_transaction=tx,
                 c1_finalize=lambda receipt: guarded(callbacks.finalize, receipt))
         except ValueError as exc:
@@ -90,7 +105,7 @@ def fenced_install(*, prepared, ledger, backend, backup, marker, activation,
 
 def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
                    verify_containment, smoke, cold, fence_factory=AccessFence,
-                   defer_reopen=False):
+                   defer_reopen=False, verify_live=None):
     """Resume a transaction-bound fence without replaying a confirmed release.
 
     This opt-in coordinator is not a systemd entrypoint. The caller must
@@ -103,6 +118,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
     j.require(type(cold) is bool and type(defer_reopen) is bool and callable(verify_containment)
               and callable(smoke) and callable(lock_factory),
               "c1-fenced-recovery-invalid-contract")
+    j.require(verify_live is None or callable(verify_live), "c1-live-verifier-invalid")
     with lock_factory():
         ledger.custody()
         j.require(outer.activation_state(activation) == "active",
@@ -152,6 +168,12 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
             verify_containment()
             return fn(*args)
 
+        def verified_smoke():
+            smoke()
+            if verify_live is not None:
+                archived = callbacks.archive.read()
+                verify_live((archived["record"] if archived else callbacks._record()) or prepared)
+
         guarded(lambda: None)
         if pending:
             if cold:
@@ -159,7 +181,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
                     ledger=ledger, outer_path=journal, marker=marker, current=current,
                     lock_factory=contextlib.nullcontext,
                     backend_factory=lambda prepared: backend,
-                    smoke=lambda: guarded(smoke))
+                    smoke=lambda: guarded(verified_smoke))
             else:
                 result = outer.recover(
                     current=current, journal=journal, marker=marker,
@@ -167,7 +189,7 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
                     runtime_preflight=lambda: guarded(callbacks.preflight),
                     runtime_apply=lambda path: guarded(callbacks.apply, path),
                     c1_finalize=lambda final: guarded(callbacks.finalize, final),
-                    smoke=lambda: guarded(smoke))
+                    smoke=lambda: guarded(verified_smoke))
         else:
             # Crash after archive/marker cleanup, before public access opens.
             # Never recreate the release or roll back a durable outer commit.
@@ -190,6 +212,8 @@ def fenced_recover(*, ledger, backend, marker, activation, lock_factory,
             callbacks._archived(archived, final)
             verify_containment()
             smoke()
+            if verify_live is not None:
+                verify_live(archived["record"] or prepared)
 
         if defer_reopen:
             # Runtime boot must return before a synchronous socket start.
