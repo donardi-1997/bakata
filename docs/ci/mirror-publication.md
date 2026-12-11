@@ -223,3 +223,20 @@ strict scan, privilege-drop and database smoke gates remain unchanged.
 Run 48885040093: version-specific WordPress 7.1.5/PHP 8.3.37 FPM diagnostic
 passed strict scan, FPM config and required extension checks; HTTP/FastCGI
 integration is still pending. No publication or production authorization.
+
+## BuildKit remediation experiment
+
+Run 48885558163: MariaDB gosu 1.20/Go 1.27.5 and libc6/libc-bin
+2.39-0ubuntu8.13 passed strict scan and privilege-drop/DB smoke.
+BuildKit v0.35.2 commit 44bd8481ac316b532d5514834d7796cfcd1f4ec6 declares
+CNI v1.9.1 (adc3e6b5b581638afbd194cf2e9319ecbb0151a1) and runc v1.5.2
+(29dd3dc2b13b4123162e5fe132504bb4b15569f1). First inspect original binary
+metadata and reject mismatched provenance. Rebuild four CNI binaries from
+unchanged vendored source, runc with x/net v0.62.0 and BuildKit daemon with
+moby/go-archive v0.3.0. Use Go 1.27.5 and static builds, retain seccomp,
+record module diffs, binary hashes, version output and strict local scan.
+Patch BusyBox packages; preserve the other files of the exact base leaf.
+Host APT and Alpine package state and transitive module changes need review;
+not an approved reproducible release. Prerequisites PASS is not proof of
+Buildx, CNI, sandbox or cache integration. No source lock, ECR or runtime
+change; no authorization to publish or deploy.
