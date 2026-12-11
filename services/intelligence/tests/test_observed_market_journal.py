@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from test_observed_market import NOW
 from test_observed_market_batch import candidate, empty
 from intelligence.observed_market_journal import ObservedMarketJournal
-from intelligence.market_adapters import SearchResult, search_url
+from intelligence.market_adapters import MarketListing, SearchResult, search_url
 
 
 class JournalTests(unittest.TestCase):
@@ -111,3 +111,24 @@ class JournalTests(unittest.TestCase):
             ObservedMarketJournal(self.path)
         self.path.chmod(0o600)
         self.assertEqual(self.reopen().inspect(out["batch_id"]),out)
+
+    def test_nonempty_receipt_and_concurrent_replay(self):
+        other = self.reopen()
+        replay = Mock()
+        def respond(source, query):
+            # A second connection cannot execute the same registered batch.
+            readback = self.run_batch(replay, other)
+            self.assertEqual(readback["state"], "open-unreconciled")
+            listing = MarketListing(source.source, "fixture-1", "Termo acero 500 ml",
+                                    "https://"+source.host+"/termo/p", None, None, None,
+                                    "COP", 3990000, None, True, None)
+            return SearchResult(source.source, query, search_url(source,query),
+                                "ok", "fixture", "a"*64, (listing,))
+        out = self.run_batch(respond)
+        self.assertEqual(out["state"],"complete")
+        replay.assert_not_called()
+        for slot in other.inspect(out["batch_id"])["slots"]:
+            matches = slot["receipt"]["matches"]
+            self.assertEqual(len(matches),1)
+            self.assertEqual(matches[0]["listing"]["price_minor"],3990000)
+            self.assertFalse(matches[0]["equivalence_confirmed"])
