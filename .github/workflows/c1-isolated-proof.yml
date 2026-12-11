@@ -1,0 +1,23 @@
+name: C1 isolated runtime proof
+on:
+  pull_request:
+    branches: [chatgpt/c1-combined-validation]
+    paths: ['services/commerce-proxy/rehearse-ci.py', '.github/workflows/c1-isolated-proof.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Rehearse exact candidate, no production credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp services/commerce-proxy/rehearse-ci.py "$RUNNER_TEMP/rehearse-ci.py"
+          git checkout --detach 833ce74d07c623556843ca0e12daeed1b7c376e6
+          cp "$RUNNER_TEMP/rehearse-ci.py" services/commerce-proxy/rehearse-ci.py
+          python3 services/commerce-proxy/rehearse-ci.py
