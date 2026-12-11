@@ -4,7 +4,7 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "$(ps -p 1 -o comm=)" = systemd
-candidate=fe82245719f8c4b77a7e2229e7c3955102c69a53
+candidate=b1220f8d244dd864b6d47d41d677c03155580f7c
 root=/opt/bakata/commerce-proxy
 state=/etc/bakata-commerce
 unit=/etc/systemd/system/bakata-commerce-proxy.service
