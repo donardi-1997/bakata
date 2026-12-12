@@ -154,6 +154,57 @@ def install_independent_guard():
     DISPATCH_LEASE.chmod(0o600)
 
 
+def verify_loaded_dispatch_templates():
+    """Fresh hosted runner only; load synthetic definitions, never start them."""
+    import bakata_c1_dispatch_admission as dispatch
+    root = Path("/run/systemd/system")
+    token = uuid.uuid4().hex
+    created = []
+    try:
+        for index, (original, (start, stop)) in enumerate(dispatch.ROUTES.items()):
+            name = "bakata-ci-c1-" + token + "-" + str(index) + ".service"
+            unit = root / name
+            folder = root / (name + ".d")
+            require(not os.path.lexists(unit) and not os.path.lexists(folder),
+                    "synthetic-unit-already-present")
+            with unit.open("x") as stream:
+                created.append(unit)
+                stream.write("[Unit]\nDescription=Isolated C1 dispatcher proof\n"
+                             "[Service]\nType=oneshot\n"
+                             "RemainAfterExit=" + ("no" if start == "scheduler" else "yes")
+                             + "\nExecStart=/usr/bin/false\n")
+            folder.mkdir(mode=0o755)
+            created.append(folder)
+            template = (ROOT / "infra/c1-package-guard/dispatcher-systemd" /
+                        (original + ".d") / dispatch.DROPIN)
+            dropin = folder / dispatch.DROPIN
+            with dropin.open("xb") as stream:
+                created.append(dropin)
+                stream.write(template.read_bytes())
+        subprocess.run(("/usr/bin/systemctl", "daemon-reload"), check=True, timeout=30)
+        for index, (original, (start, stop)) in enumerate(dispatch.ROUTES.items()):
+            name = "bakata-ci-c1-" + token + "-" + str(index) + ".service"
+            props = dispatch.show(dispatch.host.command, name, dispatch.COMMAND_PROPS)
+            dispatch.require_exec(props["ExecStart"], start)
+            dispatch.require_exec(props["ExecStop"], stop)
+            for key in ("ExecStartPre", "ExecStartPost", "ExecCondition", "ExecReload", "ExecStopPost"):
+                dispatch.require_exec(props[key], None)
+            state = dispatch.show(dispatch.host.command, name,
+                                  ("LoadState", "ActiveState", "SubState", "NeedDaemonReload", "DropInPaths"))
+            require(state == {"LoadState": "loaded", "ActiveState": "inactive",
+                              "SubState": "dead", "NeedDaemonReload": "no",
+                              "DropInPaths": str(root / (name + ".d") / dispatch.DROPIN)},
+                    "synthetic-dispatch-route-not-loaded")
+    finally:
+        for path in reversed(created):
+            if path.is_dir():
+                path.rmdir()
+            else:
+                path.unlink()
+        if created:
+            subprocess.run(("/usr/bin/systemctl", "daemon-reload"), check=True, timeout=30)
+
+
 class InstalledRuntimeProof(AdapterDockerProof):
     def runTest(self):
         host = native_host_guard()  # Before any download, installation or mutation.
@@ -207,6 +258,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
             filesystem_owned = True
             installed = install_package()
             install_independent_guard()
+            verify_loaded_dispatch_templates()
             upstream.RELEASES.mkdir(parents=True)
             files = {"wp-content/themes/bakata/style.css":
                      b"/* Theme Name: Isolated proof */",
@@ -319,6 +371,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "dispatcher_pending_refused": True,
                               "dispatcher_exclusive_lease_refused": True,
                               "dispatcher_release_verified": True,
+                              "synthetic_dispatch_templates_loaded_verified": True,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
