@@ -2,6 +2,7 @@
 import io
 import importlib.util
 import json
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
@@ -187,6 +188,12 @@ class RemoteS3Tests(unittest.TestCase):
                                "ChecksumSHA256": remote.checksum(body)})
             result = remote.put(client, remote.FILES[0], body)
             self.assertEqual(result["version"], "fixture-version")
+
+    def test_host_gate_stays_origin_only_for_publication(self):
+        source = Path(remote.__file__).read_text(encoding="utf-8")
+        gate = source.split("def require_candidate_host", 1)[1].split("def ", 1)[0]
+        self.assertIn("ORIGIN.hostname", gate)
+        self.assertNotIn("BY_HOSTNAME", gate)
 
     def test_restore_receipt_binds_backup_source_and_origin_name(self):
         files = fixture()

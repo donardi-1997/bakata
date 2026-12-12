@@ -139,6 +139,16 @@ class MetadataTests(unittest.TestCase):
             contract.backup_file_metadata(info(stat.S_IFDIR | 0o700))
 
 
+class SchedulerTests(unittest.TestCase):
+    def test_disabled_is_the_only_accepted_state(self):
+        contract.require_scheduler_disabled(b"DISABLED\n")
+        # A dump enabling the scheduler at runtime cannot pass this gate.
+        for value in (b"OFF\n", b"ON\n", b"", b"disabled\n", None, "DISABLED"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    contract.require_scheduler_disabled(value)
+
+
 class ReceiptBindingTests(unittest.TestCase):
     def test_old_origin_pass_and_new_destination_pass_stay_separate(self):
         self.assertEqual(
@@ -188,11 +198,11 @@ class DrillSourceTests(unittest.TestCase):
         self.source = Path(__file__).with_name(
             "bakata_candidate_backup_restore_drill.py").read_text(encoding="utf-8")
 
-    def test_restore_stays_networkless_without_wordpress_and_events_off(self):
+    def test_restore_stays_networkless_without_wordpress_and_events_disabled(self):
         self.assertIn('"--network", "none"', self.source)
-        self.assertIn('"--event-scheduler=OFF"', self.source)
+        self.assertIn('"--event-scheduler=DISABLED"', self.source)
         self.assertIn("SELECT @@event_scheduler", self.source)
-        self.assertIn('scheduler != b"OFF"', self.source)
+        self.assertIn("contract.require_scheduler_disabled(scheduler)", self.source)
         self.assertNotIn("docker", self.source.split("def restore_files", 1)[1].split("def restore_database", 1)[0])
 
     def test_drill_uses_the_shared_guards_and_no_hardcoded_host(self):

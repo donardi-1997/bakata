@@ -87,7 +87,7 @@ def restore_database_ready(name):
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
     except subprocess.TimeoutExpired:
         return False
-    return result.returncode == 0 and result.stdout.strip() == b"OFF"
+    return result.returncode == 0 and result.stdout.strip() == b"DISABLED"
 
 
 def restore_database(dump):
@@ -107,7 +107,8 @@ def restore_database(dump):
                 "--label", "bakata.purpose=candidate-backup-restore",
                 "--mount", f"type=volume,source={volume},target=/var/lib/mysql",
                 "-e", "MARIADB_ROOT_PASSWORD=" + password,
-                candidate.MYSQL_IMAGE, "--event-scheduler=OFF", timeout=90)
+                # DISABLED cannot be changed at runtime; OFF could be.
+                candidate.MYSQL_IMAGE, "--event-scheduler=DISABLED", timeout=90)
         created_container = True
         ready = False
         for _ in range(40):
@@ -141,14 +142,17 @@ def restore_database(dump):
                         proc.kill()
                     proc.wait()
                     raise
-        # The dump may contain CREATE EVENT; never let one run, even locally.
+        # The dump may contain CREATE EVENT or SET GLOBAL event_scheduler=ON.
+        # A DISABLED server ignores the latter; verify it never left DISABLED.
         scheduler = command(
             "docker", "exec", name, "sh", "-ec",
             'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '
             '-uroot --batch --skip-column-names -e "SELECT @@event_scheduler"'
-        ).strip()
-        if scheduler != b"OFF":
-            raise RuntimeError("disposable-event-scheduler-not-off")
+        )
+        try:
+            contract.require_scheduler_disabled(scheduler)
+        except ValueError:
+            raise RuntimeError("disposable-event-scheduler-not-disabled") from None
         count = int(command(
             "docker", "exec", name, "sh", "-ec",
             'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '

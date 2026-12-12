@@ -96,6 +96,16 @@ def backup_file_metadata(info):
         raise ValueError("backup-bytes-mismatch")
 
 
+def require_scheduler_disabled(value):
+    """DISABLED cannot be re-enabled at runtime; OFF could be.
+
+    A dump that tries SET GLOBAL event_scheduler=ON must never pass the
+    post-import gate, even inside the disposable container.
+    """
+    if not isinstance(value, bytes) or value.strip() != b"DISABLED":
+        raise ValueError("event-scheduler-not-disabled")
+
+
 def receipt_binding(backup_candidate, name, restore):
     """Bind one restore receipt to its backup producer and receipt name.
 

@@ -63,7 +63,7 @@ class CandidateBackupContractTests(unittest.TestCase):
         source = RESTORE.read_text(encoding="utf-8")
         ast.parse(source)
         self.assertIn('"--network", "none"', source)
-        self.assertIn('"--event-scheduler=OFF"', source)
+        self.assertIn('"--event-scheduler=DISABLED"', source)
         self.assertIn("candidate.MYSQL_IMAGE", source)
         self.assertIn("member.isfile() or member.isdir()", source)
         self.assertIn("sha(path)", source)
@@ -77,7 +77,8 @@ class CandidateBackupContractTests(unittest.TestCase):
     def test_restore_waits_for_final_authenticated_database(self):
         with patch.object(restore.subprocess, "run") as run:
             for code, output, expected in ((1, b"", False), (0, b"", False),
-                                           (0, b"ON\n", False), (0, b"OFF\n", True)):
+                                           (0, b"ON\n", False), (0, b"OFF\n", False),
+                                           (0, b"DISABLED\n", True)):
                 run.return_value = subprocess.CompletedProcess([], code, output)
                 self.assertEqual(restore.restore_database_ready("disposable-fixture"), expected)
                 argv = run.call_args.args[0]

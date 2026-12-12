@@ -143,8 +143,10 @@ def check_pin(pin):
 
 
 def require_candidate_host():
+    # Publication/remote restore stays on the reviewed origin in this block;
+    # destination support is not enabled implicitly.
     if (os.geteuid() != 0
-            or Path("/proc/sys/kernel/hostname").read_text().strip() not in candidate_identity.BY_HOSTNAME):
+            or Path("/proc/sys/kernel/hostname").read_text().strip() != candidate_identity.ORIGIN.hostname):
         raise ValueError("wrong host")
 
 
