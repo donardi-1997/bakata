@@ -1,9 +1,11 @@
 """Native admission contract tests; no live host or Docker/systemd commands."""
+from contextlib import nullcontext
 import datetime as dt
 import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -127,6 +129,37 @@ class HostInstallAdmissionTests(unittest.TestCase):
                 path.chmod(0o666)
                 with self.assertRaises(ValueError):
                     admission.installed_file(path)
+
+    def test_observe_holds_lock_and_never_authorizes_install(self):
+        archive = b"fixture"
+        digest = admission.sha(archive)
+        now = dt.datetime.now(dt.timezone.utc)
+        row = dict(self.row, archive_sha256=digest,
+                   issued_at=(now - dt.timedelta(minutes=1)).isoformat(),
+                   expires_at=(now + dt.timedelta(hours=1)).isoformat())
+        raw = json.dumps(row).encode()
+        info = SimpleNamespace(st_mode=0o100600, st_uid=0, st_gid=0, st_nlink=1)
+        with patch.object(admission, "require_identity", return_value=self.machine), \
+             patch.object(admission.outer, "LOCK", SimpleNamespace(lstat=lambda: info)), \
+             patch.object(admission.outer, "operations_lock", return_value=nullcontext()) as lock, \
+             patch.object(admission.host, "read_private", return_value=raw), \
+             patch.object(admission.package, "verify_archive") as verify, \
+             patch.object(admission, "collect_units", return_value={}) as units, \
+             patch.object(admission, "collect_containers", return_value={}) as containers, \
+             patch.object(admission, "collect_files", return_value={}) as files:
+            result = admission.observe(repository=Path("."), source=self.source,
+                                       archive=archive, digest=digest)
+            lock.assert_called_once()
+            verify.assert_called_once()
+            for collector in (units, containers, files):
+                self.assertEqual(collector.call_count, 2)
+            for key in ("installation_authorized", "installation_performed",
+                        "deployment_authorized", "activation_authorized"):
+                self.assertIs(result[key], False)
+            files.side_effect = [{}, {"drift": None}]
+            with self.assertRaisesRegex(ValueError, "inventory-drift"):
+                admission.observe(repository=Path("."), source=self.source,
+                                  archive=archive, digest=digest)
 
     def test_observe_rejects_wrong_host_before_commands(self):
         with patch.object(admission, "require_identity", side_effect=ValueError("wrong-host")), \
