@@ -571,6 +571,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
             require(restored != promoted and final_db == db_id, "restore-identity-failed")
             require(not Path("/var/lib/bakata/production/installation-in-progress").exists(),
                     "installation-marker-leaked")
+            bridge_evidence = self.verify_live_bridge(first)
             print(json.dumps({"proof": "native-installed-wrapper-runtime", **host,
                               "installed_files": installed, "callbacks_injected": False,
                               "independent_guard_sha256": PACKAGE_GUARD_SHA256,
@@ -581,6 +582,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "synthetic_dispatch_templates_loaded_verified": True,
                               "synthetic_kernel_freezer_verified": True,
                               "independent_recovery_provisioning": recovery_evidence,
+                              "live_bridge_rehearsal": bridge_evidence,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
@@ -621,6 +623,92 @@ class InstalledRuntimeProof(AdapterDockerProof):
                         errors.append(str(path))
             print(json.dumps({"heavy_slot_released": manager.release(), "cleanup_errors": errors}))
             require(not errors, "fixture-cleanup-failed")
+
+    def verify_live_bridge(self, first):
+        """Real stopped-volume enrollment and live PHP probe on owned WP.
+
+        This legacy fixture deliberately does not simulate full C1 network
+        admission, issue production reviews or call the release coordinator.
+        Run only at the end of the existing hosted runtime proof.
+        """
+        import bakata_c1_bridge_enrollment as enrollment
+        import bakata_c1_bridge_evidence as bridge
+        import stat
+
+        identity, database = self.identity(first)
+        volume = json.loads(self.docker("volume", "inspect", self.wp_volume))[0]
+        root = Path(volume["Mountpoint"])
+        require(volume["Name"] == self.wp_volume == enrollment.VOLUME
+                and volume["Driver"] == "local" and volume.get("Options") in ({}, None)
+                and root == enrollment.ROOT, "bridge-fixture-volume-drift")
+        require(not (first / "wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php").exists(),
+                "bridge-fixture-original-has-native-guard")
+        loader = (ROOT / "infra/ops-control/c1-first-release-bridge.php").read_bytes()
+        guard = (ROOT / "wp-content/plugins/bakata-core/src/Observability/C1SchedulerContainment.php").read_bytes()
+        require(enrollment.sha(loader) == enrollment.LOADER_SHA
+                and enrollment.sha(guard) == enrollment.GUARD_SHA, "bridge-fixture-pins")
+        # Fixture is wholly owned by this test. No other container may
+        # retain the data volume during stopped enrollment.
+        attached = self.docker("ps", "-aq", "--no-trunc", "--filter", "volume=" + self.wp_volume).decode().splitlines()
+        require(attached == [identity], "bridge-fixture-foreign-volume-writer")
+        self.docker("stop", "--time", "20", identity)
+        stopped = json.loads(self.docker("inspect", identity))[0]
+        require(stopped["Id"] == identity and stopped["State"]["Running"] is False
+                and stopped["State"]["Restarting"] is False, "bridge-fixture-not-stopped")
+        # The synthetic MU guard previously defined DISABLE_WP_CRON at
+        # plugin-load time. Move that fixture constant to wp-config so
+        # the real bridge loader sees both required constants first.
+        config = root / "wp-config.php"
+        mu = root / "wp-content/mu-plugins"
+        previous_guard = mu / "guard.php"
+        require(previous_guard.read_bytes() == GUARD, "bridge-fixture-existing-guard-drift")
+        for p in (root, root / "wp-content", mu):
+            row = p.lstat()
+            require(stat.S_ISDIR(row.st_mode) and row.st_uid in (0, 33)
+                    and row.st_gid == row.st_uid, "bridge-fixture-directory-custody")
+        for p in (config, previous_guard):
+            row = p.lstat()
+            require(stat.S_ISREG(row.st_mode) and row.st_nlink == 1
+                    and row.st_uid in (0, 33) and row.st_gid == row.st_uid,
+                    "bridge-fixture-file-custody")
+        original = config.read_bytes()
+        require(original.startswith(b"<?php") and b"DISABLE_WP_CRON" not in original
+                and b"WP_HTTP_BLOCK_EXTERNAL" not in original, "bridge-fixture-config-conflict")
+        config.write_bytes(original.replace(b"<?php", b"<?php\n"
+            b"define('DISABLE_WP_CRON', true);\n"
+            b"define('WP_HTTP_BLOCK_EXTERNAL', true);\n", 1))
+        previous_guard.write_bytes(GUARD.replace(b"define('DISABLE_WP_CRON', true);\n", b"", 1))
+        # Only normalize the synthetic fixture's exact paths, never
+        # recursively change ownership or touch arbitrary host files.
+        for p in (root, root / "wp-content", mu):
+            p.chmod(0o755)
+        for p in (config, previous_guard):
+            p.chmod(0o644)
+        os.chown(mu, 0, 0)
+        os.chown(previous_guard, 0, 0)
+        policy = {"config_sha256": enrollment.sha(config.read_bytes()),
+                  "loader_sha256": enrollment.LOADER_SHA,
+                  "existing_mu": enrollment.tree(mu)}
+        enrollment.enroll_files(root, policy, loader, guard)
+        require(enrollment.inspect_layout(root, policy, installed=True) == enrollment.expected_tree(policy),
+                "bridge-fixture-enrollment-drift")
+        # Exact stopped WP ID is restarted, not a new candidate.
+        self.docker("start", identity)
+        self.wait_for(lambda: self.docker("exec", identity, "php", "-r",
+                                          'if(!@fsockopen("127.0.0.1",80))exit(1);'))
+        raw = self.docker("exec", "--user", "33:33", identity, "/usr/bin/timeout",
+                          "--signal=TERM", "--kill-after=3s", "20s", "php", "-r", bridge.PROBE)
+        observed = bridge.live.parse(raw)
+        review = {"database": "proof", "prefix": "wp_"}
+        bridge.validate_observation(observed, policy, review, bridge.COMPANION)
+        require(bridge.live.active_actions(database, review) == 0,
+                "bridge-fixture-active-actions")
+        require(self.identity(first) == (identity, database)
+                and enrollment.inspect_layout(root, policy, installed=True) == enrollment.expected_tree(policy),
+                "bridge-fixture-runtime-drift")
+        return {"stopped_enrollment_verified": True, "live_companion_probe_verified": True,
+                "original_wordpress_preserved": True, "database_preserved": True,
+                "in_progress": 0, "full_c1_topology_verified": False}
 
     def wait_for(self, operation):
         for _ in range(60):
