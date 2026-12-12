@@ -88,6 +88,19 @@ class DispatchAdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d.require_exec(value, "boot")
 
+    def test_show_requests_empty_properties_and_never_invents_missing_values(self):
+        names = ("User", "ExecStartPre", "ExecCondition")
+        def command(*args):
+            self.assertEqual(args, ("/usr/bin/systemctl", "show", "--all",
+                                    "--property=User", "--property=ExecStartPre",
+                                    "--property=ExecCondition", "fixture.service"))
+            return b"User=root\nExecStartPre=\nExecCondition=\n"
+        self.assertEqual(d.show(command, "fixture.service", names),
+                         {"User": "root", "ExecStartPre": "", "ExecCondition": ""})
+        with self.assertRaisesRegex(ValueError,
+                                    "properties-missing:ExecCondition,ExecStartPre"):
+            d.show(lambda *args: b"User=root\n", "fixture.service", names)
+
     def test_property_duplicate_or_missing_refused(self):
         for raw in (b"Type=oneshot\nType=oneshot\n", b"Unknown=yes\n", b""):
             with self.assertRaises(ValueError):
