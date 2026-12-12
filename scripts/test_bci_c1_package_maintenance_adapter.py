@@ -96,8 +96,41 @@ class MaintenanceTests(unittest.TestCase):
                           for name in self.before}, self.before)
 
     def interrupt(self, phase, path):
-        if phase == "published" and engine.STATE not in Path(path).parts:
+        # Barrier publication is also a "published" event. Interrupt only
+        # after one of the reviewed package destinations is changed.
+        if phase == "published" and Path(path) in {
+                self.root / name.lstrip("/") for name in self.before}:
             raise Interrupted()
+
+    def check_partial_install(self):
+        tx = self.maintenance().tx
+        self.assertTrue(tx.journal.is_file())
+        self.assertFalse((tx.state / "installed.json").exists())
+        changed = [name for name, prior in self.before.items()
+                   if engine.snapshot(self.root / name.lstrip("/")) != prior]
+        self.assertEqual(len(changed), 1)
+        name = changed[0]
+        self.assertEqual(engine.snapshot(self.root / name.lstrip("/")),
+                         tx.plan[name.lstrip("/")])
+        self.blocked()
+
+    def test_expired_arm_without_journal_remains_blocked(self):
+        def interrupt_arm(phase, path):
+            if phase == "published" and Path(path) == self.state / guard.NAME:
+                raise Interrupted()
+
+        with self.assertRaises(Interrupted):
+            self.execute("install", fault=interrupt_arm)
+        self.blocked()
+        self.assertFalse(self.maintenance().tx.journal.exists())
+        self.check_prior()
+        self.now += dt.timedelta(hours=2)
+        with self.assertRaisesRegex(ValueError, "admission-time"):
+            self.execute("install")
+        with self.assertRaisesRegex(ValueError, "recovery-journal-required"):
+            self.execute("rollback")
+        self.blocked()
+        self.check_prior()
 
     def test_install_and_explicit_terminal_release(self):
         result = self.execute("install")
@@ -111,7 +144,7 @@ class MaintenanceTests(unittest.TestCase):
     def test_partial_install_recovery_after_expiry(self):
         with self.assertRaises(Interrupted):
             self.execute("install", fault=self.interrupt)
-        self.blocked()
+        self.check_partial_install()
         self.now += dt.timedelta(hours=2)
         with self.assertRaisesRegex(ValueError, "admission-time"):
             self.execute("install")
@@ -124,6 +157,7 @@ class MaintenanceTests(unittest.TestCase):
     def test_changed_review_cannot_recover(self):
         with self.assertRaises(Interrupted):
             self.execute("install", fault=self.interrupt)
+        self.check_partial_install()
         self.review["review"] = "different review"
         with self.assertRaisesRegex(ValueError, "binding"):
             self.execute("rollback")
