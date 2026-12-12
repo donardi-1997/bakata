@@ -119,10 +119,9 @@ def command(args):
 def dispatch(args):
     operation, argv = command(args)
     with package_lease(exclusive=False) as fd:
-        # Shutdown is possible while a durable barrier is pending, but never
-        # while the exclusive package writer owns the lease.
-        if operation != "stop":
-            check_clear()
+        # Even stop executes mutable Python. Stop before arming maintenance;
+        # a partially installed package needs an independent recovery route.
+        check_clear()
         target = TARGETS[operation]
         ancestors(target)
         target_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
