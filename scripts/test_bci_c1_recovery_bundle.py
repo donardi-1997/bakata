@@ -97,6 +97,51 @@ class RecoveryBundleTests(unittest.TestCase):
                 contract.observe_cold(payload, blobs, source=self.source,
                                       bundle_digest=self.digest, request=dict(request, **changes))
 
+    def test_cold_write_route_requires_fixed_action_and_fence(self):
+        import contextlib
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        payload, blobs = self.validate(with_sources=True)
+        archive = package.archive_bytes(ROOT, self.source)
+        request = dict(schema="bakata-c1-cold-write-request-v1",
+                       source_commit=self.source, bundle_sha256=self.digest,
+                       archive_sha256=contract.sha(archive), review_sha256="b"*64,
+                       boundary_sha256="c"*64, original_boot_id="11111111-1111-1111-1111-111111111111",
+                       cold_review_sha256="d"*64, action="cold-rollback", writer_fence_sha256="e"*64)
+        verify_request = Mock()
+        verifier = Mock()
+        held = Mock(side_effect=lambda **kw: contextlib.nullcontext(verifier))
+        def execute(**kw):
+            self.assertEqual(kw["action"], "rollback")
+            with kw["writer_fence"]() as check:
+                check()
+            return {"state": "fixture"}
+        cold = SimpleNamespace(execute=Mock(side_effect=execute))
+        kernel = SimpleNamespace(held=held)
+        modules = {"bakata_c1_cold_recovery": cold, "bakata_c1_kernel_writer_fence": kernel}
+        with patch.object(contract, "verified_modules", side_effect=lambda p: contextlib.nullcontext()), \
+                patch.object(contract, "frozen_inputs", return_value=(object(), archive)), \
+                patch.object(contract.importlib, "import_module", side_effect=lambda name: modules[name]):
+            for changes in (dict(action="cold-release-rolled-back"), dict(repository="/tmp"),
+                            dict(writer_fence_sha256="invalid"), dict(schema="bakata-c1-cold-observation-request-v1")):
+                with self.assertRaisesRegex(ValueError, "cold-write-request-binding"):
+                    contract.execute_cold(payload, blobs, source=self.source, bundle_digest=self.digest,
+                                          action="cold-rollback", request=dict(request, **changes),
+                                          verify_request=verify_request)
+            cold.execute.assert_not_called()
+            result = contract.execute_cold(payload, blobs, source=self.source, bundle_digest=self.digest,
+                                           action="cold-rollback", request=request, verify_request=verify_request)
+            self.assertEqual(result, {"state": "fixture"})
+            held.assert_called_once_with(source=self.source, archive_sha256=contract.sha(archive),
+                                         action="cold-rollback", action_review_sha256="d"*64,
+                                         policy_sha256="e"*64)
+            self.assertEqual(verifier.call_count, 2)
+            self.assertGreaterEqual(verify_request.call_count, 5)
+            held.side_effect = ValueError("kernel not frozen")
+            with self.assertRaisesRegex(ValueError, "kernel not frozen"):
+                contract.execute_cold(payload, blobs, source=self.source, bundle_digest=self.digest,
+                                      action="cold-rollback", request=request, verify_request=verify_request)
+
     def test_wrong_source_digest_and_bootstrap_refused(self):
         for changes in (dict(source="a"*40), dict(digest="b"*64),
                         dict(bootstrap_digest="c"*64)):

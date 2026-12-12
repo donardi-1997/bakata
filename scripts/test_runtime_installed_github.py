@@ -9,6 +9,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import select
 from pathlib import Path
 import shutil
 import subprocess
@@ -154,6 +155,62 @@ def install_independent_guard():
     DISPATCH_LEASE.chmod(0o600)
 
 
+def verify_kernel_freezer():
+    """Only the fresh hosted VM and a uniquely owned synthetic worker."""
+    import bakata_c1_kernel_writer_fence as fence
+    fence.mount_identity()
+    group = "/bakata-ci-freezer-" + uuid.uuid4().hex
+    path = fence.ROOT / group[1:]
+    path.mkdir(mode=0o755)
+    child = None
+    try:
+        child = subprocess.Popen(
+            ("/usr/bin/python3", "-I", "-B", "-c",
+             "import os,time\nwhile True:\n os.write(1,b'x');time.sleep(0.02)"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        fd = child.stdout.fileno()
+        require(bool(select.select([fd], [], [], 5)[0]) and os.read(fd, 4096),
+                "freezer-fixture-worker-not-ready")
+        (path / "cgroup.procs").write_text(str(child.pid))
+        require((path / "cgroup.procs").read_text().split() == [str(child.pid)],
+                "freezer-fixture-foreign-process")
+        original = fence.group_identity(group, frozen=False)
+        def await_state(frozen):
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    require(fence.group_identity(group, frozen=frozen) == original,
+                            "freezer-fixture-group-drift")
+                    return
+                except ValueError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+        (path / "cgroup.freeze").write_text("1")
+        await_state(True)
+        require((path / "cgroup.procs").read_text().split() == [str(child.pid)],
+                "freezer-fixture-member-drift")
+        # Drain only already-buffered bytes after the kernel confirms freeze.
+        while select.select([fd], [], [], 0)[0]:
+            require(bool(os.read(fd, 4096)), "freezer-fixture-worker-exited")
+        require(not select.select([fd], [], [], 0.25)[0],
+                "freezer-fixture-worker-ran-while-frozen")
+        (path / "cgroup.freeze").write_text("0")
+        await_state(False)
+        require(bool(select.select([fd], [], [], 5)[0]) and os.read(fd, 4096),
+                "freezer-fixture-worker-did-not-resume")
+    finally:
+        # Never thaw any cgroup except the uniquely created fixture.
+        try:
+            (path / "cgroup.freeze").write_text("0")
+        finally:
+            if child is not None:
+                child.kill()
+                child.wait(timeout=10)
+                child.stdout.close()
+            path.rmdir()
+
+
 def verify_loaded_dispatch_templates():
     """Fresh hosted runner only; load synthetic definitions, never start them."""
     import bakata_c1_dispatch_admission as dispatch
@@ -259,6 +316,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
             installed = install_package()
             install_independent_guard()
             verify_loaded_dispatch_templates()
+            verify_kernel_freezer()
             upstream.RELEASES.mkdir(parents=True)
             files = {"wp-content/themes/bakata/style.css":
                      b"/* Theme Name: Isolated proof */",
@@ -372,6 +430,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "dispatcher_exclusive_lease_refused": True,
                               "dispatcher_release_verified": True,
                               "synthetic_dispatch_templates_loaded_verified": True,
+                              "synthetic_kernel_freezer_verified": True,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
