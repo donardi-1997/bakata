@@ -4,8 +4,8 @@ Candidate callable only. This does not install the MU bridge, stop/start
 WordPress for maintenance, issue policies, or expose a production CLI.
 The maintenance caller must persist the prepared descriptor BEFORE closing
 the access fence, enroll the reviewed bridge with WP stopped, then restart
-only the verified original. Until an outer receipt exists an interruption
-is manual reconciliation, not ordinary boot or automatic release recovery.
+only the verified original. The durable ready intent binds the pre-receipt
+handoff; an orphan installation marker remains explicit reconciliation.
 """
 import contextlib
 import datetime as dt
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import bakata_c1_backup_evidence as backup
 import bakata_c1_bridge_evidence as evidence
+import bakata_c1_bridge_maintenance as maintenance
 import bakata_c1_swap_journal as j
 import bakata_prod_release_executor as outer
 import bakata_prod_upstream as up
@@ -77,6 +78,7 @@ def _host_lock():
 
 def _session(transaction):
     j.require(j.is_id(transaction),"invalid-correlation")
+    outer.require_package_clear()
     ledger=j.Journal()
     backend=NativeBackend()
     fence=AccessFence(ledger)
@@ -85,6 +87,45 @@ def _session(transaction):
     fence.verify_closed(transaction)
     prepared=PreparedStore(ledger).read(transaction)
     return ReviewedBridge(prepared=prepared,ledger=ledger,backend=backend,fence=fence)
+
+
+def intent_binding(session, receipt, *, recovering):
+    """Bind the same immutable maintenance review into both release routes."""
+    prepared = session.prepared
+    tx = prepared["transaction"]
+    row = maintenance.ready_intent(session.ledger, prepared)
+    j.require(row["review_sha256"] == session.review[2],
+              "c1-bridge-handoff-review-drift")
+    if recovering:
+        j.require(maintenance.HandoffStore(session.ledger, tx).read() == row
+                  and maintenance.MaintenanceJournal(session.ledger).read() is None,
+                  "c1-bridge-handoff-recovery-intent-unverified")
+        j.require(receipt is not None and receipt.get("c1_transaction") == tx
+                  and receipt.get("migration_policy") == row["migration_policy"]
+                  and receipt.get("target") == str(up.RELEASES / prepared["new_release"])
+                  and receipt.get("previous") == str(up.RELEASES / prepared["old_release"])
+                  and receipt.get("runtime_required") is True,
+                  "c1-bridge-handoff-recovery-binding-drift")
+    else:
+        j.require(digest(receipt) == row["prior_outer_sha256"]
+                  and (receipt is None or
+                       (receipt.get("state") in ("succeeded", "rolled-back")
+                        and receipt.get("c1_transaction") != tx)),
+                  "c1-bridge-handoff-prior-receipt-drift")
+    return row
+
+
+def verify_fresh_boundary(session):
+    """Do not clear a ready journal when another transaction is pending."""
+    prepared = session.prepared
+    j.require(not os.path.lexists(outer.MARKER),
+              "c1-bridge-handoff-marker-without-receipt")
+    j.require(session.ledger.read() is None
+              and not os.path.lexists(session.ledger.path.parent / "initial-activation.json")
+              and session.archive.read() is None
+              and session.backend.current.is_symlink()
+              and session.backend.current.resolve(strict=True) == up.RELEASES / prepared["old_release"],
+              "c1-bridge-handoff-fresh-boundary-unverified")
 
 
 def execute_enrolled(*, sha, transaction, migration_policy, smoke):
@@ -101,9 +142,9 @@ def execute_enrolled(*, sha, transaction, migration_policy, smoke):
         prepared=session.prepared
         release=up.RELEASES/prepared["new_release"]
         j.require(release.name.split("-",1)[0]==sha,"c1-bridge-handoff-sha-drift")
-        require_boot_clear(ledger=session.ledger,outer_path=session.backend.outer_path,
-                           marker=outer.MARKER,policy_present=True,
-                           current=session.backend.current.resolve(strict=True))
+        prior = read_outer(session.backend.outer_path)
+        intent = intent_binding(session, prior, recovering=False)
+        verify_fresh_boundary(session)
         j.require(session.record()==prepared and session.archive.read() is None,
                   "c1-bridge-handoff-not-fresh")
         session.static()
@@ -114,8 +155,27 @@ def execute_enrolled(*, sha, transaction, migration_policy, smoke):
         migration=migration_policy(release)
         j.require(migration in ("no-data-change","backward-compatible"),
                   "migration-policy-unverified")
+        j.require(migration == intent["migration_policy"],
+                  "c1-bridge-handoff-migration-drift")
+
+        def verify_ready():
+            verify_fresh_boundary(session)
+            j.require(read_outer(session.backend.outer_path) == prior
+                      and intent_binding(session, prior, recovering=False) == intent
+                      and migration_policy(release) == migration,
+                      "c1-bridge-handoff-pre-receipt-drift")
+            session.live(prepared)
+
+        maintenance.handoff(row=intent, ledger=session.ledger, fence=session.fence,
+                            verify_ready=verify_ready)
+        require_boot_clear(ledger=session.ledger,outer_path=session.backend.outer_path,
+                           marker=outer.MARKER,policy_present=True,
+                           current=session.backend.current.resolve(strict=True))
+        verify_ready()
         def containment():
             session.static()
+            j.require(maintenance.HandoffStore(session.ledger, transaction).read() == intent,
+                      "c1-bridge-handoff-intent-drift")
             j.require(migration_policy(release)==migration,"c1-bridge-handoff-migration-drift")
         result=fenced_install(prepared=prepared,ledger=session.ledger,backend=session.backend,
                     backup=restored,marker=outer.MARKER,activation=outer.ACTIVATION,
@@ -142,9 +202,12 @@ def recover_enrolled(*, transaction, migration_policy, smoke):
         j.require(receipt is not None and receipt.get("c1_transaction")==transaction
                   and receipt.get("migration_policy") in ("no-data-change","backward-compatible"),
                   "c1-bridge-handoff-recovery-unbound")
+        intent = intent_binding(session, receipt, recovering=True)
         release=up.RELEASES/session.prepared["new_release"]
         def containment():
             session.static()
+            j.require(maintenance.HandoffStore(session.ledger, transaction).read() == intent,
+                      "c1-bridge-handoff-intent-drift")
             j.require(migration_policy(release)==receipt["migration_policy"],
                       "c1-bridge-handoff-migration-drift")
         containment()
