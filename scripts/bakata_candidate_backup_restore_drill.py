@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import stat
 import subprocess
 import sys
 import tarfile
@@ -20,10 +19,12 @@ import tempfile
 import time
 
 import bakata_candidate_identity as identity
+import bakata_candidate_restore_contract as contract
 import bakata_candidate_wp_drill as candidate
 from bakata_candidate_backup import ROOT, LOCK, FILES
 
-RECEIPT = "restore-drill-receipt.json"
+RECEIPT = contract.ORIGIN_RECEIPT
+DESTINATION_RECEIPT = contract.DESTINATION_RECEIPT
 
 
 def command(*argv, timeout=60):
@@ -31,6 +32,10 @@ def command(*argv, timeout=60):
     if p.returncode:
         raise RuntimeError("isolated-restore-step-failed")
     return p.stdout
+
+
+def observed_hostname():
+    return Path("/proc/sys/kernel/hostname").read_text().strip()
 
 
 def sha(path):
@@ -78,11 +83,11 @@ def restore_database_ready(name):
              'test "$(cat /proc/1/comm)" = mariadbd; '
              'healthcheck.sh --connect --innodb_initialized >/dev/null; '
              'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '
-             '-uroot --batch --skip-column-names -e "SELECT 1"'],
+             '-uroot --batch --skip-column-names -e "SELECT @@event_scheduler"'],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
     except subprocess.TimeoutExpired:
         return False
-    return result.returncode == 0 and result.stdout.strip() == b"1"
+    return result.returncode == 0 and result.stdout.strip() == b"OFF"
 
 
 def restore_database(dump):
@@ -102,7 +107,7 @@ def restore_database(dump):
                 "--label", "bakata.purpose=candidate-backup-restore",
                 "--mount", f"type=volume,source={volume},target=/var/lib/mysql",
                 "-e", "MARIADB_ROOT_PASSWORD=" + password,
-                candidate.MYSQL_IMAGE, timeout=90)
+                candidate.MYSQL_IMAGE, "--event-scheduler=OFF", timeout=90)
         created_container = True
         ready = False
         for _ in range(40):
@@ -136,6 +141,14 @@ def restore_database(dump):
                         proc.kill()
                     proc.wait()
                     raise
+        # The dump may contain CREATE EVENT; never let one run, even locally.
+        scheduler = command(
+            "docker", "exec", name, "sh", "-ec",
+            'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '
+            '-uroot --batch --skip-column-names -e "SELECT @@event_scheduler"'
+        ).strip()
+        if scheduler != b"OFF":
+            raise RuntimeError("disposable-event-scheduler-not-off")
         count = int(command(
             "docker", "exec", name, "sh", "-ec",
             'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket '
@@ -160,25 +173,35 @@ def restore_database(dump):
 
 
 def drill(name):
-    if os.geteuid() or re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", name) is None:
+    contract.require_root(os.geteuid())
+    if re.fullmatch(r"backup-[0-9]{8}T[0-9]{6}Z", name) is None:
         raise ValueError("wrong-candidate-or-backup-name")
     # Exactly the reviewed origin or destination host, never a wildcard.
     try:
-        running = identity.host(Path("/proc/sys/kernel/hostname").read_text().strip())
+        running = identity.host(observed_hostname())
     except ValueError:
         raise ValueError("wrong-candidate-or-backup-name") from None
+    if ROOT.is_symlink() or not ROOT.is_dir():
+        raise ValueError("unsafe-backup-directory")
+    contract.backup_root_metadata(ROOT.stat())
     os.umask(0o077)
+    try:
+        lock_info = LOCK.lstat()
+    except OSError:
+        raise ValueError("unsafe-operations-lock") from None
+    contract.lock_metadata(lock_info)
     fd = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(fd, "a+b") as lock:
-        if os.fstat(lock.fileno()).st_uid:
-            raise ValueError("unsafe-operations-lock")
+        contract.lock_metadata(os.fstat(lock.fileno()))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         base = ROOT / name
         if base.is_symlink() or not base.is_dir():
             raise ValueError("backup-not-found")
+        contract.private_entry(base.stat())
         receipt_file = base / "receipt.json"
-        if receipt_file.is_symlink() or stat.S_IMODE(receipt_file.stat().st_mode) & 0o077:
+        if receipt_file.is_symlink() or not receipt_file.is_file():
             raise ValueError("unsafe-backup-receipt")
+        contract.receipt_metadata(receipt_file.stat())
         receipt = json.loads(receipt_file.read_text())
         if (receipt.get("schema") != "bakata-candidate-backup-v1"
                 or receipt.get("isolated") is not True
@@ -190,11 +213,14 @@ def drill(name):
         source, running = identity.restore_pair(running.hostname, receipt.get("candidate"))
         for filename in FILES:
             path = base / filename
-            if path.is_symlink() or sha(path) != receipt["files"][filename]:
+            if path.is_symlink() or not path.is_file():
                 raise ValueError("backup-bytes-mismatch")
-        target_receipt = base / RECEIPT
-        if target_receipt.exists() or target_receipt.is_symlink():
-            raise ValueError("restore-drill-already-recorded")
+            contract.backup_file_metadata(path.stat())
+            if sha(path) != receipt["files"][filename]:
+                raise ValueError("backup-bytes-mismatch")
+        # Origin keeps its historical receipt; destination writes a new one.
+        target_receipt = contract.receipt_path(base, running)
+        contract.require_new_receipt(target_receipt)
         with tempfile.TemporaryDirectory(prefix=".restore-", dir=ROOT) as temporary:
             file_count = restore_files(base / FILES[1], Path(temporary))
             table_count = restore_database(base / FILES[0])

@@ -63,23 +63,28 @@ class CandidateBackupContractTests(unittest.TestCase):
         source = RESTORE.read_text(encoding="utf-8")
         ast.parse(source)
         self.assertIn('"--network", "none"', source)
+        self.assertIn('"--event-scheduler=OFF"', source)
         self.assertIn("candidate.MYSQL_IMAGE", source)
         self.assertIn("member.isfile() or member.isdir()", source)
         self.assertIn("sha(path)", source)
         self.assertIn("disposable-restore-cleanup-failed", source)
         self.assertIn('"deployment_authorized": False', source)
+        self.assertIn("contract.receipt_path", source)
+        self.assertIn("contract.require_new_receipt", source)
+        self.assertIn("contract.lock_metadata", source)
+        self.assertIn("contract.backup_root_metadata", source)
 
     def test_restore_waits_for_final_authenticated_database(self):
         with patch.object(restore.subprocess, "run") as run:
             for code, output, expected in ((1, b"", False), (0, b"", False),
-                                           (0, b"0\n", False), (0, b"1\n", True)):
+                                           (0, b"ON\n", False), (0, b"OFF\n", True)):
                 run.return_value = subprocess.CompletedProcess([], code, output)
                 self.assertEqual(restore.restore_database_ready("disposable-fixture"), expected)
                 argv = run.call_args.args[0]
                 self.assertEqual(argv[:5], ["docker", "exec", "disposable-fixture", "sh", "-ec"])
                 self.assertIn('test "$(cat /proc/1/comm)" = mariadbd', argv[5])
                 self.assertIn("healthcheck.sh --connect --innodb_initialized", argv[5])
-                self.assertIn('SELECT 1', argv[5])
+                self.assertIn('SELECT @@event_scheduler', argv[5])
                 self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
             run.side_effect = subprocess.TimeoutExpired([], 8)
             self.assertFalse(restore.restore_database_ready("disposable-fixture"))
