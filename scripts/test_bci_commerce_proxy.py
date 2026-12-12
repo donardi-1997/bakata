@@ -50,11 +50,17 @@ class CommerceProxyTests(unittest.TestCase):
         sock.close.assert_called_once()
 
     def test_dns_worker_does_not_refresh_if_listener_bind_fails(self):
-        with patch.object(gateway, "bind_dns", side_effect=OSError("fixture")), \
+        # This test exercises startup ordering, not OS signal delivery.
+        # The real Linux faulthandler registration is platform-specific.
+        sigusr1 = getattr(gateway.signal, "SIGUSR1", 10)
+        with patch.object(gateway.signal, "SIGUSR1", sigusr1, create=True), \
+             patch("faulthandler.register", create=True) as register, \
+             patch.object(gateway, "bind_dns", side_effect=OSError("fixture")), \
              patch.object(gateway, "refresh") as refresh:
             with self.assertRaises(OSError):
                 gateway.dns_worker()
             refresh.assert_not_called()
+            register.assert_called_once_with(sigusr1, all_threads=True)
 
     def test_listener_exit_clears_health_and_terminates(self):
         with patch.object(gateway, "serve_dns", side_effect=OSError("fixture")), \

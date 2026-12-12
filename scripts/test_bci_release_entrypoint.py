@@ -143,6 +143,7 @@ class EntrypointTests(unittest.TestCase):
             main.assert_called_once_with([], runtime_apply=callback,
                                          migration_policy=policy, smoke=None)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX durable release pointer and directory fsync")
     def test_real_entrypoint_executor_success(self):
         target = release_fixture(self.root / "releases", "a" * 40 + "-digest")
         fresh_backup(self.root / "backups")
@@ -156,6 +157,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(calls, [target])
         self.assertTrue((self.root / "runtime-consumes-current").is_file())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX durable release pointer and directory fsync")
     def test_real_entrypoint_executor_rolls_back_runtime(self):
         releases = self.root / "releases"
         previous = release_fixture(releases, "b" * 40 + "-digest")

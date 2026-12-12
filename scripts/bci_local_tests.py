@@ -61,8 +61,11 @@ def run_module(module, timeout=300):
     except subprocess.TimeoutExpired:
         returncode, output = 124, f"timeout after {timeout}s"
     status, reason = classify(sys.platform, returncode, output)
-    return {"module": module, "status": status, "reason": reason,
-            "seconds": round(time.perf_counter() - started, 3)}
+    row = {"module": module, "status": status, "reason": reason,
+           "seconds": round(time.perf_counter() - started, 3)}
+    if status == "fail":
+        row["output"] = output or ""
+    return row
 
 
 def failing_modules(output):
@@ -137,6 +140,10 @@ def main(argv=None):
         for row in results:
             suffix = f" ({row['reason']})" if row["reason"] else ""
             print(f"{row['status'].upper():<5} {row['module']}{suffix}")
+        for row in results:
+            if row["status"] == "fail" and row.get("output"):
+                print(f"\n--- {row['module']} diagnostic ---")
+                print(row["output"].rstrip())
         counts = {status: sum(1 for row in results if row["status"] == status)
                   for status in ("pass", "skip", "fail")}
         total = batch_seconds + sum(row["seconds"] or 0 for row in results)

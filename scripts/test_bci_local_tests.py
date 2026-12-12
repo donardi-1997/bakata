@@ -32,6 +32,23 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(classify("linux", 7, "boom"), ("fail", "exit code 7"))
 
 
+class DiagnosticTest(unittest.TestCase):
+    def test_failure_retains_traceback_for_diagnostics(self):
+        output = "Traceback (most recent call last):\nValueError: fixture-drift\nFAILED (errors=1)"
+        with mock.patch.object(bci_local_tests.subprocess, "run",
+                               return_value=SimpleNamespace(returncode=1, stdout=output)):
+            row = bci_local_tests.run_module("test_fixture")
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["output"], output)
+
+    def test_success_does_not_emit_diagnostic_output(self):
+        with mock.patch.object(bci_local_tests.subprocess, "run",
+                               return_value=SimpleNamespace(returncode=0, stdout="OK")):
+            row = bci_local_tests.run_module("test_fixture")
+        self.assertEqual(row["status"], "pass")
+        self.assertNotIn("output", row)
+
+
 class DiscoveryTest(unittest.TestCase):
     def test_discovers_repository_test_modules(self):
         modules = discover("test_dev_*.py")

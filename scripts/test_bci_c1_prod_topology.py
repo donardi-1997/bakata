@@ -1,7 +1,7 @@
 """Pure topology contracts. No production paths are written; no Docker calls."""
 import contextlib
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import unittest
 from unittest.mock import patch, Mock
 
@@ -10,7 +10,7 @@ import bakata_prod_boot as boot
 import bakata_prod_runtime_adapter as adapter
 import bakata_prod_release_executor as executor
 
-REL = Path("/srv/bakata/releases/" + "a"*40 + "-" + "b"*64)
+REL = PurePosixPath("/srv/bakata/releases/" + "a"*40 + "-" + "b"*64)
 W, D, G, N, C, O = ("1"*64, "2"*64, "3"*64, "4"*64, "5"*64, "7"*64)
 
 
