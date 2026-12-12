@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/ecr_ci_mirror_buildkit_diagnostic.sh'
+      - 'scripts/ecr_ci_mirror_buildkit_integration.sh'
       - 'scripts/ecr_ci_mirror_derived_scan.py'
       - '.github/workflows/ci-mirror-buildkit-remediation.yml'
 permissions:
@@ -29,6 +30,14 @@ jobs:
           set -euo pipefail
           bash -n scripts/ecr_ci_mirror_buildkit_diagnostic.sh
           bash scripts/ecr_ci_mirror_buildkit_diagnostic.sh
+      - name: Exercise scanned BuildKit using disposable Buildx builders
+        env:
+          MIRROR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/ecr_ci_mirror_buildkit_integration.sh
+          bash scripts/ecr_ci_mirror_buildkit_integration.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -36,5 +45,6 @@ jobs:
           path: |
             ${{ runner.temp }}/buildkit-build-evidence/
             ${{ runner.temp }}/buildkit-derived-scan/
+            ${{ runner.temp }}/buildkit-integration-evidence/
           if-no-files-found: warn
           retention-days: 7

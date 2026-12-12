@@ -275,3 +275,24 @@ use readonly module build with the actual modified checkout. Host packages
 are no longer upgraded. Diagnostic source discovery and APK package state
 are not release approval or reproducible build locks. Full strict scan and
 integration remain mandatory. No active pins, registry or runtime writes.
+
+## BuildKit integration and block closure
+
+Run 48892949374 passed strict scan and prerequisites on exact image ID
+sha256:c005ca5f71bd24923389d2ad44dfefb882c54c8a338339d35517b153fe4993da,
+with authentic runc v1.5.2+dirty and libseccomp 2.6.2. All six alternatives
+have observed zero HIGH/CRITICAL findings in their diagnostic builds; this
+is not release admission. Add a hosted, credential-free Buildx smoke after
+the same-job scan, revalidate receipt/hash/identity, start two uniquely named
+disposable docker-container builders with network none and the exact scanned
+image, execute a synthetic nonroot/network-none stage from scratch, export
+local cache and require execution-stage cache hit in the second builder.
+No external base image in the fixture, no registry output, no default builder
+change. Cleanup only owned builders. This does not test the CNI network path,
+all Buildx options, or WordPress FPM HTTP topology. No active pin changes.
+
+Iteration policy requested by operator 2026-12-12: targeted diagnostics and
+fast checks during the block; do not dispatch authoritative Full BCI until
+its final exact SHA is ready to integrate. Full BCI remains mandatory just
+before merge, and must be repeated if that SHA changes. Existing automatic
+PR checks are not Full BCI and remain enabled. No deployment authorization.
