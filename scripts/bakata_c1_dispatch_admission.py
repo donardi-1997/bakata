@@ -149,11 +149,13 @@ def prove_empty_exec(command, name, missing):
             and missing and set(missing) <= OPTIONAL_EXEC_PROPS,
             "dispatch-admission-empty-exec-scope")
     bus = ("/usr/bin/busctl", "--system", "--no-pager")
-    raw = command(*bus, "call", SYSTEMD_BUS, "/org/freedesktop/systemd1",
-                  SYSTEMD_BUS + ".Manager", "GetUnit", "s", name)
-    match = re.fullmatch(rb'o "(/org/freedesktop/systemd1/unit/[A-Za-z0-9_]+)"\n?', raw)
-    require(match is not None, "dispatch-admission-bus-unit-path")
-    path = match.group(1).decode("ascii")
+    # GetUnit requires an already resident unit. Inactive units may be
+    # garbage-collected immediately after systemctl show. Address the
+    # deterministic object path instead; systemd resolves/loads it on
+    # property access without starting the service.
+    path = "/org/freedesktop/systemd1/unit/" + "".join(
+        chr(b) if 48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122
+        else f"_{b:02x}" for b in name.encode("ascii"))
     ident = lambda: command(*bus, "get-property", SYSTEMD_BUS, path, SYSTEMD_BUS + ".Unit", "Id")
     expected_id = ('s "' + name + '"').encode()
     require(ident().rstrip(b"\n") == expected_id, "dispatch-admission-bus-unit-identity")

@@ -99,7 +99,7 @@ class DispatchAdmissionTests(unittest.TestCase):
                          {"User": "root", "ExecStartPre": "", "ExecCondition": ""})
         with self.assertRaisesRegex(ValueError, "properties-missing:User"):
             d.show(lambda *args: b"ExecStartPre=\n", "fixture.service", names)
-        with self.assertRaisesRegex(ValueError, "bus-unit-path"):
+        with self.assertRaisesRegex(ValueError, "bus-unit-identity"):
             d.show(lambda *args: b"User=root\n", "fixture.service", names)
 
     def test_omitted_exec_arrays_require_typed_empty_bus_evidence(self):
@@ -113,10 +113,7 @@ class DispatchAdmissionTests(unittest.TestCase):
             if args[0] == "/usr/bin/systemctl":
                 return baseline
             self.assertEqual(args[:3], ("/usr/bin/busctl", "--system", "--no-pager"))
-            if args[3] == "call":
-                self.assertEqual(args[4:], (d.SYSTEMD_BUS, "/org/freedesktop/systemd1",
-                                 d.SYSTEMD_BUS + ".Manager", "GetUnit", "s", name))
-                return ('o "' + object_path + '"\n').encode()
+            self.assertEqual(args[3], "get-property")
             self.assertEqual(args[4:6], (d.SYSTEMD_BUS, object_path))
             if args[-1] == "Id":
                 return b's "fixture.service"\n'
@@ -146,8 +143,6 @@ class DispatchAdmissionTests(unittest.TestCase):
         def command(*args):
             if args[0].endswith("systemctl"):
                 return next(outputs)
-            if args[3] == "call":
-                return b'o "/org/freedesktop/systemd1/unit/fixture_2eservice"\n'
             if args[-1] == "Id":
                 return b's "fixture.service"\n'
             return b"a(sasbttttuii) 0\n"
