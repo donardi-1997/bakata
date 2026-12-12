@@ -15,6 +15,7 @@ import build_c1_host_package as package
 if os.name == "posix":
     import fcntl
     import bakata_c1_native_maintenance as native
+    import bakata_c1_cold_recovery as cold
     import bakata_c1_host_install_transaction as engine
     import bakata_c1_package_boot_barrier as guard
 
@@ -253,6 +254,92 @@ class NativeMaintenanceTests(unittest.TestCase):
         for action in native.ACTIONS:
             with self.assertRaisesRegex(ValueError, "cold-review-required"):
                 self.execute(action)
+        self.blocked()
+
+    def cold_fixture(self):
+        # Pin the original boundary bytes before any native write.
+        original_boundary = engine.encoded({
+            "schema": native.boundary.SCHEMA, "boot_id": self.boot,
+            "machine_sha256": self.machine,
+            "maintenance_review_sha256": hashlib.sha256(engine.encoded(self.review)).hexdigest(),
+        })
+        boundary_digest = hashlib.sha256(original_boundary).hexdigest()
+        native.boundary.observe.return_value = {
+            "policy_sha256": boundary_digest, "boot_id": self.boot}
+        self.execute("install", boundary_sha256=boundary_digest)
+        pending = self.state / guard.NAME
+        binding = native.admission.parse(pending.read_bytes())["binding"]
+        new_boot = "22222222-2222-2222-2222-222222222222"
+        native.boundary.boot_id.return_value = new_boot
+        self.now += dt.timedelta(hours=2)
+        self.cold_review = dict(
+            schema=cold.SCHEMA, host=self.review["host"], machine_sha256=self.machine,
+            review="independent cold fixture", source_commit=self.source,
+            archive_sha256=self.digest,
+            issued_at=(self.now-dt.timedelta(minutes=1)).isoformat(),
+            expires_at=(self.now+dt.timedelta(hours=1)).isoformat(),
+            expected={**self.runtime, "ingress": {}, "processes": {}},
+            original_binding_sha256=hashlib.sha256(engine.encoded(binding)).hexdigest(),
+            boot_id=new_boot, scope="observe-rollback-only")
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for obj, name, kwargs in (
+            (cold, "dt", {"new": native.dt}),
+            (cold, "read_review", {"side_effect": lambda: engine.encoded(self.cold_review)}),
+            (native.boundary, "read_policy", {"return_value": original_boundary}),
+            (native.boundary, "collect_ingress", {"return_value": {}}),
+            (native.boundary, "collect_processes", {"return_value": {}}),
+        ):
+            stack.enter_context(patch.object(obj, name, **kwargs))
+
+        def observe(**overrides):
+            args = dict(repository=ROOT, source=self.source, archive=self.archive,
+                        digest=self.digest, review_sha256=binding["review_sha256"],
+                        boundary_sha256=boundary_digest, original_boot_id=self.boot,
+                        cold_review_sha256=hashlib.sha256(engine.encoded(self.cold_review)).hexdigest())
+            args.update(overrides)
+            return cold.observe(**args)
+
+        return observe
+
+    def test_cold_observation_retains_exact_pending_state(self):
+        observe = self.cold_fixture()
+        def snapshot():
+            return {str(p.relative_to(self.root)): p.read_bytes()
+                    for p in self.root.rglob("*") if p.is_file()}
+        before = snapshot()
+        result = observe()
+        self.assertEqual(result["state"], "cold-rollback-evidence-observed")
+        self.assertTrue(result["barrier_retained"])
+        for key in ("rollback_authorized", "rollback_performed",
+                    "writer_exclusion_proven", "activation_authorized", "deployment_authorized"):
+            self.assertIs(result[key], False)
+        self.assertEqual(snapshot(), before)
+        self.blocked()
+
+    def test_cold_review_cannot_substitute_original_binding(self):
+        observe = self.cold_fixture()
+        self.cold_review["original_binding_sha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "cold-review-binding"):
+            observe()
+        self.blocked()
+
+    def test_cold_review_must_be_fresh_and_observation_only(self):
+        observe = self.cold_fixture()
+        self.cold_review["scope"] = "install"
+        with self.assertRaisesRegex(ValueError, "cold-review-binding"):
+            observe()
+        self.cold_review["scope"] = "observe-rollback-only"
+        self.now += dt.timedelta(hours=2)
+        with self.assertRaisesRegex(ValueError, "admission-time"):
+            observe()
+        self.blocked()
+
+    def test_cold_inventory_drift_blocks_observation(self):
+        observe = self.cold_fixture()
+        native.boundary.collect_processes.return_value = {"123": {"foreign": True}}
+        with self.assertRaisesRegex(ValueError, "cold-runtime-inventory-drift"):
+            observe()
         self.blocked()
 
     def test_read_only_review_is_not_write_authority(self):
