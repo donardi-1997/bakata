@@ -2,9 +2,11 @@
 import hashlib
 import io
 import json
+import os
 import stat
+import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import unittest
 
@@ -59,6 +61,101 @@ class C1HostPackageTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
             self.assertEqual(len(bundle.namelist()), len(expected))
             self.assertEqual(set(bundle.namelist()), expected)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX fixture file modes required")
+    def test_verified_archive_materializes_only_in_temporary_fixture(self):
+        # No caller-selected root, service execution, or reusable installer.
+        raw = package.archive_bytes(ROOT, self.source)
+        package.verify_archive(ROOT, self.source, raw)
+        manifest = package.build(ROOT, self.source)
+        self.assertEqual(len(manifest["files"]), 43)
+        with tempfile.TemporaryDirectory(prefix="bakata-c1-layout-test-") as tmp:
+            root = Path(tmp).resolve()
+            expected = {}
+            with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+                for row in manifest["files"]:
+                    relative = PurePosixPath(row["destination"].lstrip("/"))
+                    self.assertFalse(relative.is_absolute())
+                    self.assertNotIn("..", relative.parts)
+                    self.assertTrue(relative.parts)
+                    target = root.joinpath(*relative.parts)
+                    self.assertTrue(target.resolve().is_relative_to(root))
+                    self.assertFalse(target.exists())
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    data = bundle.read("payload/" + relative.as_posix())
+                    with target.open("xb") as stream:
+                        stream.write(data)
+                    target.chmod(int(row["mode"], 8))
+                    expected[target.relative_to(root)] = row
+            actual = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
+            self.assertEqual(actual, set(expected))
+            for relative, row in expected.items():
+                target = root / relative
+                self.assertTrue(stat.S_ISREG(target.lstat().st_mode))
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), int(row["mode"], 8))
+                self.assertEqual(target.read_bytes(), self.payload[row["destination"]])
+                self.assertEqual(target.stat().st_size, row["bytes"])
+                self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), row["sha256"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX fixture file modes required")
+    def test_synthetic_file_restore_after_partial_materialization(self):
+        # Exercise a test-only file restoration scenario, not a live installer.
+        # The restoration below belongs to the fixture, not production code.
+        raw = package.archive_bytes(ROOT, self.source)
+        package.verify_archive(ROOT, self.source, raw)
+        rows = package.build(ROOT, self.source)["files"]
+        self.assertEqual(len(rows), 43)
+        for cutoff in (1, len(rows) // 2, len(rows)):
+            with self.subTest(interrupt_after=cutoff), tempfile.TemporaryDirectory(
+                    prefix="bakata-c1-restore-test-") as tmp:
+                root = Path(tmp).resolve()
+                entries = []
+                for row in rows:
+                    relative = PurePosixPath(row["destination"].lstrip("/"))
+                    self.assertFalse(relative.is_absolute())
+                    self.assertNotIn("..", relative.parts)
+                    target = root.joinpath(*relative.parts)
+                    self.assertTrue(target.resolve().is_relative_to(root))
+                    entries.append((row, relative, target))
+                for index, (_, _, target) in enumerate(entries):
+                    if index % 2 == 0:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(("synthetic prior file %d" % index).encode())
+                        target.chmod(0o600 if index % 4 == 0 else 0o640)
+                unrelated = root / "unrelated-synthetic.txt"
+                unrelated.write_bytes(b"preserve unrelated fixture")
+                unrelated.chmod(0o600)
+
+                def snapshot():
+                    return {p.relative_to(root): (p.read_bytes(), stat.S_IMODE(p.stat().st_mode))
+                            for p in root.rglob("*") if p.is_file()}
+
+                before = snapshot()
+                touched = []
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+                        for row, relative, target in entries[:cutoff]:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            data = bundle.read("payload/" + relative.as_posix())
+                            target.write_bytes(data)
+                            target.chmod(int(row["mode"], 8))
+                            touched.append(target)
+                            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(),
+                                             row["sha256"])
+                    self.assertEqual(len(touched), cutoff)
+                    self.assertNotEqual(snapshot(), before)
+                    self.assertEqual(unrelated.read_bytes(), before[unrelated.relative_to(root)][0])
+                finally:
+                    # Restore only synthetic files that this fixture touched.
+                    for target in reversed(touched):
+                        relative = target.relative_to(root)
+                        if relative in before:
+                            data, mode = before[relative]
+                            target.write_bytes(data)
+                            target.chmod(mode)
+                        else:
+                            target.unlink()
+                self.assertEqual(snapshot(), before)
 
     def test_changed_archive_rejected_without_extraction(self):
         raw = package.archive_bytes(ROOT, self.source)
