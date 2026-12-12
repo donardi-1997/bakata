@@ -394,7 +394,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(copied[0].stat().st_mode), 0o640)
 
     def test_mode_policy_keeps_only_abandoned_ledger_group_read(self):
-        abandoned = "abandoned-0004-1796941921/live/runs/x/ledger.sqlite"
+        abandoned = "abandoned-0004-1796941921/live/runs/pilot-e208cec9b90443db/ledger.sqlite"
         self.assertEqual(migration.target_mode(abandoned, 0o640, posix=True), 0o640)
         self.assertEqual(migration.target_mode(abandoned, 0o640, posix=False), 0o640)
         self.assertEqual(migration.target_mode(
@@ -667,12 +667,29 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(len(after["reconciliations"]), 1)
         migration.verify_destination(destination, expect=self.fixture.expectation)
 
-    def test_abandoned_ledger_mode_is_prefix_insensitive(self):
-        for path in ("abandoned-0004-1796941921/live/runs/x/ledger.sqlite",
-                     "root/abandoned-0004-1796941921/live/runs/x/ledger.sqlite"):
+    def test_abandoned_ledger_grammar_is_closed(self):
+        good = (
+            "abandoned-0004-1796941921/live/runs/pilot-e208cec9b90443db/ledger.sqlite",
+            "root/abandoned-0004-1796941921/live/runs/pilot-e208cec9b90443db/ledger.sqlite",
+            "archive/abandoned-0004-1796941921/live/runs/pilot-e208cec9b90443db/ledger.sqlite",
+        )
+        for path in good:
             with self.subTest(path=path):
                 self.assertEqual(migration.target_mode(path, 0o640, posix=True),
                                  0o640)
+        bad = (
+            "root/evil/abandoned-0004-1/anything/ledger.sqlite",
+            "root/window-0001/abandoned-0004-1/live/runs/pilot-a/ledger.sqlite",
+            "evil/abandoned-0004-1/live/runs/pilot-a/ledger.sqlite",
+            "abandoned-0004-1/ledger.sqlite",
+            "abandoned-0004-1/live/runs/pilot-a/other.sqlite",
+            "abandoned-0004-1/live/runs/x/ledger.sqlite",
+            "root/abandoned-0004-1/live/runs/not-a-pilot/ledger.sqlite",
+        )
+        for path in bad:
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    migration.target_mode(path, 0o640, posix=True)
 
     def test_tree_inventory_never_hashes_secret_pki(self):
         secret = self.fixture.root / "pki" / "server.key"
@@ -723,6 +740,18 @@ class MigrationTests(unittest.TestCase):
         copied = self.base / "destination" / "root" / "window-0001" / "attempt-001.json"
         self.assertEqual(copied.read_bytes(), raw)
 
+    def test_nonfinite_json_numbers_rejected_before_publish(self):
+        record = self.fixture.root / "window-0001" / "attempt-001.json"
+        for raw in (b'{"a":1e999}', b'{"a":[-1e999]}', b'{"a":{"b":1e999}}'):
+            with self.subTest(raw=raw):
+                record.write_bytes(raw)
+                if os.name == "posix":
+                    os.chmod(record, 0o600)
+                with self.assertRaises(ValueError):
+                    self.export()
+                self.assertFalse((self.base / "package").exists())
+                self.assertEqual(record.read_bytes(), raw)
+
     def test_duplicate_json_keys_fail_before_publish(self):
         record = self.fixture.root / "window-0001" / "attempt-001.json"
         record.write_bytes(b'{"run":"a","run":"b"}')
@@ -764,6 +793,65 @@ class MigrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "already in progress"):
                 with migration._operation_lock(lock):
                     pass
+
+    def test_operation_lock_rejects_hardlink_without_touching_target(self):
+        outside = self.base / "outside.lock"
+        outside.write_bytes(b"outside-content")
+        hard = self.base / "hard.lock"
+        os.link(outside, hard)
+        with self.assertRaises(ValueError):
+            with migration._operation_lock(hard):
+                pass
+        self.assertEqual(outside.read_bytes(), b"outside-content")
+
+    def test_operation_lock_does_not_truncate_valid_preexisting(self):
+        lock = self.base / "valid.lock"
+        lock.write_bytes(b"keep-me")
+        if os.name == "posix":
+            os.chmod(lock, 0o600)
+        with migration._operation_lock(lock):
+            pass
+        self.assertEqual(lock.read_bytes(), b"keep-me")
+
+    def test_operation_lock_rejects_symlink_without_touching_target(self):
+        outside = self.base / "outside-link-target"
+        outside.write_bytes(b"outside-content")
+        link = self.base / "link.lock"
+        try:
+            os.symlink(outside, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is not available")
+        with self.assertRaises(ValueError):
+            with migration._operation_lock(link):
+                pass
+        self.assertEqual(outside.read_bytes(), b"outside-content")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode semantics required")
+    def test_operation_lock_rejects_posix_metadata_and_fifo(self):
+        wrong = self.base / "wrong.lock"
+        wrong.write_bytes(b"wrong-mode")
+        os.chmod(wrong, 0o666)
+        with self.assertRaises(ValueError):
+            with migration._operation_lock(wrong):
+                pass
+        self.assertEqual(wrong.read_bytes(), b"wrong-mode")
+        fifo = self.base / "fifo.lock"
+        os.mkfifo(fifo)
+        with self.assertRaises(ValueError):
+            with migration._operation_lock(fifo):
+                pass
+
+    def test_operation_lock_rejects_symlink_ancestor(self):
+        real = self.base / "real-parent"
+        real.mkdir()
+        linked = self.base / "linked-parent"
+        try:
+            os.symlink(real, linked, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is not available")
+        with self.assertRaisesRegex(ValueError, "Symlink ancestor"):
+            with migration._operation_lock(linked / "x.lock"):
+                pass
 
     @unittest.skipUnless(os.name == "posix", "POSIX mode semantics required")
     def test_staging_requires_private_parent(self):

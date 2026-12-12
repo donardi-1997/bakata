@@ -20,6 +20,7 @@ from contextlib import closing, contextmanager
 import functools
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -218,30 +219,79 @@ def _overlaps(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
+def _trusted_parent(directory):
+    """No symlink ancestor; user-owned ancestors must not be writable by others.
+
+    Root-owned system ancestors are trusted; the destination's own private
+    directory is still enforced separately by ``_private_directory``.
+    """
+    current = Path(directory)
+    while True:
+        info = current.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"Symlink ancestor refused: {current}")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"Directory ancestor required: {current}")
+        if os.name == "posix":
+            mode = stat.S_IMODE(info.st_mode)
+            if info.st_uid == os.getuid():
+                if mode & 0o022:
+                    raise ValueError(f"Writable-by-others ancestor refused: {current}")
+            elif info.st_uid != 0:
+                raise ValueError(f"Untrusted directory ancestor: {current}")
+        if current.parent == current:
+            break
+        current = current.parent
+    return Path(directory)
+
+
 @contextmanager
 def _operation_lock(path):
     """Exclusive advisory lock per destination; crash-safe on both platforms."""
     path = Path(path)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    release = None
+    parent = path.parent
+    _trusted_parent(parent)
+    parent_before = (os.stat(parent).st_dev, os.stat(parent).st_ino)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as error:
+        raise ValueError(f"Invalid lock path: {path}: {error}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Lock must be a single regular file: {path}")
+        if os.name == "posix" and (
+                info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError(f"Lock must be owned by the operator with mode 0600: {path}")
+        current = os.lstat(path)
+        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError(f"Lock path changed during open: {path}")
+        if (os.stat(parent).st_dev, os.stat(parent).st_ino) != parent_before:
+            raise ValueError(f"Lock parent changed during open: {parent}")
         if os.name == "posix":
             import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise ValueError(f"Operation already in progress: {path}") from None
             release = lambda: fcntl.flock(fd, fcntl.LOCK_UN)
         else:
             import msvcrt
-            if os.fstat(fd).st_size == 0:
+            if info.st_size == 0:
                 os.write(fd, b"0")
                 os.fsync(fd)
             os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise ValueError(f"Operation already in progress: {path}") from None
             def release():
                 os.lseek(fd, 0, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    except OSError:
+    except BaseException:
         os.close(fd)
-        raise ValueError(f"Operation already in progress: {path}") from None
+        raise
     try:
         yield path
     finally:
@@ -357,7 +407,8 @@ def _load_json(path, limit=MAX_JSON):
     if len(raw) > limit:
         raise ValueError(f"JSON record too large: {path}")
     text = raw.decode("utf-8")
-    value = json.loads(raw, object_pairs_hook=unique)
+    value = json.loads(raw, object_pairs_hook=unique,
+                       parse_constant=_reject_constant, parse_float=_finite_float)
     canonical = encode(value)
     if not isinstance(value, dict) or text not in (canonical, canonical + "\n"):
         raise ValueError(f"Non-canonical JSON record: {path}")
@@ -366,6 +417,13 @@ def _load_json(path, limit=MAX_JSON):
 
 def _reject_constant(value):
     raise ValueError(f"Non-finite JSON number: {value}")
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Non-finite JSON number: {value}")
+    return number
 
 
 def _validate_json_record(path, relpath):
@@ -385,7 +443,8 @@ def _validate_json_record(path, relpath):
     try:
         text = raw.decode("utf-8")
         value = json.loads(text, object_pairs_hook=unique,
-                           parse_constant=_reject_constant)
+                           parse_constant=_reject_constant,
+                           parse_float=_finite_float)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"Invalid JSON record: {relpath}: {error}") from None
     if not isinstance(value, dict):
@@ -732,12 +791,16 @@ def _scan_tree(root):
     return allowed, excluded
 
 
+ABANDONED_LEDGER = re.compile(
+    r"abandoned-\d{4}-\d+/live/runs/pilot-[A-Za-z0-9_-]{1,58}/ledger\.sqlite")
+
+
 def _abandoned_ledger(relpath):
-    """Prefix-insensitive: package paths carry root/ or archive/ boundaries."""
+    """Closed grammar with at most one root/ or archive/ boundary prefix."""
     parts = PurePosixPath(relpath).parts
-    return (bool(parts) and parts[-1] == "ledger.sqlite"
-            and any(re.fullmatch(r"abandoned-\d{4}-\d+", part)
-                    for part in parts[:-1]))
+    if parts[:1] in (("root",), ("archive",)):
+        parts = parts[1:]
+    return ABANDONED_LEDGER.fullmatch("/".join(parts)) is not None
 
 
 def target_mode(relpath, source_mode, *, posix=None):
@@ -1027,17 +1090,21 @@ def _stable_inventory(before, root, archive):
     return after
 
 
-@_locked(lambda root, archive, output, **kwargs:
-         Path(output).parent / f".{Path(output).name}.lock")
 def export_package(root, archive, output, *, now, expect=None):
     now = _now(now)
     if _overlaps(output, root) or _overlaps(output, archive.parent):
         raise ValueError("Output must be disjoint from the source")
-    _cleanup_stale_staging(output)
     inventory_before = _tree_inventory(root, archive)
     source = inspect_source(root, archive, expect=expect)
     staging = _staging_directory(output)
+    lock = _operation_lock(output.parent / f".{output.name}.lock")
     try:
+        lock.__enter__()
+    except BaseException:
+        _discard_staging(staging)
+        raise
+    try:
+        _cleanup_stale_staging(output, keep=staging)
         package_root = staging / "root"
         package_archive = staging / "archive"
         package_root.mkdir(mode=0o700)
@@ -1142,6 +1209,7 @@ def export_package(root, archive, output, *, now, expect=None):
         return {**receipt, "receipt_sha256": receipt_sha}
     finally:
         _discard_staging(staging)
+        lock.__exit__(None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1379,8 +1447,6 @@ def _verify_package(package, receipt):
     return expected
 
 
-@_locked(lambda package, destination, **kwargs:
-         Path(destination).parent / f".{Path(destination).name}.lock")
 def import_package(package, destination, *, now, expect_export_sha256):
     """Inert import into a new destination, staged and atomically published.
 
@@ -1403,10 +1469,16 @@ def import_package(package, destination, *, now, expect_export_sha256):
         raise ValueError("Destination must be disjoint from package and source")
     if os.path.lexists(destination):
         raise ValueError("Fresh final destination required")
-    _cleanup_stale_staging(destination)
     package_inventory = _package_inventory(package)
     staging = _staging_directory(destination)
+    lock = _operation_lock(destination.parent / f".{destination.name}.lock")
     try:
+        lock.__enter__()
+    except BaseException:
+        _discard_staging(staging)
+        raise
+    try:
+        _cleanup_stale_staging(destination, keep=staging)
         staging_root = staging / "root"
         staging_archive = staging / "archive"
         staging_root.mkdir(mode=0o700)
@@ -1502,6 +1574,7 @@ def import_package(package, destination, *, now, expect_export_sha256):
         return result
     finally:
         _discard_staging(staging)
+        lock.__exit__(None, None, None)
 
 
 def _checkpoint_raw(coordinator):

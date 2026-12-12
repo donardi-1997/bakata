@@ -105,9 +105,9 @@ python scripts/bci.py fast
 ```
 
 La suite debe pasar también en POSIX real sobre ext4 (WSL, sin Docker), no solo en
-Windows: 38 tests, sin skips POSIX. Los dos únicos skips son integraciones de filesystem
-en Windows (symlink y modo POSIX); la lógica de política de modos se prueba en ambas
-plataformas con modos explícitos.
+Windows: 45 tests, sin skips en POSIX. En Windows los skips son solo integraciones de
+filesystem (symlink, modo POSIX, FIFO y padre privado); la lógica de política de modos se
+prueba en ambas plataformas con modos explícitos.
 
 `fast` es obligatorio durante la iteración; Full CI lo consolida Sol sobre el bloque.
 El fallo Windows preexistente `test_bci_commerce_proxy` (`faulthandler.register` es
