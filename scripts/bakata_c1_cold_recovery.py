@@ -5,6 +5,8 @@ review and a trusted external writer fence. No live CLI or service starts.
 """
 import contextlib
 import datetime as dt
+import os
+import stat
 from pathlib import Path
 
 import bakata_c1_native_maintenance as native
@@ -19,7 +21,8 @@ AUTH = Path("/etc/bakata-commerce/host-cold-recovery.json")
 SCHEMA = "bakata-c1-cold-recovery-observation-v1"
 WRITE_AUTH = Path("/etc/bakata-commerce/host-cold-rollback.json")
 WRITE_SCHEMA = "bakata-c1-cold-rollback-v1"
-ACTIONS = ("rollback", "release-rolled-back")
+RESTORE_LOCK = "restore-operations-lock"
+ACTIONS = ("rollback", "release-rolled-back", RESTORE_LOCK)
 GROUPS = (dispatch.KEYS - {"files"}) | {"ingress", "processes"}
 
 
@@ -62,9 +65,56 @@ def validate_write_review(row, *, action, tx, boot, machine, now):
             and row.get("scope") == action and action in ACTIONS
             and admission.valid_digest(row.get("journal_sha256")),
             "cold-write-review-required")
-    projected = {k: v for k, v in row.items() if k != "journal_sha256"}
+    if action == RESTORE_LOCK:
+        identity = row.get("dispatch_lock_identity")
+        require(type(identity) is list and len(identity) == 2
+                and all(type(v) is int and v >= 0 for v in identity),
+                "cold-lock-review-identity")
+    else:
+        require("dispatch_lock_identity" not in row, "cold-write-review-required")
+    projected = {k: v for k, v in row.items() if k not in ("journal_sha256", "dispatch_lock_identity")}
     validate_review(dict(projected, schema=SCHEMA, scope="observe-rollback-only"),
                     tx=tx, boot=boot, machine=machine, now=now)
+
+
+def verify_lock_parent(path):
+    """Fixed boot-local lock location; root-owned sticky /run/lock allowed."""
+    require(path == Path("/run/lock/bakata-candidate-ops.lock"),
+            "cold-lock-fixed-path")
+    for parent in reversed(path.parent.parents):
+        admission.private_directory(parent)
+    info = path.parent.lstat()
+    mode = stat.S_IMODE(info.st_mode)
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
+            and not os.listxattr(path.parent, follow_symlinks=False)
+            and mode in (0o700, 0o755, 0o1777),
+            "cold-lock-parent-custody")
+    return (info.st_dev, info.st_ino)
+
+
+def create_operations_lock(path, verify):
+    """Create once under package lease and reviewed writer exclusion.
+
+    No truncation, replacement or unlink. An interruption after creation
+    leaves a valid lock for a separately reviewed cold rollback to acquire.
+    """
+    parent = verify_lock_parent(path)
+    require(not engine.exists(path), "cold-operations-lock-already-present")
+    verify()
+    require(verify_lock_parent(path) == parent and not engine.exists(path),
+            "cold-operations-lock-already-present-or-parent-drift")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK,
+                 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        identity = dispatch.lock_identity(fd, path)
+        os.fsync(fd)
+        engine.syncdir(path.parent)
+        require(dispatch.lock_identity(fd, path) == identity
+                and verify_lock_parent(path) == parent, "cold-operations-lock-drift")
+    finally:
+        os.close(fd)
+    return identity
 
 
 def observe(*, repository, source, archive, digest, review_sha256,
@@ -178,7 +228,27 @@ def _run(*, repository, source, archive, digest, review_sha256,
         return {"files": files, "state": state, "runtime": actual, "flags": flags}
 
     fence = writer_fence() if writing else contextlib.nullcontext(None)
-    with fence as verify_writers, dispatch.exclusive_lease() as pkg, dispatch.operations_lease() as ops:
+    with fence as verify_writers, dispatch.exclusive_lease() as pkg, contextlib.ExitStack() as stack:
+        if action == RESTORE_LOCK:
+            require(callable(verify_writers), "cold-writer-verifier-required")
+            package_identity = dispatch.lock_identity(pkg, dispatch.LEASE)
+            def verify_before_create():
+                verify_writers()
+                verify_reviews()
+                require(list(package_identity) == row["dispatch_lock_identity"]
+                        and dispatch.lock_identity(pkg, dispatch.LEASE) == package_identity,
+                        "cold-lock-dispatch-identity-drift")
+                observed = collect()
+                require(collect() == observed, "cold-observation-drift")
+                verify_reviews()
+                verify_writers()
+                require(dispatch.lock_identity(pkg, dispatch.LEASE) == package_identity,
+                        "cold-lock-dispatch-identity-drift")
+            created = create_operations_lock(dispatch.outer.LOCK, verify_before_create)
+        ops = stack.enter_context(dispatch.operations_lease())
+        if action == RESTORE_LOCK:
+            require(dispatch.lock_identity(ops, dispatch.outer.LOCK) == created,
+                    "cold-operations-lock-drift")
         require(not writing or callable(verify_writers), "cold-writer-verifier-required")
         identities = (dispatch.lock_identity(pkg, dispatch.LEASE),
                       dispatch.lock_identity(ops, dispatch.outer.LOCK))
@@ -201,6 +271,15 @@ def _run(*, repository, source, archive, digest, review_sha256,
 
         observed = verify_locked()
         if writing:
+            if action == RESTORE_LOCK:
+                require(verify_lock_parent(dispatch.outer.LOCK)
+                        and dispatch.lock_identity(ops, dispatch.outer.LOCK) == created,
+                        "cold-operations-lock-drift")
+                return {"state": "cold-operations-lock-restored", "scope": RESTORE_LOCK,
+                        "boot_id": boot, "cold_review_sha256": cold_review_sha256,
+                        "lock_identity": list(created), "barrier_retained": True,
+                        "rollback_performed": False, "activation_authorized": False,
+                        "deployment_authorized": False, "deployment_performed": False}
             if action == "rollback":
                 def checkpoint(phase, path):
                     verify_locked()

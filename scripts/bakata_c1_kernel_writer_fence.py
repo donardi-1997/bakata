@@ -20,7 +20,7 @@ PROC = Path("/proc")
 POLICY = Path("/etc/bakata-commerce/native-writer-fence.json")
 SCHEMA = "bakata-c1-kernel-writer-fence-v1"
 ACTIONS = ("install", "rollback", "release-installed", "release-rolled-back",
-           "cold-rollback", "cold-release-rolled-back")
+           "cold-rollback", "cold-release-rolled-back", "cold-restore-operations-lock")
 
 
 def valid_group(value):
