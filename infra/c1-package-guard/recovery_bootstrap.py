@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent C1 recovery-bundle verifier and import probe.
+"""Independent C1 recovery-bundle verifier and cold observation.
 
 Only a root-private, separately reviewed fixed bundle can be opened on host.
 This bootstrap has no install/rollback/deploy CLI or writer-fence authority.
@@ -22,7 +22,8 @@ import zipfile
 ROOT = Path("/usr/local/lib/bakata-c1-recovery")
 REVIEW = Path("/etc/bakata-commerce/recovery-bundle-review.json")
 BUNDLE = ROOT / "recovery.zip"
-SCHEMA = "bakata-c1-recovery-bundle-v1"
+SCHEMA = "bakata-c1-recovery-bundle-v2"
+COLD_REQUEST = Path("/etc/bakata-commerce/cold-observation-request.json")
 MAX_BUNDLE = 16 * 1024 * 1024
 MAX_FILE = 2 * 1024 * 1024
 MODULES = (
@@ -41,6 +42,15 @@ SOURCES.update({
     "intelligence.composite_runtime": "services/intelligence/intelligence/composite_runtime.py",
 })
 BOOTSTRAP_SOURCE = "infra/c1-package-guard/recovery_bootstrap.py"
+GUARD_UNITS = ("bakata-prod-runtime.service", "bakata-wordpress-upstream-prepare.service",
+               "bakata-wordpress-upstream.service", "bakata-wordpress-upstream.socket",
+               "bakata-scheduler-runner.service", "bakata-scheduler-runner.timer")
+DISPATCH_UNITS = (GUARD_UNITS[0], GUARD_UNITS[1], GUARD_UNITS[4])
+GUARD_SOURCES = {"infra/c1-package-guard/check.py", "infra/c1-package-guard/dispatch.py"} | {
+    "infra/c1-package-guard/systemd/" + unit + ".d/90-c1-package-barrier.conf" for unit in GUARD_UNITS
+} | {
+    "infra/c1-package-guard/dispatcher-systemd/" + unit + ".d/91-c1-package-dispatch.conf" for unit in DISPATCH_UNITS
+}
 
 
 def require(ok, reason):
@@ -78,7 +88,7 @@ def member(name):
     return "modules/" + name.replace(".", "/") + ".py"
 
 
-def validate_bundle(raw, *, source, digest, bootstrap_digest):
+def validate_bundle(raw, *, source, digest, bootstrap_digest, with_sources=False):
     require(isinstance(raw, bytes) and 0 < len(raw) <= MAX_BUNDLE
             and hex_digest(source, 40) and hex_digest(digest)
             and hex_digest(bootstrap_digest) and sha(raw) == digest,
@@ -86,14 +96,15 @@ def validate_bundle(raw, *, source, digest, bootstrap_digest):
     expected = {"manifest.json"} | {member(name) for name in SOURCES}
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         infos = archive.infolist()
-        require(len(infos) == len(expected) and {x.filename for x in infos} == expected
+        require(0 < len(infos) <= 128 and len({x.filename for x in infos}) == len(infos)
+                and expected <= {x.filename for x in infos}
                 and all(x.compress_type == zipfile.ZIP_STORED and not x.flag_bits & 1
                         and x.file_size <= MAX_FILE and x.compress_size == x.file_size
                         and x.create_system == 3 and x.external_attr >> 16 == 0o100644
                         for x in infos), "recovery-bundle-inventory")
         manifest = parse(archive.read("manifest.json"))
         require(type(manifest) is dict and set(manifest) == {
-            "schema", "source_commit", "bootstrap_sha256", "modules"
+            "schema", "source_commit", "bootstrap_sha256", "modules", "source_files"
         } and manifest["schema"] == SCHEMA and manifest["source_commit"] == source
             and manifest["bootstrap_sha256"] == bootstrap_digest
             and type(manifest["modules"]) is dict and set(manifest["modules"]) == set(SOURCES),
@@ -105,7 +116,26 @@ def validate_bundle(raw, *, source, digest, bootstrap_digest):
                 "source": path, "sha256": sha(data), "bytes": len(data)
             }, "recovery-module-drift:" + name)
             payload[name] = data
-    return payload
+        rows = manifest["source_files"]
+        require(type(rows) is dict and 0 < len(rows) <= 100
+                and GUARD_SOURCES <= set(rows)
+                and all(isinstance(p, str) and re.fullmatch(r"(?:scripts|services|infra)/[A-Za-z0-9_.\-/]+", p)
+                        and all(part not in ("", ".", "..") for part in p.split("/")) for p in rows),
+                "recovery-source-inventory")
+        require({x.filename for x in infos} == expected | {"source/" + p for p in rows},
+                "recovery-bundle-inventory")
+        frozen = {}
+        for path, row in rows.items():
+            data = archive.read("source/" + path)
+            require(type(row) is dict and set(row) == {"mode", "sha256", "bytes"}
+                    and row["mode"] in ("100644", "100755")
+                    and 0 < len(data) <= MAX_FILE and row["bytes"] == len(data)
+                    and row["sha256"] == sha(data), "recovery-source-drift:" + path)
+            frozen[path] = (row["mode"], data)
+        for name, path in SOURCES.items():
+            if path in frozen:
+                require(frozen[path][1] == payload[name], "recovery-source-module-drift:" + path)
+    return (payload, frozen) if with_sources else payload
 
 
 class MemoryModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -146,7 +176,19 @@ def verified_modules(payload):
             sys.modules.pop(name, None)
 
 
-def probe(payload):
+def frozen_inputs(source, blobs):
+    package = importlib.import_module("build_c1_host_package")
+    dispatch = importlib.import_module("bakata_c1_dispatch_admission")
+    require(set(dispatch.independent_sources()) == GUARD_SOURCES
+            and set(blobs) == set(package.sources()) | GUARD_SOURCES,
+            "recovery-frozen-source-inventory")
+    repository = package.FrozenSource(source, blobs)
+    archive = package.archive_bytes(repository, source)
+    dispatch.pinned_independent(repository, source)
+    return repository, archive
+
+
+def probe(payload, *, source=None, blobs=None):
     with verified_modules(payload):
         native = importlib.import_module("bakata_c1_native_maintenance")
         engine = importlib.import_module("bakata_c1_host_install_transaction")
@@ -157,10 +199,35 @@ def probe(payload):
         require(issubclass(native.NativeTransaction, engine.FilesystemTransaction)
                 and native.dispatch is dispatch and native.engine is engine
                 and callable(native.execute), "recovery-native-contract")
-        return {"state": "recovery-modules-verified",
+        result = {"state": "recovery-modules-verified",
                 "modules": len(payload), "native_execution_performed": False,
                 "installation_authorized": False, "activation_authorized": False,
                 "deployment_authorized": False}
+        if blobs is not None:
+            _, archive = frozen_inputs(source, blobs)
+            result.update(frozen_sources=len(blobs), host_archive_sha256=sha(archive))
+        return result
+
+
+def observe_cold(payload, blobs, *, source, bundle_digest, request):
+    """Fixed observation only, with no Git checkout or mutable code imports."""
+    require(type(request) is dict and set(request) == {
+        "schema", "source_commit", "bundle_sha256", "archive_sha256",
+        "review_sha256", "boundary_sha256", "original_boot_id", "cold_review_sha256"
+    } and request["schema"] == "bakata-c1-cold-observation-request-v1"
+        and request["source_commit"] == source and request["bundle_sha256"] == bundle_digest
+        and all(hex_digest(request[k]) for k in ("archive_sha256", "review_sha256",
+                                                "boundary_sha256", "cold_review_sha256")),
+        "recovery-cold-request-binding")
+    with verified_modules(payload):
+        repository, archive = frozen_inputs(source, blobs)
+        require(sha(archive) == request["archive_sha256"], "recovery-host-archive-drift")
+        cold = importlib.import_module("bakata_c1_cold_recovery")
+        return cold.observe(repository=repository, source=source, archive=archive,
+                            digest=request["archive_sha256"], review_sha256=request["review_sha256"],
+                            boundary_sha256=request["boundary_sha256"],
+                            original_boot_id=request["original_boot_id"],
+                            cold_review_sha256=request["cold_review_sha256"])
 
 
 def trusted_directory(path):
@@ -190,9 +257,9 @@ def read_private(path, limit, modes):
 
 
 def main():
-    # This is only a probe; provisioning and trust in the bootstrap itself
+    # Read-only commands; provisioning and trust in the bootstrap itself
     # must be established independently. A receipt never authorizes writes.
-    require(sys.argv[1:] == ["probe"] and os.geteuid() == os.getegid() == 0
+    require(sys.argv[1:] in (["probe"], ["cold-observe"]) and os.geteuid() == os.getegid() == 0
             and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
             "recovery-probe-only")
     require(Path(__file__) == ROOT / "recovery_bootstrap.py",
@@ -207,12 +274,20 @@ def main():
     own = read_private(Path(__file__), MAX_FILE, (0o644,))
     require(sha(own) == review["bootstrap_sha256"], "recovery-bootstrap-drift")
     raw = read_private(BUNDLE, MAX_BUNDLE, (0o400, 0o600))
-    payload = validate_bundle(raw, source=review["source_commit"],
-                              digest=review["bundle_sha256"],
-                              bootstrap_digest=review["bootstrap_sha256"])
+    payload, blobs = validate_bundle(raw, source=review["source_commit"],
+                                     digest=review["bundle_sha256"],
+                                     bootstrap_digest=review["bootstrap_sha256"], with_sources=True)
     require(read_private(REVIEW, 32768, (0o400, 0o600)) == raw_review,
             "recovery-review-drift")
-    result = probe(payload)
+    if sys.argv[1:] == ["probe"]:
+        result = probe(payload, source=review["source_commit"], blobs=blobs)
+    else:
+        request = read_private(COLD_REQUEST, 32768, (0o400, 0o600))
+        result = observe_cold(payload, blobs, source=review["source_commit"],
+                              bundle_digest=review["bundle_sha256"], request=parse(request))
+        require(read_private(COLD_REQUEST, 32768, (0o400, 0o600)) == request
+                and read_private(REVIEW, 32768, (0o400, 0o600)) == raw_review,
+                "recovery-cold-request-drift")
     print(json.dumps({**result, "source_commit": review["source_commit"],
                       "bundle_sha256": review["bundle_sha256"]}, sort_keys=True))
 

@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import zipfile
 
+import build_c1_host_package as package
+
 ROOT = Path(__file__).resolve().parents[1]
 BOOTSTRAP = ROOT / "infra/c1-package-guard/recovery_bootstrap.py"
 spec = importlib.util.spec_from_file_location("c1_recovery_bundle_contract", BOOTSTRAP)
@@ -34,26 +36,33 @@ def build(repository, source):
     contract.require(git("rev-parse", source + "^{commit}").decode().strip() == source,
                      "recovery-source-not-commit")
 
-    def blob(path):
+    def blob(path, modes=("100644",)):
         row = git("ls-tree", source, "--", path).decode().strip().split("\t")
-        contract.require(len(row) == 2 and row[1] == path and row[0].startswith("100644 blob "),
+        contract.require(len(row) == 2 and row[1] == path, "recovery-source-not-regular:" + path)
+        parts = row[0].split()
+        contract.require(len(parts) == 3 and parts[0] in modes and parts[1] == "blob",
                          "recovery-source-not-regular:" + path)
         raw = git("show", source + ":" + path)
         contract.require(0 < len(raw) <= contract.MAX_FILE, "recovery-source-size")
-        return raw
+        return parts[0], raw
 
-    bootstrap = blob(contract.BOOTSTRAP_SOURCE)
+    _, bootstrap = blob(contract.BOOTSTRAP_SOURCE)
     # The tool and reviewed source must agree on the contract being built.
     contract.require(bootstrap == BOOTSTRAP.read_bytes(), "recovery-bootstrap-checkout-drift")
     rows, members = {}, {}
     for name, path in sorted(contract.SOURCES.items()):
-        raw = blob(path)
+        _, raw = blob(path)
         contract.require(set(local_imports(raw)) <= set(contract.SOURCES),
                          "recovery-unbundled-dependency:" + name)
         rows[name] = {"source": path, "sha256": contract.sha(raw), "bytes": len(raw)}
         members[contract.member(name)] = raw
+    frozen = {}
+    for path in sorted(set(package.sources()) | contract.GUARD_SOURCES):
+        mode, raw = blob(path, ("100644", "100755") if path in package.sources() else ("100644",))
+        frozen[path] = {"mode": mode, "sha256": contract.sha(raw), "bytes": len(raw)}
+        members["source/" + path] = raw
     manifest = {"schema": contract.SCHEMA, "source_commit": source,
-                "bootstrap_sha256": contract.sha(bootstrap), "modules": rows}
+                "bootstrap_sha256": contract.sha(bootstrap), "modules": rows, "source_files": frozen}
     members["manifest.json"] = contract.encoded(manifest)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as archive:
@@ -73,7 +82,7 @@ def verify(repository, source, raw):
     contract.require(raw == expected, "recovery-bundle-exact-source-mismatch")
     return {"source_commit": source, "bundle_sha256": contract.sha(raw),
             "bootstrap_sha256": manifest["bootstrap_sha256"],
-            "modules": len(manifest["modules"]), "bytes": len(raw),
+            "modules": len(manifest["modules"]), "frozen_sources": len(manifest["source_files"]), "bytes": len(raw),
             "installation_authorized": False, "activation_authorized": False,
             "deployment_authorized": False}
 
