@@ -97,24 +97,35 @@ def lock_identity(fd, path):
 
 
 @contextlib.contextmanager
+def held_lock(path, busy):
+    # Read-only open; neither missing lock may be created by observation.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        identity = lock_identity(fd, path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(busy) from exc
+        require(lock_identity(fd, path) == identity, "dispatch-admission-lock-drift")
+        yield fd
+        require(lock_identity(fd, path) == identity, "dispatch-admission-lock-drift")
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def exclusive_lease():
     require(os.geteuid() == os.getegid() == 0, "dispatch-admission-root")
     for parent in reversed(STATE.parents):
         admission.private_directory(parent)
     admission.private_directory(STATE)
     require(stat.S_IMODE(STATE.lstat().st_mode) == 0o700, "dispatch-admission-state-mode")
-    fd = os.open(LEASE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        identity = lock_identity(fd, LEASE)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ValueError("dispatch-admission-lease-busy") from exc
-        require(lock_identity(fd, LEASE) == identity, "dispatch-admission-lease-drift")
+    with held_lock(LEASE, "dispatch-admission-lease-busy") as fd:
         yield fd
-        require(lock_identity(fd, LEASE) == identity, "dispatch-admission-lease-drift")
-    finally:
-        os.close(fd)
+
+
+def operations_lease():
+    return held_lock(outer.LOCK, "dispatch-admission-operations-busy")
 
 
 def properties(raw, names):
@@ -249,12 +260,7 @@ def observe(*, repository, source, archive, digest):
     admission.package.verify_archive(repository, source, archive)
     pins = pinned_independent(repository, source)
     with exclusive_lease():
-        # Verify the existing lock is present rather than creating it.
-        lock = outer.LOCK.lstat()
-        require(stat.S_ISREG(lock.st_mode) and lock.st_uid == lock.st_gid == 0
-                and lock.st_nlink == 1 and stat.S_IMODE(lock.st_mode) == 0o600,
-                "dispatch-admission-operations-lock")
-        with outer.operations_lock():
+        with operations_lease():
             raw = read_review()
             review = admission.parse(raw)
             validate_review(review, source=source, digest=digest, machine=machine,
