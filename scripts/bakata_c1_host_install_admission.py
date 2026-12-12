@@ -188,6 +188,7 @@ def verify_guard_files():
     for unit in GUARDED_UNITS:
         path = Path("/etc/systemd/system") / (unit + ".d") / GUARD_DROPIN
         require(installed_file(path) == expected, "host-install-guard-file-drift:" + unit)
+    outer.require_package_clear()
 
 
 def collect_files():
