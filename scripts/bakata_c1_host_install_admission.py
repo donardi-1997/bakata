@@ -80,7 +80,7 @@ def validate_authorization(row, *, source, digest, machine, now):
     return row
 
 
-def unit_row(raw):
+def unit_row(raw, name):
     result = {}
     for line in raw.decode("utf-8").splitlines():
         key, sep, value = line.partition("=")
@@ -94,7 +94,9 @@ def unit_row(raw):
             and result["NeedDaemonReload"] == "no"
             and result["UnitFileState"] in ("disabled", "static", "enabled", "indirect")
             and result["FragmentPath"].startswith("/")
-            and not result["DropInPaths"], "host-install-unit-not-quiescent")
+            and (not result["DropInPaths"] or (name == "nginx.service"
+                 and result["DropInPaths"] == "/etc/systemd/system/nginx.service.d/bakata-runtime.conf")),
+            "host-install-unit-not-quiescent")
     return result
 
 
@@ -124,7 +126,7 @@ def collect_containers(command):
 
 def collect_units(command):
     return {name: unit_row(command("/usr/bin/systemctl", "show",
-                                  *("--property=" + p for p in PROPS), name))
+                                  *("--property=" + p for p in PROPS), name), name)
             for name in UNITS}
 
 
