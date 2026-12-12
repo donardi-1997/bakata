@@ -142,10 +142,12 @@ class Provisioning:
         # Preflight before creating any transaction state.
         self.require_clear()
         self.inspect()
+        self.directory(self.state.parent)
         if not fs.exists(self.state):
             require(action == "install", "provisioning-intent-required")
             self.state.mkdir(mode=0o700)
-            fs.syncdir(self.root)
+            fs.syncdir(self.state.parent)
+        self.directory(self.state.parent)
         self.directory(self.state, 0o700)
         with self.hold(self.state / "lock", create=True):
             intent = self.state / "intent.json"
