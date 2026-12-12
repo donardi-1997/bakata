@@ -4,6 +4,7 @@ Uses the installed wrapper, production fixed paths/names and unmodified adapter.
 Never run on a workstation, self-hosted runner or existing installation.
 """
 import datetime as dt
+import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -29,6 +30,8 @@ WRAPPER = Path("/usr/local/sbin/bakata-prod-release")
 PACKAGE = Path("/usr/local/lib/bakata")
 GUARD_STATE = Path("/var/lib/bakata-c1-package-barrier")
 GUARD_DIR = PACKAGE_GUARD.parent
+DISPATCHER = GUARD_DIR / "dispatch.py"
+DISPATCH_LEASE = GUARD_STATE / "dispatch.lock"
 RESERVED = (Path("/srv/bakata"), Path("/etc/bakata"), Path("/var/lib/bakata"),
             adapter.STATE, Path("/run/bakata-prod-runtime-adapter"), BACKUP_ROOT,
             PACKAGE, WRAPPER, LOCK, GUARD_DIR, GUARD_STATE)
@@ -141,6 +144,14 @@ def install_independent_guard():
     PACKAGE_GUARD.chmod(0o644)
     require(hashlib.sha256(PACKAGE_GUARD.read_bytes()).hexdigest() == PACKAGE_GUARD_SHA256,
             "installed-independent-guard-drift")
+    raw_dispatch = (ROOT / "infra/c1-package-guard/dispatch.py").read_bytes()
+    with DISPATCHER.open("xb") as stream:
+        stream.write(raw_dispatch)
+    DISPATCHER.chmod(0o644)
+    require(DISPATCHER.read_bytes() == raw_dispatch, "installed-dispatcher-drift")
+    with DISPATCH_LEASE.open("xb"):
+        pass
+    DISPATCH_LEASE.chmod(0o600)
 
 
 class InstalledRuntimeProof(AdapterDockerProof):
@@ -267,7 +278,13 @@ class InstalledRuntimeProof(AdapterDockerProof):
             self.invoke(self.second, 2, "c1-package-guard-blocked")
             require(self.identity(first)[0] == initial and not ACTIVATION.exists()
                     and not JOURNAL.exists(), "pending-package-mutated-runtime")
+            self.invoke_dispatch(self.second, blocked=True)
             pending.unlink()
+            with DISPATCH_LEASE.open("rb") as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.invoke_dispatch(self.second, blocked=True)
+            require(self.identity(first)[0] == initial and not ACTIVATION.exists()
+                    and not JOURNAL.exists(), "dispatcher-block-mutated-runtime")
             # Invalid authorization cannot mutate current, runtime or activation.
             policy = Path("/etc/bakata/migration-policy.json")
             valid = policy.read_bytes()
@@ -284,7 +301,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                     "rollback-or-marker-contract-failed")
             require(json.loads(JOURNAL.read_text())["state"] == "rolled-back", "rollback-journal")
             self.fail_candidate = False
-            self.invoke(self.second, 0)
+            self.invoke_dispatch(self.second, blocked=False)
             promoted, _ = self.identity(self.second)
             require(promoted != rollback and ACTIVATION.is_file(), "success-marker-contract-failed")
             self.invoke(self.second, 0)
@@ -299,6 +316,9 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "installed_files": installed, "callbacks_injected": False,
                               "independent_guard_sha256": PACKAGE_GUARD_SHA256,
                               "pending_package_wrapper_refused": True,
+                              "dispatcher_pending_refused": True,
+                              "dispatcher_exclusive_lease_refused": True,
+                              "dispatcher_release_verified": True,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
@@ -381,6 +401,21 @@ class InstalledRuntimeProof(AdapterDockerProof):
         else:
             require(receipt["state"] == "succeeded" and receipt["verified"], "success-not-verified")
         return receipt
+
+    def invoke_dispatch(self, release, *, blocked):
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", str(DISPATCHER), "release",
+             release.name.split("-")[0], uuid.uuid4().hex * 2],
+            capture_output=True, text=True, timeout=180,
+            env={"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"})
+        if blocked:
+            require(result.returncode == 2 and "c1-dispatcher-blocked" in result.stderr
+                    and not result.stdout.strip(), "dispatcher-did-not-block")
+        else:
+            require(result.returncode == 0, "dispatcher-release-failed:" + result.stdout[:500])
+            receipt = json.loads(result.stdout)
+            require(receipt["state"] == "succeeded" and receipt["verified"],
+                    "dispatcher-release-not-verified")
 
     def identity(self, release):
         require(self.current.resolve() == release, "wrong-current-release")
