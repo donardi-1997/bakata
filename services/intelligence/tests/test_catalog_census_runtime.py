@@ -210,6 +210,36 @@ class RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(result["tick_state"], "window-reconciled")
         self.assertEqual(runtime.executions, 1)
 
+    def test_capacity_denial_preserves_checkpoint_and_reservation_budget(self):
+        from intelligence.catalog_census_coordinator import ledger, window_key
+        runtime = OfflineRuntime(terminal=True)
+        before = status(self.root, now=1795748600)
+        archive_before = self.archive.read_bytes()
+        files_before = sorted(p.name for p in self.root.iterdir())
+        with patch.object(runtime, "pre_reservation_capacity", create=True, return_value=False) as gate:
+            for _ in range(2):
+                result = tick(self.root, policy_path=self.policy, now=1795748600,
+                              adapter=runtime, clock=lambda: runtime.now)
+                self.assertEqual(result["tick_state"], "awaiting-memory-capacity")
+                self.assertFalse(result["reader_activated"])
+            self.assertEqual(gate.call_count, 2)
+        self.assertEqual(runtime.executions, 0)
+        self.assertEqual(status(self.root, now=1795748600), before)
+        self.assertEqual(self.archive.read_bytes(), archive_before)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), files_before)
+        with ledger(self.root) as receipts:
+            self.assertIsNone(receipts._read(window_key(2)))
+        with patch.object(runtime, "pre_reservation_capacity", create=True, return_value=None):
+            with self.assertRaisesRegex(ValueError, "Unexpected capacity admission"):
+                tick(self.root, policy_path=self.policy, now=1795748600, adapter=runtime)
+        self.assertEqual(status(self.root, now=1795748600), before)
+        with patch.object(runtime, "pre_reservation_capacity", create=True, return_value=True):
+            result = tick(self.root, policy_path=self.policy, now=1795748600,
+                          adapter=runtime, clock=lambda: runtime.now)
+        self.assertEqual(result["tick_state"], "window-reconciled")
+        self.assertEqual(runtime.pages, [4])
+        self.assertEqual(result["budget_charged"], 4)
+
     def test_initial_five_minute_mode_stops_at_authorized_product_goal(self):
         self.write_policy(total=13, mode="initial", goal=40)
         runtime = OfflineRuntime()

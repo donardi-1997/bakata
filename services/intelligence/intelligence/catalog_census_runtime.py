@@ -36,7 +36,7 @@ from .research_live_launcher import DockerPageLauncher, preflight
 from .research_live_lease_verify import inspect_lease
 from .research_live_pilot import PilotLedger
 from .research_live_recovery import load_binding, cleanup_private_files
-from .research_live_resources import COMPACT_CENSUS_2GB, require_capacity
+from .research_live_resources import COMPACT_CENSUS_2GB, InsufficientCapacity, require_capacity
 from .research_live_shape import ShapePlan, ShapeDocker, stage_shape
 from .research_live_shape_boot import boot_shape, PrivateDnsGuard
 from .research_live_stop import EmergencyStop, command, load_intent
@@ -339,6 +339,14 @@ class HostWindow:
 class LiveCensusRuntime:
     def __init__(self, *, config_path=CONFIG, publisher=PUBLISHER):
         self.config_path, self.publisher = Path(config_path), Path(publisher)
+
+    def pre_reservation_capacity(self):
+        """Read host capacity only; invalid measurements fail closed."""
+        try:
+            require_capacity(COMPACT_CENSUS_2GB)
+        except InsufficientCapacity:
+            return False
+        return True
 
     def execute(self, *, root, claim, archive, policy_path):
         window = HostWindow(root=root, claim=claim, config=controller_config(self.config_path))

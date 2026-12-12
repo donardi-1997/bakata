@@ -157,6 +157,17 @@ class HostRuntimeTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             runtime.controller_config(self.root/"missing.json")
 
+    def test_pre_reservation_capacity_checks_exact_profile_and_fails_closed(self):
+        adapter = runtime.LiveCensusRuntime()
+        for available, admitted in ((895, False), (896, True)):
+            with patch("intelligence.research_live_resources.Path.read_text",
+                       return_value=f"MemAvailable: {available * 1024} kB\nSwapFree: 999999 kB\n"):
+                self.assertIs(adapter.pre_reservation_capacity(), admitted)
+        with patch("intelligence.research_live_resources.Path.read_text",
+                   return_value="SwapFree: 999999 kB\n"):
+            with self.assertRaisesRegex(ValueError, "available memory unverified"):
+                adapter.pre_reservation_capacity()
+
     def test_parent_process_budgets_supervises_and_records_closed_runtime(self):
         events = []
         with patch.object(runtime, "controller_config", return_value=self.config), \

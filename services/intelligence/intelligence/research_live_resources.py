@@ -50,9 +50,13 @@ def parse_available_mib(text):
     return int(matches[0]) // 1024
 
 
+class InsufficientCapacity(ValueError):
+    """Measured memory headroom below the reviewed profile."""
+
+
 def require_capacity(profile=STANDARD, *, active=()):
     validate_profile(profile)
     available = parse_available_mib(Path("/proc/meminfo").read_text(encoding="ascii"))
     if available < profile.required(active):
-        raise ValueError("Insufficient host memory headroom for pilot")
+        raise InsufficientCapacity("Insufficient host memory headroom for pilot")
     return available
