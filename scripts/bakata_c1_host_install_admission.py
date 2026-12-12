@@ -30,6 +30,8 @@ UNITS = (
     "nginx.service",
     "cron.service",
 )
+GUARDED_UNITS = UNITS[:6]
+GUARD_DROPIN = "90-c1-package-barrier.conf"
 PROPS = ("LoadState", "ActiveState", "SubState", "Job", "UnitFileState",
          "FragmentPath", "DropInPaths", "NeedDaemonReload")
 CONTAINER_FORMAT = ('{"id":{{json .Id}},"running":{{json .State.Running}},'
@@ -57,7 +59,7 @@ def valid_digest(value):
     return isinstance(value, str) and SHA.fullmatch(value) is not None
 
 
-def validate_authorization(row, *, source, digest, machine, now):
+def validate_authorization(row, *, source, digest, machine, now, recovering=False):
     require(type(row) is dict and set(row) == {
         "schema", "host", "machine_sha256", "review", "source_commit",
         "archive_sha256", "issued_at", "expires_at", "expected"
@@ -72,7 +74,7 @@ def validate_authorization(row, *, source, digest, machine, now):
         issued = dt.datetime.fromisoformat(row["issued_at"])
         expires = dt.datetime.fromisoformat(row["expires_at"])
         valid = (issued.utcoffset() == expires.utcoffset() == now.utcoffset() == dt.timedelta(0)
-                 and issued <= now < expires
+                 and issued <= now and (recovering or now < expires)
                  and dt.timedelta(0) < expires - issued <= dt.timedelta(hours=24))
     except (TypeError, ValueError, OverflowError, AttributeError):
         valid = False
@@ -80,13 +82,16 @@ def validate_authorization(row, *, source, digest, machine, now):
     return row
 
 
-def unit_row(raw, name):
+def unit_row(raw, name, *, guarded=False):
     result = {}
     for line in raw.decode("utf-8").splitlines():
         key, sep, value = line.partition("=")
         require(sep and key in PROPS and key not in result, "host-install-unit-properties")
         result[key] = value
     require(set(result) == set(PROPS), "host-install-unit-properties")
+    expected_dropin = ("/etc/systemd/system/" + name + ".d/" + GUARD_DROPIN
+                       if guarded and name in GUARDED_UNITS else "")
+    known_nginx = "/etc/systemd/system/nginx.service.d/bakata-runtime.conf"
     require(result["LoadState"] == "loaded"
             and result["ActiveState"] == "inactive"
             and result["SubState"] == "dead"
@@ -94,8 +99,8 @@ def unit_row(raw, name):
             and result["NeedDaemonReload"] == "no"
             and result["UnitFileState"] in ("disabled", "static", "enabled", "indirect")
             and result["FragmentPath"].startswith("/")
-            and (not result["DropInPaths"] or (name == "nginx.service"
-                 and result["DropInPaths"] == "/etc/systemd/system/nginx.service.d/bakata-runtime.conf")),
+            and (result["DropInPaths"] == expected_dropin or
+                 (name == "nginx.service" and result["DropInPaths"] == known_nginx)),
             "host-install-unit-not-quiescent")
     return result
 
@@ -124,9 +129,9 @@ def collect_containers(command):
     return rows
 
 
-def collect_units(command):
+def collect_units(command, *, guarded=False):
     return {name: unit_row(command("/usr/bin/systemctl", "show",
-                                  *("--property=" + p for p in PROPS), name), name)
+                                  *("--property=" + p for p in PROPS), name), name, guarded=guarded)
             for name in UNITS}
 
 
