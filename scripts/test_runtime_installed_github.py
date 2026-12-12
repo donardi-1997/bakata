@@ -33,9 +33,11 @@ GUARD_STATE = Path("/var/lib/bakata-c1-package-barrier")
 GUARD_DIR = PACKAGE_GUARD.parent
 DISPATCHER = GUARD_DIR / "dispatch.py"
 DISPATCH_LEASE = GUARD_STATE / "dispatch.lock"
+RECOVERY_DIR = Path("/usr/local/lib/bakata-c1-recovery")
+RECOVERY_REVIEW_DIR = Path("/etc/bakata-commerce")
 RESERVED = (Path("/srv/bakata"), Path("/etc/bakata"), Path("/var/lib/bakata"),
             adapter.STATE, Path("/run/bakata-prod-runtime-adapter"), BACKUP_ROOT,
-            PACKAGE, WRAPPER, LOCK, GUARD_DIR, GUARD_STATE)
+            PACKAGE, WRAPPER, LOCK, GUARD_DIR, GUARD_STATE, RECOVERY_DIR, RECOVERY_REVIEW_DIR)
 WOO_SHA = "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09"
 CORE_PATH = "wp-content/plugins/bakata-core/bakata-core.php"
 HTTP_CORE = b"""<?php
@@ -153,6 +155,81 @@ def install_independent_guard():
     with DISPATCH_LEASE.open("xb"):
         pass
     DISPATCH_LEASE.chmod(0o600)
+
+
+def verify_provisioned_recovery():
+    """Fixed-path read-only probe on the already admitted disposable CI VM.
+
+    Must run before installing the mutable runtime. Synthetic review grants
+    no write authority; do not use this fixture on an existing host.
+    """
+    import build_c1_independent_provisioning as provisioning
+    require(not os.path.lexists(PACKAGE) and not os.path.lexists(WRAPPER),
+            "recovery-fixture-mutable-runtime-present")
+    # Git checks run as the root fixture in the hosted checkout. Restrict
+    # safe.directory to this exact checkout without changing global config.
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1",
+                                  "GIT_CONFIG_KEY_0": "safe.directory",
+                                  "GIT_CONFIG_VALUE_0": str(ROOT)}):
+        source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                         text=True, timeout=15).strip()
+        receipt, files = provisioning.plan(ROOT, source)
+    require(len(files) == 13, "recovery-fixture-provisioning-inventory")
+    RECOVERY_DIR.mkdir(mode=0o700)
+    RECOVERY_REVIEW_DIR.mkdir(mode=0o700)
+    for name in ("recovery_bootstrap.py", "recovery.zip"):
+        path = RECOVERY_DIR / name
+        raw, mode = files[str(path)]
+        with path.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fchmod(stream.fileno(), int(mode, 8))
+            os.fsync(stream.fileno())
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == receipt["files"][str(path)]["sha256"],
+                "recovery-fixture-file-drift")
+    bootstrap = RECOVERY_DIR / "recovery_bootstrap.py"
+    review = RECOVERY_REVIEW_DIR / "recovery-bundle-review.json"
+    with review.open("xb") as stream:
+        stream.write(provisioning.contract.encoded({
+            "schema": "bakata-c1-recovery-bundle-review-v1",
+            "source_commit": source,
+            "bundle_sha256": receipt["recovery_bundle_sha256"],
+            "bootstrap_sha256": receipt["files"][str(bootstrap)]["sha256"],
+            "review": "synthetic isolated read-only GitHub proof",
+        }))
+        stream.flush()
+        os.fchmod(stream.fileno(), 0o600)
+        os.fsync(stream.fileno())
+    result = subprocess.run(("/usr/bin/python3", "-I", "-S", "-B", str(bootstrap), "probe"),
+                            cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                            capture_output=True, text=True, timeout=45)
+    require(result.returncode == 0, "recovery-fixture-probe-failed:" + result.stderr[-2000:])
+    observed = json.loads(result.stdout)
+    require(observed["state"] == "recovery-modules-verified"
+            and observed["source_commit"] == source
+            and observed["bundle_sha256"] == receipt["recovery_bundle_sha256"]
+            and observed["host_archive_sha256"] == receipt["host_archive_sha256"]
+            and observed["modules"] == 19 and observed["frozen_sources"] == 59
+            and observed["native_execution_performed"] is False
+            and observed["activation_authorized"] is False,
+            "recovery-fixture-receipt-drift")
+    # A real fixed-path custody check rejects a damaged bundle before imports.
+    bundle = RECOVERY_DIR / "recovery.zip"
+    with bundle.open("ab") as stream:
+        stream.write(b"synthetic tamper")
+    denied = subprocess.run(("/usr/bin/python3", "-I", "-S", "-B", str(bootstrap), "probe"),
+                            cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                            capture_output=True, text=True, timeout=45)
+    require(denied.returncode == 2 and "recovery-bundle-binding" in denied.stderr
+            and not denied.stdout.strip(), "recovery-fixture-tamper-not-refused")
+    # The fixture is read-only and isolated; do not leave the synthetic
+    # approval or damaged bundle alongside the later runtime proof.
+    shutil.rmtree(RECOVERY_REVIEW_DIR)
+    shutil.rmtree(RECOVERY_DIR)
+    return {"source_commit": source, "host_archive_sha256": receipt["host_archive_sha256"],
+            "recovery_bundle_sha256": receipt["recovery_bundle_sha256"],
+            "fixed_path_probe_verified": True, "tamper_refused": True}
 
 
 def verify_kernel_freezer():
@@ -313,6 +390,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
             for path in RESERVED:
                 require(not os.path.lexists(path), "reserved-path-raced:" + str(path))
             filesystem_owned = True
+            recovery_evidence = verify_provisioned_recovery()
             installed = install_package()
             install_independent_guard()
             verify_loaded_dispatch_templates()
@@ -431,6 +509,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                               "dispatcher_release_verified": True,
                               "synthetic_dispatch_templates_loaded_verified": True,
                               "synthetic_kernel_freezer_verified": True,
+                              "independent_recovery_provisioning": recovery_evidence,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
