@@ -132,6 +132,7 @@ class Provisioning:
     def require_clear(self):
         path = self.target(provision.STATE)
         if fs.exists(path):
+            self.directory(path, 0o700)
             require(not any(p.name.startswith("pending.json") for p in path.iterdir()),
                     "provisioning-package-pending")
 
@@ -177,11 +178,16 @@ class Provisioning:
             rolling = self.state / "rolling-back.json"
             terminal = self.state / ("installed.json" if action == "install" else "rolled-back.json")
             marker = lambda name: (fs.encoded({"binding": self.binding, "state": name}), 0o600)
+            flags = {}
             for path, name in ((rolling, "rolling-back"),
                                (self.state / "installed.json", "installed"),
                                (self.state / "rolled-back.json", "rolled-back")):
-                require(fs.snapshot(path, LIMIT) in (None, marker(name)), "provisioning-receipt-drift")
-                fs.inspect_stage(path, (marker(name),), LIMIT)
+                value = fs.snapshot(path, LIMIT)
+                require(value in (None, marker(name)), "provisioning-receipt-drift")
+                pending = fs.inspect_stage(path, (marker(name),), LIMIT)
+                require(value is None or pending is None, "provisioning-receipt-stage-conflict")
+                flags[name] = value is not None
+            require(not flags["rolled-back"] or flags["rolling-back"], "provisioning-receipt-order")
             require(action != "install" or not any(fs.exists(p) for p in
                     (rolling, fs.stage(rolling), self.state / "rolled-back.json")),
                     "provisioning-rollback-started")
@@ -191,7 +197,12 @@ class Provisioning:
                 current = fs.snapshot(path, LIMIT)
                 require(current in (None, desired) and (not prior[name] or current == desired),
                         "provisioning-prior-drift:" + name)
-                fs.inspect_stage(path, (desired,), LIMIT)
+                staged = fs.inspect_stage(path, (desired,), LIMIT)
+                if flags["rolled-back"]:
+                    require(current == (desired if prior[name] else None) and staged is None,
+                            "provisioning-terminal-drift:" + name)
+                elif flags["installed"] and not flags["rolling-back"] and not fs.exists(fs.stage(rolling)):
+                    require(current == desired and staged is None, "provisioning-terminal-drift:" + name)
             existing_record = fs.snapshot(self.state / "locks.json", LIMIT)
             if existing_record is not None:
                 require(existing_record == (fs.encoded({"binding": self.binding,
