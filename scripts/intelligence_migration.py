@@ -20,11 +20,13 @@ from contextlib import closing
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[1]
@@ -34,10 +36,12 @@ if str(REPO / "services" / "intelligence") not in sys.path:
 from intelligence.storage import encode  # canonical JSON, shared with the ledgers
 from intelligence.dropify_catalog import unique  # duplicate JSON key rejection
 
-EXPORT_SCHEMA = "bakata-intelligence-migration-export-v1"
-IMPORT_SCHEMA = "bakata-intelligence-migration-import-v1"
-REBIND_SCHEMA = "bakata-intelligence-migration-rebind-v1"
-VERIFY_SCHEMA = "bakata-intelligence-migration-verify-v1"
+EXPORT_SCHEMA = "bakata-intelligence-migration-export-v2"
+IMPORT_SCHEMA = "bakata-intelligence-migration-import-v2"
+REBIND_SCHEMA = "bakata-intelligence-migration-rebind-v2"
+VERIFY_SCHEMA = "bakata-intelligence-migration-verify-v2"
+PENDING_SCHEMA = "bakata-binding-reconciliation-pending-v1"
+RECONCILE_SCHEMA = "bakata-binding-reconciliation-v1"
 
 COORDINATOR_APP_ID = 0x424B5233
 BRIDGE_APP_ID = 0x424B4432
@@ -50,6 +54,7 @@ RECONCILE_PREFIX = "BINDING#RECONCILE#"
 ARCHIVE_IDENTITY_FIELDS = ("archive", "archive_device", "archive_inode")
 
 MAX_JSON = 8192
+MAX_PAGE_BYTES = 262144
 MAX_RECEIPT = 1024 * 1024
 SNAPSHOT_DEADLINE = 120
 
@@ -63,7 +68,7 @@ WINDOW_PATTERNS = (
 )
 ROOT_JSON = (
     re.compile(r"retry-hold-cleared-\d+\.json"),
-    re.compile(r"binding-reconciliation\.json"),
+    re.compile(r"binding-reconciliation(-pending)?\.json"),
 )
 SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
 RUNTIME_ARTIFACTS = {".lock"}
@@ -107,7 +112,9 @@ def identity(path):
     info = path.stat()
     return {"device": info.st_dev, "inode": info.st_ino,
             "size": info.st_size, "mtime_ns": info.st_mtime_ns,
-            "mode": stat.S_IMODE(info.st_mode)}
+            "mode": stat.S_IMODE(info.st_mode),
+            "uid": getattr(info, "st_uid", 0), "gid": getattr(info, "st_gid", 0),
+            "nlink": info.st_nlink}
 
 
 def _no_symlink(path):
@@ -138,10 +145,68 @@ def _private_file(path):
     info = path.stat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Regular file required: {path}")
+    if info.st_nlink != 1:
+        raise ValueError(f"Hardlinked durable record refused: {path}")
     if os.name == "posix":
-        if (not _owner_ok(info) or stat.S_IMODE(info.st_mode) & 0o077
-                or info.st_nlink != 1):
+        if not _owner_ok(info) or stat.S_IMODE(info.st_mode) & 0o077:
             raise ValueError(f"Private regular file required: {path}")
+    return path
+
+
+def _durable_file(path, relpath):
+    """Private durable record; the abandoned ledger may keep group read."""
+    path = _no_symlink(path)
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Regular file required: {path}")
+    if info.st_nlink != 1:
+        raise ValueError(f"Hardlinked durable record refused: {path}")
+    if os.name == "posix":
+        if not _owner_ok(info):
+            raise ValueError(f"Private regular file required: {path}")
+        target_mode(relpath, info.st_mode)
+    return path
+
+
+MAX_RELPATH = 1024
+WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(
+    f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10))}
+
+
+def _safe_relpath(value):
+    """Closed relative POSIX path; refuses traversal and Windows aliases."""
+    if not isinstance(value, str) or not value or len(value) > MAX_RELPATH:
+        raise ValueError("Invalid relative path")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError(f"Control character in path: {value!r}")
+    if "\\" in value or ":" in value or value.startswith(("/", "~")):
+        raise ValueError(f"Unsafe path syntax: {value!r}")
+    pure = PurePosixPath(value)
+    if pure.is_absolute() or str(pure) != value:
+        raise ValueError(f"Non-canonical relative path: {value!r}")
+    for part in pure.parts:
+        if part in ("", ".", ".."):
+            raise ValueError(f"Traversal component in path: {value!r}")
+        if part.endswith((".", " ")):
+            raise ValueError(f"Windows-ambiguous path component: {value!r}")
+        if part.split(".")[0].lower() in WINDOWS_RESERVED:
+            raise ValueError(f"Windows reserved path component: {value!r}")
+    return value
+
+
+def _no_symlink_ancestors(path, base):
+    path, base = Path(path), Path(base)
+    try:
+        relative = path.relative_to(base)
+    except ValueError:
+        raise ValueError("Path escapes its base") from None
+    current = base
+    for part in relative.parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Symlink ancestor refused: {current}")
+    if path.is_symlink():
+        raise ValueError(f"Symlink refused: {path}")
     return path
 
 
@@ -150,18 +215,30 @@ def _overlaps(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
-def _fresh_directory(path):
-    path = Path(path)
-    if path.is_symlink():
-        raise ValueError("Private output directory required")
-    if path.exists():
-        if not path.is_dir() or any(path.iterdir()):
-            raise ValueError("Fresh empty output directory required")
-    else:
-        path.mkdir(mode=0o700)
+def _staging_directory(final):
+    """Private sibling staging directory; the final path must not exist."""
+    final = Path(final)
+    if os.path.lexists(final):
+        raise ValueError("Fresh final destination required")
+    if not final.parent.is_dir():
+        raise ValueError("Existing parent directory required")
+    staging = Path(tempfile.mkdtemp(prefix=f".{final.name}.staging-", dir=final.parent))
     if os.name == "posix":
-        os.chmod(path, 0o700)
-    return _private_directory(path)
+        os.chmod(staging, 0o700)
+    return _private_directory(staging)
+
+
+def _publish_directory(staging, final):
+    staging, final = Path(staging), Path(final)
+    if os.path.lexists(final):
+        raise ValueError("Final destination appeared; refusing to replace it")
+    os.rename(staging, final)
+    _fsync_directory(final.parent)
+
+
+def _discard_staging(staging):
+    if staging is not None and os.path.lexists(staging):
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _fsync_directory(path):
@@ -224,6 +301,21 @@ def _load_json(path, limit=MAX_JSON):
     return value
 
 
+def _validate_json_record(path, relpath):
+    """Canonical operator records; raw supplier pages only need valid JSON."""
+    if re.fullmatch(r"page-\d{3}\.json", Path(relpath).name):
+        path = _private_file(path)
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_PAGE_BYTES + 1)
+        if len(raw) > MAX_PAGE_BYTES:
+            raise ValueError(f"Supplier page is too large: {relpath}")
+        value = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(value, dict):
+            raise ValueError(f"Supplier page is not a JSON object: {relpath}")
+        return value
+    return _load_json(path)
+
+
 def _canonical(value):
     return encode(value).encode("utf-8")
 
@@ -233,9 +325,69 @@ def _digest(value):
 
 
 def _write_receipt(path, value):
+    """Write a receipt into a private staging tree (not yet published)."""
     raw = _canonical(value) + b"\n"
     _write_new(path, raw, 0o600)
     return hashlib.sha256(raw).hexdigest()
+
+
+def _publish_record(path, value):
+    """Atomically publish one immutable receipt without overwriting evidence."""
+    path = Path(path)
+    raw = _canonical(value) + b"\n"
+    fd, temporary = tempfile.mkstemp(prefix=".publish-", dir=path.parent)
+    temporary = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name == "posix":
+            os.chmod(temporary, 0o600)
+        os.link(temporary, path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _cleanup_publish_temps(root):
+    """Remove only uncommitted atomic-publish temporaries from a crash."""
+    root = Path(root)
+    removed = []
+    for path in sorted(root.glob(".publish-*")):
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+            removed.append(path.name)
+    if removed:
+        _fsync_directory(root)
+    return removed
+
+
+def _tree_inventory(root, archive):
+    """Exact path/identity/content inventory used to detect any mutation."""
+    root, archive = Path(root), Path(archive)
+    inventory = {}
+    for current, directories, files in os.walk(root, followlinks=False):
+        directories.sort()
+        files.sort()
+        current_path = Path(current)
+        if current_path.is_symlink():
+            raise ValueError(f"Symlink refused: {current_path}")
+        relative = current_path.relative_to(root).as_posix()
+        inventory["root/" + ("" if relative == "." else relative + "/")] = identity(current_path)
+        for name in directories:
+            if (current_path / name).is_symlink():
+                raise ValueError(f"Symlink refused: {current_path / name}")
+        for name in files:
+            path = current_path / name
+            if path.is_symlink():
+                raise ValueError(f"Symlink refused: {path}")
+            inventory["root/" + path.relative_to(root).as_posix()] = {
+                "metadata": identity(path), "sha256": sha256_file(path)}
+    inventory["archive/" + archive.name] = {
+        "metadata": identity(archive), "sha256": sha256_file(archive)}
+    return inventory
 
 
 # ---------------------------------------------------------------------------
@@ -279,8 +431,22 @@ def _row_bytes(row):
     return b"\x1f".join(len(part).to_bytes(8, "big") + part for part in parts)
 
 
+def _table_digest(db, name):
+    total = 0
+    rows = 0
+    for row in db.execute('SELECT * FROM "' + name.replace('"', '""') + '"'):
+        total = (total + int.from_bytes(
+            hashlib.sha256(_row_bytes(row)).digest(), "big")) % (1 << 256)
+        rows += 1
+    return {"rows": rows, "multiset_sha256": f"{total:064x}"}
+
+
 def logical_digest(db):
-    """Order-independent content digest (multiset sum), including schema."""
+    """Order-independent content digest (multiset sum), including schema.
+
+    ``sqlite_sequence`` is internal but it is durable content: the
+    AUTOINCREMENT high-water mark must not be lost by a migration.
+    """
     objects = db.execute(
         "SELECT type,name,tbl_name,sql FROM sqlite_master "
         "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").fetchall()
@@ -289,34 +455,26 @@ def logical_digest(db):
     for (name,) in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
-        total = 0
-        rows = 0
-        for row in db.execute('SELECT * FROM "' + name.replace('"', '""') + '"'):
-            total = (total + int.from_bytes(
-                hashlib.sha256(_row_bytes(row)).digest(), "big")) % (1 << 256)
-            rows += 1
-        tables[name] = {"rows": rows, "multiset_sha256": f"{total:064x}"}
+        tables[name] = _table_digest(db, name)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                  "AND name='sqlite_sequence'").fetchone():
+        tables["sqlite_sequence"] = _table_digest(db, "sqlite_sequence")
     return {"schema_sha256": schema, "tables": tables}
 
 
-def _snapshot(source, destination, *, ledger=False):
+def _snapshot(source, destination, *, relpath="record"):
     """Copy one SQLite database with the online backup API.
 
     The source is opened read-only and must be quiesced (no hot journal/WAL).
     The destination must not exist.  Logical content is re-verified after the
     copy, so a different file layout is expected but different data is not.
     """
-    source = _no_symlink(source)
+    source = _durable_file(source, relpath)
     info = source.stat()
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"Regular file required: {source}")
-    if os.name == "posix":
-        if not _owner_ok(info) or info.st_nlink != 1:
-            raise ValueError(f"Private regular file required: {source}")
-        target_mode("ledger.sqlite" if ledger else "record", info.st_mode)
     for suffix in SQLITE_SIDECARS:
         if os.path.lexists(str(source) + suffix):
             raise ValueError(f"Quiesce the source first; found {suffix} sidecar")
+    source_identity = identity(source)
     destination = Path(destination)
     if os.path.lexists(destination):
         raise ValueError("Fresh SQLite destination required")
@@ -337,6 +495,11 @@ def _snapshot(source, destination, *, ledger=False):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("SQLite snapshot deadline")
             src.backup(dst, pages=256, progress=progress, sleep=0.05)
+    if identity(source) != source_identity:
+        raise ValueError("Source changed during SQLite snapshot")
+    for suffix in SQLITE_SIDECARS:
+        if os.path.lexists(str(source) + suffix):
+            raise ValueError(f"Source sidecar appeared during snapshot: {suffix}")
     with closing(_open_read_only(destination)) as check:
         check.execute("PRAGMA query_only=ON")
         destination_header = _sqlite_header(check)
@@ -348,7 +511,7 @@ def _snapshot(source, destination, *, ledger=False):
                     source_header["journal_mode"])):
             raise ValueError("SQLite snapshot differs from its source")
     if os.name == "posix":
-        os.chmod(destination, 0o600)
+        os.chmod(destination, target_mode(relpath, info.st_mode))
     _fsync_directory(destination.parent)
     return {"source": source_header, "destination": destination_header,
             "logical_digest": source_digest}
@@ -433,6 +596,15 @@ def _classify(relpath):
     raise ValueError(f"Unexpected durable file; inspect before migrating: {relpath}")
 
 
+def _classify_package(relpath):
+    """Classify a package path (root/... or archive/bridge.sqlite)."""
+    if relpath == "archive/bridge.sqlite":
+        return "sqlite", "bridge"
+    if relpath.startswith("root/"):
+        return _classify(relpath[len("root/"):])
+    raise ValueError(f"Package path outside root/archive: {relpath}")
+
+
 def _refuse_hot_sidecars(path):
     path = Path(path)
     if path.is_dir():
@@ -473,16 +645,27 @@ def _scan_tree(root):
     return allowed, excluded
 
 
+def _abandoned_ledger(relpath):
+    parts = PurePosixPath(relpath).parts
+    return (bool(parts) and parts[-1] == "ledger.sqlite"
+            and re.fullmatch(r"abandoned-\d{4}-\d+", parts[0]) is not None)
+
+
 def target_mode(relpath, source_mode, *, posix=None):
-    """Private mode policy; the historical pilot ledger keeps 0640 exactly."""
+    """Private mode policy.
+
+    The historical abandoned pilot ledger keeps its 0640 group-read exactly.
+    Everything else must be 0600; no general 0640 exception is accepted.
+    """
     posix = os.name == "posix" if posix is None else posix
     perm = stat.S_IMODE(source_mode)
+    abandoned = _abandoned_ledger(relpath)
     if not posix:
-        return 0o640 if Path(relpath).name == "ledger.sqlite" else 0o600
+        return 0o640 if abandoned else 0o600
     if perm & 0o111:
         raise ValueError(f"Executable durable record refused: {relpath}")
-    if Path(relpath).name == "ledger.sqlite":
-        if perm & 0o020 or perm & 0o007:
+    if abandoned:
+        if perm & 0o027:
             raise ValueError(f"Unsafe historical ledger mode: {relpath}")
     elif perm & 0o077:
         raise ValueError(f"Private durable record required: {relpath}")
@@ -747,87 +930,123 @@ def inspect_source(root, archive, *, expect=None):
 # ---------------------------------------------------------------------------
 # Export
 
+def _stable_inventory(before, root, archive):
+    after = _tree_inventory(root, archive)
+    if after != before:
+        changed = sorted(set(before) ^ set(after)) or [
+            key for key in before if before[key] != after.get(key)]
+        raise ValueError("Source tree changed during export: "
+                         + ", ".join(changed[:5]))
+    return after
+
+
 def export_package(root, archive, output, *, now, expect=None):
     now = _now(now)
     source = inspect_source(root, archive, expect=expect)
     if _overlaps(output, root) or _overlaps(output, archive.parent):
         raise ValueError("Output must be disjoint from the source")
-    output = _fresh_directory(output)
-    package_root = output / "root"
-    package_archive = output / "archive"
-    package_root.mkdir(mode=0o700)
-    package_archive.mkdir(mode=0o700)
-    files = []
+    inventory_before = _tree_inventory(root, archive)
+    staging = _staging_directory(output)
+    try:
+        package_root = staging / "root"
+        package_archive = staging / "archive"
+        package_root.mkdir(mode=0o700)
+        package_archive.mkdir(mode=0o700)
+        files = []
 
-    records, excluded = _scan_tree(root)
-    for record in records:
-        source_path = root / record["path"]
-        destination = package_root / record["path"]
-        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if record["kind"] == "sqlite":
-            result = _snapshot(source_path, destination,
-                               ledger=record["detail"] == "pilot-ledger")
-            mode = target_mode(record["path"], source_path.stat().st_mode)
-            if os.name == "posix":
-                os.chmod(destination, mode)
-            files.append({"path": "root/" + record["path"], "kind": "sqlite",
-                          "detail": record["detail"], "size": destination.stat().st_size,
-                          "sha256": sha256_file(destination), "mode": f"{mode:04o}",
-                          "source_sha256": sha256_file(source_path),
-                          "source_identity": identity(source_path),
-                          "logical_digest": result["logical_digest"]})
-        else:
-            raw = source_path.read_bytes()
-            mode = target_mode(record["path"], source_path.stat().st_mode)
-            _write_new(destination, raw, mode)
-            files.append({"path": "root/" + record["path"], "kind": "json",
-                          "detail": record["detail"], "size": len(raw),
-                          "sha256": hashlib.sha256(raw).hexdigest(),
-                          "mode": f"{mode:04o}",
-                          "source_sha256": hashlib.sha256(raw).hexdigest(),
-                          "source_identity": identity(source_path)})
+        records, excluded = _scan_tree(root)
+        for record in records:
+            source_path = root / record["path"]
+            metadata_before = identity(source_path)
+            destination = package_root / record["path"]
+            destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if record["kind"] == "sqlite":
+                result = _snapshot(source_path, destination,
+                                   relpath=record["path"])
+                mode = target_mode(record["path"], metadata_before["mode"])
+                if os.name == "posix":
+                    os.chmod(destination, mode)
+                entry = {"path": "root/" + record["path"], "kind": "sqlite",
+                         "detail": record["detail"],
+                         "size": destination.stat().st_size,
+                         "sha256": sha256_file(destination), "mode": f"{mode:04o}",
+                         "source_sha256": sha256_file(source_path),
+                         "logical_digest": result["logical_digest"]}
+            else:
+                _durable_file(source_path, record["path"])
+                raw = source_path.read_bytes()
+                mode = target_mode(record["path"], metadata_before["mode"])
+                _write_new(destination, raw, mode)
+                entry = {"path": "root/" + record["path"], "kind": "json",
+                         "detail": record["detail"], "size": len(raw),
+                         "sha256": hashlib.sha256(raw).hexdigest(),
+                         "mode": f"{mode:04o}",
+                         "source_sha256": hashlib.sha256(raw).hexdigest()}
+            metadata_after = identity(source_path)
+            if metadata_after != metadata_before:
+                raise ValueError(f"Source record changed during export: {record['path']}")
+            entry["source_identity_before"] = metadata_before
+            entry["source_identity_after"] = metadata_after
+            files.append(entry)
 
-    bridge_destination = package_archive / "bridge.sqlite"
-    bridge_result = _snapshot(archive, bridge_destination)
-    bridge_mode = target_mode("bridge.sqlite", archive.stat().st_mode)
-    if os.name == "posix":
-        os.chmod(bridge_destination, bridge_mode)
-    files.append({"path": "archive/bridge.sqlite", "kind": "sqlite", "detail": "bridge",
-                  "size": bridge_destination.stat().st_size,
-                  "sha256": sha256_file(bridge_destination),
-                  "mode": f"{bridge_mode:04o}", "source_sha256": sha256_file(archive),
-                  "source_identity": identity(archive),
-                  "logical_digest": bridge_result["logical_digest"]})
+        bridge_metadata_before = identity(archive)
+        bridge_destination = package_archive / "bridge.sqlite"
+        bridge_result = _snapshot(archive, bridge_destination)
+        bridge_mode = target_mode("bridge.sqlite", bridge_metadata_before["mode"])
+        if os.name == "posix":
+            os.chmod(bridge_destination, bridge_mode)
+        if identity(archive) != bridge_metadata_before:
+            raise ValueError("Archive changed during export")
+        files.append({"path": "archive/bridge.sqlite", "kind": "sqlite",
+                      "detail": "bridge",
+                      "size": bridge_destination.stat().st_size,
+                      "sha256": sha256_file(bridge_destination),
+                      "mode": f"{bridge_mode:04o}",
+                      "source_sha256": sha256_file(archive),
+                      "source_identity_before": bridge_metadata_before,
+                      "source_identity_after": identity(archive),
+                      "logical_digest": bridge_result["logical_digest"]})
 
-    receipt = {
-        "schema": EXPORT_SCHEMA, "created_at": now,
-        "tool": {"name": "intelligence_migration", "version": 1},
-        "source": {
-            "root": str(root.resolve()), "archive": str(archive.resolve()),
-            "coordinator_identity": source["coordinator_identity"],
-            "archive_identity": source["archive_identity"],
-            "checkpoint_sha256": hashlib.sha256(
-                source["checkpoint"]["raw"].encode("utf-8")).hexdigest(),
-            "archive_logical_digest": bridge_result["logical_digest"],
-            "archive_file_sha256": sha256_file(archive),
-        },
-        "binding": {
-            "checkpoint_archive": source["checkpoint"]["state"]["archive"],
-            "checkpoint_device": source["checkpoint"]["state"]["archive_device"],
-            "checkpoint_inode": source["checkpoint"]["state"]["archive_inode"],
-            "observed_device": source["archive_identity"]["device"],
-            "observed_inode": source["archive_identity"]["inode"],
-            "source_verified": True,
-        },
-        "preserved": source["preserved"],
-        "windows": {"adopted": source["adopted"], "abandoned": source["abandoned"]},
-        "files": files, "excluded": excluded,
-        "inert": {"reader_activated": False, "timer_touched": False,
-                  "service_touched": False, "policy_touched": False,
-                  "provider_calls": 0, "intelligence_transferred": False},
-    }
-    receipt_sha = _write_receipt(output / "export-receipt.json", receipt)
-    return {**receipt, "receipt_sha256": receipt_sha}
+        inventory_after = _stable_inventory(inventory_before, root, archive)
+        receipt = {
+            "schema": EXPORT_SCHEMA, "created_at": now,
+            "tool": {"name": "intelligence_migration", "version": 2},
+            "source": {
+                "root": str(root.resolve()), "archive": str(archive.resolve()),
+                "coordinator_identity": source["coordinator_identity"],
+                "archive_identity": source["archive_identity"],
+                "checkpoint_sha256": hashlib.sha256(
+                    source["checkpoint"]["raw"].encode("utf-8")).hexdigest(),
+                "archive_logical_digest": bridge_result["logical_digest"],
+                "archive_file_sha256": sha256_file(archive),
+            },
+            "binding": {
+                "checkpoint_archive": source["checkpoint"]["state"]["archive"],
+                "checkpoint_device": source["checkpoint"]["state"]["archive_device"],
+                "checkpoint_inode": source["checkpoint"]["state"]["archive_inode"],
+                "observed_device": source["archive_identity"]["device"],
+                "observed_inode": source["archive_identity"]["inode"],
+                "source_verified": True,
+            },
+            "source_stability": {
+                "stable": True, "entries": len(inventory_before),
+                "before_sha256": _digest(inventory_before),
+                "after_sha256": _digest(inventory_after),
+            },
+            "preserved": source["preserved"],
+            "windows": {"adopted": source["adopted"],
+                        "abandoned": source["abandoned"]},
+            "files": files, "excluded": excluded,
+            "inert": {"reader_activated": False, "timer_touched": False,
+                      "service_touched": False, "policy_touched": False,
+                      "provider_calls": 0, "intelligence_transferred": False},
+        }
+        receipt_sha = _write_receipt(staging / "export-receipt.json", receipt)
+        _publish_directory(staging, output)
+        staging = None
+        return {**receipt, "receipt_sha256": receipt_sha}
+    finally:
+        _discard_staging(staging)
 
 
 # ---------------------------------------------------------------------------
@@ -840,21 +1059,195 @@ def _read_receipt(path, schema):
     return receipt
 
 
-def _verify_package(package, receipt):
-    package = _private_directory(package)
-    expected = {}
-    for item in receipt["files"]:
-        relpath = item.get("path")
-        if not isinstance(relpath, str):
-            raise ValueError("Invalid package file entry")
-        path = package / relpath
-        if not path.is_file() or path.is_symlink():
-            raise ValueError(f"Package file missing: {relpath}")
-        raw_sha = sha256_file(path)
-        if raw_sha != item["sha256"] or path.stat().st_size != item["size"]:
-            raise ValueError(f"Package file changed: {relpath}")
-        expected[relpath] = item
+IDENTITY_FIELDS = {"device", "inode", "size", "mtime_ns", "mode", "uid", "gid", "nlink"}
+FILE_BASE_FIELDS = {"path", "kind", "detail", "size", "sha256", "mode",
+                    "source_sha256", "source_identity_before", "source_identity_after"}
+EXPORT_TOP_FIELDS = {"schema", "created_at", "tool", "source", "binding",
+                     "source_stability", "preserved", "windows", "files",
+                     "excluded", "inert"}
+PRESERVED_FIELDS = {"state", "active", "windows", "window_receipts",
+                    "adopted_windows", "abandoned_windows", "next_page",
+                    "pages_completed", "unique_products", "budget_charged",
+                    "requests_observed", "retry_hold_present", "retry_hold_reason",
+                    "archive_pages", "archive_observations", "archive_identities",
+                    "archive_next_page", "store"}
+INERT_FIELDS = {"reader_activated", "timer_touched", "service_touched",
+                "policy_touched", "provider_calls", "intelligence_transferred"}
+
+
+def _hex64(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _validate_identity(value):
+    if not isinstance(value, dict) or set(value) != IDENTITY_FIELDS:
+        raise ValueError("Invalid identity metadata")
+    if any(type(value[name]) is not int or value[name] < 0 for name in IDENTITY_FIELDS):
+        raise ValueError("Invalid identity metadata")
+    return value
+
+
+def _validate_export_receipt(receipt):
+    if not isinstance(receipt, dict) or set(receipt) != EXPORT_TOP_FIELDS:
+        raise ValueError("Unexpected export receipt schema")
+    if receipt["schema"] != EXPORT_SCHEMA:
+        raise ValueError("Unexpected export receipt version")
+    if type(receipt["created_at"]) is not int or receipt["created_at"] < 0:
+        raise ValueError("Invalid export timestamp")
+    if receipt["tool"] != {"name": "intelligence_migration", "version": 2}:
+        raise ValueError("Unexpected export tool identity")
+    source = receipt["source"]
+    if not isinstance(source, dict) or set(source) != {
+            "root", "archive", "coordinator_identity", "archive_identity",
+            "checkpoint_sha256", "archive_logical_digest", "archive_file_sha256"}:
+        raise ValueError("Invalid export source record")
+    if not all(isinstance(source[name], str) for name in ("root", "archive")) \
+            or not Path(source["root"]).is_absolute() or not Path(source["archive"]).is_absolute():
+        raise ValueError("Absolute source paths required")
+    for name in ("checkpoint_sha256", "archive_file_sha256"):
+        if not _hex64(source[name]):
+            raise ValueError("Invalid source digest")
+    if not isinstance(source["archive_logical_digest"], dict):
+        raise ValueError("Invalid archive logical digest")
+    _validate_identity(source["coordinator_identity"])
+    _validate_identity(source["archive_identity"])
+
+    binding = receipt["binding"]
+    if not isinstance(binding, dict) or set(binding) != {
+            "checkpoint_archive", "checkpoint_device", "checkpoint_inode",
+            "observed_device", "observed_inode", "source_verified"}:
+        raise ValueError("Invalid binding record")
+    if not isinstance(binding["checkpoint_archive"], str) \
+            or any(type(binding[name]) is not int or binding[name] < 0 for name in (
+                "checkpoint_device", "checkpoint_inode", "observed_device", "observed_inode")) \
+            or binding["source_verified"] is not True:
+        raise ValueError("Invalid binding record")
+
+    stability = receipt["source_stability"]
+    if not isinstance(stability, dict) or set(stability) != {
+            "stable", "entries", "before_sha256", "after_sha256"} \
+            or stability["stable"] is not True \
+            or type(stability["entries"]) is not int or stability["entries"] < 1 \
+            or not _hex64(stability["before_sha256"]) \
+            or stability["before_sha256"] != stability["after_sha256"]:
+        raise ValueError("Invalid source stability record")
+
+    preserved = receipt["preserved"]
+    if not isinstance(preserved, dict) or set(preserved) != PRESERVED_FIELDS:
+        raise ValueError("Invalid preserved census summary")
+    if preserved["active"] is not None or not isinstance(preserved["state"], str):
+        raise ValueError("Invalid preserved census state")
+    for name in ("windows", "window_receipts", "adopted_windows", "abandoned_windows",
+                 "pages_completed", "unique_products", "budget_charged",
+                 "archive_pages", "archive_observations", "archive_identities",
+                 "archive_next_page"):
+        if type(preserved[name]) is not int or preserved[name] < 0:
+            raise ValueError("Invalid preserved census count")
+    if preserved["next_page"] is not None and (
+            type(preserved["next_page"]) is not int or preserved["next_page"] < 1):
+        raise ValueError("Invalid preserved next page")
+    if type(preserved["retry_hold_present"]) is not bool \
+            or (preserved["retry_hold_reason"] is not None
+                and not isinstance(preserved["retry_hold_reason"], str)) \
+            or (preserved["store"] is not None and not isinstance(preserved["store"], str)) \
+            or (preserved["requests_observed"] is not None
+                and type(preserved["requests_observed"]) is not int):
+        raise ValueError("Invalid preserved census fields")
+
+    windows = receipt["windows"]
+    if not isinstance(windows, dict) or set(windows) != {"adopted", "abandoned"} \
+            or not isinstance(windows["adopted"], list) \
+            or not isinstance(windows["abandoned"], list) \
+            or len(windows["adopted"]) != preserved["adopted_windows"] \
+            or len(windows["abandoned"]) != preserved["abandoned_windows"]:
+        raise ValueError("Invalid window inventory")
+    if not isinstance(receipt["files"], list) or not receipt["files"]:
+        raise ValueError("Export receipt has no files")
+    if not isinstance(receipt["excluded"], list):
+        raise ValueError("Invalid exclusions")
+    inert = receipt["inert"]
+    if not isinstance(inert, dict) or set(inert) != INERT_FIELDS \
+            or any(value is not False and value != 0 for value in inert.values()):
+        raise ValueError("Export receipt is not inert")
+    return receipt
+
+
+def _package_inventory(package):
+    inventory = {}
     for current, directories, files in os.walk(package, followlinks=False):
+        directories.sort()
+        files.sort()
+        for name in files:
+            path = _no_symlink(Path(current) / name)
+            relpath = path.relative_to(package).as_posix()
+            metadata = identity(path)
+            if metadata["nlink"] != 1:
+                raise ValueError(f"Hardlinked package record: {relpath}")
+            inventory[relpath] = {"metadata": metadata,
+                                  "sha256": sha256_file(path)}
+    return inventory
+
+
+def _verify_package(package, receipt):
+    """Closed-path, hardened package verification; performs no writes."""
+    package = _private_directory(package)
+    _validate_export_receipt(receipt)
+    expected = {}
+    seen_inodes = set()
+    for item in receipt["files"]:
+        if not isinstance(item, dict) or not FILE_BASE_FIELDS <= set(item):
+            raise ValueError("Invalid package file entry")
+        extra = set(item) - FILE_BASE_FIELDS
+        if item.get("kind") == "sqlite":
+            if extra != {"logical_digest"}:
+                raise ValueError("Invalid SQLite package entry")
+        elif extra:
+            raise ValueError("Invalid package file entry")
+        relpath = _safe_relpath(item["path"])
+        if relpath in expected:
+            raise ValueError(f"Duplicate package path: {relpath}")
+        kind, detail = _classify_package(relpath)
+        if kind == "excluded" or kind != item["kind"] or detail != item["detail"]:
+            raise ValueError(f"Package path does not match its declared role: {relpath}")
+        if not _hex64(item["sha256"]) or not _hex64(item["source_sha256"]):
+            raise ValueError("Invalid package digest")
+        if type(item["size"]) is not int or item["size"] < 0:
+            raise ValueError("Invalid package size")
+        if not isinstance(item["mode"], str) or re.fullmatch(r"[0-7]{4}", item["mode"]) is None:
+            raise ValueError("Invalid package mode metadata")
+        before = _validate_identity(item["source_identity_before"])
+        after = _validate_identity(item["source_identity_after"])
+        if before != after:
+            raise ValueError(f"Source record changed during export: {relpath}")
+        path = package / relpath
+        _no_symlink_ancestors(path, package)
+        _durable_file(path, relpath)
+        info = path.stat()
+        inode = (info.st_dev, info.st_ino)
+        if inode in seen_inodes:
+            raise ValueError("Hardlinked package entries are ambiguous")
+        seen_inodes.add(inode)
+        mode = target_mode(relpath, info.st_mode)
+        if os.name == "posix" and item["mode"] != f"{mode:04o}":
+            raise ValueError(f"Receipt mode differs from package policy: {relpath}")
+        if info.st_size != item["size"] or sha256_file(path) != item["sha256"]:
+            raise ValueError(f"Package file changed: {relpath}")
+        if item["kind"] == "sqlite":
+            metadata = inspect_sqlite(path, relpath)
+            if metadata["logical_digest"] != item["logical_digest"]:
+                raise ValueError(f"Package SQLite content differs: {relpath}")
+        else:
+            _validate_json_record(path, relpath)
+        expected[relpath] = item
+
+    allowed_directories = {Path(".")}
+    for relpath in expected:
+        for parent in PurePosixPath(relpath).parents:
+            allowed_directories.add(Path(str(parent)))
+    for current, directories, files in os.walk(package, followlinks=False):
+        relative = Path(current).relative_to(package)
+        if relative not in allowed_directories:
+            raise ValueError(f"Unexpected package directory: {relative.as_posix()}")
         for name in directories:
             if (Path(current) / name).is_symlink():
                 raise ValueError("Package symlink refused")
@@ -864,98 +1257,147 @@ def _verify_package(package, receipt):
                 continue
             if relpath not in expected:
                 raise ValueError(f"Unexpected package file: {relpath}")
+
+    receipt_path = package / "export-receipt.json"
+    _private_file(receipt_path)
+    if receipt_path.stat().st_nlink != 1:
+        raise ValueError("Hardlinked manifest refused")
+
+    excluded = set()
+    for entry in receipt["excluded"]:
+        if not isinstance(entry, dict) or set(entry) != {"path", "reason"}:
+            raise ValueError("Invalid exclusion record")
+        relpath = _safe_relpath(entry["path"])
+        if relpath in excluded:
+            raise ValueError("Duplicate exclusion record")
+        excluded.add(relpath)
+        kind, reason = _classify(relpath)
+        if kind != "excluded" or reason != entry["reason"]:
+            raise ValueError("Exclusion record does not match policy")
+        if os.path.lexists(package / relpath):
+            raise ValueError(f"Excluded secret/PKI present in package: {relpath}")
     return expected
 
 
-def import_package(package, destination, *, now):
+def import_package(package, destination, *, now, expect_export_sha256):
+    """Inert import into a new destination, staged and atomically published.
+
+    ``expect_export_sha256`` is the externally pinned digest of
+    ``export-receipt.json`` (approval/BAB), never taken from the package itself.
+    """
     now = _now(now)
+    if not _hex64(expect_export_sha256):
+        raise ValueError("Explicit externally pinned manifest sha256 required")
     package = _private_directory(package)
     receipt_path = package / "export-receipt.json"
-    receipt = _read_receipt(receipt_path, EXPORT_SCHEMA)
     receipt_sha = sha256_file(receipt_path)
+    if receipt_sha != expect_export_sha256:
+        raise ValueError("Externally pinned manifest differs from the package receipt")
+    receipt = _read_receipt(receipt_path, EXPORT_SCHEMA)
     expected = _verify_package(package, receipt)
     if (_overlaps(destination, package)
             or _overlaps(destination, receipt["source"]["root"])
             or _overlaps(destination, Path(receipt["source"]["archive"]).parent)):
         raise ValueError("Destination must be disjoint from package and source")
-    destination = _fresh_directory(destination)
-    destination_root = destination / "root"
-    destination_archive = destination / "archive"
-    destination_root.mkdir(mode=0o700)
-    destination_archive.mkdir(mode=0o700)
+    if os.path.lexists(destination):
+        raise ValueError("Fresh final destination required")
+    package_inventory = _package_inventory(package)
+    staging = _staging_directory(destination)
+    try:
+        staging_root = staging / "root"
+        staging_archive = staging / "archive"
+        staging_root.mkdir(mode=0o700)
+        staging_archive.mkdir(mode=0o700)
+        copied = []
+        for relpath, item in sorted(expected.items()):
+            source = package / relpath
+            before = identity(source)
+            target = staging / relpath
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _no_symlink_ancestors(target, staging)
+            mode = target_mode(relpath, before["mode"])
+            _copy_new(source, target, mode)
+            if identity(source) != before:
+                raise ValueError(f"Package record changed during import: {relpath}")
+            if sha256_file(target) != item["sha256"]:
+                raise ValueError(f"Imported file differs: {relpath}")
+            destination_identity = identity(target)
+            if os.name == "posix" and destination_identity["mode"] != mode:
+                raise ValueError(f"Imported mode differs from policy: {relpath}")
+            copied.append({"path": relpath, "sha256": item["sha256"],
+                           "size": item["size"], "mode": f"{mode:04o}",
+                           "source_identity": before,
+                           "destination_identity": destination_identity})
+        if _package_inventory(package) != package_inventory:
+            raise ValueError("Package tree changed during import")
 
-    copied = []
-    for relpath, item in sorted(expected.items()):
-        source = package / relpath
-        target = destination / relpath
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        mode = int(item["mode"], 8)
-        _copy_new(source, target, mode)
-        if sha256_file(target) != item["sha256"]:
-            raise ValueError(f"Imported file differs: {relpath}")
-        copied.append({"path": relpath, "sha256": item["sha256"],
-                       "size": item["size"], "mode": item["mode"],
-                       "source_identity": identity(source),
-                       "destination_identity": identity(target)})
+        coordinator = staging_root / "coordinator.sqlite"
+        bridge = staging_archive / "bridge.sqlite"
+        checkpoint = read_checkpoint(coordinator)
+        if checkpoint["raw"] != _checkpoint_raw(package / "root" / "coordinator.sqlite"):
+            raise ValueError("Imported checkpoint payload changed")
+        if checkpoint["state"]["archive"] != receipt["binding"]["checkpoint_archive"] \
+                or (checkpoint["state"]["archive_device"],
+                    checkpoint["state"]["archive_inode"]) \
+                != (receipt["binding"]["checkpoint_device"],
+                    receipt["binding"]["checkpoint_inode"]):
+            raise ValueError("Imported binding is not the recorded source binding")
+        if checkpoint["reconciliations"]:
+            raise ValueError("Imported ledger already contains a binding reconciliation")
 
-    coordinator = destination_root / "coordinator.sqlite"
-    bridge = destination_archive / "bridge.sqlite"
-    checkpoint = read_checkpoint(coordinator)
-    if checkpoint["raw"] != _checkpoint_raw(package / "root" / "coordinator.sqlite"):
-        raise ValueError("Imported checkpoint payload changed")
-    if checkpoint["state"]["archive"] != receipt["binding"]["checkpoint_archive"] \
-            or (checkpoint["state"]["archive_device"], checkpoint["state"]["archive_inode"]) \
-            != (receipt["binding"]["checkpoint_device"], receipt["binding"]["checkpoint_inode"]):
-        raise ValueError("Imported binding is not the recorded source binding")
-    if checkpoint["reconciliations"]:
-        raise ValueError("Imported ledger already contains a binding reconciliation")
+        adopted, abandoned = _window_inventory(staging_root, checkpoint)
+        store = _window_store(staging_root, [item["window"] for item in adopted])
+        archive_summary = _archive_summary(bridge, store)
+        preserved = _check_invariants(
+            _checkpoint_summary(checkpoint, archive_summary, adopted, abandoned))
+        if preserved != receipt["preserved"]:
+            raise ValueError("Imported census summary differs from the export receipt")
+        coordinator_meta = inspect_sqlite(coordinator, "coordinator.sqlite")
+        exported = {item["path"]: item for item in receipt["files"]}
+        if coordinator_meta["logical_digest"] != exported["root/coordinator.sqlite"]["logical_digest"]:
+            raise ValueError("Imported checkpoint ledger content differs from the export")
+        bridge_meta = inspect_sqlite(bridge, "bridge.sqlite")
+        if bridge_meta["logical_digest"] != receipt["source"]["archive_logical_digest"]:
+            raise ValueError("Imported archive content differs from the source")
 
-    adopted, abandoned = _window_inventory(destination_root, checkpoint)
-    store = _window_store(destination_root, [item["window"] for item in adopted])
-    archive_summary = _archive_summary(bridge, store)
-    preserved = _check_invariants(
-        _checkpoint_summary(checkpoint, archive_summary, adopted, abandoned))
-    if preserved != receipt["preserved"]:
-        raise ValueError("Imported census summary differs from the export receipt")
-    coordinator_meta = inspect_sqlite(coordinator, "coordinator.sqlite")
-    exported = {item["path"]: item for item in receipt["files"]}
-    if coordinator_meta["logical_digest"] != exported["root/coordinator.sqlite"]["logical_digest"]:
-        raise ValueError("Imported checkpoint ledger content differs from the export")
-    bridge_meta = inspect_sqlite(bridge, "bridge.sqlite")
-    if bridge_meta["logical_digest"] != receipt["source"]["archive_logical_digest"]:
-        raise ValueError("Imported archive content differs from the source")
-
-    result = {
-        "schema": IMPORT_SCHEMA, "created_at": now,
-        "export_receipt_sha256": receipt_sha,
-        "package": {"root": str(package.resolve()),
-                    "export_created_at": receipt["created_at"],
-                    "source_root": receipt["source"]["root"],
-                    "source_archive": receipt["source"]["archive"],
-                    "source_archive_file_sha256": receipt["source"]["archive_file_sha256"],
-                    "source_archive_logical_digest": receipt["source"]["archive_logical_digest"]},
-        "destination": {"root": str(destination_root.resolve()),
-                        "archive": str(bridge.resolve()),
-                        "coordinator_identity": identity(coordinator),
-                        "archive_identity": identity(bridge)},
-        "preserved": preserved,
-        "checkpoint_sha256": hashlib.sha256(checkpoint["raw"].encode("utf-8")).hexdigest(),
-        "binding": {"checkpoint_archive": checkpoint["state"]["archive"],
-                    "checkpoint_device": checkpoint["state"]["archive_device"],
-                    "checkpoint_inode": checkpoint["state"]["archive_inode"],
-                    "observed_device": identity(bridge)["device"],
-                    "observed_inode": identity(bridge)["inode"],
-                    "state": "pending-rebind"},
-        "files": copied,
-        "inert": {"reader_activated": False, "timer_touched": False,
-                  "service_touched": False, "policy_touched": False,
-                  "provider_calls": 0, "intelligence_transferred": False},
-        "source_identity": receipt["source"],
-        "excluded": receipt["excluded"],
-    }
-    receipt_out = destination / "import-receipt.json"
-    result["receipt_sha256"] = _write_receipt(receipt_out, result)
-    return result
+        destination_root = destination / "root"
+        destination_archive = destination / "archive"
+        result = {
+            "schema": IMPORT_SCHEMA, "created_at": now,
+            "export_receipt_sha256": receipt_sha,
+            "package": {"root": str(package.resolve()),
+                        "export_created_at": receipt["created_at"],
+                        "source_root": receipt["source"]["root"],
+                        "source_archive": receipt["source"]["archive"],
+                        "source_archive_file_sha256": receipt["source"]["archive_file_sha256"],
+                        "source_archive_logical_digest": receipt["source"]["archive_logical_digest"]},
+            "destination": {"root": str(destination_root.resolve()),
+                            "archive": str((destination_archive / "bridge.sqlite").resolve()),
+                            "coordinator_identity": identity(coordinator),
+                            "archive_identity": identity(bridge)},
+            "preserved": preserved,
+            "checkpoint_sha256": hashlib.sha256(
+                checkpoint["raw"].encode("utf-8")).hexdigest(),
+            "binding": {"checkpoint_archive": checkpoint["state"]["archive"],
+                        "checkpoint_device": checkpoint["state"]["archive_device"],
+                        "checkpoint_inode": checkpoint["state"]["archive_inode"],
+                        "observed_device": identity(bridge)["device"],
+                        "observed_inode": identity(bridge)["inode"],
+                        "state": "pending-rebind"},
+            "files": copied,
+            "inert": {"reader_activated": False, "timer_touched": False,
+                      "service_touched": False, "policy_touched": False,
+                      "provider_calls": 0, "intelligence_transferred": False},
+            "source_identity": receipt["source"],
+            "excluded": receipt["excluded"],
+        }
+        result["receipt_sha256"] = _write_receipt(
+            staging / "import-receipt.json", result)
+        _publish_directory(staging, destination)
+        staging = None
+        return result
+    finally:
+        _discard_staging(staging)
 
 
 def _checkpoint_raw(coordinator):
@@ -973,7 +1415,7 @@ def _checkpoint_raw(coordinator):
 def _reconcile_payload(*, before, after, approval_ref, import_sha, archive_sha,
                        logical_digest, now, preserved):
     return {
-        "schema": "bakata-binding-reconciliation-v1",
+        "schema": RECONCILE_SCHEMA,
         "created_at": now,
         "approval_ref": approval_ref,
         "import_receipt_sha256": import_sha,
@@ -987,6 +1429,278 @@ def _reconcile_payload(*, before, after, approval_ref, import_sha, archive_sha,
     }
 
 
+PENDING_FIELDS = {
+    "schema", "created_at", "approval_ref", "import_receipt_sha256",
+    "export_receipt_sha256", "binding_before", "binding_after",
+    "checkpoint_sha256_before", "checkpoint_sha256_after",
+    "ledger_reconciliation_key", "ledger_reconciliation_sha256",
+    "ledger_reconciliation", "archive_sha256", "archive_logical_digest",
+    "preserved", "destination_root", "destination_archive",
+}
+
+
+def _binding_record(value):
+    if not isinstance(value, dict) or set(value) != {"archive", "device", "inode"} \
+            or not isinstance(value["archive"], str) or not value["archive"] \
+            or any(type(value[name]) is not int or value[name] < 0
+                   for name in ("device", "inode")):
+        raise ValueError("Invalid archive binding record")
+    return value
+
+
+def _validate_pending(pending):
+    if not isinstance(pending, dict) or set(pending) != PENDING_FIELDS:
+        raise ValueError("Unexpected pending reconciliation schema")
+    if pending["schema"] != PENDING_SCHEMA:
+        raise ValueError("Unexpected pending reconciliation version")
+    if type(pending["created_at"]) is not int or pending["created_at"] < 0:
+        raise ValueError("Invalid pending timestamp")
+    if not isinstance(pending["approval_ref"], str) or not re.fullmatch(
+            r"[A-Za-z0-9._-]{1,100}", pending["approval_ref"]):
+        raise ValueError("Invalid pending approval reference")
+    for name in ("import_receipt_sha256", "export_receipt_sha256",
+                 "checkpoint_sha256_before", "checkpoint_sha256_after",
+                 "ledger_reconciliation_sha256", "archive_sha256"):
+        if not _hex64(pending[name]):
+            raise ValueError(f"Invalid pending digest: {name}")
+    _binding_record(pending["binding_before"])
+    _binding_record(pending["binding_after"])
+    if not isinstance(pending["ledger_reconciliation_key"], str) \
+            or not pending["ledger_reconciliation_key"].startswith(RECONCILE_PREFIX):
+        raise ValueError("Invalid reconciliation key")
+    reconciliation = pending["ledger_reconciliation"]
+    if not isinstance(reconciliation, dict) or reconciliation.get("schema") != RECONCILE_SCHEMA \
+            or hashlib.sha256(encode(reconciliation).encode()).hexdigest() \
+            != pending["ledger_reconciliation_sha256"]:
+        raise ValueError("Invalid reconciliation payload")
+    if (reconciliation.get("approval_ref") != pending["approval_ref"]
+            or reconciliation.get("import_receipt_sha256")
+            != pending["import_receipt_sha256"]
+            or reconciliation.get("binding_before") != pending["binding_before"]
+            or reconciliation.get("binding_after") != pending["binding_after"]
+            or reconciliation.get("archive_sha256") != pending["archive_sha256"]
+            or reconciliation.get("archive_logical_digest")
+            != pending["archive_logical_digest"]
+            or reconciliation.get("preserved") != pending["preserved"]):
+        raise ValueError("Pending intent and reconciliation payload differ")
+    if not isinstance(pending["archive_logical_digest"], dict) \
+            or not isinstance(pending["preserved"], dict) \
+            or set(pending["preserved"]) != PRESERVED_FIELDS:
+        raise ValueError("Invalid pending evidence")
+    if not Path(pending["destination_root"]).is_absolute() \
+            or not Path(pending["destination_archive"]).is_absolute() \
+            or pending["destination_archive"] != pending["binding_after"]["archive"]:
+        raise ValueError("Absolute destination paths required")
+    return pending
+
+
+def _pending_record(*, now, approval_ref, import_sha, export_sha, before, after,
+                    checkpoint_before_sha, checkpoint_after_sha, key,
+                    reconciliation_raw, archive_sha, logical_digest, preserved,
+                    destination_root, destination_archive):
+    return {
+        "schema": PENDING_SCHEMA, "created_at": now, "approval_ref": approval_ref,
+        "import_receipt_sha256": import_sha,
+        "export_receipt_sha256": export_sha,
+        "binding_before": before, "binding_after": after,
+        "checkpoint_sha256_before": checkpoint_before_sha,
+        "checkpoint_sha256_after": checkpoint_after_sha,
+        "ledger_reconciliation_key": key,
+        "ledger_reconciliation_sha256": hashlib.sha256(
+            reconciliation_raw.encode("utf-8")).hexdigest(),
+        "ledger_reconciliation": json.loads(reconciliation_raw),
+        "archive_sha256": archive_sha,
+        "archive_logical_digest": logical_digest,
+        "preserved": preserved,
+        "destination_root": destination_root,
+        "destination_archive": destination_archive,
+    }
+
+
+def _apply_rebind(coordinator, checkpoint_raw, updated_raw, key, reconciliation_raw):
+    """Exact CAS plus audit row in one SQLite transaction; no rollback of data."""
+    with closing(sqlite3.connect(coordinator, timeout=5, isolation_level=None)) as db:
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = db.execute(
+                "UPDATE ledger SET payload=? WHERE pk=? AND sk=? AND payload=?",
+                (updated_raw, CHECKPOINT_KEY[0], CHECKPOINT_KEY[1], checkpoint_raw))
+            if cursor.rowcount != 1:
+                raise ValueError("Checkpoint CAS failed")
+            if db.execute("SELECT 1 FROM ledger WHERE pk=? AND sk LIKE ?",
+                          (CHECKPOINT_KEY[0], RECONCILE_PREFIX + "%")).fetchone():
+                raise ValueError("Binding already reconciled")
+            db.execute("INSERT INTO ledger VALUES (?,?,?)",
+                       (key[0], key[1], reconciliation_raw))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    _fsync_directory(coordinator.parent)
+
+
+def _revalidate_destination(destination, pending, *, skip_coordinator):
+    receipt_path = destination / "import-receipt.json"
+    if sha256_file(receipt_path) != pending["import_receipt_sha256"]:
+        raise ValueError("Import receipt changed since pending intent")
+    receipt = _read_receipt(receipt_path, IMPORT_SCHEMA)
+    for item in receipt["files"]:
+        if skip_coordinator and item["path"] == "root/coordinator.sqlite":
+            continue
+        path = destination / item["path"]
+        _durable_file(path, item["path"])
+        if sha256_file(path) != item["sha256"]:
+            raise ValueError(f"Destination file changed: {item['path']}")
+    bridge = destination / "archive" / "bridge.sqlite"
+    if sha256_file(bridge) != pending["archive_sha256"]:
+        raise ValueError("Destination archive changed since pending intent")
+    metadata = inspect_sqlite(bridge, "bridge.sqlite")
+    if metadata["logical_digest"] != pending["archive_logical_digest"]:
+        raise ValueError("Destination archive content changed")
+    checkpoint = read_checkpoint(destination / "root" / "coordinator.sqlite")
+    adopted, abandoned = _window_inventory(destination / "root", checkpoint)
+    store = _window_store(destination / "root", [item["window"] for item in adopted])
+    preserved = _check_invariants(_checkpoint_summary(
+        checkpoint, _archive_summary(bridge, store), adopted, abandoned))
+    if preserved != pending["preserved"]:
+        raise ValueError("Census summary changed since pending intent")
+    return checkpoint
+
+
+def _final_record(pending, checkpoint, coordinator, bridge, pending_path):
+    return {
+        "schema": REBIND_SCHEMA, "created_at": pending["created_at"],
+        "approval_ref": pending["approval_ref"],
+        "import_receipt_sha256": pending["import_receipt_sha256"],
+        "export_receipt_sha256": pending["export_receipt_sha256"],
+        "binding_before": pending["binding_before"],
+        "binding_after": pending["binding_after"],
+        "checkpoint_sha256_before": pending["checkpoint_sha256_before"],
+        "checkpoint_sha256_after": pending["checkpoint_sha256_after"],
+        "changed_fields": list(ARCHIVE_IDENTITY_FIELDS),
+        "ledger_reconciliation_key": pending["ledger_reconciliation_key"],
+        "reconciliation_sha256": pending["ledger_reconciliation_sha256"],
+        "pending_receipt_sha256": sha256_file(pending_path),
+        "archive_sha256": pending["archive_sha256"],
+        "archive_logical_digest": pending["archive_logical_digest"],
+        "preserved": pending["preserved"],
+        "destination": {"root": str(Path(pending["destination_root"]).resolve()),
+                        "archive": pending["binding_after"]["archive"],
+                        "coordinator_identity": identity(coordinator),
+                        "archive_identity": identity(bridge)},
+        "inert": {"reader_activated": False, "timer_touched": False,
+                  "service_touched": False, "policy_touched": False,
+                  "provider_calls": 0, "intelligence_transferred": False},
+    }
+
+
+def _finalize_pending(destination, pending_path, *, now, approval_ref=None):
+    """Complete or resume a pending intent; never blindly retries."""
+    pending = _validate_pending(_load_json(pending_path, MAX_RECEIPT))
+    root = destination / "root"
+    coordinator = root / "coordinator.sqlite"
+    bridge = destination / "archive" / "bridge.sqlite"
+    final_path = root / "binding-reconciliation.json"
+    checkpoint = read_checkpoint(coordinator)
+    current_sha = hashlib.sha256(checkpoint["raw"].encode("utf-8")).hexdigest()
+    rows = [(sk, payload) for sk, payload, _ in checkpoint["reconciliations"]]
+    key = pending["ledger_reconciliation_key"]
+    reconciliation_sha = pending["ledger_reconciliation_sha256"]
+
+    if current_sha == pending["checkpoint_sha256_after"]:
+        if [item[0] for item in rows] != [key] \
+                or hashlib.sha256(rows[0][1].encode("utf-8")).hexdigest() != reconciliation_sha:
+            raise ValueError("Pending intent does not match the ledger row")
+        if {"archive": checkpoint["state"]["archive"],
+            "device": checkpoint["state"]["archive_device"],
+            "inode": checkpoint["state"]["archive_inode"]} != pending["binding_after"]:
+            raise ValueError("Pending intent binding does not match the ledger")
+        _revalidate_destination(destination, pending, skip_coordinator=True)
+        result = _final_record(pending, checkpoint, coordinator, bridge, pending_path)
+        if os.path.lexists(final_path):
+            existing = _load_json(final_path, MAX_RECEIPT)
+            if existing != result:
+                raise ValueError("Existing final reconciliation differs")
+            result = existing
+        else:
+            receipt_sha = _publish_record(final_path, result)
+            result = {**result, "receipt_sha256": receipt_sha}
+        if os.path.lexists(pending_path):
+            pending_path.unlink()
+            _fsync_directory(root)
+        return result
+
+    if current_sha == pending["checkpoint_sha256_before"]:
+        if rows:
+            raise ValueError("Pending intent ledger is inconsistent")
+        if approval_ref != pending["approval_ref"]:
+            raise ValueError("Exact approval reference required to resume")
+        _revalidate_destination(destination, pending, skip_coordinator=False)
+        updated = dict(checkpoint["state"],
+                       archive=pending["binding_after"]["archive"],
+                       archive_device=pending["binding_after"]["device"],
+                       archive_inode=pending["binding_after"]["inode"])
+        updated_raw = encode(updated)
+        if hashlib.sha256(updated_raw.encode("utf-8")).hexdigest() \
+                != pending["checkpoint_sha256_after"]:
+            raise ValueError("Pending intent checkpoint no longer matches")
+        reconciliation_raw = encode(pending["ledger_reconciliation"])
+        _apply_rebind(coordinator, checkpoint["raw"], updated_raw,
+                      (CHECKPOINT_KEY[0], key), reconciliation_raw)
+        return _finalize_pending(destination, pending_path, now=now)
+    raise ValueError("Pending intent does not match the ledger; no blind retry")
+
+
+def _verify_existing_final(destination, final_path):
+    final = _load_json(final_path, MAX_RECEIPT)
+    if final.get("schema") != REBIND_SCHEMA:
+        raise ValueError("Unexpected final reconciliation schema")
+    root = destination / "root"
+    coordinator = root / "coordinator.sqlite"
+    bridge = destination / "archive" / "bridge.sqlite"
+    checkpoint = read_checkpoint(coordinator)
+    if hashlib.sha256(checkpoint["raw"].encode("utf-8")).hexdigest() \
+            != final.get("checkpoint_sha256_after"):
+        raise ValueError("Final reconciliation does not match the ledger")
+    rows = [(sk, payload) for sk, payload, _ in checkpoint["reconciliations"]]
+    if [item[0] for item in rows] != [final.get("ledger_reconciliation_key")] \
+            or hashlib.sha256(rows[0][1].encode("utf-8")).hexdigest() \
+            != final.get("reconciliation_sha256"):
+        raise ValueError("Final reconciliation ledger row differs")
+    if {"archive": checkpoint["state"]["archive"],
+        "device": checkpoint["state"]["archive_device"],
+        "inode": checkpoint["state"]["archive_inode"]} != final.get("binding_after"):
+        raise ValueError("Final reconciliation binding differs")
+    if sha256_file(bridge) != final.get("archive_sha256"):
+        raise ValueError("Final reconciliation archive differs")
+    return final
+
+
+def reconcile(destination, *, now, approval_ref=None):
+    """Idempotent recovery of a pending rebind; verified state only."""
+    now = _now(now)
+    destination = _private_directory(destination)
+    root = destination / "root"
+    _cleanup_publish_temps(root)
+    pending_path = root / "binding-reconciliation-pending.json"
+    final_path = root / "binding-reconciliation.json"
+    if not os.path.lexists(pending_path):
+        if os.path.lexists(final_path):
+            return _verify_existing_final(destination, final_path)
+        raise ValueError("No pending binding reconciliation")
+    if os.path.lexists(final_path):
+        existing = _load_json(final_path, MAX_RECEIPT)
+        if existing.get("pending_receipt_sha256") != sha256_file(pending_path):
+            raise ValueError("Final and pending reconciliation differ")
+        result = _verify_existing_final(destination, final_path)
+        pending_path.unlink()
+        _fsync_directory(root)
+        return result
+    return _finalize_pending(destination, pending_path, now=now,
+                             approval_ref=approval_ref)
+
+
 def rebind(destination, import_receipt, approval_ref, *, now):
     now = _now(now)
     if not isinstance(approval_ref, str) or not re.fullmatch(
@@ -998,6 +1712,11 @@ def rebind(destination, import_receipt, approval_ref, *, now):
 
     coordinator = destination / "root" / "coordinator.sqlite"
     bridge = destination / "archive" / "bridge.sqlite"
+    _cleanup_publish_temps(coordinator.parent)
+    pending_path = coordinator.parent / "binding-reconciliation-pending.json"
+    final_path = coordinator.parent / "binding-reconciliation.json"
+    if os.path.lexists(pending_path) or os.path.lexists(final_path):
+        raise ValueError("Preexisting reconciliation evidence; run reconcile")
     checkpoint = read_checkpoint(coordinator)
     if checkpoint["reconciliations"]:
         raise ValueError("Binding already reconciled; never rebind twice")
@@ -1005,7 +1724,8 @@ def rebind(destination, import_receipt, approval_ref, *, now):
         raise ValueError("Checkpoint changed since import")
     for item in receipt["files"]:
         path = destination / item["path"]
-        if not path.is_file() or path.is_symlink() or sha256_file(path) != item["sha256"]:
+        _durable_file(path, item["path"])
+        if sha256_file(path) != item["sha256"]:
             raise ValueError(f"Destination file changed since import: {item['path']}")
     state = checkpoint["state"]
     if state["archive"] != receipt["binding"]["checkpoint_archive"] \
@@ -1044,65 +1764,25 @@ def rebind(destination, import_receipt, approval_ref, *, now):
     updated_raw = encode(updated)
 
     key = (CHECKPOINT_KEY[0], RECONCILE_PREFIX + str(now))
-    with closing(sqlite3.connect(coordinator, timeout=5, isolation_level=None)) as db:
-        db.execute("PRAGMA busy_timeout=5000")
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            cursor = db.execute(
-                "UPDATE ledger SET payload=? WHERE pk=? AND sk=? AND payload=?",
-                (updated_raw, CHECKPOINT_KEY[0], CHECKPOINT_KEY[1], checkpoint["raw"]))
-            if cursor.rowcount != 1:
-                raise ValueError("Checkpoint CAS failed")
-            if db.execute("SELECT 1 FROM ledger WHERE pk=? AND sk LIKE ?",
-                          (CHECKPOINT_KEY[0], RECONCILE_PREFIX + "%")).fetchone():
-                raise ValueError("Binding already reconciled")
-            db.execute("INSERT INTO ledger VALUES (?,?,?)", (key[0], key[1], raw))
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-    _fsync_directory(coordinator.parent)
-
-    after_checkpoint = read_checkpoint(coordinator)
-    if (after_checkpoint["state"]["archive"],
-        after_checkpoint["state"]["archive_device"],
-        after_checkpoint["state"]["archive_inode"]) != (
-            after["archive"], after["device"], after["inode"]):
-        raise ValueError("Rebind did not persist")
-    if after_checkpoint["state"]["unique_products"] != preserved["unique_products"] \
-            or after_checkpoint["state"]["pages_completed"] != preserved["pages_completed"] \
-            or after_checkpoint["state"]["next_page"] != preserved["next_page"] \
-            or after_checkpoint["state"]["budget_charged"] != preserved["budget_charged"] \
-            or (after_checkpoint["state"].get("retry_hold") is not None) \
-            != preserved["retry_hold_present"]:
-        raise ValueError("Rebind changed preserved census fields")
-
-    result = {
-        "schema": REBIND_SCHEMA, "created_at": now, "approval_ref": approval_ref,
-        "import_receipt_sha256": import_sha,
-        "export_receipt_sha256": receipt["export_receipt_sha256"],
-        "binding_before": before, "binding_after": after,
-        "checkpoint_sha256_before": hashlib.sha256(
+    pending = _pending_record(
+        now=now, approval_ref=approval_ref, import_sha=import_sha,
+        export_sha=receipt["export_receipt_sha256"], before=before, after=after,
+        checkpoint_before_sha=hashlib.sha256(
             checkpoint["raw"].encode("utf-8")).hexdigest(),
-        "checkpoint_sha256_after": hashlib.sha256(
-            after_checkpoint["raw"].encode("utf-8")).hexdigest(),
-        "changed_fields": list(ARCHIVE_IDENTITY_FIELDS),
-        "ledger_reconciliation_key": key[1],
-        "reconciliation_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-        "archive_sha256": bridge_sha,
-        "archive_logical_digest": bridge_meta["logical_digest"],
-        "preserved": preserved,
-        "destination": {"root": str((destination / "root").resolve()),
-                        "archive": after["archive"],
-                        "coordinator_identity": identity(coordinator),
-                        "archive_identity": identity(bridge)},
-        "inert": {"reader_activated": False, "timer_touched": False,
-                  "service_touched": False, "policy_touched": False,
-                  "provider_calls": 0, "intelligence_transferred": False},
-    }
-    result["receipt_sha256"] = _write_receipt(
-        destination / "root" / "binding-reconciliation.json", result)
-    return result
+        checkpoint_after_sha=hashlib.sha256(updated_raw.encode("utf-8")).hexdigest(),
+        key=key[1], reconciliation_raw=raw,
+        archive_sha=bridge_sha, logical_digest=bridge_meta["logical_digest"],
+        preserved=preserved,
+        destination_root=str((destination / "root").resolve()),
+        destination_archive=after["archive"])
+    _validate_pending(pending)
+    # Durable intent first: a crash after the DB commit is recoverable by
+    # `reconcile`, and a crash before it is resumed only with the exact CAS.
+    _publish_record(pending_path, pending)
+    _apply_rebind(coordinator, checkpoint["raw"], updated_raw, key, raw)
+    return _finalize_pending(destination, pending_path, now=now)
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -1123,12 +1803,22 @@ def verify_destination(destination, *, expect=None):
     if len(reconciliations) > 1:
         raise ValueError("Multiple binding reconciliations")
     evidence_path = root / "binding-reconciliation.json"
+    pending_path = root / "binding-reconciliation-pending.json"
+    if os.path.lexists(pending_path):
+        _validate_pending(_load_json(pending_path, MAX_RECEIPT))
+        if not os.path.lexists(evidence_path):
+            raise ValueError("Pending binding reconciliation; run reconcile")
+        if _load_json(evidence_path, MAX_RECEIPT).get("pending_receipt_sha256") \
+                != sha256_file(pending_path):
+            raise ValueError("Final and pending reconciliation differ")
     if reconciliations:
         sk, payload, _ = reconciliations[0]
         evidence = _load_json(evidence_path, MAX_RECEIPT)
         if (evidence.get("ledger_reconciliation_key") != sk
                 or evidence.get("reconciliation_sha256")
                 != hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                or evidence.get("checkpoint_sha256_after")
+                != hashlib.sha256(checkpoint["raw"].encode("utf-8")).hexdigest()
                 or evidence.get("binding_after") != {
                     "archive": state["archive"],
                     "device": state["archive_device"],
@@ -1196,6 +1886,8 @@ def main(argv=None):
     imp = sub.add_parser("import", help="inert import into a new destination")
     imp.add_argument("--package", required=True, type=Path)
     imp.add_argument("--destination", required=True, type=Path)
+    imp.add_argument("--expect-export-sha256", required=True,
+                     help="externally approved sha256 of export-receipt.json")
     imp.add_argument("--now", type=int)
 
     bind = sub.add_parser("rebind", help="gated archive identity reconciliation")
@@ -1203,6 +1895,12 @@ def main(argv=None):
     bind.add_argument("--import-receipt", required=True, type=Path)
     bind.add_argument("--approval-ref", required=True)
     bind.add_argument("--now", type=int)
+
+    recover = sub.add_parser("reconcile",
+                             help="recover a pending rebind by verified CAS only")
+    recover.add_argument("--destination", required=True, type=Path)
+    recover.add_argument("--approval-ref")
+    recover.add_argument("--now", type=int)
 
     check = sub.add_parser("verify", help="read-only destination verification")
     check.add_argument("--destination", required=True, type=Path)
@@ -1214,9 +1912,13 @@ def main(argv=None):
         result = export_package(args.root, args.archive, args.output, now=now,
                                 expect=_expectations(args))
     elif args.action == "import":
-        result = import_package(args.package, args.destination, now=now)
+        result = import_package(args.package, args.destination, now=now,
+                                expect_export_sha256=args.expect_export_sha256)
     elif args.action == "rebind":
         result = rebind(args.destination, args.import_receipt, args.approval_ref, now=now)
+    elif args.action == "reconcile":
+        result = reconcile(args.destination, now=now,
+                           approval_ref=args.approval_ref)
     else:
         result = verify_destination(args.destination, expect=_expectations(args))
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))

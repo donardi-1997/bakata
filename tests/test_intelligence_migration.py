@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -83,7 +84,8 @@ class Fixture:
         write_record(directory / "run.json", plan)
         hashes = []
         for page in pages:
-            raw = f"window-{number}-page-{page}".encode()
+            raw = canonical({"schema": "bakata-dropify-bridge-v1",
+                             "window": number, "page": page})
             write_record(directory / f"page-{page:03d}.json", raw)
             write_record(directory / f"attempt-{page:03d}.json",
                          {"run": f"pilot-{number}", "page": page, "at": self.now - 60})
@@ -184,15 +186,39 @@ class MigrationTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def export(self, name="package"):
-        return migration.export_package(
+        self.exported = migration.export_package(
             self.fixture.root, self.fixture.archive, self.base / name,
             now=self.now, expect=self.fixture.expectation)
+        return self.exported
 
-    def import_(self, name="destination"):
-        if not (self.base / "package").exists():
+    def import_(self, name="destination", pin=None):
+        if not hasattr(self, "exported"):
             self.export()
         return migration.import_package(
-            self.base / "package", self.base / name, now=self.now + 10)
+            self.base / "package", self.base / name, now=self.now + 10,
+            expect_export_sha256=pin or self.exported["receipt_sha256"])
+
+    def rewrite_receipt(self, path, value):
+        raw = canonical(value) + b"\n"
+        path.write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    def crash_after_commit(self):
+        """Leave the exact P0-2 state: ledger applied, final receipt absent."""
+        destination = self.base / "destination"
+        final = destination / "root" / "binding-reconciliation.json"
+        original = migration._publish_record
+
+        def crashing(path, value):
+            if Path(path) == final:
+                raise OSError("injected crash before final publish")
+            return original(path, value)
+
+        with patch.object(migration, "_publish_record", side_effect=crashing):
+            with self.assertRaises(OSError):
+                migration.rebind(destination, destination / "import-receipt.json",
+                                 "approval-A9", now=self.now)
+        return destination
 
     def test_export_import_preserves_census_and_stays_inert(self):
         exported = self.export()
@@ -218,6 +244,17 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not rebound"):
             migration.verify_destination(self.base / "destination")
 
+    def test_export_never_mutates_source_and_import_never_mutates_package(self):
+        before_source = migration._tree_inventory(
+            self.fixture.root, self.fixture.archive)
+        self.export()
+        self.assertEqual(before_source, migration._tree_inventory(
+            self.fixture.root, self.fixture.archive))
+        package = self.base / "package"
+        before_package = migration._package_inventory(package)
+        self.import_()
+        self.assertEqual(before_package, migration._package_inventory(package))
+
     def test_rebind_is_gated_and_auditable(self):
         self.export()
         imported = self.import_()
@@ -240,7 +277,7 @@ class MigrationTests(unittest.TestCase):
         evidence = json.loads((self.base / "destination" / "root" /
                                "binding-reconciliation.json").read_text())
         self.assertEqual(evidence["approval_ref"], "approval-A9-001")
-        with self.assertRaisesRegex(ValueError, "already reconciled"):
+        with self.assertRaisesRegex(ValueError, "Preexisting reconciliation evidence"):
             migration.rebind(self.base / "destination", receipt,
                              "approval-A9-002", now=self.now + 30)
 
@@ -267,6 +304,9 @@ class MigrationTests(unittest.TestCase):
         self.assertIn({"path": "pki/server.key", "reason": "secret-or-pki"},
                       exported["excluded"])
         self.assertFalse((self.base / "package" / "root" / "pki").exists())
+        imported = self.import_()
+        self.assertEqual(imported["excluded"], exported["excluded"])
+        self.assertFalse((self.base / "destination" / "root" / "pki").exists())
         write_record(self.fixture.root / "mystery.bin", b"unknown")
         with self.assertRaisesRegex(ValueError, "Unexpected durable file"):
             migration.export_package(
@@ -288,13 +328,16 @@ class MigrationTests(unittest.TestCase):
         occupied = self.base / "occupied"
         occupied.mkdir()
         (occupied / "keep").write_text("x")
-        with self.assertRaisesRegex(ValueError, "Fresh empty output directory"):
-            migration.import_package(self.base / "package", occupied, now=self.now)
+        with self.assertRaisesRegex(ValueError, "Fresh final destination"):
+            migration.import_package(
+                self.base / "package", occupied, now=self.now,
+                expect_export_sha256=self.exported["receipt_sha256"])
         coordinator = self.base / "package" / "root" / "coordinator.sqlite"
         coordinator.write_bytes(coordinator.read_bytes() + b"tamper")
         with self.assertRaisesRegex(ValueError, "Package file changed"):
-            migration.import_package(self.base / "package", self.base / "destination",
-                                     now=self.now)
+            migration.import_package(
+                self.base / "package", self.base / "destination", now=self.now,
+                expect_export_sha256=self.exported["receipt_sha256"])
 
     def test_rebind_refuses_tampered_evidence(self):
         self.export()
@@ -345,17 +388,21 @@ class MigrationTests(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(copied[0].stat().st_mode), 0o640)
 
-    def test_mode_policy_keeps_ledger_group_read_only(self):
+    def test_mode_policy_keeps_only_abandoned_ledger_group_read(self):
+        abandoned = "abandoned-0004-1796941921/live/runs/x/ledger.sqlite"
+        self.assertEqual(migration.target_mode(abandoned, 0o640, posix=True), 0o640)
+        self.assertEqual(migration.target_mode(abandoned, 0o640, posix=False), 0o640)
         self.assertEqual(migration.target_mode(
-            "live/runs/x/ledger.sqlite", 0o640, posix=True), 0o640)
-        self.assertEqual(migration.target_mode(
-            "live/runs/x/ledger.sqlite", 0o640, posix=False), 0o640)
+            "window-0001/live/runs/x/ledger.sqlite", 0o600, posix=False), 0o600)
+        with self.assertRaises(ValueError):
+            migration.target_mode(
+                "window-0001/live/runs/x/ledger.sqlite", 0o640, posix=True)
         with self.assertRaises(ValueError):
             migration.target_mode("coordinator.sqlite", 0o640, posix=True)
         with self.assertRaises(ValueError):
-            migration.target_mode("live/runs/x/ledger.sqlite", 0o666, posix=True)
+            migration.target_mode(abandoned, 0o666, posix=True)
         with self.assertRaises(ValueError):
-            migration.target_mode("live/runs/x/ledger.sqlite", 0o650, posix=True)
+            migration.target_mode(abandoned, 0o650, posix=True)
 
     def test_verify_rejects_activation_marker(self):
         self.export()
@@ -372,6 +419,267 @@ class MigrationTests(unittest.TestCase):
             migration.export_package(
                 self.fixture.root, self.fixture.archive,
                 self.fixture.root / "package", now=self.now)
+
+    def test_import_requires_external_manifest_pin(self):
+        self.export()
+        destination = self.base / "pinned-destination"
+        with self.assertRaisesRegex(ValueError, "pinned manifest"):
+            migration.import_package(
+                self.base / "package", destination, now=self.now,
+                expect_export_sha256="0" * 64)
+        with self.assertRaisesRegex(ValueError, "pinned manifest"):
+            migration.import_package(
+                self.base / "package", destination, now=self.now,
+                expect_export_sha256="zz")
+        self.assertFalse(destination.exists())
+
+    def test_import_rejects_traversal_paths_before_any_write(self):
+        evil = ["../escape.txt", "/absolute.txt", "C:/escape.txt",
+                "C:\\escape.txt", "root\\..\\escape.txt",
+                "./root/coordinator.sqlite", "root/../escape.txt",
+                "root//coordinator.sqlite", "root/",
+                "root/coordinator.sqlite/../../escape.txt"]
+        for index, path in enumerate(evil):
+            with self.subTest(path=path):
+                package = self.base / f"traversal-{index}"
+                migration.export_package(
+                    self.fixture.root, self.fixture.archive, package,
+                    now=self.now, expect=self.fixture.expectation)
+                receipt_path = package / "export-receipt.json"
+                receipt = json.loads(receipt_path.read_text())
+                receipt["files"].append(dict(receipt["files"][0], path=path))
+                pin = self.rewrite_receipt(receipt_path, receipt)
+                destination = self.base / f"traversal-destination-{index}"
+                with self.assertRaises(ValueError):
+                    migration.import_package(
+                        package, destination, now=self.now,
+                        expect_export_sha256=pin)
+                self.assertFalse(destination.exists())
+
+    def test_import_rejects_duplicate_and_unknown_package_entries(self):
+        self.export()
+        receipt_path = self.base / "package" / "export-receipt.json"
+        receipt = json.loads(receipt_path.read_text())
+        receipt["files"].append(dict(receipt["files"][0]))
+        pin = self.rewrite_receipt(receipt_path, receipt)
+        with self.assertRaisesRegex(ValueError, "Duplicate package path"):
+            migration.import_package(
+                self.base / "package", self.base / "duplicate", now=self.now,
+                expect_export_sha256=pin)
+        self.assertFalse((self.base / "duplicate").exists())
+
+        self.export(name="package-unknown")
+        unknown = self.base / "package-unknown" / "root" / "mystery.bin"
+        unknown.write_bytes(b"unknown")
+        with self.assertRaisesRegex(ValueError, "Unexpected package file"):
+            migration.import_package(
+                self.base / "package-unknown", self.base / "unknown", now=self.now,
+                expect_export_sha256=self.exported["receipt_sha256"])
+        self.assertFalse((self.base / "unknown").exists())
+
+    def test_import_rejects_hardlinked_package_record(self):
+        self.export()
+        run = self.base / "package" / "root" / "window-0001" / "run.json"
+        outside = self.base / "run-link.json"
+        os.link(run, outside)
+        with self.assertRaisesRegex(ValueError, "Hardlinked"):
+            self.import_()
+        self.assertFalse((self.base / "destination").exists())
+
+    def test_import_rejects_symlink_ancestor(self):
+        self.export()
+        package = self.base / "package"
+        link = package / "root" / "window-0005"
+        try:
+            os.symlink(self.base, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink creation is not available")
+        receipt_path = package / "export-receipt.json"
+        receipt = json.loads(receipt_path.read_text())
+        entry = next(item for item in receipt["files"]
+                     if item["path"].endswith("window-0001/run.json"))
+        receipt["files"].append(dict(entry, path="root/window-0005/run.json"))
+        pin = self.rewrite_receipt(receipt_path, receipt)
+        with self.assertRaisesRegex(ValueError, "Symlink"):
+            migration.import_package(
+                package, self.base / "symlinked", now=self.now,
+                expect_export_sha256=pin)
+        self.assertFalse((self.base / "symlinked").exists())
+
+    def test_import_rejects_malformed_mode_metadata(self):
+        self.export()
+        receipt_path = self.base / "package" / "export-receipt.json"
+        receipt = json.loads(receipt_path.read_text())
+        receipt["files"][0]["mode"] = "zzz"
+        pin = self.rewrite_receipt(receipt_path, receipt)
+        with self.assertRaisesRegex(ValueError, "mode"):
+            migration.import_package(
+                self.base / "package", self.base / "bad-mode", now=self.now,
+                expect_export_sha256=pin)
+        self.assertFalse((self.base / "bad-mode").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode semantics required")
+    def test_import_rejects_world_readable_package_record(self):
+        self.export()
+        record = self.base / "package" / "root" / "window-0001" / "run.json"
+        record.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.import_()
+        self.assertFalse((self.base / "destination").exists())
+
+    def test_export_detects_source_mutation_between_snapshots(self):
+        original = migration._snapshot
+        calls = {"count": 0}
+        marker = self.fixture.root / "window-0002" / "run.json"
+
+        def mutating(*args, **kwargs):
+            result = original(*args, **kwargs)
+            calls["count"] += 1
+            if calls["count"] == 1:
+                marker.write_bytes(marker.read_bytes() + b" ")
+            return result
+
+        with patch.object(migration, "_snapshot", side_effect=mutating):
+            with self.assertRaisesRegex(ValueError, "Source tree changed"):
+                self.export()
+        self.assertFalse((self.base / "package").exists())
+
+    def test_failed_export_discards_its_staging_without_final(self):
+        original = migration._snapshot
+        calls = {"count": 0}
+
+        def failing(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] >= 2:
+                raise ValueError("injected snapshot failure")
+            return original(*args, **kwargs)
+
+        with patch.object(migration, "_snapshot", side_effect=failing):
+            with self.assertRaises(ValueError):
+                self.export()
+        self.assertFalse((self.base / "package").exists())
+        self.assertEqual(list(self.base.glob(".package.staging-*")), [])
+
+    def test_failed_import_discards_its_staging_without_destination(self):
+        self.export()
+        original = migration._copy_new
+        calls = {"count": 0}
+
+        def failing(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] >= 2:
+                raise ValueError("injected copy failure")
+            return original(*args, **kwargs)
+
+        with patch.object(migration, "_copy_new", side_effect=failing):
+            with self.assertRaises(ValueError):
+                self.import_()
+        self.assertFalse((self.base / "destination").exists())
+        self.assertEqual(list(self.base.glob(".destination.staging-*")), [])
+
+    def test_logical_digest_includes_sequence_types_and_triggers(self):
+        def build(path, sequence, value=b"x", trigger=False):
+            with closing(sqlite3.connect(path)) as db:
+                with db:
+                    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v)")
+                    db.execute("INSERT INTO t(v) VALUES (?)", (value,))
+                    db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='t'",
+                               (sequence,))
+                    if trigger:
+                        db.execute("CREATE TRIGGER t_no_delete BEFORE DELETE ON t "
+                                   "BEGIN SELECT RAISE(ABORT,'immutable'); END")
+            with closing(sqlite3.connect(path)) as db:
+                return migration.logical_digest(db)
+
+        baseline = build(self.base / "a.sqlite", 2)
+        self.assertNotEqual(baseline, build(self.base / "b.sqlite", 999))
+        self.assertNotEqual(baseline, build(self.base / "c.sqlite", 2, value="x"))
+        self.assertNotEqual(baseline, build(self.base / "d.sqlite", 2, trigger=True))
+
+    def test_rebind_rejects_preexisting_receipt_before_mutation(self):
+        self.export()
+        self.import_()
+        destination = self.base / "destination"
+        final = destination / "root" / "binding-reconciliation.json"
+        final.write_bytes(canonical({"schema": "bogus"}) + b"\n")
+        before = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        with self.assertRaisesRegex(ValueError, "Preexisting reconciliation evidence"):
+            migration.rebind(destination, destination / "import-receipt.json",
+                             "approval-A9", now=self.now)
+        after = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        self.assertEqual(before["raw"], after["raw"])
+        self.assertEqual(after["reconciliations"], [])
+
+    def test_rebind_crash_after_commit_is_recovered_by_reconcile(self):
+        self.export()
+        self.import_()
+        destination = self.crash_after_commit()
+        final = destination / "root" / "binding-reconciliation.json"
+        pending = destination / "root" / "binding-reconciliation-pending.json"
+        self.assertTrue(pending.exists())
+        self.assertFalse(final.exists())
+        applied = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        self.assertEqual(len(applied["reconciliations"]), 1)
+        applied_sha = hashlib.sha256(applied["raw"].encode("utf-8")).hexdigest()
+
+        with self.assertRaisesRegex(ValueError, "Preexisting reconciliation evidence"):
+            migration.rebind(destination, destination / "import-receipt.json",
+                             "approval-A9", now=self.now + 1)
+        with self.assertRaisesRegex(ValueError, "Pending binding reconciliation"):
+            migration.verify_destination(destination)
+
+        migration.reconcile(destination, now=self.now + 2)
+        self.assertTrue(final.exists())
+        self.assertFalse(pending.exists())
+        after = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        self.assertEqual(
+            hashlib.sha256(after["raw"].encode("utf-8")).hexdigest(), applied_sha)
+        self.assertEqual(len(after["reconciliations"]), 1)
+        migration.verify_destination(destination, expect=self.fixture.expectation)
+
+    def test_rebind_crash_before_commit_resumes_only_with_exact_approval(self):
+        self.export()
+        self.import_()
+        destination = self.base / "destination"
+        with patch.object(migration, "_apply_rebind",
+                          side_effect=OSError("injected crash before commit")):
+            with self.assertRaises(OSError):
+                migration.rebind(destination, destination / "import-receipt.json",
+                                 "approval-A9", now=self.now)
+        pending = destination / "root" / "binding-reconciliation-pending.json"
+        self.assertTrue(pending.exists())
+        before = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        self.assertEqual(before["reconciliations"], [])
+
+        with self.assertRaisesRegex(ValueError, "Exact approval reference"):
+            migration.reconcile(destination, now=self.now + 1)
+        with self.assertRaisesRegex(ValueError, "Exact approval reference"):
+            migration.reconcile(destination, now=self.now + 1,
+                                approval_ref="another-approval")
+        migration.reconcile(destination, now=self.now + 2,
+                            approval_ref="approval-A9")
+        after = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
+        self.assertEqual(len(after["reconciliations"]), 1)
+        migration.verify_destination(destination, expect=self.fixture.expectation)
+
+    def test_reconcile_refuses_inconsistent_state_without_rollback(self):
+        self.export()
+        self.import_()
+        destination = self.crash_after_commit()
+        coordinator = destination / "root" / "coordinator.sqlite"
+        with closing(sqlite3.connect(coordinator)) as db:
+            with db:
+                payload = json.loads(db.execute(
+                    "SELECT payload FROM ledger WHERE sk='CENSUS'").fetchone()[0])
+                payload["unique_products"] = 129
+                db.execute("UPDATE ledger SET payload=? WHERE sk='CENSUS'",
+                           (canonical(payload).decode(),))
+        with self.assertRaisesRegex(ValueError, "no blind retry"):
+            migration.reconcile(destination, now=self.now + 3)
+        checkpoint = migration.read_checkpoint(coordinator)
+        self.assertEqual(len(checkpoint["reconciliations"]), 1)
+        self.assertEqual(checkpoint["state"]["archive"],
+                         str((destination / "archive" / "bridge.sqlite").resolve()))
 
 
 if __name__ == "__main__":
