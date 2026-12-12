@@ -231,6 +231,13 @@ class NativeMaintenanceTests(unittest.TestCase):
         guard.require_clear(self.state)
         self.assert_prior()
 
+    def test_changed_writer_boundary_cannot_adopt_pending_transaction(self):
+        self.execute("install")
+        native.boundary.observe.return_value = {"policy_sha256": "e"*64}
+        with self.assertRaisesRegex(ValueError, "barrier-binding"):
+            self.execute("rollback", boundary_sha256="e"*64)
+        self.blocked()
+
     def test_writer_boundary_digest_drift_blocks_before_arming(self):
         native.boundary.observe.return_value = {"policy_sha256": "e"*64}
         with self.assertRaisesRegex(ValueError, "writer-boundary-drift"):
