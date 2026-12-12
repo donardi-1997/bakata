@@ -59,6 +59,51 @@ class MaintenanceJournal(j.Journal):
         j.require(self.read() is None,"c1-bridge-maintenance-clear-failed")
 
 
+class HandoffStore(j.Journal):
+    """Immutable ready record retained across handoff and outer recovery.
+
+    The existing operations lock serializes all writers. A historical
+    record is evidence, not authority to start or replay a release.
+    """
+    def __init__(self, ledger, transaction):
+        j.require(j.is_id(transaction), "c1-bridge-handoff-invalid-transaction")
+        self.ledger = ledger
+        self.transaction = transaction
+        super().__init__(ledger.path.parent / ("bridge-handoff-" + transaction + ".json"))
+
+    def custody(self):
+        self.ledger.custody()
+
+    def validate_record(self, row):
+        validate(row)
+        j.require(row["phase"] == "ready"
+                  and row["prepared"]["transaction"] == self.transaction,
+                  "c1-bridge-handoff-intent-invalid")
+        return row
+
+    def save(self, row):
+        self.validate_record(row)
+        existing = self.read()
+        if existing is not None:
+            j.require(existing == row, "c1-bridge-handoff-intent-drift")
+            return existing
+        return self._write(row, None)
+
+
+def ready_intent(ledger, prepared):
+    """A ready journal or its identical immutable successor, never a guess."""
+    j.validate(prepared)
+    tx = prepared["transaction"]
+    active = MaintenanceJournal(ledger).read()
+    saved = HandoffStore(ledger, tx).read()
+    row = saved if saved is not None else active
+    j.require(row is not None and row["phase"] == "ready"
+              and row["prepared"] == prepared and (active is None or active == row)
+              and PreparedStore(ledger).read(tx) == prepared,
+              "c1-bridge-handoff-intent-missing-or-drifted")
+    return row
+
+
 def prepare(*, prepared, ledger, fence, review_sha256, prior_outer,
             migration_policy, verify, running, stop, enroll, verify_enrolled,
             start, verify_live):
@@ -85,6 +130,8 @@ def prepare(*, prepared, ledger, fence, review_sha256, prior_outer,
     current=journal.read()
     verify()
     if current is None:
+        j.require(HandoffStore(ledger, tx).read() is None,
+                  "c1-bridge-maintenance-handoff-already-recorded")
         j.require(not os.path.lexists(fence.path) and running() is True,
                   "c1-bridge-maintenance-fresh-runtime-required")
         store.save(prepared)
@@ -144,23 +191,30 @@ def prepare(*, prepared, ledger, fence, review_sha256, prior_outer,
 
 
 def handoff(*, row, ledger, fence, verify_ready):
-    """Clear only the maintenance journal, retaining the exact access latch.
+    """Durably retain the ready intent before clearing the active journal.
 
-    The release caller must hold the same lock into the preclosed release
-    coordinator. A crash after clear and before outer receipt remains a
-    blocked unbound latch requiring explicit reconciliation.
+    Caller holds the same operations lock across handoff and release. A
+    restart may resume only the exact saved intent, under the original
+    review and with fresh pre-receipt runtime/backup checks. The access
+    fence is never opened here. No historical intent can replay a release.
     """
-    j.require(callable(verify_ready),"c1-bridge-maintenance-verifier-required")
+    j.require(callable(verify_ready), "c1-bridge-maintenance-verifier-required")
     validate(row)
-    journal=MaintenanceJournal(ledger)
-    prepared=row["prepared"]
-    tx=prepared["transaction"]
-    j.require(row["phase"]=="ready" and journal.read()==row
-              and PreparedStore(ledger).read(tx)==prepared,
+    journal = MaintenanceJournal(ledger)
+    prepared = row["prepared"]
+    tx = prepared["transaction"]
+    j.require(ready_intent(ledger, prepared) == row,
               "c1-bridge-maintenance-not-ready")
     fence.verify_closed(tx)
     verify_ready()
     fence.verify_closed(tx)
-    journal.clear_ready(row)
+    store = HandoffStore(ledger, tx)
+    store.save(row)
+    # A crash after save and before clear leaves two identical records.
+    # A crash after clear leaves the immutable intent and closed latch.
+    if journal.read() is not None:
+        journal.clear_ready(row)
+    j.require(store.read() == row and journal.read() is None,
+              "c1-bridge-handoff-intent-unverified")
     fence.verify_closed(tx)
     return prepared
