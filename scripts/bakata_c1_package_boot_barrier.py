@@ -90,15 +90,20 @@ class Barrier:
             engine.publish(self.path, None, self.expected, fault, engine.MAX_RECORD)
             self.bound()
 
-    def execute(self, action, *, fault=lambda phase, path: None):
+    def execute(self, action, *, fault=lambda phase, path: None, before_change=None):
         engine.require(action in ("install", "rollback"), "barrier-invalid-action")
+        engine.require(before_change is None or (action == "rollback" and callable(before_change)),
+                       "barrier-invalid-rollback-verifier")
         with self.locked():
             self.bound()
-            result = (self.tx.install if action == "install" else self.tx.rollback)(fault=fault)
+            kwargs = {"fault": fault}
+            if before_change is not None:
+                kwargs["before_change"] = before_change
+            result = (self.tx.install if action == "install" else self.tx.rollback)(**kwargs)
             self.bound()
             return result
 
-    def release(self, terminal):
+    def release(self, terminal, *, before_clear=lambda: None):
         """Verify persisted terminal evidence and exact on-disk files.
 
         No caller-supplied success boolean or receipt can clear the barrier.
@@ -122,6 +127,9 @@ class Barrier:
                 prior = self.tx.record(False, lambda *_: None)
                 self.tx.check_targets(prior, exact=self.tx.plan if terminal == "installed" else prior)
                 self.bound()
+                before_clear()
+                self.bound()
+                self.tx.check_targets(prior, exact=self.tx.plan if terminal == "installed" else prior)
                 self.path.unlink()
                 engine.syncdir(self.state)
                 require_clear(self.state)

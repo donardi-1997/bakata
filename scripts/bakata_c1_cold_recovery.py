@@ -204,7 +204,7 @@ def _run(*, repository, source, archive, digest, review_sha256,
             if action == "rollback":
                 def checkpoint(phase, path):
                     verify_locked()
-                result = barrier.execute("rollback", fault=checkpoint)
+                result = barrier.execute("rollback", fault=checkpoint, before_change=verify_locked)
                 observed = verify_locked()
                 require(observed["flags"]["rolled-back"], "cold-rollback-not-terminal")
                 prior = native.prior_inventory(tx, barrier, review, recovering=True)
@@ -216,9 +216,7 @@ def _run(*, repository, source, archive, digest, review_sha256,
                     "cold-rollback-not-terminal")
             # Only a separately reviewed release action can remove the latch.
             # The barrier rechecks terminal receipts and exact prior bytes.
-            result = barrier.release("rolled-back")
-            verify_reviews()
-            verify_writers()
+            result = barrier.release("rolled-back", before_clear=verify_locked)
             return {**result, "scope": "cold-rollback-barrier-release",
                     "cold_review_sha256": cold_review_sha256, "boot_id": boot,
                     "rollback_performed": False}

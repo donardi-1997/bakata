@@ -286,21 +286,25 @@ class FilesystemTransaction:
             self.check_targets(prior, exact=self.plan)
             return self.finish("installed", fault)
 
-    def rollback(self, *, fault=lambda phase, path: None):
+    def rollback(self, *, fault=lambda phase, path: None, before_change=lambda: None):
         with self.locked():
             flags = self.markers()
             prior = self.record(False, fault)
             self.check_targets(prior, exact=prior if flags["rolled-back"] else None)
+            before_change()
             self.finish("rolling-back", fault)
             for name, candidate in reversed(tuple(self.plan.items())):
+                before_change()
                 path = self.target(name)
                 clear_stage(path, (prior[name], candidate))
                 current = snapshot(path)
                 require(current in (prior[name], candidate), "target-drift:" + name)
                 publish(path, current, prior[name], fault)
             self.check_targets(prior, exact=prior)
+            before_change()
             path, desired = self.marker("installed")
             clear_stage(path, (desired,), MAX_RECORD)
+            before_change()
             return self.finish("rolled-back", fault)
 
 
