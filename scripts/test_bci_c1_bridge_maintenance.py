@@ -1,4 +1,5 @@
 """Offline durable maintenance interruption and handoff tests."""
+import contextlib
 import os
 from pathlib import Path
 import tempfile
@@ -242,6 +243,116 @@ class MaintenanceTests(unittest.TestCase):
                 release.verify_fresh_boundary(session)
         self.assertEqual(marker.read_bytes(), c1_marker_bytes(self.tx))
         self.assertEqual(m.HandoffStore(self.ledger, self.tx).read(), row)
+        self.closed(self.tx)
+
+    def orphan_fixture(self):
+        row = self.invoke()
+        m.handoff(row=row, ledger=self.ledger, fence=self.fence, verify_ready=self.live)
+        marker = self.root / "marker"
+        marker.write_bytes(c1_marker_bytes(self.tx))
+        marker.chmod(0o600)
+        archived = marker.with_name("bridge-pre-receipt-marker-" + self.tx)
+        previous = self.root / self.prepared["old_release"]
+        previous.mkdir()
+        current = self.root / "current"
+        current.symlink_to(previous, target_is_directory=True)
+        session = Mock(prepared=self.prepared, ledger=self.ledger,
+                       review=({}, {}, self.review), fence=self.fence)
+        session.backend.current = current
+        session.backend.outer_path = self.root / "outer.json"
+        session.archive.read.return_value = None
+        session.live.side_effect = lambda record: self.observe()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for obj, name, kwargs in (
+            (release, "_host_lock", {"side_effect": contextlib.nullcontext}),
+            (release, "_session", {"return_value": session}),
+            (release, "marker_custody", {}),
+            (release.outer, "MARKER", {"new": marker}),
+            (release.up, "RELEASES", {"new": self.root}),
+            (release, "ReleaseCallbacks", {}),
+            (release, "fenced_install", {}),
+            (release, "fenced_recover", {}),
+        ):
+            stack.enter_context(patch.object(obj, name, **kwargs))
+        self.reconcile = lambda: release.reconcile_orphan_marker(
+            transaction=self.tx, intent_sha256=release.digest(row),
+            migration_policy=lambda path: row["migration_policy"])
+        return marker, archived, session
+
+    def test_orphan_marker_archived_without_release_or_reopening(self):
+        marker, archived, session = self.orphan_fixture()
+        before = marker.stat()
+        result = self.reconcile()
+        self.assertEqual(result["state"], "pre-receipt-marker-archived")
+        self.assertEqual(result["access"], "closed")
+        self.assertFalse(result["release_performed"])
+        self.assertFalse(result["deployment_authorized"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(archived.read_bytes(), c1_marker_bytes(self.tx))
+        self.assertEqual(archived.stat().st_ino, before.st_ino)
+        self.assertFalse(session.backend.outer_path.exists())
+        self.assertEqual(self.reconcile(), result)
+        release.fenced_install.assert_not_called()
+        release.fenced_recover.assert_not_called()
+        self.fence.reopen.assert_not_called()
+        self.closed(self.tx)
+
+    def test_orphan_marker_interrupted_after_rename_is_resumable(self):
+        marker, archived, _ = self.orphan_fixture()
+        with patch.object(release.outer, "_sync_directory", side_effect=RuntimeError("power loss")):
+            with self.assertRaisesRegex(RuntimeError, "power loss"):
+                self.reconcile()
+        self.assertFalse(marker.exists())
+        self.assertEqual(archived.read_bytes(), c1_marker_bytes(self.tx))
+        self.closed(self.tx)
+        self.assertEqual(self.reconcile()["state"], "pre-receipt-marker-archived")
+
+    def test_orphan_marker_with_receipt_stage_remains_pending(self):
+        marker, archived, session = self.orphan_fixture()
+        stage = session.backend.outer_path.with_suffix(".json.tmp")
+        stage.write_bytes(b"partial receipt")
+        with self.assertRaisesRegex(ValueError, "receipt-stage-present"):
+            self.reconcile()
+        self.assertEqual(marker.read_bytes(), c1_marker_bytes(self.tx))
+        self.assertEqual(stage.read_bytes(), b"partial receipt")
+        self.assertFalse(archived.exists())
+        self.closed(self.tx)
+
+    def test_orphan_marker_wrong_identity_or_recurrence_refused(self):
+        marker, archived, _ = self.orphan_fixture()
+        marker.write_bytes(c1_marker_bytes(ident(99)))
+        with self.assertRaisesRegex(ValueError, "marker-transaction-drift"):
+            self.reconcile()
+        self.assertFalse(archived.exists())
+        marker.write_bytes(c1_marker_bytes(self.tx))
+        self.reconcile()
+        marker.write_bytes(c1_marker_bytes(self.tx))
+        marker.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "ambiguous-or-missing"):
+            self.reconcile()
+        self.assertEqual(marker.read_bytes(), archived.read_bytes())
+        self.closed(self.tx)
+
+    def test_orphan_marker_runtime_drift_prevents_archival(self):
+        marker, archived, session = self.orphan_fixture()
+        session.live.side_effect = ValueError("runtime-drift")
+        with self.assertRaisesRegex(ValueError, "runtime-drift"):
+            self.reconcile()
+        self.assertTrue(marker.exists())
+        self.assertFalse(archived.exists())
+        self.closed(self.tx)
+
+    def test_orphan_marker_changed_pointer_prevents_archival(self):
+        marker, archived, session = self.orphan_fixture()
+        target = self.root / self.prepared["new_release"]
+        target.mkdir()
+        session.backend.current.unlink()
+        session.backend.current.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "fresh-boundary-unverified"):
+            self.reconcile()
+        self.assertTrue(marker.exists())
+        self.assertFalse(archived.exists())
         self.closed(self.tx)
 
     def test_failed_handoff_retains_ready_journal(self):
