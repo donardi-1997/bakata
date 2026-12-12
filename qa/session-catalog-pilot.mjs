@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-const source=await readFile('tools/dropify-quarantine/bakata-session-catalog-pilot.php','utf8');
+const source=await readFile('wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php','utf8');
 const css=source.split('<style>\n')[1].split('</style>')[0];
 const js=source.split('<script>\n')[1].split('</script>')[0];
 const browser=await chromium.launch();
@@ -10,12 +10,12 @@ try {
   const page=await browser.newPage();
   const errors=[],calls=[];
   page.on('pageerror',err=>errors.push(String(err)));
-  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown';
+  let pages=606,state='reserved',rangeStart=null,rangeEnd=null,paused=false,phase='legacy-unknown',recoverAllowed=false,splitPart=0,stagedCount=0,flex=false,flexEditable=false,cursor=608,blocked=[];
   const snapshot=()=>{
-    const active=state==='ready'&&rangeEnd!==null&&pages<rangeEnd;
+    const active=state==='ready'&&rangeEnd!==null&&(flex?cursor<=rangeEnd:pages<rangeEnd);
     return {state,pages,unique:pages*10,target_pages:1000,can_extend:false,next_target:null,last_ids:[],
-      authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:pages+1,max_end:1000,
-      can_start:state==='ready'&&!active,can_resume:active,can_step:active&&!paused};
+      authorization_required:false,wait:0,attempt_phase:state==='reserved'?phase:null,range_start:rangeStart,range_end:rangeEnd,paused,next_page:flex?cursor:pages+1,max_end:1000,
+      can_start:flexEditable||state==='ready'&&!active,can_resume:active,can_step:active&&!paused,can_recover:recoverAllowed&&state==='reserved'&&(phase==='legacy-unknown'||splitPart>0),recovery_part:splitPart,provider_failure:null,staged_count:stagedCount,free_range:flex,editable_range:flexEditable,suggested_from:flexEditable?cursor:pages+1,blocked_pages:flexEditable||flex?blocked:state==='reserved'?[pages+1]:[],range_done:flex?cursor-rangeStart:Math.max(0,pages-(rangeStart??1)+1),last_page:flex?cursor-1:pages};
   };
   let release,arrived;
   const firstStep=new Promise(resolve=>{arrived=resolve;});
@@ -28,13 +28,18 @@ try {
     const p=new URLSearchParams(route.request().postData());
     const op=p.get('op');calls.push([op,p.get('from_page'),p.get('to_page'),p.get('expected_page')]);
     assert.equal(p.get('action'),'bakata_session_catalog_pilot');assert.equal(p.get('nonce'),'synthetic');
-    if(op==='start'){assert.equal(state,'ready');rangeStart=Number(p.get('from_page'));rangeEnd=Number(p.get('to_page'));assert.equal(rangeStart,pages+1);}
+    if(op==='start'){rangeStart=Number(p.get('from_page'));rangeEnd=Number(p.get('to_page'));if(flexEditable){flex=true;flexEditable=false;state='ready';cursor=rangeStart;}else{assert.equal(state,'ready');assert.equal(rangeStart,pages+1);}}
     else if(op==='step'){
-      assert.equal(state,'ready');assert.equal(paused,false);assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);assert.equal(Number(p.get('expected_page')),pages+1);
-      if(pages===606){arrived();await gate;}
-      pages++;
+      assert.equal(state,'ready');assert.equal(paused,false);assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);assert.equal(Number(p.get('expected_page')),flex?cursor:pages+1);
+      if(!flex&&pages===606){arrived();await gate;}
+      pages++;if(flex&&++cursor>rangeEnd){state='done';flexEditable=true;}
     }else if(op==='pause'||op==='resume'){
       assert.equal(Number(p.get('from_page')),rangeStart);assert.equal(Number(p.get('to_page')),rangeEnd);paused=op==='pause';
+    }else if(op==='recover'){
+      assert(recoverAllowed);assert.equal(state,'reserved');assert.equal(p.get('expected_page'),String(pages+1));
+      assert.equal(p.get('confirm'),splitPart?'split-'+splitPart:'repeat-once');
+      if(splitPart===1){phase='split-first-confirmed';stagedCount=5;splitPart=0;recoverAllowed=false;}
+      else {recoverAllowed=false;splitPart=0;stagedCount=0;pages++;state='ready';}
     }else assert.equal(op,'status');
     return route.fulfill({contentType:'application/json',body:JSON.stringify({success:true,data:snapshot()})});
   });
@@ -47,6 +52,7 @@ try {
   const until=panel.getByLabel('Hasta página'),status=panel.locator('[data-bk="state"]');
   await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='reserved');
   assert.equal(await status.innerText(),'Revisión pendiente');
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 0 productos/);
   assert(await start.isDisabled());assert(await resume.isDisabled());assert(await pause.isDisabled());
   assert.deepEqual(calls.map(x=>x[0]),['status']);
   assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'60.6');
@@ -76,6 +82,60 @@ try {
   assert.equal(await page.getByText('Tabla comercial',{exact:true}).count(),1);
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.equal(await panel.locator('.bk-bar').evaluate(el=>getComputedStyle(el).transitionProperty),'none');
+  // Isolated manual recovery does not enter the normal range loop.
+  pages=606;state='reserved';rangeStart=null;rangeEnd=null;paused=false;phase='legacy-unknown';recoverAllowed=true;
+  await refresh.click();
+  const recover=panel.getByRole('button',{name:'Recuperar página'});
+  await recover.waitFor({state:'visible'});
+  const beforeRecovery=calls.length;
+  page.once('dialog',dialog=>dialog.accept());
+  await recover.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
+  assert.deepEqual(calls.slice(beforeRecovery).map(x=>x[0]),['recover']);
+  assert(await start.isEnabled());assert(await recover.isHidden());
+  pages=606;state='reserved';phase='provider-unconfirmed';recoverAllowed=true;splitPart=1;
+  await refresh.click();
+  const half1=panel.getByRole('button',{name:'Recuperar parte 1 de 2'});
+  await half1.waitFor({state:'visible'});
+  page.once('dialog',dialog=>dialog.accept());
+  const splitBefore=calls.length;
+  await half1.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="message"]')?.textContent.includes('Primera mitad validada'));
+  assert.equal(await panel.locator('[data-bk="last"]').innerText(),'606');
+  assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover']);
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 5 productos/);
+  assert(await start.isDisabled());assert(await half1.isHidden());
+  splitPart=2;recoverAllowed=true;
+  await refresh.click();
+  const half2=panel.getByRole('button',{name:'Recuperar parte 2 de 2'});
+  await half2.waitFor({state:'visible'});
+  page.once('dialog',dialog=>dialog.accept());
+  await half2.click();
+  await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
+  assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover','status','recover']);
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 0 productos/);
+  assert(await start.isEnabled());
+  pages=606;state='reserved';rangeStart=null;rangeEnd=null;phase='provider-unconfirmed';flexEditable=true;cursor=608;blocked=[607];
+  await refresh.click();
+  const from=panel.getByLabel('Desde página');
+  await page.waitForFunction(()=>!document.querySelector('#bk-catalog-from').disabled);
+  assert.equal(await from.inputValue(),'608');
+  assert(await until.isEnabled());
+  await from.fill('900');await until.fill('901');
+  const flexibleBefore=calls.length;
+  await start.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='done');
+  assert.deepEqual(calls.slice(flexibleBefore).map(x=>[x[0],x[3]]),[['start',null],['step','900'],['step','901']]);
+  assert.equal(await panel.locator('[data-bk="last"]').innerText(),'901');
+  assert.match(await panel.locator('[data-bk="gaps"]').innerText(),/607/);
+  assert.equal((await panel.locator('[data-bk="unique"]').innerText()).replace(/\D/g,''),'6080');
+  assert(await from.isEnabled());assert(await until.isEnabled());
+  const beforeInvalid=calls.length;
+  stagedCount=3;await refresh.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='error');
+  assert.equal(await panel.locator('[data-bk="staged"]').innerText(),'Captura parcial: sin confirmar.');
+  assert(await start.isDisabled());
+  assert.deepEqual(calls.slice(beforeInvalid).map(x=>x[0]),['status']);
   assert.deepEqual(errors,[]);
   console.log('Session catalog pilot browser fixture PASS');
 } finally {await browser.close();}

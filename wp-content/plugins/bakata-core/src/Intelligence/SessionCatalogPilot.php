@@ -1,0 +1,682 @@
+<?php
+/**
+ * Bakatá Core release-managed catalog reader (from reviewed #659).
+ * Authenticated operator-driven observations, no cron; no registration here.
+ */
+declare(strict_types=1);
+defined('ABSPATH') || exit;
+
+final class BakataReleaseSessionCatalogPilot {
+    private const OPTION='bakata_session_catalog_pilot_v1';
+    private const ACTION='bakata_session_catalog_pilot';
+    private const STORE='2';
+    private const PAGE_SIZE=10;
+    private const INITIAL_PAGES=3;
+    private const PAGES=10;
+    private const EXTENDED_PAGES=100;
+    private const FULL_PAGES=1000;
+    private const COOLDOWN=10;
+    // Last durable stage, not proof of the remote outcome. No exception text or provider payload.
+    private const ATTEMPT_PHASES=['provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed'];
+    private const HALF=5;
+
+    public static function allowed(): bool {
+        return is_user_logged_in() && current_user_can('manage_options') && current_user_can('manage_woocommerce');
+    }
+    private static function text($v,int $max=512): string {
+        if (!is_string($v) && !is_int($v)) return '';
+        $s=trim(preg_replace('/\s+/u',' ',(string)$v)??'');
+        if (strlen($s)>2048 || preg_match('/[\x00-\x1f\x7f]/u',$s)!==0 || preg_match('/\A.{0,'. $max .'}\z/usD',$s)!==1) return '';
+        return $s;
+    }
+    private static function number($v): ?float {
+        if (!is_int($v) && !is_float($v) && !(is_string($v)&&preg_match('/\A[0-9]{1,12}(?:\.[0-9]{1,4})?\z/D',$v))) return null;
+        $n=(float)$v;
+        return is_finite($n)&&$n>=0&&$n<=10000000000?$n:null;
+    }
+    private static function amount($v): string {
+        $n=self::number($v);
+        return $n===null?'':(string)(int)round($n);
+    }
+    private static function qty($v): ?int {
+        $n=self::number($v);
+        return $n!==null&&floor($n)===$n&&$n<=10000000?(int)$n:null;
+    }
+    private static function simpleStock(object $p): string {
+        if (($p->type??null)!=='SIMPLE') return ''; // Do not equate variable stock with sellable quantity.
+        $ws=$p->warehouse_product??null;
+        if ($ws===null) { $q=self::qty($p->stock??null);return $q===null?'':(string)$q; }
+        if (!is_array($ws)||!array_is_list($ws)||!$ws||count($ws)>1000) return '';
+        $sum=0;$seen=[];
+        foreach ($ws as $w) {
+            if (!is_object($w)||($q=self::qty($w->stock??null))===null||$q>10000000-$sum) return '';
+            if (isset($w->warehouse_id)) {
+                $id=self::text($w->warehouse_id,30);
+                if (!preg_match('/\A[1-9][0-9]{0,29}\z/D',$id)||isset($seen[$id])) return '';
+                $seen[$id]=true;
+            }
+            $sum+=$q;
+        }
+        return (string)$sum;
+    }
+    private static function displayPrice(object $p): string {
+        $base=self::number($p->sale_price??null);
+        $plan=$p->user->plan??null;
+        if ($base===null||!is_object($plan)) return '';
+        $increment=self::number($plan->dropi_percent_product_supplier??null);
+        $fixed=$plan->dropi_product_supplier_increment_fixed??null;
+        if ($increment===null||!is_bool($fixed)) return '';
+        return self::amount($base+($fixed?$increment:$base*$increment/100));
+    }
+    public static function project(array $items,?string $last): array {
+        if (!array_is_list($items)||count($items)>self::PAGE_SIZE) throw new RuntimeException('Shape');
+        $rows=[];$ids=[];
+        foreach ($items as $p) {
+            if (!is_object($p)||!is_object($p->store??null)||(string)($p->store->id??'')!==self::STORE) throw new RuntimeException('Store');
+            $id=self::text($p->id??null,12);$title=self::text($p->name??null);$store=self::text($p->store->store??null);
+            if (!preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)||$title===''||$store!=='bakata.store'
+                ||($last!==null&&(int)$id<=(int)$last)) throw new RuntimeException('Order');
+            $cats=[];
+            if (is_array($p->categories??null)) foreach (array_slice($p->categories,0,20) as $c) {
+                if (is_object($c)&&($name=self::text($c->name??null,100))!=='') $cats[$name]=$name;
+            }
+            $rows[]=['external_id'=>$id,'sku'=>self::text($p->sku??null),'title'=>$title,
+                'display_price'=>self::displayPrice($p),'suggested_price'=>self::amount($p->suggested_price??null),
+                'display_stock'=>self::simpleStock($p),'category'=>self::text(implode(', ',array_values($cats))),
+                'warehouse'=>self::text($p->user->name??null),'store'=>$store];
+            $ids[]=$id;$last=$id;
+        }
+        return ['rows'=>$rows,'ids'=>$ids,'last'=>$last];
+    }
+    private static function saveState(array $s): void {
+        if (!update_option(self::OPTION,$s,false) && get_option(self::OPTION,null)!==$s) throw new RuntimeException('Checkpoint');
+        if (get_option(self::OPTION,null)!==$s) throw new RuntimeException('Checkpoint');
+    }
+    private static function state(): ?array {
+        $s=get_option(self::OPTION,null);
+        if ($s===null) return null;
+        if (is_array($s)&&($s['version']??null)===2) return self::validateFlexible($s);
+        if (!is_array($s)||($s['version']??null)!==1||!is_int($s['owner']??null)||$s['owner']!==get_current_user_id()
+            ||!is_int($s['pages']??null)||$s['pages']<0||$s['pages']>self::FULL_PAGES
+            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>10000
+            ||!is_int($s['at']??null)||!in_array($s['state']??null,['ready','reserved','done'],true)) throw new RuntimeException('Checkpoint invalid');
+        $target=$s['target_pages']??self::INITIAL_PAGES;
+        if (!in_array($target,[self::INITIAL_PAGES,self::PAGES,self::EXTENDED_PAGES,self::FULL_PAGES],true)||$s['pages']>$target||count($s['ids'])>$s['pages']*self::PAGE_SIZE) throw new RuntimeException('Checkpoint target');
+        $prior=0;
+        foreach ($s['ids'] as $id) {
+            if (!is_string($id)||!preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)||(int)$id<=$prior) throw new RuntimeException('Checkpoint order');
+            $prior=(int)$id;
+        }
+        if ($s['state']!=='done'&&($s['pages']>=$target||count($s['ids'])!==$s['pages']*self::PAGE_SIZE)) throw new RuntimeException('Checkpoint count');
+        if (array_key_exists('attempt_phase',$s)&&($s['state']!=='reserved'||!in_array($s['attempt_phase'],array_merge(self::ATTEMPT_PHASES,['split-first-confirmed']),true))) throw new RuntimeException('Checkpoint attempt phase');
+        if (array_key_exists('split_stage',$s)) {
+            $h=$s['split_stage'];
+            if ($s['state']!=='reserved'||isset($s['range_end'])||!isset($s['attempt_phase'])) throw new RuntimeException('Split checkpoint');
+            self::validateSplitStage($h,$s['ids']?(int)end($s['ids']):0);
+        } elseif (($s['attempt_phase']??null)==='split-first-confirmed') throw new RuntimeException('Split stage missing');
+        if (isset($s['provider_failure'])&&($s['state']!=='reserved'||($s['attempt_phase']??null)!=='provider-unconfirmed'
+            ||!is_string($s['provider_failure'])||preg_match('/\\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\\z/D',$s['provider_failure'])!==1)) throw new RuntimeException('Provider diagnostic');
+        $keys=['range_start','range_end','paused'];
+        $present=count(array_filter($keys,static fn($key)=>array_key_exists($key,$s)));
+        if ($present!==0) {
+            if ($present!==3||!is_int($s['range_start'])||!is_int($s['range_end'])||!is_bool($s['paused'])
+                ||$s['range_start']<1||$s['range_end']<$s['range_start']||$s['range_end']>$target
+                ||$s['pages']<$s['range_start']-1||$s['pages']>$s['range_end']
+                ||($s['state']==='reserved'&&$s['pages']>=$s['range_end'])
+                ||($s['paused']&&($s['state']!=='ready'||$s['pages']>=$s['range_end']))) throw new RuntimeException('Checkpoint range');
+        }
+        return $s;
+    }
+    private static function validateSplitStage($h,int $prior): void {
+        if (!is_array($h)||count($h)!==4
+            ||!is_string($h['grant']??null)||preg_match('/\\A[a-f0-9]{64}\\z/D',$h['grant'])!==1
+            ||!is_int($h['captured_at']??null)||$h['captured_at']<1||$h['captured_at']>time()
+            ||!is_array($h['ids']??null)||!array_is_list($h['ids'])||count($h['ids'])!==self::HALF
+            ||!is_array($h['rows']??null)||!array_is_list($h['rows'])||count($h['rows'])!==self::HALF) throw new RuntimeException('Split checkpoint');
+        foreach ($h['ids'] as $i=>$id) {
+            $row=$h['rows'][$i];
+            if (!is_string($id)||preg_match('/\\A[1-9][0-9]{0,11}\\z/D',$id)!==1||(int)$id<=$prior
+                ||!is_array($row)||($row['external_id']??null)!==$id||($row['store']??null)!=='bakata.store'
+                ||array_keys($row)!==['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store']) throw new RuntimeException('Split identity');
+            foreach ($row as $v) if (!is_string($v)||strlen($v)>2048) throw new RuntimeException('Split field');
+            $prior=(int)$id;
+        }
+    }
+    // Server-side deployment configuration only; never supplied by browser.
+    // Set only after provider authorizes this scope and cadence.
+    private static function extendedAuthorized(): bool {
+        return defined('BAKATA_DROPI_CATALOG_1000_AUTHORIZED') && BAKATA_DROPI_CATALOG_1000_AUTHORIZED===true;
+    }
+    // Separate approval: the 1000-product trial must finish without provider issues.
+    private static function fullAuthorized(): bool {
+        return self::extendedAuthorized() && defined('BAKATA_DROPI_CATALOG_10000_AUTHORIZED')
+            && BAKATA_DROPI_CATALOG_10000_AUTHORIZED===true;
+    }
+    private static function nextTarget(?array $s): ?int {
+        if ($s===null||$s['state']!=='done') return null;
+        $target=$s['target_pages']??self::INITIAL_PAGES;
+        if ($s['pages']!==$target||count($s['ids'])!==$target*self::PAGE_SIZE) return null;
+        if ($target===self::INITIAL_PAGES) return self::PAGES;
+        if ($target===self::PAGES&&self::extendedAuthorized()) return self::EXTENDED_PAGES;
+        if ($target===self::EXTENDED_PAGES&&self::fullAuthorized()) return self::FULL_PAGES;
+        return null;
+    }
+    private static function authorizedTarget(int $target): bool {
+        return in_array($target,[self::INITIAL_PAGES,self::PAGES],true)
+            ||($target===self::EXTENDED_PAGES&&self::extendedAuthorized())
+            ||($target===self::FULL_PAGES&&self::fullAuthorized());
+    }
+    private static function activeRange(?array $s): bool {
+        return $s!==null&&$s['state']==='ready'&&isset($s['range_end'])&&$s['pages']<$s['range_end'];
+    }
+    private static function startTarget(?array $s): ?int {
+        if ($s===null) return self::INITIAL_PAGES;
+        if ($s['state']==='done') return self::nextTarget($s);
+        $target=$s['target_pages']??self::INITIAL_PAGES;
+        return $s['state']==='ready'&&!self::activeRange($s)&&self::authorizedTarget($target)?$target:null;
+    }
+    private static function rangePage($raw): int {
+        if (!is_string($raw)||preg_match('/\A[1-9][0-9]{0,3}\z/D',$raw)!==1) throw new RuntimeException('Invalid range');
+        $page=(int)$raw;
+        if ($page>self::FULL_PAGES) throw new RuntimeException('Invalid range');
+        return $page;
+    }
+    private static function assertRangeBinding(array $s): void {
+        if (self::rangePage($_POST['from_page']??null)!==$s['range_start']
+            ||self::rangePage($_POST['to_page']??null)!==$s['range_end']) throw new RuntimeException('Range changed');
+    }
+    private static function advanceAttempt(array $s,string $phase,string $lock): array {
+        global $wpdb;
+        $i=array_search($s['attempt_phase']??null,self::ATTEMPT_PHASES,true);
+        if ($s['state']!=='reserved'||$i===false||(self::ATTEMPT_PHASES[$i+1]??null)!==$phase
+            ||(string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+        $s['attempt_phase']=$phase;self::saveState($s);
+        return $s;
+    }
+    // A separately reviewed, short-lived server grant for the historical legacy reservation only.
+    // No grant is shipped; configuration requires archive reconciliation and transport/provider approval.
+    private static function canRecover(?array $s): bool {
+        if ($s===null||$s['state']!=='reserved'||isset($s['attempt_phase'])||isset($s['range_end'])
+            ||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)||time()<$s['at']+self::COOLDOWN
+            ||!defined('BAKATA_DROPI_CATALOG_LEGACY_RECOVERY')) return false;
+        $grant=BAKATA_DROPI_CATALOG_LEGACY_RECOVERY;
+        return is_array($grant)&&is_int($grant['page']??null)&&$grant['page']===$s['pages']+1
+            &&is_int($grant['expires_at']??null)&&$grant['expires_at']>time()&&$grant['expires_at']<=time()+86400
+            &&is_string($grant['checkpoint_sha256']??null)
+            &&hash_equals(hash('sha256',serialize($s)),$grant['checkpoint_sha256']);
+    }
+    // Separate, exact grant: two operator-confirmed five-row reads of ONE page.
+    // No automatic second request or repeat; only the first success can admit the second.
+    private static function splitPart(?array $s): int {
+        if ($s===null||$s['state']!=='reserved'||isset($s['range_end'])
+            ||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)||time()<$s['at']+self::COOLDOWN
+            ||!defined('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY')) return 0;
+        $g=BAKATA_DROPI_CATALOG_SPLIT_RECOVERY;
+        if (!is_array($g)||!is_int($g['page']??null)||$g['page']!==$s['pages']+1
+            ||!is_int($g['expires_at']??null)||$g['expires_at']<=time()||$g['expires_at']>time()+86400
+            ||!is_string($g['checkpoint_sha256']??null)||preg_match('/\\A[a-f0-9]{64}\\z/D',$g['checkpoint_sha256'])!==1) return 0;
+        if (!isset($s['split_stage'])&&($s['attempt_phase']??null)==='provider-unconfirmed'
+            &&hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256'])) return 1;
+        if (($s['attempt_phase']??null)==='split-first-confirmed'&&isset($s['split_stage'])
+            &&hash_equals(hash('sha256',serialize($g)),$s['split_stage']['grant'])) return 2;
+        return 0;
+    }
+    private static function providerFailure($r): string {
+        if ($r==='No se pudo consultar el catálogo.') return 'transport';
+        if ($r==='Integración de catálogo no disponible.') return 'integration';
+        if ($r==='Respuesta de catálogo no válida.') return 'invalid-response';
+        if (is_string($r)&&preg_match('/\\AConsulta de catálogo rechazada \\(HTTP ([1-5][0-9]{2})\\)\\.\\z/D',$r,$m)) return 'http-'.$m[1];
+        return 'unclassified';
+    }
+    private static function decodeRows(array $rows,int $at): array {
+        $payload=wp_json_encode(['schema'=>'bakata-dropify-visible-v1','captured_at'=>gmdate('Y-m-d\\TH:i:s',$at).'.000Z','rows'=>$rows],JSON_UNESCAPED_UNICODE);
+        return \Bakata\Core\Intelligence\VisibleCatalogPanel::decode($payload,time());
+    }
+    // A selected range has an independent cursor. Coverage is a set, not a high-water mark.
+    // Previously uncertain pages stay blocked; a new range is never a retry of them.
+    private static function validateFlexible(array $s): array {
+        if (($s['owner']??null)!==get_current_user_id()||($s['target_pages']??null)!==self::FULL_PAGES
+            ||!is_int($s['at']??null)||!in_array($s['state']??null,['ready','reserved','done'],true)
+            ||!is_array($s['ids']??null)||!array_is_list($s['ids'])||count($s['ids'])>10000
+            ||!is_array($s['covered']??null)||!array_is_list($s['covered'])||count($s['covered'])>self::FULL_PAGES
+            ||($s['pages']??null)!==count($s['covered'])
+            ||!is_array($s['blocked']??null)||count($s['blocked'])>self::FULL_PAGES
+            ||!is_int($s['range_start']??null)||!is_int($s['range_end']??null)||!is_int($s['cursor']??null)
+            ||$s['range_start']<1||$s['range_end']>self::FULL_PAGES||$s['range_start']>$s['range_end']
+            ||$s['cursor']<$s['range_start']||$s['cursor']>$s['range_end']+1||!is_bool($s['paused']??null)
+            ||!is_int($s['last_page']??null)||$s['last_page']<0||$s['last_page']>self::FULL_PAGES
+            ||($s['last_page']!==0&&!in_array($s['last_page'],$s['covered'],true))
+            ||($s['state']!=='done'&&$s['cursor']>$s['range_end'])
+            ||($s['paused']&&$s['state']!=='ready')) throw new RuntimeException('Flexible checkpoint');
+        $prior=0;
+        foreach ($s['ids'] as $id) {
+            if (!is_string($id)||preg_match('/\A[1-9][0-9]{0,11}\z/D',$id)!==1||(int)$id<=$prior) throw new RuntimeException('Flexible identities');
+            $prior=(int)$id;
+        }
+        $prior=0;
+        foreach ($s['covered'] as $page) {
+            if (!is_int($page)||$page<=$prior||$page>self::FULL_PAGES) throw new RuntimeException('Flexible coverage');
+            $prior=$page;
+        }
+        foreach ($s['blocked'] as $page=>$failure) {
+            if (!is_int($page)||$page<1||$page>self::FULL_PAGES||!is_array($failure)
+                ||!in_array($failure['phase']??null,array_merge(self::ATTEMPT_PHASES,['legacy-unknown','split-first-confirmed']),true)
+                ||!is_int($failure['at']??null)
+                ||(!is_null($failure['code']??null)&&(!is_string($failure['code'])||preg_match('/\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\z/D',$failure['code'])!==1))) throw new RuntimeException('Flexible blocked page');
+        }
+        $deferredPage=null;
+        if (array_key_exists('deferred_split',$s)) {
+            $d=$s['deferred_split'];
+            if (!is_array($d)||count($d)!==3||!is_int($d['page']??null)||!is_int($d['prior_id']??null)
+                ||$d['prior_id']<0||($d['prior_id']!==0&&!in_array((string)$d['prior_id'],$s['ids'],true))
+                ||!isset($s['blocked'][$d['page']])||in_array($d['page'],$s['covered'],true)) throw new RuntimeException('Deferred split binding');
+            $deferredPage=$d['page'];
+            self::validateSplitStage($d['stage']??null,$d['prior_id']);
+            $f=$s['blocked'][$deferredPage];
+            if (!(($f['phase']==='provider-unconfirmed'&&($f['code']??null)==='transport')
+                ||($f['phase']==='split-first-confirmed'&&($f['code']??null)===null))) throw new RuntimeException('Deferred split phase');
+        }
+        foreach ($s['blocked'] as $page=>$failure) {
+            if ($failure['phase']==='split-first-confirmed'&&$page!==$deferredPage) throw new RuntimeException('Missing deferred split');
+        }
+        if ($s['state']==='reserved'&&!isset($s['blocked'][$s['cursor']])) throw new RuntimeException('Flexible reservation');
+        if ($s['state']!=='reserved'&&$s['state']!=='done'&&isset($s['blocked'][$s['cursor']])) throw new RuntimeException('Flexible cursor blocked');
+        return $s;
+    }
+    private static function flexible($s): bool {return ($s['version']??null)===2;}
+    // A separately reviewed deferral grant is bound to the exact reconciled checkpoint.
+    // No grant is shipped. This is not authorization to inspect or deploy on a host.
+    private static function canDeferSplit(array $s): bool {
+        if (!isset($s['split_stage'])||$s['state']!=='reserved'
+            ||!defined('BAKATA_DROPI_CATALOG_DEFER_SPLIT_AUTHORIZED')) return false;
+        $phase=$s['attempt_phase']??null;$code=$s['provider_failure']??null;
+        if (!(($phase==='provider-unconfirmed'&&$code==='transport')
+            ||($phase==='split-first-confirmed'&&$code===null))) return false;
+        // Do not abandon a still-live matching split recovery, even during cooldown.
+        if (defined('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY')) {
+            $old=BAKATA_DROPI_CATALOG_SPLIT_RECOVERY;
+            if (is_array($old)&&($old['page']??null)===$s['pages']+1
+                &&is_int($old['expires_at']??null)&&$old['expires_at']>time()
+                &&hash_equals(hash('sha256',serialize($old)),$s['split_stage']['grant'])) return false;
+        }
+        $g=BAKATA_DROPI_CATALOG_DEFER_SPLIT_AUTHORIZED;
+        return is_array($g)&&($g['page']??null)===$s['pages']+1
+            &&is_int($g['expires_at']??null)&&$g['expires_at']>time()&&$g['expires_at']<=time()+86400
+            &&is_string($g['checkpoint_sha256']??null)&&hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+    }
+    private static function flexibleStart(?array $s): bool {
+        if ($s===null||($s['target_pages']??null)!==self::FULL_PAGES||!self::fullAuthorized()) return false;
+        // Do not turn range selection into bypass of provider auth/quota rejection.
+        $stopCodes=['http-401','http-403','http-429','integration'];
+        if (self::flexible($s)) {
+            foreach ($s['blocked'] as $failure) if (in_array($failure['code']??null,$stopCodes,true)) return false;
+            return $s['state']!=='ready'||$s['paused'];
+        }
+        if (in_array($s['provider_failure']??null,$stopCodes,true)) return false;
+        return (!isset($s['split_stage'])||self::canDeferSplit($s))&&!self::canRecover($s)&&self::splitPart($s)===0
+            &&(!self::activeRange($s)||$s['paused']);
+    }
+    private static function blockedPages(array $s): array {
+        if (self::flexible($s)) return array_keys($s['blocked']);
+        return $s['state']==='reserved'?[$s['pages']+1]:[];
+    }
+    private static function beginFlexible(array $s,int $from,int $to): array {
+        if (!self::flexibleStart($s)||$from>$to||$to>self::FULL_PAGES) throw new RuntimeException('Range not eligible');
+        foreach (self::blockedPages($s) as $page) if ($page>=$from&&$page<=$to) throw new RuntimeException('Range contains pending page');
+        if (!self::flexible($s)) {
+            $blocked=[];
+            if ($s['state']==='reserved') $blocked[$s['pages']+1]=['phase'=>$s['attempt_phase']??'legacy-unknown','code'=>$s['provider_failure']??null,'at'=>$s['at']];
+            $deferred=isset($s['split_stage'])?['page'=>$s['pages']+1,'prior_id'=>$s['ids']?(int)end($s['ids']):0,'stage'=>$s['split_stage']]:null;
+            $s=['version'=>2,'owner'=>$s['owner'],'target_pages'=>self::FULL_PAGES,'pages'=>$s['pages'],'ids'=>$s['ids'],
+                'at'=>$s['at'],'covered'=>$s['pages']?range(1,$s['pages']):[],'blocked'=>$blocked,'last_page'=>$s['pages']];
+            if ($deferred!==null) $s['deferred_split']=$deferred;
+        }
+        $s['state']='ready';$s['range_start']=$from;$s['range_end']=$to;$s['cursor']=$from;$s['paused']=false;
+        self::validateFlexible($s);self::saveState($s);return $s;
+    }
+    private static function flexibleState(array $s): array {
+        $active=$s['state']==='ready'&&self::fullAuthorized();
+        $failure=$s['state']==='reserved'?$s['blocked'][$s['cursor']]:null;
+        $suggested=$s['cursor'];
+        while ($suggested<=self::FULL_PAGES&&isset($s['blocked'][$suggested])) ++$suggested;
+        if ($suggested>self::FULL_PAGES) $suggested=1;
+        return ['state'=>$s['state'],'pages'=>$s['pages'],'unique'=>count($s['ids']),'target_pages'=>self::FULL_PAGES,
+            'can_extend'=>false,'next_target'=>null,'last_ids'=>array_slice($s['ids'],-10),'authorization_required'=>!self::fullAuthorized(),
+            'wait'=>max(0,self::COOLDOWN-(time()-$s['at'])),'range_start'=>$s['range_start'],'range_end'=>$s['range_end'],'paused'=>$s['paused'],
+            'attempt_phase'=>$failure['phase']??null,'next_page'=>$s['cursor'],'max_end'=>self::FULL_PAGES,'can_start'=>self::flexibleStart($s),
+            'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>isset($s['deferred_split'])?self::HALF:0,
+            'free_range'=>true,'editable_range'=>self::flexibleStart($s),'suggested_from'=>$suggested,'blocked_pages'=>self::blockedPages($s),
+            'range_done'=>$s['cursor']-$s['range_start'],'last_page'=>$s['last_page']];
+    }
+    private static function flexiblePhase(array $s,string $phase,string $lock,?string $code=null): array {
+        global $wpdb;
+        if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+        $s['blocked'][$s['cursor']]=['phase'=>$phase,'code'=>$code,'at'=>$s['at']];
+        self::saveState($s);return $s;
+    }
+    private static function flexibleStep(array $s,string $lock): array {
+        global $wpdb;
+        if ($s['state']!=='ready'||$s['paused']||!self::fullAuthorized()||time()<$s['at']+self::COOLDOWN
+            ||isset($s['blocked'][$s['cursor']])) throw new RuntimeException('Not ready');
+        self::assertRangeBinding($s);
+        if (self::rangePage($_POST['expected_page']??null)!==$s['cursor']) throw new RuntimeException('Cursor changed');
+        if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
+        $s['state']='reserved';$s['at']=time();
+        $s['blocked'][$s['cursor']]=['phase'=>'provider-unconfirmed','code'=>null,'at'=>$s['at']];
+        self::saveState($s);
+        $r=JPIODFW_ProductsModel::GetInstance()->getProducts(self::PAGE_SIZE,($s['cursor']-1)*self::PAGE_SIZE,'','id','asc',null,null,null,null,null,self::STORE,[]);
+        if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) {
+            self::flexiblePhase($s,'provider-unconfirmed',$lock,self::providerFailure($r));
+            throw new RuntimeException('Provider');
+        }
+        $s=self::flexiblePhase($s,'projection-unconfirmed',$lock);
+        // Offset catalog is mutable. Validate ordering within each page; union IDs across pages.
+        $page=self::project($r['objects'],null);
+        $ids=array_values(array_unique(array_merge($s['ids'],$page['ids']),SORT_STRING));sort($ids,SORT_NUMERIC);
+        if (count($ids)>10000) throw new RuntimeException('Unique limit');
+        $s=self::flexiblePhase($s,'archive-unconfirmed',$lock);
+        if ($page['rows']) {
+            $saved=\Bakata\Core\Intelligence\VisibleCatalogPanel::persist(self::decodeRows($page['rows'],time()),get_current_user_id());
+            if (($saved['inserted']??0)+($saved['replayed']??0)!==count($page['ids'])) throw new RuntimeException('Persistence');
+        }
+        $s=self::flexiblePhase($s,'checkpoint-unconfirmed',$lock);
+        $s['ids']=$ids;
+        $s['covered']=array_values(array_unique(array_merge($s['covered'],[$s['cursor']])));sort($s['covered'],SORT_NUMERIC);
+        $s['pages']=count($s['covered']);$s['last_page']=$s['cursor'];
+        unset($s['blocked'][$s['cursor']]);++$s['cursor'];$s['at']=time();
+        $s['state']=$s['cursor']>$s['range_end']||count($page['ids'])<self::PAGE_SIZE?'done':'ready';
+        self::validateFlexible($s);self::saveState($s);return $s;
+    }
+    private static function publicState(?array $s): array {
+        if (self::flexible($s)) return self::flexibleState($s);
+        $target=$s['target_pages']??self::INITIAL_PAGES;
+        $active=self::activeRange($s);
+        $resume=$active&&self::authorizedTarget($target);
+        $nextTarget=self::startTarget($s);$part=self::splitPart($s);$edit=self::flexibleStart($s);
+        return ['state'=>$s['state']??'new','pages'=>$s['pages']??0,'unique'=>count($s['ids']??[]),
+            'target_pages'=>$target,'can_extend'=>self::nextTarget($s)!==null,'next_target'=>self::nextTarget($s),
+            'last_ids'=>array_slice($s['ids']??[],-10),
+            'authorization_required'=>(($s['target_pages']??0)===self::PAGES&&($s['pages']??0)===self::PAGES&&!self::extendedAuthorized())||(($s['target_pages']??0)===self::EXTENDED_PAGES&&($s['pages']??0)===self::EXTENDED_PAGES&&!self::fullAuthorized())||!self::authorizedTarget($target),
+            'wait'=>max(0,self::COOLDOWN-(time()-($s['at']??0))),
+            'range_start'=>$s['range_start']??null,'range_end'=>$s['range_end']??null,'paused'=>$s['paused']??false,
+            'attempt_phase'=>($s['state']??null)==='reserved'?($s['attempt_phase']??'legacy-unknown'):null,
+            'next_page'=>($s['pages']??0)+1,'max_end'=>$nextTarget??$target,'can_start'=>$nextTarget!==null||$edit,
+            'can_resume'=>$resume,'can_step'=>$resume&&!($s['paused']??false),'can_recover'=>self::canRecover($s)||$part!==0,'recovery_part'=>$part,'provider_failure'=>$s['provider_failure']??null,'staged_count'=>isset($s['split_stage'])?self::HALF:0,
+            'free_range'=>false,'editable_range'=>$edit,'suggested_from'=>min($target,($s['pages']??0)+($edit&&($s['state']??null)==='reserved'?2:1)),
+            'blocked_pages'=>$s===null?[]:self::blockedPages($s),'range_done'=>max(0,($s['pages']??0)-($s['range_start']??1)+1),'last_page'=>$s['pages']??0];
+    }
+    public static function ajax(): void {
+        if (!self::allowed()||($_SERVER['REQUEST_METHOD']??'')!=='POST'||!check_ajax_referer(self::ACTION,'nonce',false)) wp_send_json_error(['message'=>'Acceso denegado.'],403);
+        $op=$_POST['op']??null;
+        if (!in_array($op,['status','start','pause','resume','step','recover'],true)) wp_send_json_error(['message'=>'Operación inválida.'],400);
+        global $wpdb;
+        $lock='bk_session_catalog_'.substr(hash('sha256',DB_NAME.':'.$wpdb->prefix),0,40);
+        if ((string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,0)',$lock))!=='1') wp_send_json_error(['message'=>'Captura ocupada.'],409);
+        $error=false;$out=[];
+        try {
+            $s=self::state();
+            if ($op==='status') { $out=self::publicState($s); }
+            elseif ($op==='start'&&self::flexibleStart($s)) {
+                $s=self::beginFlexible($s,self::rangePage($_POST['from_page']??null),self::rangePage($_POST['to_page']??null));$out=self::publicState($s);
+            }
+            elseif (self::flexible($s)) {
+                if ($op==='pause'||$op==='resume') {
+                    if ($s['state']!=='ready'||($op==='resume'&&!self::fullAuthorized())) throw new RuntimeException('Range not eligible');
+                    self::assertRangeBinding($s);$s['paused']=$op==='pause';self::saveState($s);$out=self::publicState($s);
+                } elseif ($op==='step') {
+                    $s=self::flexibleStep($s,$lock);$out=self::publicState($s);
+                } else throw new RuntimeException('Operation not eligible');
+            }
+            elseif ($op==='start') {
+                $target=self::startTarget($s);
+                $from=self::rangePage($_POST['from_page']??null);
+                $to=self::rangePage($_POST['to_page']??null);
+                if ($target===null||!self::authorizedTarget($target)||$from!==($s['pages']??0)+1
+                    ||$to<$from||$to>$target) throw new RuntimeException('Range not eligible');
+                $new=$s===null;
+                if ($new) $s=['version'=>1,'owner'=>get_current_user_id(),'pages'=>0,'ids'=>[],'at'=>0,'state'=>'ready'];
+                $s['target_pages']=$target;$s['state']='ready';
+                $s['range_start']=$from;$s['range_end']=$to;$s['paused']=false;
+                if ($new) {
+                    if (!add_option(self::OPTION,$s,'','no')||self::state()!==$s) throw new RuntimeException('Initialize');
+                } else self::saveState($s);
+                $out=self::publicState($s);
+            }
+            elseif ($op==='pause'||$op==='resume') {
+                if (!self::activeRange($s)||($op==='resume'&&!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES))) throw new RuntimeException('Range not eligible');
+                self::assertRangeBinding($s);
+                $s['paused']=$op==='pause';self::saveState($s);
+                $out=self::publicState($s);
+            }
+            else {
+                $part=0;
+                if ($op==='recover') {
+                    $part=self::splitPart($s);
+                    if ($part!==0) {
+                        if (($_POST['confirm']??null)!=='split-'.$part) throw new RuntimeException('Split confirmation');
+                    } elseif (!self::canRecover($s)||($_POST['confirm']??null)!=='repeat-once') throw new RuntimeException('Recovery not eligible');
+                } else {
+                    if (!self::activeRange($s)||$s['paused']||!self::authorizedTarget($s['target_pages']??self::INITIAL_PAGES)
+                        ||time()<$s['at']+self::COOLDOWN) throw new RuntimeException('Not ready');
+                    self::assertRangeBinding($s);
+                }
+                if (self::rangePage($_POST['expected_page']??null)!==$s['pages']+1) throw new RuntimeException('Checkpoint changed');
+                if (!class_exists('JPIODFW_ProductsModel')||!class_exists('Bakata\Core\Intelligence\VisibleCatalogPanel')) throw new RuntimeException('Unavailable');
+                // Reserve before remote I/O; recording the phase also consumes the legacy grant.
+                $s['state']='reserved';$s['at']=time();$s['attempt_phase']='provider-unconfirmed';unset($s['provider_failure']);self::saveState($s);
+                $size=$part===0?self::PAGE_SIZE:self::HALF;
+                $offset=$s['pages']*self::PAGE_SIZE+($part===2?self::HALF:0);
+                $r=JPIODFW_ProductsModel::GetInstance()->getProducts($size,$offset,'','id','asc',null,null,null,null,null,self::STORE,[]);
+                if (!is_array($r)||($r['isSuccess']??null)!==true||!is_array($r['objects']??null)) {
+                    if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))==='1'&&self::state()===$s) {
+                        $s['provider_failure']=self::providerFailure($r);self::saveState($s);
+                    }
+                    throw new RuntimeException('Provider');
+                }
+                $captured=time();
+                $s=self::advanceAttempt($s,'projection-unconfirmed',$lock);
+                $last=$part===2?end($s['split_stage']['ids']):($s['ids']?end($s['ids']):null);
+                $page=self::project($r['objects'],$last);
+                if ($part!==0&&count($page['ids'])!==self::HALF) throw new RuntimeException('Incomplete split');
+                if ($part===1) {
+                    // Validate before staging; no archive write or progress increment.
+                    self::decodeRows($page['rows'],$captured);
+                    if ((string)$wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s)=CONNECTION_ID()',$lock))!=='1'||self::state()!==$s) throw new RuntimeException('Lost checkpoint');
+                    $s['split_stage']=['grant'=>hash('sha256',serialize(BAKATA_DROPI_CATALOG_SPLIT_RECOVERY)),'captured_at'=>$captured,'ids'=>$page['ids'],'rows'=>$page['rows']];
+                    $s['attempt_phase']='split-first-confirmed';$s['at']=time();self::saveState($s);$out=self::publicState($s);
+                } else {
+                    $s=self::advanceAttempt($s,'archive-unconfirmed',$lock);
+                    if ($page['rows']) {
+                        $decoded=self::decodeRows($page['rows'],$captured);
+                        if ($part===2) {
+                            $h=$s['split_stage'];
+                            $decoded=array_merge(self::decodeRows($h['rows'],$h['captured_at']),$decoded);
+                            $page['ids']=array_merge($h['ids'],$page['ids']);
+                        }
+                        $c='Bakata\\Core\\Intelligence\\VisibleCatalogPanel';
+                        $saved=$c::persist($decoded,get_current_user_id());
+                        if (($saved['inserted']??0)+($saved['replayed']??0)!==count($page['ids'])) throw new RuntimeException('Persistence');
+                    }
+                    $s=self::advanceAttempt($s,'checkpoint-unconfirmed',$lock);
+                    $s['ids']=array_merge($s['ids'],$page['ids']);++$s['pages'];$s['at']=time();
+                    unset($s['attempt_phase'],$s['split_stage']);
+                    $s['state']=$s['pages']>=($s['target_pages']??self::INITIAL_PAGES)||count($page['ids'])<self::PAGE_SIZE?'done':'ready';
+                    self::saveState($s);$out=self::publicState($s);
+                }
+            }
+        } catch (Throwable $e) { $error=true; }
+        finally { $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock)); }
+        if ($error) wp_send_json_error(['message'=>'Captura detenida. Consulta el estado; no reintentar automáticamente.'],409);
+        wp_send_json_success($out);
+    }
+    public static function footer(): void {
+        if (!self::allowed()||($_GET['page']??null)!=='dropi-products') return;
+        $config=wp_json_encode(['url'=>admin_url('admin-ajax.php'),'nonce'=>wp_create_nonce(self::ACTION),'action'=>self::ACTION],JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT);
+        echo '<script>window.bakataSessionCatalogPilot='.$config.';</script>';
+        ?>
+<style>
+#bk-session-catalog-pilot{--bk-accent:#956642;--bk-line:#ded5cb;--bk-muted:#62564c;max-width:860px;margin:16px 0;padding:18px;background:#faf7f3;border:1px solid var(--bk-line);border-radius:14px;color:#30261f;box-sizing:border-box}
+#bk-session-catalog-pilot *{box-sizing:border-box}
+#bk-session-catalog-pilot .bk-head,#bk-session-catalog-pilot .bk-between{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+#bk-session-catalog-pilot h2{margin:0;font-size:19px;color:#30261f}
+#bk-session-catalog-pilot .bk-sub,#bk-session-catalog-pilot small{color:var(--bk-muted);font-size:12px}
+#bk-session-catalog-pilot .bk-state{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--bk-line);padding:5px 10px;border-radius:20px;font-weight:600;background:#fff}
+#bk-session-catalog-pilot .bk-dot{width:9px;height:9px;border-radius:50%;background:#807269}
+#bk-session-catalog-pilot[data-state="running"] .bk-dot{background:#208354;animation:bk-catalog-pulse 1.8s infinite}
+#bk-session-catalog-pilot[data-state="reserved"] .bk-dot,#bk-session-catalog-pilot[data-state="error"] .bk-dot{background:#b35324}
+#bk-session-catalog-pilot[data-state="paused"] .bk-dot{background:#a66f11}
+#bk-session-catalog-pilot[data-state="done"] .bk-dot{background:#208354}
+#bk-session-catalog-pilot .bk-fields,#bk-session-catalog-pilot .bk-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+#bk-session-catalog-pilot label{display:block;font-weight:600;margin:0 0 5px}
+#bk-session-catalog-pilot input{width:100%;min-height:38px;background:#fff;border:1px solid #bcb0a4;border-radius:7px;padding:4px 10px;color:#30261f}
+#bk-session-catalog-pilot input[readonly]{background:#f1ebe5}
+#bk-session-catalog-pilot .bk-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+#bk-session-catalog-pilot .button{border-radius:7px;min-height:36px;transition:transform .15s ease,box-shadow .15s ease}
+#bk-session-catalog-pilot .button-primary{background:var(--bk-accent);border-color:var(--bk-accent);color:#fff}
+#bk-session-catalog-pilot .button:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 2px 5px #0002}
+#bk-session-catalog-pilot .button:not(:disabled):active{transform:scale(.98)}
+#bk-session-catalog-pilot .bk-progress,#bk-session-catalog-pilot .bk-stat{background:#fff;border:1px solid var(--bk-line);border-radius:10px;padding:12px}
+#bk-session-catalog-pilot .bk-track{height:12px;border-radius:12px;background:#eee4da;overflow:hidden;margin:10px 0}
+#bk-session-catalog-pilot .bk-bar{width:0;height:100%;border-radius:12px;background:linear-gradient(90deg,#946442,#b78c67);transition:width .5s ease;position:relative;overflow:hidden}
+#bk-session-catalog-pilot[data-state="running"] .bk-bar:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(125deg,transparent 0 12px,#ffffff45 12px 20px);background-size:48px 48px;animation:bk-catalog-flow 1.6s linear infinite}
+#bk-session-catalog-pilot .bk-number{display:block;font-size:24px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;color:#30261f}
+#bk-session-catalog-pilot .bk-percent{font-size:24px;font-weight:700;color:#805333;font-variant-numeric:tabular-nums}
+#bk-session-catalog-pilot .bk-message{margin:0;min-height:20px;color:#62564c}
+#bk-session-catalog-pilot .bk-spinner{width:14px;height:14px;border:2px solid var(--bk-line);border-top-color:var(--bk-accent);border-radius:50%;display:none;vertical-align:middle;margin-right:7px}
+#bk-session-catalog-pilot[data-state="running"] .bk-spinner{display:inline-block;animation:bk-catalog-spin .8s linear infinite}
+#bk-session-catalog-pilot .bk-note{font-size:12px;color:var(--bk-muted);margin:7px 0 0}
+@keyframes bk-catalog-pulse{50%{box-shadow:0 0 0 5px #20835425}}
+@keyframes bk-catalog-flow{to{background-position:48px 0}}
+@keyframes bk-catalog-spin{to{transform:rotate(360deg)}}
+@media(max-width:480px){#bk-session-catalog-pilot{padding:12px}#bk-session-catalog-pilot .bk-fields,#bk-session-catalog-pilot .bk-stats{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){#bk-session-catalog-pilot *{animation:none!important;transition:none!important}}
+</style>
+<script>
+(() => {
+  'use strict';
+  const cfg=window.bakataSessionCatalogPilot;
+  const root=document.querySelector('.wrap');
+  if(!cfg||!root||document.getElementById('bk-session-catalog-pilot'))return;
+  const url=new URL(cfg.url,location.href);if(url.origin!==location.origin)return;
+  const div=document.createElement('section');div.id='bk-session-catalog-pilot';div.dataset.state='loading';
+  div.innerHTML='<div class="bk-head"><div><h2>Lectura del catálogo Dropi</h2><span class="bk-sub">BAKATÁ · Tienda 2</span></div><span class="bk-state"><span class="bk-dot" aria-hidden="true"></span><span data-bk="state">Consultando</span></span></div>'+
+    '<div class="bk-fields"><div><label for="bk-catalog-from">Desde página</label><input id="bk-catalog-from" type="number" min="1" step="1" disabled></div><div><label for="bk-catalog-to">Hasta página</label><input id="bk-catalog-to" type="number" min="1" step="1" disabled></div></div>'+
+    '<p class="bk-note">Selecciona el rango autorizado. Las páginas pendientes no se cuentan como procesadas.</p>'+
+    '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
+    '<div class="bk-progress"><div class="bk-between"><div><strong>Progreso de lectura</strong><br><small data-bk="range">Sin datos</small></div><span class="bk-percent" data-bk="percent">—</span></div><div class="bk-track" data-bk="track" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100"><div class="bk-bar" data-bk="bar"></div></div><div class="bk-between"><span data-bk="pages">—</span><small data-bk="remaining">—</small></div></div>'+
+    '<div class="bk-stats"><div class="bk-stat"><small>Productos únicos del lector</small><strong class="bk-number" data-bk="unique">—</strong></div><div class="bk-stat"><small>Última página procesada</small><strong class="bk-number" data-bk="last">—</strong></div></div>'+
+    '<p class="bk-note" data-bk="staged" aria-live="polite">Captura parcial: sin confirmar.</p>'+
+    '<p class="bk-note" data-bk="gaps"></p><p class="bk-message" role="status" aria-live="polite"><span class="bk-spinner" aria-hidden="true"></span><span data-bk="message">Consultando checkpoint local…</span></p><p class="bk-note">Conserva esta pestaña abierta durante la lectura. No importa productos ni certifica cobertura del proveedor.</p>';
+  const header=root.querySelector('h1');if(header)header.after(div);else root.prepend(div);
+  const el=k=>div.querySelector('[data-bk="'+k+'"]'), from=div.querySelector('#bk-catalog-from'), to=div.querySelector('#bk-catalog-to');
+  const fmt=n=>n.toLocaleString('es-CO');let s=null,busy=false,running=false,stop=false,uncertain=false,wake=null;
+  const msg=t=>{el('message').textContent=t;};
+  const call=async(op,extra={})=>{
+    const response=await fetch(url.href,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({action:cfg.action,nonce:cfg.nonce,op,...extra})});
+    const result=await response.json();if(!response.ok||result.success!==true)throw Error('Operación no confirmada.');
+    const d=result.data;
+    if(!d||!['new','ready','reserved','done'].includes(d.state)||!Number.isInteger(d.pages)||d.pages<0||!Number.isInteger(d.target_pages)||d.target_pages<1||!Number.isInteger(d.unique)||!Number.isInteger(d.next_page)||!Number.isInteger(d.max_end)||typeof d.can_start!=='boolean'||typeof d.can_resume!=='boolean'||typeof d.can_step!=='boolean'||typeof d.can_recover!=='boolean'||(d.can_recover&&(d.state!=='reserved'||d.range_end!==null))||![0,1,2].includes(d.recovery_part)||![0,5].includes(d.staged_count)||(d.provider_failure!==null&&(typeof d.provider_failure!=='string'||!/^(transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})$/.test(d.provider_failure))))throw Error('Estado incompatible.');
+    const hasRange=d.range_start!==null||d.range_end!==null;
+    if(d.state==='reserved'?!['legacy-unknown','provider-unconfirmed','projection-unconfirmed','archive-unconfirmed','checkpoint-unconfirmed','split-first-confirmed'].includes(d.attempt_phase):d.attempt_phase!==null)throw Error('Etapa de intento incompatible.');
+    if(d.pages>d.target_pages||d.target_pages>1000||d.unique<0||d.unique>10000||(!d.free_range&&(d.unique>d.pages*10||d.next_page!==d.pages+1))
+      ||d.max_end<1||d.max_end>1000||typeof d.paused!=='boolean'||!Number.isInteger(d.wait)||d.wait<0||d.wait>10
+      ||(hasRange&&(!Number.isInteger(d.range_start)||!Number.isInteger(d.range_end)||d.range_start<1||d.range_start>d.range_end||d.range_end>d.target_pages||(!d.free_range&&(d.pages<d.range_start-1||d.pages>d.range_end))||(d.free_range&&(d.next_page<d.range_start||d.next_page>d.range_end+1))))
+      ||(d.can_step&&(!hasRange||d.state!=='ready'||d.paused||(d.free_range?d.next_page>d.range_end:d.pages>=d.range_end))))throw Error('Checkpoint incompatible.');
+    if(typeof d.free_range!=='boolean'||typeof d.editable_range!=='boolean'||!Array.isArray(d.blocked_pages)||d.blocked_pages.some(x=>!Number.isInteger(x)||x<1||x>1000)||!Number.isInteger(d.last_page)||!Number.isInteger(d.range_done)||!Number.isInteger(d.suggested_from))throw Error('Rango incompatible.');
+    return d;
+  };
+  const controls=()=>{
+    const available=!!s&&!uncertain&&!busy;
+    el('start').disabled=!(available&&s.can_start);
+    el('resume').disabled=!(available&&s.can_resume);
+    el('pause').disabled=stop||uncertain||!(running||(available&&s.can_resume&&!s.paused));
+    el('recover').hidden=!s?.can_recover;el('recover').disabled=!(available&&s.can_recover);
+    el('recover').textContent=s?.recovery_part?'Recuperar parte '+s.recovery_part+' de 2':'Recuperar página';
+    el('refresh').disabled=busy;
+    from.disabled=!(available&&s.can_start&&s.editable_range);
+    from.readOnly=!s?.editable_range;
+    to.disabled=!(available&&s.can_start);
+  };
+  const render=d=>{
+    const old=s;s=d;
+    const first=d.range_start??1,end=d.range_end??d.target_pages,total=end-first+1;
+    const done=Math.min(total,Math.max(0,d.range_done)),pct=100*done/total;
+    el('range').textContent=d.range_start===null?'Piloto acumulado':'Rango '+fmt(first)+'–'+fmt(end);
+    el('percent').textContent=pct.toLocaleString('es-CO',{maximumFractionDigits:1})+'%';
+    el('bar').style.width=pct+'%';el('track').setAttribute('aria-valuenow',String(pct));
+    el('pages').textContent=fmt(done)+' de '+fmt(total)+' páginas';el('remaining').textContent=fmt(total-done)+' pendientes del rango';
+    el('unique').textContent=fmt(d.unique);el('last').textContent=fmt(d.last_page);
+    el('staged').textContent='Captura parcial: '+fmt(d.staged_count)+' productos preparados sin confirmar. No incluidos en el avance de páginas.';
+    el('gaps').textContent='Cobertura: '+fmt(d.pages)+' de '+fmt(d.target_pages)+' páginas. '+(d.blocked_pages.length?'Pendientes de revisión: '+d.blocked_pages.map(fmt).join(', ')+'. ':'')+'No incluye capturas manuales externas al lector.';
+    const firstInput=d.can_start?(d.editable_range?d.suggested_from:d.next_page):(d.range_start??d.next_page);
+    from.min='1';from.max=String(d.max_end);to.max=String(d.max_end);
+    if(!d.can_start||!old||old.next_page!==d.next_page||old.editable_range!==d.editable_range)from.value=String(firstInput);
+    to.min=String(d.editable_range?1:firstInput);
+    if(!d.can_start||!old||old.next_page!==d.next_page||Number(to.value)<Number(from.value)||Number(to.value)>d.max_end)to.value=String(d.can_start?d.max_end:(d.range_end??d.max_end));
+    let state='ready',label='Listo';
+    if(d.state==='reserved'){state='reserved';label='Revisión pendiente';}
+    else if(running){state='running';label=stop?'Pausando':'En ejecución';}
+    else if(d.paused){state='paused';label='Pausado';}
+    else if(d.state==='done'||(d.range_end!==null&&!d.free_range&&d.pages===d.range_end)){state='done';label=done<total?'Fin observado':'Rango completado';}
+    else if(d.can_resume){state='paused';label='Continuación disponible';}
+    else if(d.state==='new'){state='ready';label='Sin iniciar';}
+    div.dataset.state=state;el('state').textContent=label;controls();
+  };
+  const explain=()=>{
+    if(s.state==='reserved'){
+      const detail=({'legacy-unknown':'Etapa del intento anterior no registrada.','provider-unconfirmed':'Respuesta del proveedor no confirmada.','projection-unconfirmed':'Validación de los productos no confirmada.','archive-unconfirmed':'Persistencia de la página no confirmada.','checkpoint-unconfirmed':'Archivo procesado; avance del checkpoint no confirmado.','split-first-confirmed':'Primera mitad validada y preparada, sin avanzar el checkpoint.'})[s.attempt_phase]||'Etapa del intento no disponible.';
+      const diagnostic=s.provider_failure?' Código: '+s.provider_failure+'.':'';
+      const next=s.attempt_phase==='split-first-confirmed'&&!s.can_recover?' Espera el intervalo y pulsa Actualizar estado.':s.can_recover?' Recuperación manual autorizada para una consulta.':' No se puede reintentar automáticamente.';
+      msg('Página '+fmt(s.next_page)+' pendiente de conciliación. '+detail+diagnostic+next+(s.editable_range?' Puedes seleccionar otro rango que excluya esta página.':''));
+    }
+    else if(s.authorization_required)msg('Ampliación o continuación pendiente de autorización.');
+    else if(s.paused)msg('Lectura pausada. Checkpoint conservado.');
+    else if(s.state==='done')msg(s.free_range?'Rango finalizado. Puedes seleccionar otro rango; revisa la cobertura acumulada.':'Lectura finalizada dentro del alcance autorizado.');
+    else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.');
+    else msg('Checkpoint local consultado. Siguiente página: '+fmt(s.next_page)+'.');
+  };
+  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
+  const refresh=async()=>{if(busy)return;busy=true;controls();try{const d=await call('status');uncertain=false;render(d);explain();}catch(_){failure();}finally{busy=false;controls();}};
+  const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve();},ms);wake=()=>{clearTimeout(timer);wake=null;resolve();};});
+  const binding=()=>({from_page:String(s.range_start),to_page:String(s.range_end)});
+  const run=async(op,extra={})=>{
+    if(busy||uncertain)return;
+    busy=true;stop=false;running=true;controls();
+    try{
+      render(await call(op,extra));
+      while(!stop&&s.can_step){
+        if(s.wait>0){msg('Esperando intervalo autorizado antes de la página '+fmt(s.next_page)+'…');await sleep(s.wait*1000+250);}
+        if(stop)break;
+        msg('Leyendo página '+fmt(s.next_page)+'…');render(await call('step',{...binding(),expected_page:String(s.next_page)}));
+      }
+      if(stop&&s.can_resume&&!s.paused)render(await call('pause',binding()));
+      running=false;render(s);explain();
+    }catch(_){running=false;failure();}
+    finally{busy=false;stop=false;controls();}
+  };
+  el('start').onclick=()=>{
+    const a=Number(from.value),b=Number(to.value);
+    if(!s||!s.can_start||!Number.isInteger(a)||!Number.isInteger(b)||a<1||(!s.editable_range&&a!==s.next_page)||b<a||b>s.max_end||s.blocked_pages.some(p=>p>=a&&p<=b)){msg('Selecciona un rango válido que excluya páginas pendientes de revisión.');return;}
+    run('start',{from_page:String(a),to_page:String(b)});
+  };
+  el('resume').onclick=()=>{if(s?.can_resume)run('resume',binding());};
+  el('pause').onclick=async()=>{
+    if(running){stop=true;controls();el('state').textContent='Pausando';msg('Pausa solicitada; se conserva la última página confirmada.');if(wake)wake();return;}
+    if(busy||uncertain||!s?.can_resume)return;
+    busy=true;controls();try{render(await call('pause',binding()));explain();}catch(_){failure();}finally{busy=false;controls();}
+  };
+  el('recover').onclick=async()=>{
+    if(busy||uncertain||!s?.can_recover)return;
+    const part=s.recovery_part;
+    if(!window.confirm((part?'Leer cinco productos, parte '+part+' de la página ':'Repetir solo la página ')+fmt(s.next_page)+' (la consulta anterior pudo llegar a Dropi). ¿Continuar?'))return;
+    busy=true;controls();
+    try{render(await call('recover',{expected_page:String(s.next_page),confirm:part?'split-'+part:'repeat-once'}));explain();}
+    catch(_){failure();}finally{busy=false;controls();}
+  };
+  el('refresh').onclick=refresh;
+  refresh();
+})();
+</script>
+        <?php
+    }
+}

@@ -152,6 +152,8 @@ require_once __DIR__ . '/src/Intelligence/RecommendationPolicyPublishedView.php'
 require_once __DIR__ . '/src/Intelligence/CommercialFunnelPublishedView.php';
 require_once __DIR__ . '/src/Intelligence/CustomerServiceCatalogReader.php';
 Intelligence\VisibleCatalogPanel::register();
+require_once __DIR__ . '/src/Intelligence/SessionCatalogRelease.php';
+Intelligence\SessionCatalogRelease::register();
 require_once __DIR__ . '/src/Intelligence/DropiCredentialPanel.php';
 Intelligence\DropiCredentialPanel::register();
 Intelligence\ProfitabilityPanel::register();

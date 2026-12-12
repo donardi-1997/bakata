@@ -20,6 +20,8 @@ import tarfile
 import tempfile
 
 import bakata_candidate_wp_drill as candidate
+import bakata_prod_upstream as upstream
+from bakata_candidate_runtime_layer import verify_runtime_release
 
 ROOT = Path("/var/backups/bakata-prod-candidate")
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
@@ -31,6 +33,29 @@ def run(*argv, timeout=30):
     if p.returncode:
         raise RuntimeError("candidate-backup-step-failed")
     return p.stdout
+
+
+def mounted_identity(mounts, release, verified):
+    """Require exact verified runtime identity and read-only code mounts."""
+    release = Path(release)
+    commit, digest = release.name.split("-")
+    if (verified.get("source_commit") != commit
+            or verified.get("manifest_sha256") != digest):
+        raise ValueError("backup-runtime-identity-mismatch")
+    rows = {m["Destination"]: m for m in mounts}
+    if len(rows) != len(mounts):
+        raise ValueError("backup-duplicate-mount")
+    expected = set(upstream.CODE_MOUNTS)
+    expected.update(path for path in upstream.OPTIONAL_MOUNTS if (release / path).is_dir())
+    for relative in expected:
+        m = rows.get("/var/www/html/" + relative, {})
+        if (m.get("Type") != "bind" or m.get("Source") != str(release / relative)
+                or m.get("RW") is not False):
+            raise ValueError("backup-runtime-mount-mismatch")
+    for relative in upstream.OPTIONAL_MOUNTS:
+        if relative not in expected and "/var/www/html/" + relative in rows:
+            raise ValueError("backup-runtime-mount-mismatch")
+    return commit, digest
 
 
 def inspect():
@@ -51,7 +76,9 @@ def inspect():
     expected = Path("/var/lib/docker/volumes") / candidate.WP_VOLUME / "_data"
     if path != expected or path.is_symlink() or not path.is_dir():
         raise ValueError("wp-volume-path-mismatch")
-    return path
+    release = upstream.resolve_release()
+    identity = mounted_identity(wp["Mounts"], release, verify_runtime_release(release))
+    return path, identity
 
 
 def application_database():
@@ -111,7 +138,9 @@ def backup():
         if info.st_uid or not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("unsafe-lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        volume = inspect()
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("candidate-installation-unreconciled")
+        volume, identity = inspect()
         destination = ROOT / ("backup-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
         if destination.exists() or destination.is_symlink():
             raise ValueError("backup-already-exists")
@@ -127,6 +156,8 @@ def backup():
             finally:
                 if stopped:
                     run("docker", "start", candidate.WP, timeout=60)
+            if inspect() != (volume, identity):
+                raise ValueError("backup-runtime-changed")
             with gzip.open(stage / FILES[0], "rb") as stream:
                 if b"CREATE TABLE" not in stream.read(1024 * 1024):
                     raise ValueError("database-dump-invalid")
@@ -143,12 +174,16 @@ def backup():
             receipt = {"schema": "bakata-candidate-backup-v1",
                        "candidate": "bakata-prod-2gb", "isolated": True,
                        "production_activated": False,
-                       "source_commit": candidate.COMMIT,
-                       "runtime_digest": candidate.RUNTIME,
+                       "source_commit": identity[0],
+                       "runtime_digest": identity[1],
                        "files": checksums}
             with (stage / "receipt.json").open("x") as stream:
                 json.dump(receipt, stream, sort_keys=True)
                 stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            with (stage / "SHA256SUMS").open("x", encoding="ascii") as stream:
+                stream.write("".join(f"{checksums[name]}  {name}\n" for name in FILES))
                 stream.flush()
                 os.fsync(stream.fileno())
             for name in FILES:

@@ -59,6 +59,17 @@ class BprQaArtifactTests(unittest.TestCase):
         report = build(root, target, commit)
         self.assertEqual(report, inspect(target, report["artifact_sha256"], commit))
         self.assertGreaterEqual(report["files"], len(REQUIRED))
+        # These files must be present in the exact release, not a mutable overlay.
+        with zipfile.ZipFile(target) as archive:
+            for name in ("SessionCatalogPilot.php", "SessionCatalogRelease.php"):
+                member = "wp-content/plugins/bakata-core/src/Intelligence/" + name
+                expected = subprocess.run(["git", "-C", str(root), "show", commit + ":" + member],
+                                          check=True, capture_output=True).stdout
+                self.assertEqual(archive.read(member), expected)
+            bootstrap = archive.read("wp-content/plugins/bakata-core/bakata-core.php")
+            self.assertIn(b"SessionCatalogRelease::register()", bootstrap)
+            self.assertFalse(any("catalog-authorization" in name or "catalog-split-recovery" in name
+                                 or "catalog-legacy-recovery" in name for name in archive.namelist()))
         scratch = self.root / "bakata-stage-actual"
         scratch.mkdir(mode=0o700)
         staged = stage_consolidated(scratch, target, report["artifact_sha256"], commit, root)
