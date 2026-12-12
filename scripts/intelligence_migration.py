@@ -16,7 +16,8 @@ Secrets and PKI material are never copied.  Unknown files fail closed instead
 of being silently dropped.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
+import functools
 import hashlib
 import json
 import os
@@ -179,7 +180,9 @@ def _safe_relpath(value):
         raise ValueError("Invalid relative path")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
         raise ValueError(f"Control character in path: {value!r}")
-    if "\\" in value or ":" in value or value.startswith(("/", "~")):
+    if value != value.strip():
+        raise ValueError(f"Leading or trailing whitespace in path: {value!r}")
+    if any(char in value for char in '\\:*?"<>|') or value.startswith(("/", "~")):
         raise ValueError(f"Unsafe path syntax: {value!r}")
     pure = PurePosixPath(value)
     if pure.is_absolute() or str(pure) != value:
@@ -215,16 +218,68 @@ def _overlaps(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
+@contextmanager
+def _operation_lock(path):
+    """Exclusive advisory lock per destination; crash-safe on both platforms."""
+    path = Path(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    release = None
+    try:
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release = lambda: fcntl.flock(fd, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+                os.fsync(fd)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            def release():
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        os.close(fd)
+        raise ValueError(f"Operation already in progress: {path}") from None
+    try:
+        yield path
+    finally:
+        try:
+            release()
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def _locked(lock_path):
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapper(*args, **kwargs):
+            with _operation_lock(lock_path(*args, **kwargs)):
+                return function(*args, **kwargs)
+        return wrapper
+    return decorate
+
+
+def _cleanup_stale_staging(final, *, keep=None):
+    """Under the destination lock: only stale staging of this exact target."""
+    final = Path(final)
+    for path in sorted(final.parent.glob(f".{final.name}.staging-*")):
+        if keep is not None and path == Path(keep):
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def _staging_directory(final):
     """Private sibling staging directory; the final path must not exist."""
     final = Path(final)
     if os.path.lexists(final):
         raise ValueError("Fresh final destination required")
-    if not final.parent.is_dir():
-        raise ValueError("Existing parent directory required")
+    _private_directory(final.parent)
     staging = Path(tempfile.mkdtemp(prefix=f".{final.name}.staging-", dir=final.parent))
-    if os.name == "posix":
-        os.chmod(staging, 0o700)
+    _apply_mode(staging, 0o700)
     return _private_directory(staging)
 
 
@@ -239,6 +294,16 @@ def _publish_directory(staging, final):
 def _discard_staging(staging):
     if staging is not None and os.path.lexists(staging):
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _apply_mode(path, mode):
+    """POSIX exact mode or explicit non-POSIX degradation (never silent)."""
+    if os.name != "posix":
+        return False
+    os.chmod(path, mode)
+    if stat.S_IMODE(Path(path).stat().st_mode) != mode:
+        raise ValueError(f"Cannot preserve exact mode {mode:04o}: {path}")
+    return True
 
 
 def _fsync_directory(path):
@@ -262,8 +327,7 @@ def _write_new(path, raw, mode):
             os.fsync(handle.fileno())
     finally:
         os.close(fd)
-    if os.name == "posix":
-        os.chmod(path, mode)
+    _apply_mode(path, mode)
     _fsync_directory(path.parent)
 
 
@@ -279,8 +343,7 @@ def _copy_new(source, destination, mode):
             os.fsync(writer.fileno())
     finally:
         os.close(fd)
-    if os.name == "posix":
-        os.chmod(destination, mode)
+    _apply_mode(destination, mode)
     _fsync_directory(destination.parent)
 
 
@@ -301,19 +364,33 @@ def _load_json(path, limit=MAX_JSON):
     return value
 
 
+def _reject_constant(value):
+    raise ValueError(f"Non-finite JSON number: {value}")
+
+
 def _validate_json_record(path, relpath):
-    """Canonical operator records; raw supplier pages only need valid JSON."""
-    if re.fullmatch(r"page-\d{3}\.json", Path(relpath).name):
-        path = _private_file(path)
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_PAGE_BYTES + 1)
-        if len(raw) > MAX_PAGE_BYTES:
-            raise ValueError(f"Supplier page is too large: {relpath}")
-        value = json.loads(raw, object_pairs_hook=unique)
-        if not isinstance(value, dict):
-            raise ValueError(f"Supplier page is not a JSON object: {relpath}")
-        return value
-    return _load_json(path)
+    """Safe JSON evidence contract shared by export and import.
+
+    Accepts valid whitespace/reordered JSON, rejects duplicate keys and
+    non-finite numbers, and returns the exact bytes so callers copy evidence
+    verbatim instead of reserializing historical receipts.
+    """
+    path = _private_file(path)
+    page = re.fullmatch(r"page-\d{3}\.json", Path(relpath).name) is not None
+    limit = MAX_PAGE_BYTES if page else MAX_JSON
+    with path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"JSON record too large: {relpath}")
+    try:
+        text = raw.decode("utf-8")
+        value = json.loads(text, object_pairs_hook=unique,
+                           parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid JSON record: {relpath}: {error}") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"JSON record is not an object: {relpath}")
+    return raw, value
 
 
 def _canonical(value):
@@ -342,8 +419,7 @@ def _publish_record(path, value):
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        if os.name == "posix":
-            os.chmod(temporary, 0o600)
+        _apply_mode(temporary, 0o600)
         os.link(temporary, path)
         _fsync_directory(path.parent)
     finally:
@@ -365,7 +441,12 @@ def _cleanup_publish_temps(root):
 
 
 def _tree_inventory(root, archive):
-    """Exact path/identity/content inventory used to detect any mutation."""
+    """Exact path/identity inventory; content is hashed only for allowlisted data.
+
+    Excluded secrets/PKI keep metadata stability (size, mtime, mode, inode) but
+    their bytes are never opened or hashed into the published receipt digest.
+    Unknown paths fail closed before any content read.
+    """
     root, archive = Path(root), Path(archive)
     inventory = {}
     for current, directories, files in os.walk(root, followlinks=False):
@@ -383,8 +464,15 @@ def _tree_inventory(root, archive):
             path = current_path / name
             if path.is_symlink():
                 raise ValueError(f"Symlink refused: {path}")
-            inventory["root/" + path.relative_to(root).as_posix()] = {
-                "metadata": identity(path), "sha256": sha256_file(path)}
+            relpath = path.relative_to(root).as_posix()
+            kind, detail = _classify(relpath)
+            metadata = identity(path)
+            if kind == "excluded":
+                inventory["root/" + relpath] = {
+                    "metadata": metadata, "excluded": detail}
+            else:
+                inventory["root/" + relpath] = {
+                    "metadata": metadata, "sha256": sha256_file(path)}
     inventory["archive/" + archive.name] = {
         "metadata": identity(archive), "sha256": sha256_file(archive)}
     return inventory
@@ -510,8 +598,7 @@ def _snapshot(source, destination, *, relpath="record"):
                 != (source_header["application_id"], source_header["user_version"],
                     source_header["journal_mode"])):
             raise ValueError("SQLite snapshot differs from its source")
-    if os.name == "posix":
-        os.chmod(destination, target_mode(relpath, info.st_mode))
+    _apply_mode(destination, target_mode(relpath, info.st_mode))
     _fsync_directory(destination.parent)
     return {"source": source_header, "destination": destination_header,
             "logical_digest": source_digest}
@@ -646,9 +733,11 @@ def _scan_tree(root):
 
 
 def _abandoned_ledger(relpath):
+    """Prefix-insensitive: package paths carry root/ or archive/ boundaries."""
     parts = PurePosixPath(relpath).parts
     return (bool(parts) and parts[-1] == "ledger.sqlite"
-            and re.fullmatch(r"abandoned-\d{4}-\d+", parts[0]) is not None)
+            and any(re.fullmatch(r"abandoned-\d{4}-\d+", part)
+                    for part in parts[:-1]))
 
 
 def target_mode(relpath, source_mode, *, posix=None):
@@ -938,12 +1027,15 @@ def _stable_inventory(before, root, archive):
     return after
 
 
+@_locked(lambda root, archive, output, **kwargs:
+         Path(output).parent / f".{Path(output).name}.lock")
 def export_package(root, archive, output, *, now, expect=None):
     now = _now(now)
-    source = inspect_source(root, archive, expect=expect)
     if _overlaps(output, root) or _overlaps(output, archive.parent):
         raise ValueError("Output must be disjoint from the source")
+    _cleanup_stale_staging(output)
     inventory_before = _tree_inventory(root, archive)
+    source = inspect_source(root, archive, expect=expect)
     staging = _staging_directory(output)
     try:
         package_root = staging / "root"
@@ -962,8 +1054,7 @@ def export_package(root, archive, output, *, now, expect=None):
                 result = _snapshot(source_path, destination,
                                    relpath=record["path"])
                 mode = target_mode(record["path"], metadata_before["mode"])
-                if os.name == "posix":
-                    os.chmod(destination, mode)
+                _apply_mode(destination, mode)
                 entry = {"path": "root/" + record["path"], "kind": "sqlite",
                          "detail": record["detail"],
                          "size": destination.stat().st_size,
@@ -971,8 +1062,7 @@ def export_package(root, archive, output, *, now, expect=None):
                          "source_sha256": sha256_file(source_path),
                          "logical_digest": result["logical_digest"]}
             else:
-                _durable_file(source_path, record["path"])
-                raw = source_path.read_bytes()
+                raw, _ = _validate_json_record(source_path, record["path"])
                 mode = target_mode(record["path"], metadata_before["mode"])
                 _write_new(destination, raw, mode)
                 entry = {"path": "root/" + record["path"], "kind": "json",
@@ -991,8 +1081,7 @@ def export_package(root, archive, output, *, now, expect=None):
         bridge_destination = package_archive / "bridge.sqlite"
         bridge_result = _snapshot(archive, bridge_destination)
         bridge_mode = target_mode("bridge.sqlite", bridge_metadata_before["mode"])
-        if os.name == "posix":
-            os.chmod(bridge_destination, bridge_mode)
+        _apply_mode(bridge_destination, bridge_mode)
         if identity(archive) != bridge_metadata_before:
             raise ValueError("Archive changed during export")
         files.append({"path": "archive/bridge.sqlite", "kind": "sqlite",
@@ -1005,7 +1094,14 @@ def export_package(root, archive, output, *, now, expect=None):
                       "source_identity_after": identity(archive),
                       "logical_digest": bridge_result["logical_digest"]})
 
-        inventory_after = _stable_inventory(inventory_before, root, archive)
+        inventory_mid = _stable_inventory(inventory_before, root, archive)
+        source_after = inspect_source(root, archive, expect=expect)
+        if (source_after["checkpoint"]["raw"] != source["checkpoint"]["raw"]
+                or source_after["preserved"] != source["preserved"]
+                or source_after["archive"] != source["archive"]
+                or source_after["archive_identity"] != source["archive_identity"]):
+            raise ValueError("Source census changed during export")
+        inventory_after = _stable_inventory(inventory_mid, root, archive)
         receipt = {
             "schema": EXPORT_SCHEMA, "created_at": now,
             "tool": {"name": "intelligence_migration", "version": 2},
@@ -1031,6 +1127,7 @@ def export_package(root, archive, output, *, now, expect=None):
                 "before_sha256": _digest(inventory_before),
                 "after_sha256": _digest(inventory_after),
             },
+            "platform": {"mode_exact": os.name == "posix"},
             "preserved": source["preserved"],
             "windows": {"adopted": source["adopted"],
                         "abandoned": source["abandoned"]},
@@ -1061,8 +1158,8 @@ IDENTITY_FIELDS = {"device", "inode", "size", "mtime_ns", "mode", "uid", "gid", 
 FILE_BASE_FIELDS = {"path", "kind", "detail", "size", "sha256", "mode",
                     "source_sha256", "source_identity_before", "source_identity_after"}
 EXPORT_TOP_FIELDS = {"schema", "created_at", "tool", "source", "binding",
-                     "source_stability", "preserved", "windows", "files",
-                     "excluded", "inert"}
+                     "source_stability", "platform", "preserved", "windows",
+                     "files", "excluded", "inert"}
 PRESERVED_FIELDS = {"state", "active", "windows", "window_receipts",
                     "adopted_windows", "abandoned_windows", "next_page",
                     "pages_completed", "unique_products", "budget_charged",
@@ -1129,6 +1226,11 @@ def _validate_export_receipt(receipt):
             or not _hex64(stability["before_sha256"]) \
             or stability["before_sha256"] != stability["after_sha256"]:
         raise ValueError("Invalid source stability record")
+
+    platform = receipt["platform"]
+    if not isinstance(platform, dict) or set(platform) != {"mode_exact"} \
+            or type(platform["mode_exact"]) is not bool:
+        raise ValueError("Invalid platform capability record")
 
     preserved = receipt["preserved"]
     if not isinstance(preserved, dict) or set(preserved) != PRESERVED_FIELDS:
@@ -1277,6 +1379,8 @@ def _verify_package(package, receipt):
     return expected
 
 
+@_locked(lambda package, destination, **kwargs:
+         Path(destination).parent / f".{Path(destination).name}.lock")
 def import_package(package, destination, *, now, expect_export_sha256):
     """Inert import into a new destination, staged and atomically published.
 
@@ -1299,6 +1403,7 @@ def import_package(package, destination, *, now, expect_export_sha256):
         raise ValueError("Destination must be disjoint from package and source")
     if os.path.lexists(destination):
         raise ValueError("Fresh final destination required")
+    _cleanup_stale_staging(destination)
     package_inventory = _package_inventory(package)
     staging = _staging_directory(destination)
     try:
@@ -1383,6 +1488,7 @@ def import_package(package, destination, *, now, expect_export_sha256):
                         "observed_inode": identity(bridge)["inode"],
                         "state": "pending-rebind"},
             "files": copied,
+            "platform": {"mode_exact": os.name == "posix"},
             "inert": {"reader_activated": False, "timer_touched": False,
                       "service_touched": False, "policy_touched": False,
                       "provider_calls": 0, "intelligence_transferred": False},
@@ -1675,6 +1781,7 @@ def _verify_existing_final(destination, final_path):
     return final
 
 
+@_locked(lambda destination, **kwargs: Path(destination) / ".rebind.lock")
 def reconcile(destination, *, now, approval_ref=None):
     """Idempotent recovery of a pending rebind; verified state only."""
     now = _now(now)
@@ -1699,6 +1806,8 @@ def reconcile(destination, *, now, approval_ref=None):
                              approval_ref=approval_ref)
 
 
+@_locked(lambda destination, import_receipt, approval_ref, **kwargs:
+         Path(destination) / ".rebind.lock")
 def rebind(destination, import_receipt, approval_ref, *, now):
     now = _now(now)
     if not isinstance(approval_ref, str) or not re.fullmatch(

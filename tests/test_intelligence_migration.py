@@ -241,6 +241,8 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(imported["inert"]["provider_calls"], 0)
         self.assertFalse(imported["inert"]["intelligence_transferred"])
         self.assertEqual(imported["excluded"], exported["excluded"])
+        self.assertEqual(exported["platform"]["mode_exact"], os.name == "posix")
+        self.assertEqual(imported["platform"]["mode_exact"], os.name == "posix")
         with self.assertRaisesRegex(ValueError, "not rebound"):
             migration.verify_destination(self.base / "destination")
 
@@ -367,7 +369,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_retry_hold_and_abandoned_ledger_are_preserved(self):
         self.export()
-        self.import_()
+        imported = self.import_()
         receipt = self.base / "destination" / "import-receipt.json"
         migration.rebind(self.base / "destination", receipt, "approval-A9", now=self.now)
         destination = self.base / "destination"
@@ -375,6 +377,9 @@ class MigrationTests(unittest.TestCase):
             destination / "root" / "coordinator.sqlite")
         self.assertIsNotNone(checkpoint["state"]["retry_hold"])
         self.assertEqual(list(destination.rglob("retry-hold-cleared-*.json")), [])
+        ledger_entry = next(item for item in imported["files"]
+                            if item["path"].endswith("ledger.sqlite"))
+        self.assertEqual(ledger_entry["mode"], "0640")
         copied = list(destination.rglob("ledger.sqlite"))
         self.assertEqual(len(copied), 1)
         with closing(sqlite3.connect(self.fixture.ledger)) as source, \
@@ -661,6 +666,120 @@ class MigrationTests(unittest.TestCase):
         after = migration.read_checkpoint(destination / "root" / "coordinator.sqlite")
         self.assertEqual(len(after["reconciliations"]), 1)
         migration.verify_destination(destination, expect=self.fixture.expectation)
+
+    def test_abandoned_ledger_mode_is_prefix_insensitive(self):
+        for path in ("abandoned-0004-1796941921/live/runs/x/ledger.sqlite",
+                     "root/abandoned-0004-1796941921/live/runs/x/ledger.sqlite"):
+            with self.subTest(path=path):
+                self.assertEqual(migration.target_mode(path, 0o640, posix=True),
+                                 0o640)
+
+    def test_tree_inventory_never_hashes_secret_pki(self):
+        secret = self.fixture.root / "pki" / "server.key"
+        write_record(secret, b"top-secret-value")
+        called = []
+        original = migration.sha256_file
+
+        def recording(path):
+            called.append(Path(path).resolve())
+            return original(path)
+
+        with patch.object(migration, "sha256_file", side_effect=recording):
+            inventory = migration._tree_inventory(
+                self.fixture.root, self.fixture.archive)
+        self.assertNotIn(secret.resolve(), called)
+        entry = inventory["root/pki/server.key"]
+        self.assertEqual(entry["excluded"], "secret-or-pki")
+        self.assertNotIn("sha256", entry)
+        self.assertNotIn(hashlib.sha256(b"top-secret-value").hexdigest(),
+                         json.dumps(inventory))
+
+    def test_tree_inventory_fails_closed_before_reading_unknown_sensitive(self):
+        unknown = self.fixture.root / "credentials.bak"
+        unknown.write_bytes(b"unknown-sensitive-value")
+        called = []
+        original = migration.sha256_file
+
+        def recording(path):
+            called.append(Path(path).resolve())
+            return original(path)
+
+        with patch.object(migration, "sha256_file", side_effect=recording):
+            with self.assertRaisesRegex(ValueError, "Unexpected durable file"):
+                migration._tree_inventory(self.fixture.root, self.fixture.archive)
+        self.assertNotIn(unknown.resolve(), called)
+
+    def test_noncanonical_json_round_trips_verbatim(self):
+        record = self.fixture.root / "window-0001" / "attempt-001.json"
+        value = json.loads(record.read_text())
+        raw = json.dumps(value, indent=1, sort_keys=False).encode("utf-8") + b"\n"
+        record.write_bytes(raw)
+        if os.name == "posix":
+            os.chmod(record, 0o600)
+        self.export()
+        packaged = self.base / "package" / "root" / "window-0001" / "attempt-001.json"
+        self.assertEqual(packaged.read_bytes(), raw)
+        self.import_()
+        copied = self.base / "destination" / "root" / "window-0001" / "attempt-001.json"
+        self.assertEqual(copied.read_bytes(), raw)
+
+    def test_duplicate_json_keys_fail_before_publish(self):
+        record = self.fixture.root / "window-0001" / "attempt-001.json"
+        record.write_bytes(b'{"run":"a","run":"b"}')
+        if os.name == "posix":
+            os.chmod(record, 0o600)
+        with self.assertRaises(ValueError):
+            self.export()
+        self.assertFalse((self.base / "package").exists())
+
+    def test_export_detects_mutation_during_inspect_source(self):
+        original = migration.inspect_source
+        marker = self.fixture.root / "window-0001" / "attempt-002.json"
+        calls = {"count": 0}
+
+        def mutating(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if calls["count"] == 0:
+                marker.write_bytes(marker.read_bytes() + b" ")
+            calls["count"] += 1
+            return result
+
+        with patch.object(migration, "inspect_source", side_effect=mutating):
+            with self.assertRaisesRegex(ValueError, "Source tree changed"):
+                self.export()
+        self.assertFalse((self.base / "package").exists())
+
+    def test_safe_relpath_rejects_windows_aliases(self):
+        for path in ("root/a*b", "root/a?b", 'root/a"b', "root/a<b",
+                     "root/a>b", "root/a|b", " root/a", "root/a "):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    migration._safe_relpath(path)
+        self.assertEqual(migration._safe_relpath("root/window-0001/run.json"),
+                         "root/window-0001/run.json")
+
+    def test_operation_lock_is_exclusive(self):
+        lock = self.base / "exclusive.lock"
+        with migration._operation_lock(lock):
+            with self.assertRaisesRegex(ValueError, "already in progress"):
+                with migration._operation_lock(lock):
+                    pass
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode semantics required")
+    def test_staging_requires_private_parent(self):
+        shared = self.base / "shared"
+        shared.mkdir()
+        os.chmod(shared, 0o755)
+        with self.assertRaisesRegex(ValueError, "Private directory"):
+            migration._staging_directory(shared / "final")
+
+    def test_publish_directory_refuses_existing_final(self):
+        staging = self.base / "staging"
+        final = self.base / "final"
+        staging.mkdir()
+        final.mkdir()
+        with self.assertRaisesRegex(ValueError, "appeared"):
+            migration._publish_directory(staging, final)
 
     def test_reconcile_refuses_inconsistent_state_without_rollback(self):
         self.export()
