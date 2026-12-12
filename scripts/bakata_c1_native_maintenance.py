@@ -162,13 +162,20 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
             package_identity = dispatch.lock_identity(package_fd, dispatch.LEASE)
             ops_identity = dispatch.lock_identity(ops_fd, dispatch.outer.LOCK)
 
-            def verify_locked(*, pending):
+            def verify_locked(*, pending, arming=False):
                 require(dispatch.lock_identity(package_fd, dispatch.LEASE) == package_identity
                         and dispatch.lock_identity(ops_fd, dispatch.outer.LOCK) == ops_identity,
                         "native-lease-drift")
                 verify_writers()
                 validate()
-                if pending:
+                if arming:
+                    require(action == "install" and pending
+                            and not engine.exists(tx.state)
+                            and guard.pending_names(barrier.state) == {engine.stage(barrier.path).name},
+                            "native-unbound-arming-stage")
+                    require(engine.inspect_stage(barrier.path, (barrier.expected,), engine.MAX_RECORD)
+                            is not None, "native-arming-stage-missing")
+                elif pending:
                     barrier.bound()
                 else:
                     guard.require_clear(barrier.state)
@@ -184,13 +191,16 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                 verify_writers()
                 validate()
 
-            pending = bool(guard.pending_names(barrier.state))
-            # Fresh arming requires a clear barrier. Existing pending state
-            # must be exactly bound to this native review, never any latch.
-            verify_locked(pending=pending)
+            names = guard.pending_names(barrier.state)
+            pending = bool(names)
+            arming = names == {engine.stage(barrier.path).name}
+            # Resume only a prefix of this exact arming record, with no
+            # transaction state and a still-valid review. Foreign pending
+            # suffixes and ambiguous expired arming remain blocked.
+            verify_locked(pending=pending, arming=arming)
             prior = prior_inventory(tx, barrier, review, recovering=recovering)
-            verify_locked(pending=pending)
-            if action == "install" and not pending:
+            verify_locked(pending=pending, arming=arming)
+            if action == "install" and (not pending or arming):
                 barrier.arm()
             barrier.bound()
 
