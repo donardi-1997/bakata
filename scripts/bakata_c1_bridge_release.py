@@ -71,7 +71,7 @@ class ReviewedBridge:
 
 
 def _host_lock():
-    j.require(os.geteuid()==0 and Path("/proc/sys/kernel/hostname").read_text().strip()==up.HOST,
+    j.require(os.geteuid()==os.getegid()==0 and Path("/proc/sys/kernel/hostname").read_text().strip()==up.HOST,
               "c1-bridge-handoff-wrong-host")
     j.require(outer.LOCK.is_file() and not outer.LOCK.is_symlink(),
               "c1-bridge-handoff-lock-unavailable")
@@ -190,7 +190,7 @@ def reconcile_orphan_marker(*, transaction, intent_sha256, migration_policy):
         def check_marker(path):
             outer.require_c1_marker(path, transaction)
             info = path.lstat()
-            j.require(info.st_gid == 0 and not os.listxattr(path, follow_symlinks=False),
+            j.require(info.st_gid == os.getegid() and not os.listxattr(path, follow_symlinks=False),
                       "c1-bridge-marker-custody")
             return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
