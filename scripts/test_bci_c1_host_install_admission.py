@@ -176,6 +176,38 @@ class HostInstallAdmissionTests(unittest.TestCase):
                     admission.outer.require_package_clear()
                 run.assert_not_called()
 
+
+            # Native lock custody and exclusive acquisition, isolated /run.
+            import fcntl
+            import bakata_c1_dispatch_admission as dispatch
+            lease = root / "dispatch.lock"
+            with patch.object(dispatch, "STATE", root), \
+                 patch.object(dispatch, "LEASE", lease):
+                with self.assertRaises(FileNotFoundError):
+                    with dispatch.exclusive_lease():
+                        self.fail("missing lease admitted")
+                self.assertFalse(lease.exists())
+                lease.touch(mode=0o600)
+                lease.chmod(0o600)
+                with lease.open("rb") as other:
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(ValueError, "lease-busy"):
+                        with dispatch.exclusive_lease():
+                            self.fail("writer overlapped shared lease")
+                with dispatch.exclusive_lease():
+                    with lease.open("rb") as other:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                lease.chmod(0o644)
+                with self.assertRaisesRegex(ValueError, "lock-custody"):
+                    with dispatch.exclusive_lease():
+                        self.fail("unsafe lease admitted")
+                lease.unlink()
+                lease.symlink_to(root / "missing")
+                with self.assertRaises(OSError):
+                    with dispatch.exclusive_lease():
+                        self.fail("symlink lease admitted")
+
     def test_observe_holds_lock_and_never_authorizes_install(self):
         archive = b"fixture"
         digest = admission.sha(archive)
