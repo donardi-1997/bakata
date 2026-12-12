@@ -74,13 +74,16 @@ def pinned_independent(repository, source):
     return result
 
 
-def collect_independent(pins):
+def collect_independent(pins, *, pending=False):
     for parent in reversed(STATE.parents):
         admission.private_directory(parent)
     admission.private_directory(STATE)
     require(stat.S_IMODE(STATE.lstat().st_mode) == 0o700,
             "dispatch-admission-state-mode")
-    outer.require_package_clear()
+    # Recovery must independently verify the exact pending binding under
+    # both leases before using this variant. Do not run the clear-only checker.
+    if not pending:
+        outer.require_package_clear()
     observed = {path: admission.installed_file(Path(path)) for path in pins}
     require(observed == pins, "dispatch-admission-independent-drift")
     return observed
