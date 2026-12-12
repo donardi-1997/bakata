@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-const source=await readFile('tools/dropify-quarantine/bakata-session-catalog-pilot.php','utf8');
+const source=await readFile('wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogPilot.php','utf8');
 const css=source.split('<style>\n')[1].split('</style>')[0];
 const js=source.split('<script>\n')[1].split('</script>')[0];
 const browser=await chromium.launch();

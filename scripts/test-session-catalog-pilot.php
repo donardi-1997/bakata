@@ -17,7 +17,13 @@ namespace {
     define('DB_NAME','synthetic');
     define('BAKATA_DROPI_CATALOG_1000_AUTHORIZED',true);
     // Deliberately no authorization for the 1000-page trial.
-    function add_action(...$args): void {}
+    $GLOBALS['hooks']=[];
+    function add_action($hook,$callback,$priority=10): void {$GLOBALS['hooks'][$hook][$callback[0].'::'.$callback[1]]=$priority;}
+    function has_action($hook,$callback) {return $GLOBALS['hooks'][$hook][$callback[0].'::'.$callback[1]]??false;}
+    function remove_action($hook,$callback,$priority=10): bool {
+        if (has_action($hook,$callback)!==$priority)return false;
+        unset($GLOBALS['hooks'][$hook][$callback[0].'::'.$callback[1]]);return true;
+    }
     function is_user_logged_in(): bool {return true;}
     function current_user_can($cap): bool {return $GLOBALS['allowed'];}
     function get_current_user_id(): int {return 1;}
@@ -57,11 +63,24 @@ namespace {
         }
     }
     $GLOBALS['allowed']=true;$GLOBALS['nonce_ok']=true;$GLOBALS['wpdb']=new Database();
-    require __DIR__.'/../tools/dropify-quarantine/bakata-session-catalog-pilot.php';
     function ck(bool $ok,string $message): void {if(!$ok)throw new \RuntimeException($message);}
+    define('WPMU_PLUGIN_DIR',realpath(__DIR__.'/../tools/dropify-quarantine'));
+    require __DIR__.'/../wp-content/plugins/bakata-core/src/Intelligence/SessionCatalogRelease.php';
+    $release=\Bakata\Core\Intelligence\SessionCatalogRelease::class;
+    ck(!$release::register()&&$GLOBALS['hooks']===[],'No reader introduced on unconfigured host');
+    require WPMU_PLUGIN_DIR.'/bakata-session-catalog-pilot.php';
+    // Reject unreviewed registration priority; leave the old callbacks untouched.
+    remove_action('admin_footer',[BakataSessionCatalogPilot::class,'footer']);
+    add_action('admin_footer',[BakataSessionCatalogPilot::class,'footer'],11);
+    $previous=$GLOBALS['hooks'];ck(!$release::register()&&$GLOBALS['hooks']===$previous,'Unknown legacy hook scheme unchanged');
+    remove_action('admin_footer',[BakataSessionCatalogPilot::class,'footer'],11);
+    add_action('admin_footer',[BakataSessionCatalogPilot::class,'footer']);
+    ck($release::register()&&$release::register(),'Release handoff and idempotency');
+    ck($GLOBALS['hooks']===['wp_ajax_bakata_session_catalog_pilot'=>['BakataReleaseSessionCatalogPilot::ajax'=>10],'admin_footer'=>['BakataReleaseSessionCatalogPilot::footer'=>10]],'Exactly one release callback per hook');
+    ck(JPIODFW_ProductsModel::$offsets===[]&&!isset($GLOBALS['checkpoint']),'No provider call or checkpoint write at bootstrap');
     function request(string $op,array $extra=[],bool $ok=true): array {
         $_SERVER['REQUEST_METHOD']='POST';$_POST=['op'=>$op]+$extra;
-        try {BakataSessionCatalogPilot::ajax();}catch(Response $r){ck($r->ok===$ok,'Unexpected response for '.$op);return $r->data;}
+        try {BakataReleaseSessionCatalogPilot::ajax();}catch(Response $r){ck($r->ok===$ok,'Unexpected response for '.$op);return $r->data;}
         throw new \RuntimeException('No JSON response');
     }
     function checkpoint(int $pages,int $target,string $state): array {
