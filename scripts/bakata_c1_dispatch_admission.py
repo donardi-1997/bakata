@@ -135,12 +135,15 @@ def properties(raw, names):
         require(sep and key in names and key not in result,
                 "dispatch-admission-properties")
         result[key] = value
-    require(set(result) == set(names), "dispatch-admission-properties")
+    missing = sorted(set(names) - set(result))
+    require(not missing, "dispatch-admission-properties-missing:" + ",".join(missing))
     return result
 
 
 def show(command, name, names):
-    return properties(command("/usr/bin/systemctl", "show",
+    # systemctl suppresses empty properties by default. Empty Exec* values
+    # are mandatory negative evidence, not optional fields or defaults.
+    return properties(command("/usr/bin/systemctl", "show", "--all",
                               *("--property=" + p for p in names), name), names)
 
 
