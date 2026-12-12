@@ -18,7 +18,8 @@ import uuid
 
 import bakata_prod_upstream as upstream
 import bakata_prod_runtime_adapter as adapter
-from bakata_prod_release_executor import _point, BACKUP_ROOT, ACTIVATION, JOURNAL, LOCK
+from bakata_prod_release_executor import (_point, BACKUP_ROOT, ACTIVATION, JOURNAL, LOCK,
+                                          PACKAGE_GUARD, PACKAGE_GUARD_SHA256)
 from dev_slot import SlotManager
 from test_bci_runtime_manifest import build_release, unseal
 from test_runtime_adapter_docker import AdapterDockerProof, CLI, GUARD
@@ -26,9 +27,11 @@ from test_runtime_adapter_docker import AdapterDockerProof, CLI, GUARD
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = Path("/usr/local/sbin/bakata-prod-release")
 PACKAGE = Path("/usr/local/lib/bakata")
+GUARD_STATE = Path("/var/lib/bakata-c1-package-barrier")
+GUARD_DIR = PACKAGE_GUARD.parent
 RESERVED = (Path("/srv/bakata"), Path("/etc/bakata"), Path("/var/lib/bakata"),
             adapter.STATE, Path("/run/bakata-prod-runtime-adapter"), BACKUP_ROOT,
-            PACKAGE, WRAPPER, LOCK)
+            PACKAGE, WRAPPER, LOCK, GUARD_DIR, GUARD_STATE)
 WOO_SHA = "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09"
 CORE_PATH = "wp-content/plugins/bakata-core/bakata-core.php"
 HTTP_CORE = b"""<?php
@@ -127,6 +130,19 @@ def install_package():
     return {row["destination"]: row["sha256"] for row in rows}
 
 
+def install_independent_guard():
+    raw = (ROOT / "infra/c1-package-guard/check.py").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == PACKAGE_GUARD_SHA256,
+            "independent-guard-pin-mismatch")
+    GUARD_DIR.mkdir(mode=0o755)
+    GUARD_STATE.mkdir(mode=0o700)
+    with PACKAGE_GUARD.open("xb") as stream:
+        stream.write(raw)
+    PACKAGE_GUARD.chmod(0o644)
+    require(hashlib.sha256(PACKAGE_GUARD.read_bytes()).hexdigest() == PACKAGE_GUARD_SHA256,
+            "installed-independent-guard-drift")
+
+
 class InstalledRuntimeProof(AdapterDockerProof):
     def runTest(self):
         host = native_host_guard()  # Before any download, installation or mutation.
@@ -179,6 +195,7 @@ class InstalledRuntimeProof(AdapterDockerProof):
                 require(not os.path.lexists(path), "reserved-path-raced:" + str(path))
             filesystem_owned = True
             installed = install_package()
+            install_independent_guard()
             upstream.RELEASES.mkdir(parents=True)
             files = {"wp-content/themes/bakata/style.css":
                      b"/* Theme Name: Isolated proof */",
@@ -243,6 +260,14 @@ class InstalledRuntimeProof(AdapterDockerProof):
             initial, db_id = self.identity(first)
             self.fresh_backup()
             self.policy(self.second)
+            # A real wrapper invocation with the independent guard installed
+            # must refuse even a dangling pending record before release effects.
+            pending = GUARD_STATE / "pending.json.foreign"
+            pending.symlink_to(GUARD_STATE / "missing")
+            self.invoke(self.second, 2, "c1-package-guard-blocked")
+            require(self.identity(first)[0] == initial and not ACTIVATION.exists()
+                    and not JOURNAL.exists(), "pending-package-mutated-runtime")
+            pending.unlink()
             # Invalid authorization cannot mutate current, runtime or activation.
             policy = Path("/etc/bakata/migration-policy.json")
             valid = policy.read_bytes()
@@ -272,6 +297,8 @@ class InstalledRuntimeProof(AdapterDockerProof):
                     "installation-marker-leaked")
             print(json.dumps({"proof": "native-installed-wrapper-runtime", **host,
                               "installed_files": installed, "callbacks_injected": False,
+                              "independent_guard_sha256": PACKAGE_GUARD_SHA256,
+                              "pending_package_wrapper_refused": True,
                               "ids": [initial, rollback, promoted, restored],
                               "database_preserved": True, "http_cli_database_identity": True,
                                "rollback_on_real_proxy_500": True, "idempotent": True,
