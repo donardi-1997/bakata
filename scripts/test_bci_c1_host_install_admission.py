@@ -145,6 +145,37 @@ class HostInstallAdmissionTests(unittest.TestCase):
                 root.chmod(0o700)
             self.assertEqual(admission.installed_file(path)["mode"], "0640")
 
+            # The same mandatory root fixture now exercises real custody of
+            # the independent guard file. Only its process execution is mocked;
+            # the native path is never consulted on this runner.
+            guard = root / "check.py"
+            raw = (Path(__file__).resolve().parents[1] /
+                   "infra/c1-package-guard/check.py").read_bytes()
+            guard.write_bytes(raw)
+            guard.chmod(0o644)
+            with patch.object(admission.outer, "PACKAGE_GUARD", guard), \
+                 patch.object(admission.outer.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                admission.outer.require_package_clear()
+                self.assertEqual(run.call_args.kwargs["input"], raw)
+                self.assertEqual(run.call_args.args[0], ("/usr/bin/python3", "-I", "-B", "-"))
+                run.reset_mock()
+                guard.write_bytes(raw + b"\n")
+                with self.assertRaises(admission.outer.PackageGuardError):
+                    admission.outer.require_package_clear()
+                run.assert_not_called()
+                guard.write_bytes(raw)
+                run.return_value.returncode = 2
+                with self.assertRaises(admission.outer.PackageGuardError):
+                    admission.outer.require_package_clear()
+                run.assert_called_once()
+                run.reset_mock()
+                guard.unlink()
+                guard.symlink_to(root / "missing")
+                with self.assertRaises(admission.outer.PackageGuardError):
+                    admission.outer.require_package_clear()
+                run.assert_not_called()
+
     def test_observe_holds_lock_and_never_authorizes_install(self):
         archive = b"fixture"
         digest = admission.sha(archive)
