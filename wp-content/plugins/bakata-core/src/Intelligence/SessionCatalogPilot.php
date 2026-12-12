@@ -111,21 +111,8 @@ final class BakataReleaseSessionCatalogPilot {
         if (array_key_exists('attempt_phase',$s)&&($s['state']!=='reserved'||!in_array($s['attempt_phase'],array_merge(self::ATTEMPT_PHASES,['split-first-confirmed']),true))) throw new RuntimeException('Checkpoint attempt phase');
         if (array_key_exists('split_stage',$s)) {
             $h=$s['split_stage'];
-            if ($s['state']!=='reserved'||isset($s['range_end'])||!is_array($h)||count($h)!==4
-                ||!is_string($h['grant']??null)||preg_match('/\\A[a-f0-9]{64}\\z/D',$h['grant'])!==1
-                ||!is_int($h['captured_at']??null)||$h['captured_at']<1||$h['captured_at']>time()
-                ||!is_array($h['ids']??null)||!array_is_list($h['ids'])||count($h['ids'])!==self::HALF
-                ||!is_array($h['rows']??null)||!array_is_list($h['rows'])||count($h['rows'])!==self::HALF
-                ||!isset($s['attempt_phase'])) throw new RuntimeException('Split checkpoint');
-            $prior=$s['ids']?(int)end($s['ids']):0;
-            foreach ($h['ids'] as $i=>$id) {
-                $row=$h['rows'][$i];
-                if (!is_string($id)||preg_match('/\\A[1-9][0-9]{0,11}\\z/D',$id)!==1||(int)$id<=$prior
-                    ||!is_array($row)||($row['external_id']??null)!==$id||($row['store']??null)!=='bakata.store'
-                    ||array_keys($row)!==['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store']) throw new RuntimeException('Split identity');
-                foreach ($row as $v) if (!is_string($v)||strlen($v)>2048) throw new RuntimeException('Split field');
-                $prior=(int)$id;
-            }
+            if ($s['state']!=='reserved'||isset($s['range_end'])||!isset($s['attempt_phase'])) throw new RuntimeException('Split checkpoint');
+            self::validateSplitStage($h,$s['ids']?(int)end($s['ids']):0);
         } elseif (($s['attempt_phase']??null)==='split-first-confirmed') throw new RuntimeException('Split stage missing');
         if (isset($s['provider_failure'])&&($s['state']!=='reserved'||($s['attempt_phase']??null)!=='provider-unconfirmed'
             ||!is_string($s['provider_failure'])||preg_match('/\\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\\z/D',$s['provider_failure'])!==1)) throw new RuntimeException('Provider diagnostic');
@@ -139,6 +126,21 @@ final class BakataReleaseSessionCatalogPilot {
                 ||($s['paused']&&($s['state']!=='ready'||$s['pages']>=$s['range_end']))) throw new RuntimeException('Checkpoint range');
         }
         return $s;
+    }
+    private static function validateSplitStage($h,int $prior): void {
+        if (!is_array($h)||count($h)!==4
+            ||!is_string($h['grant']??null)||preg_match('/\\A[a-f0-9]{64}\\z/D',$h['grant'])!==1
+            ||!is_int($h['captured_at']??null)||$h['captured_at']<1||$h['captured_at']>time()
+            ||!is_array($h['ids']??null)||!array_is_list($h['ids'])||count($h['ids'])!==self::HALF
+            ||!is_array($h['rows']??null)||!array_is_list($h['rows'])||count($h['rows'])!==self::HALF) throw new RuntimeException('Split checkpoint');
+        foreach ($h['ids'] as $i=>$id) {
+            $row=$h['rows'][$i];
+            if (!is_string($id)||preg_match('/\\A[1-9][0-9]{0,11}\\z/D',$id)!==1||(int)$id<=$prior
+                ||!is_array($row)||($row['external_id']??null)!==$id||($row['store']??null)!=='bakata.store'
+                ||array_keys($row)!==['external_id','sku','title','display_price','suggested_price','display_stock','category','warehouse','store']) throw new RuntimeException('Split identity');
+            foreach ($row as $v) if (!is_string($v)||strlen($v)>2048) throw new RuntimeException('Split field');
+            $prior=(int)$id;
+        }
     }
     // Server-side deployment configuration only; never supplied by browser.
     // Set only after provider authorizes this scope and cadence.
@@ -258,15 +260,50 @@ final class BakataReleaseSessionCatalogPilot {
         }
         foreach ($s['blocked'] as $page=>$failure) {
             if (!is_int($page)||$page<1||$page>self::FULL_PAGES||!is_array($failure)
-                ||!in_array($failure['phase']??null,array_merge(self::ATTEMPT_PHASES,['legacy-unknown']),true)
+                ||!in_array($failure['phase']??null,array_merge(self::ATTEMPT_PHASES,['legacy-unknown','split-first-confirmed']),true)
                 ||!is_int($failure['at']??null)
                 ||(!is_null($failure['code']??null)&&(!is_string($failure['code'])||preg_match('/\A(?:transport|integration|invalid-response|unclassified|http-[1-5][0-9]{2})\z/D',$failure['code'])!==1))) throw new RuntimeException('Flexible blocked page');
+        }
+        $deferredPage=null;
+        if (array_key_exists('deferred_split',$s)) {
+            $d=$s['deferred_split'];
+            if (!is_array($d)||count($d)!==3||!is_int($d['page']??null)||!is_int($d['prior_id']??null)
+                ||$d['prior_id']<0||($d['prior_id']!==0&&!in_array((string)$d['prior_id'],$s['ids'],true))
+                ||!isset($s['blocked'][$d['page']])||in_array($d['page'],$s['covered'],true)) throw new RuntimeException('Deferred split binding');
+            $deferredPage=$d['page'];
+            self::validateSplitStage($d['stage']??null,$d['prior_id']);
+            $f=$s['blocked'][$deferredPage];
+            if (!(($f['phase']==='provider-unconfirmed'&&($f['code']??null)==='transport')
+                ||($f['phase']==='split-first-confirmed'&&($f['code']??null)===null))) throw new RuntimeException('Deferred split phase');
+        }
+        foreach ($s['blocked'] as $page=>$failure) {
+            if ($failure['phase']==='split-first-confirmed'&&$page!==$deferredPage) throw new RuntimeException('Missing deferred split');
         }
         if ($s['state']==='reserved'&&!isset($s['blocked'][$s['cursor']])) throw new RuntimeException('Flexible reservation');
         if ($s['state']!=='reserved'&&$s['state']!=='done'&&isset($s['blocked'][$s['cursor']])) throw new RuntimeException('Flexible cursor blocked');
         return $s;
     }
     private static function flexible($s): bool {return ($s['version']??null)===2;}
+    // A separately reviewed deferral grant is bound to the exact reconciled checkpoint.
+    // No grant is shipped. This is not authorization to inspect or deploy on a host.
+    private static function canDeferSplit(array $s): bool {
+        if (!isset($s['split_stage'])||$s['state']!=='reserved'
+            ||!defined('BAKATA_DROPI_CATALOG_DEFER_SPLIT_AUTHORIZED')) return false;
+        $phase=$s['attempt_phase']??null;$code=$s['provider_failure']??null;
+        if (!(($phase==='provider-unconfirmed'&&$code==='transport')
+            ||($phase==='split-first-confirmed'&&$code===null))) return false;
+        // Do not abandon a still-live matching split recovery, even during cooldown.
+        if (defined('BAKATA_DROPI_CATALOG_SPLIT_RECOVERY')) {
+            $old=BAKATA_DROPI_CATALOG_SPLIT_RECOVERY;
+            if (is_array($old)&&($old['page']??null)===$s['pages']+1
+                &&is_int($old['expires_at']??null)&&$old['expires_at']>time()
+                &&hash_equals(hash('sha256',serialize($old)),$s['split_stage']['grant'])) return false;
+        }
+        $g=BAKATA_DROPI_CATALOG_DEFER_SPLIT_AUTHORIZED;
+        return is_array($g)&&($g['page']??null)===$s['pages']+1
+            &&is_int($g['expires_at']??null)&&$g['expires_at']>time()&&$g['expires_at']<=time()+86400
+            &&is_string($g['checkpoint_sha256']??null)&&hash_equals(hash('sha256',serialize($s)),$g['checkpoint_sha256']);
+    }
     private static function flexibleStart(?array $s): bool {
         if ($s===null||($s['target_pages']??null)!==self::FULL_PAGES||!self::fullAuthorized()) return false;
         // Do not turn range selection into bypass of provider auth/quota rejection.
@@ -276,7 +313,7 @@ final class BakataReleaseSessionCatalogPilot {
             return $s['state']!=='ready'||$s['paused'];
         }
         if (in_array($s['provider_failure']??null,$stopCodes,true)) return false;
-        return !isset($s['split_stage'])&&!self::canRecover($s)&&self::splitPart($s)===0
+        return (!isset($s['split_stage'])||self::canDeferSplit($s))&&!self::canRecover($s)&&self::splitPart($s)===0
             &&(!self::activeRange($s)||$s['paused']);
     }
     private static function blockedPages(array $s): array {
@@ -289,8 +326,10 @@ final class BakataReleaseSessionCatalogPilot {
         if (!self::flexible($s)) {
             $blocked=[];
             if ($s['state']==='reserved') $blocked[$s['pages']+1]=['phase'=>$s['attempt_phase']??'legacy-unknown','code'=>$s['provider_failure']??null,'at'=>$s['at']];
+            $deferred=isset($s['split_stage'])?['page'=>$s['pages']+1,'prior_id'=>$s['ids']?(int)end($s['ids']):0,'stage'=>$s['split_stage']]:null;
             $s=['version'=>2,'owner'=>$s['owner'],'target_pages'=>self::FULL_PAGES,'pages'=>$s['pages'],'ids'=>$s['ids'],
                 'at'=>$s['at'],'covered'=>$s['pages']?range(1,$s['pages']):[],'blocked'=>$blocked,'last_page'=>$s['pages']];
+            if ($deferred!==null) $s['deferred_split']=$deferred;
         }
         $s['state']='ready';$s['range_start']=$from;$s['range_end']=$to;$s['cursor']=$from;$s['paused']=false;
         self::validateFlexible($s);self::saveState($s);return $s;
@@ -305,7 +344,7 @@ final class BakataReleaseSessionCatalogPilot {
             'can_extend'=>false,'next_target'=>null,'last_ids'=>array_slice($s['ids'],-10),'authorization_required'=>!self::fullAuthorized(),
             'wait'=>max(0,self::COOLDOWN-(time()-$s['at'])),'range_start'=>$s['range_start'],'range_end'=>$s['range_end'],'paused'=>$s['paused'],
             'attempt_phase'=>$failure['phase']??null,'next_page'=>$s['cursor'],'max_end'=>self::FULL_PAGES,'can_start'=>self::flexibleStart($s),
-            'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>0,
+            'can_resume'=>$active,'can_step'=>$active&&!$s['paused'],'can_recover'=>false,'recovery_part'=>0,'provider_failure'=>$failure['code']??null,'staged_count'=>isset($s['deferred_split'])?self::HALF:0,
             'free_range'=>true,'editable_range'=>self::flexibleStart($s),'suggested_from'=>$suggested,'blocked_pages'=>self::blockedPages($s),
             'range_done'=>$s['cursor']-$s['range_start'],'last_page'=>$s['last_page']];
     }
