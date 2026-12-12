@@ -90,6 +90,12 @@ class HandoffTests(unittest.TestCase):
         mock("_host_lock",side_effect=contextlib.nullcontext)
         mock("_session",return_value=self.session)
         mock("require_boot_clear")
+        self.intent = {"migration_policy": "no-data-change", "review_sha256": ident(90)}
+        self.binding = mock("intent_binding", return_value=self.intent)
+        self.boundary = mock("verify_fresh_boundary")
+        self.handoff = mock("maintenance.handoff", side_effect=lambda **kw: kw["verify_ready"]())
+        self.store = mock("maintenance.HandoffStore")
+        self.store.return_value.read.return_value = self.intent
         self.backup=mock("backup.verify",return_value=Path("/synthetic/backup"))
         self.install=mock("fenced_install",return_value={"state":"succeeded"})
         self.read=mock("read_outer",return_value=self.receipt)
@@ -106,6 +112,9 @@ class HandoffTests(unittest.TestCase):
         result=self.execute()
         self.assertFalse(result["commercial_recovery_verified"])
         self.assertTrue(self.backup.call_args.kwargs["fresh"])
+        self.handoff.assert_called_once()
+        self.assertEqual(self.handoff.call_args.kwargs["row"], self.intent)
+        self.assertGreaterEqual(self.session.live.call_count, 2)
         kwargs=self.install.call_args.kwargs
         self.assertTrue(kwargs["preclosed"])
         self.assertEqual(kwargs["verify_live"],self.session.live)
@@ -121,6 +130,14 @@ class HandoffTests(unittest.TestCase):
         self.backup.side_effect=ValueError("backup stale")
         with self.assertRaisesRegex(ValueError,"backup stale"):
             self.execute()
+        self.install.assert_not_called()
+        self.handoff.assert_not_called()
+
+    def test_changed_reviewed_migration_never_clears_maintenance(self):
+        self.migration.return_value = "backward-compatible"
+        with self.assertRaisesRegex(ValueError, "migration-drift"):
+            self.execute()
+        self.handoff.assert_not_called()
         self.install.assert_not_called()
 
     def test_warm_recovery_keeps_original_review_without_fresh_backup(self):
