@@ -141,6 +141,14 @@ class ProvisioningTransactionTests(unittest.TestCase):
             self.tx.execute("rollback")
         self.assertTrue(self.path(provision.RECOVERY + "/recovery.zip").exists())
 
+    def test_terminal_drift_is_not_silently_repaired(self):
+        self.tx.execute("install")
+        path = self.path(provision.RECOVERY + "/recovery.zip")
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "terminal-drift"):
+            self.tx.execute("install")
+        self.assertFalse(path.exists())
+
     def test_native_root_refused(self):
         with self.assertRaisesRegex(ValueError, "isolated-root-required"):
             tx.Provisioning(Path("/"), ROOT, self.source, self.raw, self.digest)
