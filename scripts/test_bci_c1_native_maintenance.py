@@ -256,7 +256,7 @@ class NativeMaintenanceTests(unittest.TestCase):
                 self.execute(action)
         self.blocked()
 
-    def cold_fixture(self):
+    def cold_fixture(self, *, partial=False):
         # Pin the original boundary bytes before any native write.
         original_boundary = engine.encoded({
             "schema": native.boundary.SCHEMA, "boot_id": self.boot,
@@ -266,7 +266,13 @@ class NativeMaintenanceTests(unittest.TestCase):
         boundary_digest = hashlib.sha256(original_boundary).hexdigest()
         native.boundary.observe.return_value = {
             "policy_sha256": boundary_digest, "boot_id": self.boot}
-        self.execute("install", boundary_sha256=boundary_digest)
+        if partial:
+            self.interrupt = True
+            with self.assertRaises(Interrupted):
+                self.execute("install", boundary_sha256=boundary_digest)
+            self.interrupt = False
+        else:
+            self.execute("install", boundary_sha256=boundary_digest)
         pending = self.state / guard.NAME
         binding = native.admission.parse(pending.read_bytes())["binding"]
         new_boot = "22222222-2222-2222-2222-222222222222"
@@ -281,9 +287,14 @@ class NativeMaintenanceTests(unittest.TestCase):
             expected={**self.runtime, "ingress": {}, "processes": {}},
             original_binding_sha256=hashlib.sha256(engine.encoded(binding)).hexdigest(),
             boot_id=new_boot, scope="observe-rollback-only")
+        journal = self.state / "transactions" / binding["review_sha256"] / "journal.json"
+        self.cold_journal = journal
+        self.cold_write_review = dict(self.cold_review, schema=cold.WRITE_SCHEMA,
+                                      scope="rollback", journal_sha256=hashlib.sha256(journal.read_bytes()).hexdigest())
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         for obj, name, kwargs in (
+            (cold, "read_write_review", {"side_effect": lambda: engine.encoded(self.cold_write_review)}),
             (cold, "dt", {"new": native.dt}),
             (cold, "read_review", {"side_effect": lambda: engine.encoded(self.cold_review)}),
             (native.boundary, "read_policy", {"return_value": original_boundary}),
@@ -300,6 +311,16 @@ class NativeMaintenanceTests(unittest.TestCase):
             args.update(overrides)
             return cold.observe(**args)
 
+        def write(action, **overrides):
+            args = dict(repository=ROOT, source=self.source, archive=self.archive,
+                        digest=self.digest, review_sha256=binding["review_sha256"],
+                        boundary_sha256=boundary_digest, original_boot_id=self.boot,
+                        cold_review_sha256=hashlib.sha256(engine.encoded(self.cold_write_review)).hexdigest(),
+                        writer_fence=self.fence, action=action)
+            args.update(overrides)
+            return cold.execute(**args)
+
+        self.cold_write = write
         return observe
 
     def test_cold_observation_retains_exact_pending_state(self):
@@ -341,6 +362,92 @@ class NativeMaintenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cold-runtime-inventory-drift"):
             observe()
         self.blocked()
+
+    def test_cold_rollback_restores_partial_install_and_retains_barrier(self):
+        self.cold_fixture(partial=True)
+        journal = self.cold_journal.read_bytes()
+        result = self.cold_write("rollback")
+        self.assertEqual(result["state"], "rolled-back")
+        self.assertTrue(result["barrier_retained"])
+        self.assertTrue(result["rollback_performed"])
+        self.assertFalse(result["activation_authorized"])
+        self.assert_prior()
+        self.assertEqual(self.cold_journal.read_bytes(), journal)
+        self.blocked()
+        # The rollback review cannot authorize clearing the barrier.
+        with self.assertRaisesRegex(ValueError, "cold-write-review-required"):
+            self.cold_write("release-rolled-back")
+        self.blocked()
+        self.cold_write_review["scope"] = "release-rolled-back"
+        released = self.cold_write("release-rolled-back")
+        self.assertTrue(released["barrier_cleared"])
+        self.assertFalse(released["activation_authorized"])
+        guard.require_clear(self.state)
+        self.assert_prior()
+        self.assertEqual(self.cold_journal.read_bytes(), journal)
+
+    def test_cold_observation_review_cannot_authorize_rollback(self):
+        self.cold_fixture()
+        self.cold_write_review = dict(self.cold_review)
+        with self.assertRaisesRegex(ValueError, "cold-write-review-required"):
+            self.cold_write("rollback")
+        self.blocked()
+
+    def test_cold_rollback_requires_writer_fence_and_reviewed_journal(self):
+        self.cold_fixture()
+        with self.assertRaisesRegex(ValueError, "cold-writer-fence-required"):
+            self.cold_write("rollback", writer_fence=None)
+        self.cold_write_review["journal_sha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "cold-write-journal-drift"):
+            self.cold_write("rollback")
+        self.blocked()
+        self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan},
+                         self.plan)
+
+    def test_cold_rollback_interruption_can_resume_without_rebinding(self):
+        self.cold_fixture()
+        original = self.cold_journal.read_bytes()
+        real_publish = engine.publish
+        def interrupted(path, current, desired, fault, limit=engine.MAX_FILE):
+            if path == self.root / self.changed:
+                def stop(event, name):
+                    if event == "published":
+                        raise Interrupted()
+                    fault(event, name)
+                return real_publish(path, current, desired, stop, limit)
+            return real_publish(path, current, desired, fault, limit)
+        with patch.object(engine, "publish", side_effect=interrupted):
+            with self.assertRaises(Interrupted):
+                self.cold_write("rollback")
+        self.blocked()
+        self.assertEqual(self.cold_journal.read_bytes(), original)
+        self.cold_write("rollback")
+        self.assert_prior()
+        self.assertEqual(self.cold_journal.read_bytes(), original)
+        self.blocked()
+
+    def test_cold_release_requires_terminal_rollback_and_stable_runtime(self):
+        self.cold_fixture()
+        self.cold_write_review["scope"] = "release-rolled-back"
+        with self.assertRaisesRegex(ValueError, "cold-rollback-not-terminal"):
+            self.cold_write("release-rolled-back")
+        self.cold_write_review["scope"] = "rollback"
+        self.cold_write("rollback")
+        self.cold_write_review["scope"] = "release-rolled-back"
+        self.runtime["units"] = {"foreign": "active"}
+        with self.assertRaisesRegex(ValueError, "cold-runtime-inventory-drift"):
+            self.cold_write("release-rolled-back")
+        self.blocked()
+        self.assert_prior()
+
+    def test_cold_writer_fence_failure_blocks_before_changes(self):
+        self.cold_fixture()
+        self.fail_writer = True
+        with self.assertRaisesRegex(ValueError, "external-writer-uncontained"):
+            self.cold_write("rollback")
+        self.blocked()
+        self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan},
+                         self.plan)
 
     def test_read_only_review_is_not_write_authority(self):
         self.review["schema"] = native.dispatch.SCHEMA

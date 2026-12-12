@@ -152,7 +152,8 @@ def probe(payload):
         engine = importlib.import_module("bakata_c1_host_install_transaction")
         dispatch = importlib.import_module("bakata_c1_dispatch_admission")
         cold = importlib.import_module("bakata_c1_cold_recovery")
-        require(cold.native is native and callable(cold.observe), "recovery-cold-contract")
+        require(cold.native is native and callable(cold.observe) and callable(cold.execute),
+                "recovery-cold-contract")
         require(issubclass(native.NativeTransaction, engine.FilesystemTransaction)
                 and native.dispatch is dispatch and native.engine is engine
                 and callable(native.execute), "recovery-native-contract")
