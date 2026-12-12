@@ -154,6 +154,7 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
     validate()
     tx = NativeTransaction(repository, source, archive, digest,
                            review_sha256=review_sha256, machine=machine)
+    tx.binding["writer_boundary_sha256"] = boundary_sha256
     pins = dispatch.pinned_independent(repository, source)
     barrier = NativeBarrier(tx)
     expected = review["expected"]
