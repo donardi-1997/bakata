@@ -10,6 +10,7 @@ handoff; an orphan installation marker remains explicit reconciliation.
 import contextlib
 import datetime as dt
 import os
+import stat
 from pathlib import Path
 
 import bakata_c1_backup_evidence as backup
@@ -23,6 +24,7 @@ from bakata_c1_boot_handoff import require_runtime_unit_ready
 from bakata_c1_descriptor import PreparedStore, read_outer, require_boot_clear
 from bakata_c1_fenced_release import fenced_install, fenced_recover
 from bakata_c1_native_backend import NativeBackend
+from bakata_c1_release_callbacks import ReleaseCallbacks
 from bakata_c1_terminal_archive import TerminalArchive, digest
 
 
@@ -115,17 +117,107 @@ def intent_binding(session, receipt, *, recovering):
     return row
 
 
-def verify_fresh_boundary(session):
-    """Do not clear a ready journal when another transaction is pending."""
+def verify_original_boundary(session):
+    """Require no inner/initial transaction or terminal archive, original pointer."""
     prepared = session.prepared
-    j.require(not os.path.lexists(outer.MARKER),
-              "c1-bridge-handoff-marker-without-receipt")
     j.require(session.ledger.read() is None
               and not os.path.lexists(session.ledger.path.parent / "initial-activation.json")
               and session.archive.read() is None
               and session.backend.current.is_symlink()
               and session.backend.current.resolve(strict=True) == up.RELEASES / prepared["old_release"],
               "c1-bridge-handoff-fresh-boundary-unverified")
+
+
+def verify_fresh_boundary(session):
+    """Do not clear a ready journal when another transaction is pending."""
+    j.require(not os.path.lexists(outer.MARKER),
+              "c1-bridge-handoff-marker-without-receipt")
+    verify_original_boundary(session)
+
+
+def marker_custody(marker):
+    for parent in (marker.parent, *marker.parent.parents):
+        info = parent.lstat()
+        j.require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
+                  and not info.st_mode & 0o022
+                  and not os.listxattr(parent, follow_symlinks=False),
+                  "c1-bridge-marker-parent-unsafe")
+
+
+def reconcile_orphan_marker(*, transaction, intent_sha256, migration_policy):
+    """Explicit pre-receipt reconciliation, not a release or boot entrypoint.
+
+    The reviewed caller supplies the exact original intent digest and fixed
+    migration resolver. The operations lock spans verification and archival.
+    Any receipt stage or evidence of release mutation blocks this route.
+    """
+    j.require(j.is_id(transaction) and j.is_id(intent_sha256)
+              and callable(migration_policy), "c1-bridge-marker-invalid-input")
+    with _host_lock():
+        session = _session(transaction)
+        prepared = session.prepared
+        marker = outer.MARKER
+        archived = marker.with_name("bridge-pre-receipt-marker-" + transaction)
+        prior = read_outer(session.backend.outer_path)
+        intent = intent_binding(session, prior, recovering=False)
+        j.require(digest(intent) == intent_sha256, "c1-bridge-marker-intent-digest-drift")
+        release = up.RELEASES / prepared["new_release"]
+        journal = session.backend.outer_path
+        staged = journal.with_name(journal.name + ".tmp")
+
+        def verify():
+            marker_custody(marker)
+            session.fence.verify_closed(transaction)
+            j.require(maintenance.HandoffStore(session.ledger, transaction).read() == intent
+                      and maintenance.MaintenanceJournal(session.ledger).read() is None,
+                      "c1-bridge-marker-handoff-unverified")
+            j.require(read_outer(journal) == prior
+                      and intent_binding(session, prior, recovering=False) == intent,
+                      "c1-bridge-marker-receipt-drift")
+            j.require(not os.path.lexists(staged), "c1-bridge-marker-receipt-stage-present")
+            verify_original_boundary(session)
+            j.require(migration_policy(release) == intent["migration_policy"],
+                      "c1-bridge-marker-migration-drift")
+            ReleaseCallbacks(prepared, session.ledger, session.backend).preflight()
+            session.live(prepared)
+            verify_original_boundary(session)
+            j.require(read_outer(journal) == prior and not os.path.lexists(staged)
+                      and maintenance.HandoffStore(session.ledger, transaction).read() == intent
+                      and maintenance.MaintenanceJournal(session.ledger).read() is None,
+                      "c1-bridge-marker-post-verification-drift")
+            session.fence.verify_closed(transaction)
+
+        def check_marker(path):
+            outer.require_c1_marker(path, transaction)
+            info = path.lstat()
+            j.require(info.st_gid == 0 and not os.listxattr(path, follow_symlinks=False),
+                      "c1-bridge-marker-custody")
+            return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+        marker_custody(marker)
+        pending, saved = os.path.lexists(marker), os.path.lexists(archived)
+        j.require(pending != saved, "c1-bridge-marker-ambiguous-or-missing")
+        identity = check_marker(marker if pending else archived)
+        verify()
+        j.require(os.path.lexists(marker) == pending and os.path.lexists(archived) == saved
+                  and check_marker(marker if pending else archived) == identity,
+                  "c1-bridge-marker-drift")
+        if pending:
+            # Same directory, under the operations lock. Never overwrite
+            # an existing archive; both present is an ambiguous recurrence.
+            os.rename(marker, archived)
+        outer._sync_directory(marker.parent)
+        j.require(not os.path.lexists(marker)
+                  and check_marker(archived)[:4] == identity[:4],
+                  "c1-bridge-marker-archive-drift")
+        verify()
+        require_boot_clear(ledger=session.ledger, outer_path=journal, marker=marker,
+                           policy_present=True, current=session.backend.current.resolve(strict=True))
+        session.fence.verify_closed(transaction)
+        return {"state": "pre-receipt-marker-archived", "transaction": transaction,
+                "intent_sha256": intent_sha256, "access": "closed",
+                "release_performed": False, "deployment_authorized": False,
+                "activation_authorized": False}
 
 
 def execute_enrolled(*, sha, transaction, migration_policy, smoke):
