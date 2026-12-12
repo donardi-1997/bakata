@@ -234,10 +234,12 @@ def _trusted_parent(directory):
             raise ValueError(f"Directory ancestor required: {current}")
         if os.name == "posix":
             mode = stat.S_IMODE(info.st_mode)
-            if info.st_uid == os.getuid():
+            if info.st_uid == 0:
+                pass  # root-owned system ancestor is trusted
+            elif info.st_uid == os.getuid():
                 if mode & 0o022:
                     raise ValueError(f"Writable-by-others ancestor refused: {current}")
-            elif info.st_uid != 0:
+            else:
                 raise ValueError(f"Untrusted directory ancestor: {current}")
         if current.parent == current:
             break
