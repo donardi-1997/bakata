@@ -69,7 +69,7 @@ class C1HostInstallTransactionTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "installed")
         self.assertFalse(receipt["activation_authorized"])
         self.assertFalse(receipt["deployment_performed"])
-        self.assertEqual(len(tx.plan), 43)
+        self.assertEqual(len(tx.plan), 48)
         for name, expected in tx.plan.items():
             self.assertEqual(self.files()[name], expected)
         self.assertEqual(self.unrelated.read_bytes(), b"keep")

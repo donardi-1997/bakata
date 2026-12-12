@@ -31,6 +31,9 @@ SCRIPTS = (
     "bakata_c1_release_entry", "bakata_c1_runtime_profile",
     "bakata_c1_stopped_recovery", "bakata_c1_swap_executor",
     "bakata_c1_swap_journal", "bakata_c1_terminal_archive",
+    "bakata_c1_bridge_enrollment", "bakata_c1_bridge_evidence",
+    "bakata_c1_bridge_maintenance", "bakata_c1_bridge_release",
+    "bakata_c1_writer_containment",
 )
 UNITS = (
     "bakata-prod-runtime.service", "bakata-wordpress-upstream-prepare.service",

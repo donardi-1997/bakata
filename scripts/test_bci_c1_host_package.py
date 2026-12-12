@@ -68,7 +68,7 @@ class C1HostPackageTests(unittest.TestCase):
         raw = package.archive_bytes(ROOT, self.source)
         package.verify_archive(ROOT, self.source, raw)
         manifest = package.build(ROOT, self.source)
-        self.assertEqual(len(manifest["files"]), 43)
+        self.assertEqual(len(manifest["files"]), 48)
         with tempfile.TemporaryDirectory(prefix="bakata-c1-layout-test-") as tmp:
             root = Path(tmp).resolve()
             expected = {}
@@ -104,7 +104,7 @@ class C1HostPackageTests(unittest.TestCase):
         raw = package.archive_bytes(ROOT, self.source)
         package.verify_archive(ROOT, self.source, raw)
         rows = package.build(ROOT, self.source)["files"]
-        self.assertEqual(len(rows), 43)
+        self.assertEqual(len(rows), 48)
         for cutoff in (1, len(rows) // 2, len(rows)):
             with self.subTest(interrupt_after=cutoff), tempfile.TemporaryDirectory(
                     prefix="bakata-c1-restore-test-") as tmp:
@@ -156,6 +156,18 @@ class C1HostPackageTests(unittest.TestCase):
                         else:
                             target.unlink()
                 self.assertEqual(snapshot(), before)
+
+    def test_bridge_code_included_without_live_policy_or_enrollment_files(self):
+        sources = package.sources()
+        for name in ("bridge_enrollment", "bridge_evidence", "bridge_maintenance",
+                     "bridge_release", "writer_containment"):
+            module = "bakata_c1_" + name + ".py"
+            self.assertEqual(sources["scripts/" + module],
+                             (package.ROOT + "/scripts/" + module, "0644"))
+        self.assertEqual(len(sources), 48)
+        self.assertFalse(any(path.startswith(("/etc/bakata-commerce/", "/var/lib/docker/",
+                                             "/usr/local/lib/bakata-c1-recovery/"))
+                             for path, _ in sources.values()))
 
     def test_changed_archive_rejected_without_extraction(self):
         raw = package.archive_bytes(ROOT, self.source)
