@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import build_c1_host_package as package
 
@@ -167,6 +168,24 @@ class MaintenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recovery-journal-required"):
             self.execute("rollback")
         guard.require_clear(self.state)
+
+    def test_native_guard_observation_rejects_pending_and_drift(self):
+        expected = dict(sha256=admission.sha(admission.GUARD_CONTENT),
+                        bytes=len(admission.GUARD_CONTENT), mode="0644", uid=0, gid=0)
+        self.assertEqual(adapter.DROPIN, admission.GUARD_CONTENT)
+        with patch.object(admission, "GUARD_STATE", self.state), \
+             patch.object(admission, "private_directory"), \
+             patch.object(admission, "installed_file", return_value=expected) as inspect:
+            admission.verify_guard_files()
+            self.assertEqual(inspect.call_count, 6)
+            marker = self.state / "pending.json"
+            marker.symlink_to(self.state / "missing")
+            with self.assertRaisesRegex(ValueError, "guard-pending"):
+                admission.verify_guard_files()
+            marker.unlink()
+            inspect.return_value = None
+            with self.assertRaisesRegex(ValueError, "guard-file-drift"):
+                admission.verify_guard_files()
 
     def test_review_hash_mismatch_and_real_root_rejected(self):
         with self.assertRaisesRegex(ValueError, "review-digest"):
