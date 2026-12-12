@@ -526,6 +526,7 @@ final class BakataReleaseSessionCatalogPilot {
     '<div class="bk-actions"><button type="button" class="button button-primary" data-bk="start" disabled>Iniciar lectura</button><button type="button" class="button" data-bk="pause" disabled>Pausar</button><button type="button" class="button" data-bk="resume" disabled>Continuar</button><button type="button" class="button" data-bk="recover" disabled hidden>Recuperar página</button><button type="button" class="button" data-bk="refresh" disabled>Actualizar estado</button></div>'+
     '<div class="bk-progress"><div class="bk-between"><div><strong>Progreso de lectura</strong><br><small data-bk="range">Sin datos</small></div><span class="bk-percent" data-bk="percent">—</span></div><div class="bk-track" data-bk="track" role="progressbar" aria-label="Progreso de lectura" aria-valuemin="0" aria-valuemax="100"><div class="bk-bar" data-bk="bar"></div></div><div class="bk-between"><span data-bk="pages">—</span><small data-bk="remaining">—</small></div></div>'+
     '<div class="bk-stats"><div class="bk-stat"><small>Productos únicos del lector</small><strong class="bk-number" data-bk="unique">—</strong></div><div class="bk-stat"><small>Última página procesada</small><strong class="bk-number" data-bk="last">—</strong></div></div>'+
+    '<p class="bk-note" data-bk="staged" aria-live="polite">Captura parcial: sin confirmar.</p>'+
     '<p class="bk-note" data-bk="gaps"></p><p class="bk-message" role="status" aria-live="polite"><span class="bk-spinner" aria-hidden="true"></span><span data-bk="message">Consultando checkpoint local…</span></p><p class="bk-note">Conserva esta pestaña abierta durante la lectura. No importa productos ni certifica cobertura del proveedor.</p>';
   const header=root.querySelector('h1');if(header)header.after(div);else root.prepend(div);
   const el=k=>div.querySelector('[data-bk="'+k+'"]'), from=div.querySelector('#bk-catalog-from'), to=div.querySelector('#bk-catalog-to');
@@ -566,6 +567,7 @@ final class BakataReleaseSessionCatalogPilot {
     el('bar').style.width=pct+'%';el('track').setAttribute('aria-valuenow',String(pct));
     el('pages').textContent=fmt(done)+' de '+fmt(total)+' páginas';el('remaining').textContent=fmt(total-done)+' pendientes del rango';
     el('unique').textContent=fmt(d.unique);el('last').textContent=fmt(d.last_page);
+    el('staged').textContent='Captura parcial: '+fmt(d.staged_count)+' productos preparados sin confirmar. No incluidos en el avance de páginas.';
     el('gaps').textContent='Cobertura: '+fmt(d.pages)+' de '+fmt(d.target_pages)+' páginas. '+(d.blocked_pages.length?'Pendientes de revisión: '+d.blocked_pages.map(fmt).join(', ')+'. ':'')+'No incluye capturas manuales externas al lector.';
     const firstInput=d.can_start?(d.editable_range?d.suggested_from:d.next_page):(d.range_start??d.next_page);
     from.min='1';from.max=String(d.max_end);to.max=String(d.max_end);
@@ -594,7 +596,7 @@ final class BakataReleaseSessionCatalogPilot {
     else if(!s.free_range&&s.range_end!==null&&s.pages===s.range_end)msg('Rango completado. Selecciona el siguiente bloque consecutivo.');
     else msg('Checkpoint local consultado. Siguiente página: '+fmt(s.next_page)+'.');
   };
-  const failure=()=>{uncertain=true;div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
+  const failure=()=>{uncertain=true;el('staged').textContent='Captura parcial: sin confirmar.';div.dataset.state='error';el('state').textContent='Estado sin confirmar';msg('Operación no confirmada. Actualiza el estado; no se reintenta automáticamente.');controls();};
   const refresh=async()=>{if(busy)return;busy=true;controls();try{const d=await call('status');uncertain=false;render(d);explain();}catch(_){failure();}finally{busy=false;controls();}};
   const sleep=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{wake=null;resolve();},ms);wake=()=>{clearTimeout(timer);wake=null;resolve();};});
   const binding=()=>({from_page:String(s.range_start),to_page:String(s.range_end)});

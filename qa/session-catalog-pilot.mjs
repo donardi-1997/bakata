@@ -52,6 +52,7 @@ try {
   const until=panel.getByLabel('Hasta página'),status=panel.locator('[data-bk="state"]');
   await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='reserved');
   assert.equal(await status.innerText(),'Revisión pendiente');
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 0 productos/);
   assert(await start.isDisabled());assert(await resume.isDisabled());assert(await pause.isDisabled());
   assert.deepEqual(calls.map(x=>x[0]),['status']);
   assert.equal(await panel.getByRole('progressbar').getAttribute('aria-valuenow'),'60.6');
@@ -102,6 +103,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-bk="message"]')?.textContent.includes('Primera mitad validada'));
   assert.equal(await panel.locator('[data-bk="last"]').innerText(),'606');
   assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover']);
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 5 productos/);
   assert(await start.isDisabled());assert(await half1.isHidden());
   splitPart=2;recoverAllowed=true;
   await refresh.click();
@@ -111,6 +113,7 @@ try {
   await half2.click();
   await page.waitForFunction(()=>document.querySelector('[data-bk="last"]')?.textContent==='607');
   assert.deepEqual(calls.slice(splitBefore).map(x=>x[0]),['recover','status','recover']);
+  assert.match(await panel.locator('[data-bk="staged"]').innerText(),/Captura parcial: 0 productos/);
   assert(await start.isEnabled());
   pages=606;state='reserved';rangeStart=null;rangeEnd=null;phase='provider-unconfirmed';flexEditable=true;cursor=608;blocked=[607];
   await refresh.click();
@@ -127,6 +130,12 @@ try {
   assert.match(await panel.locator('[data-bk="gaps"]').innerText(),/607/);
   assert.equal((await panel.locator('[data-bk="unique"]').innerText()).replace(/\D/g,''),'6080');
   assert(await from.isEnabled());assert(await until.isEnabled());
+  const beforeInvalid=calls.length;
+  stagedCount=3;await refresh.click();
+  await page.waitForFunction(()=>document.querySelector('#bk-session-catalog-pilot')?.dataset.state==='error');
+  assert.equal(await panel.locator('[data-bk="staged"]').innerText(),'Captura parcial: sin confirmar.');
+  assert(await start.isDisabled());
+  assert.deepEqual(calls.slice(beforeInvalid).map(x=>x[0]),['status']);
   assert.deepEqual(errors,[]);
   console.log('Session catalog pilot browser fixture PASS');
 } finally {await browser.close();}
