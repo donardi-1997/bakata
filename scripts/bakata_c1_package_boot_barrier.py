@@ -92,8 +92,8 @@ class Barrier:
 
     def execute(self, action, *, fault=lambda phase, path: None, before_change=None):
         engine.require(action in ("install", "rollback"), "barrier-invalid-action")
-        engine.require(before_change is None or (action == "rollback" and callable(before_change)),
-                       "barrier-invalid-rollback-verifier")
+        engine.require(before_change is None or callable(before_change),
+                       "barrier-invalid-change-verifier")
         with self.locked():
             self.bound()
             kwargs = {"fault": fault}

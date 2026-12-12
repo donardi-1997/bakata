@@ -269,21 +269,24 @@ class FilesystemTransaction:
         publish(path, snapshot(path, MAX_RECORD), desired, fault, MAX_RECORD)
         return json.loads(desired[0])
 
-    def install(self, *, fault=lambda phase, path: None):
+    def install(self, *, fault=lambda phase, path: None, before_change=lambda: None):
         with self.locked():
             flags = self.markers()
             rollback_path, _ = self.marker("rolling-back")
             require(not flags["rolling-back"] and not flags["rolled-back"]
                     and not exists(stage(rollback_path)), "rollback-already-started")
+            before_change()
             prior = self.record(True, fault)
             self.check_targets(prior, exact=self.plan if flags["installed"] else None)
             for name, candidate in self.plan.items():
+                before_change()
                 path = self.target(name)
                 clear_stage(path, (candidate,))
                 current = snapshot(path)
                 require(current in (prior[name], candidate), "target-drift:" + name)
                 publish(path, current, candidate, fault)
             self.check_targets(prior, exact=self.plan)
+            before_change()
             return self.finish("installed", fault)
 
     def rollback(self, *, fault=lambda phase, path: None, before_change=lambda: None):

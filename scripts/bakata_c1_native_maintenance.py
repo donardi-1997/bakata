@@ -229,9 +229,11 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                 # unit bytes/modes. Recheck effective loaded routes before
                 # clearing the latch; no operation starts the runtime.
                 verify_locked(pending=True)
-                result = barrier.release(action[len("release-"):])
+                result = barrier.release(action[len("release-"):],
+                                         before_clear=lambda: verify_locked(pending=True))
             else:
-                result = barrier.execute(action, fault=checkpoint)
+                result = barrier.execute(action, fault=checkpoint,
+                                         before_change=lambda: verify_locked(pending=True))
                 verify_locked(pending=True)
                 tx.check_targets(prior, exact=tx.plan if action == "install" else prior)
 
