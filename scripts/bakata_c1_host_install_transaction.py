@@ -1,8 +1,8 @@
-"""C1 inactive filesystem transaction candidate; isolated POSIX roots only.
+"""C1 inactive filesystem transaction protocol.
 
-No host CLI, systemd, Docker, activation, policy writes or provider calls.
-A future native adapter must establish independent host admission, shared
-operation locking and stopped writers before reusing the filesystem protocol.
+Transaction remains isolated-only. The abstract filesystem protocol also
+supports the separately reviewed native adapter; it is not an entrypoint.
+No systemd, Docker, activation, policy writes or provider calls here.
 """
 import base64
 from contextlib import contextmanager
@@ -63,10 +63,16 @@ def snapshot(path, limit=MAX_FILE):
         mode = stat.S_IMODE(s.st_mode)
         require(stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid()
                 and s.st_gid == os.getegid() and s.st_nlink == 1
-                and not mode & 0o7022 and s.st_size <= limit,
+                and not mode & 0o7022 and s.st_size <= limit
+                and not os.listxattr(stream.fileno()),
                 "untrusted-file:" + str(path))
         raw = stream.read(limit + 1)
         require(len(raw) <= limit, "oversized-file")
+        identity = lambda row: (row.st_dev, row.st_ino, row.st_size, row.st_mode,
+                                row.st_uid, row.st_gid, row.st_nlink,
+                                row.st_mtime_ns, row.st_ctime_ns)
+        require(identity(s) == identity(os.fstat(stream.fileno())) == identity(path.lstat())
+                and len(raw) == s.st_size, "snapshot-drift:" + str(path))
         return raw, mode
 
 
@@ -130,8 +136,8 @@ def unpack(value):
     return raw, value["mode"]
 
 
-class Transaction:
-    """Install/resume/rollback the same exact archive inside a private temp root.
+class FilesystemTransaction:
+    """Install/resume/rollback the same exact archive within a reviewed layout.
 
     All target parent directories must already exist. No directory creation
     in the target layout, so rollback restores exactly the prior file set.
@@ -139,10 +145,7 @@ class Transaction:
     """
     def __init__(self, root, repository, source, raw, digest):
         self.root = Path(root)
-        temp = Path(tempfile.gettempdir()).resolve()
-        require(self.root.is_absolute() and self.root.parent == temp
-                and self.root.resolve() == self.root, "isolated-root-required")
-        directory(self.root, private=True)
+        self.check_root()
         require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
                 and hashlib.sha256(raw).hexdigest() == digest, "archive-digest-mismatch")
         package.verify_archive(repository, source, raw)
@@ -156,37 +159,56 @@ class Transaction:
                         "source": source, "archive_sha256": digest,
                         "targets": {n: {"sha256": hashlib.sha256(v[0]).hexdigest(),
                                         "mode": v[1]} for n, v in self.plan.items()}}
-        self.state = self.root / STATE
+        self.state = self.state_path()
         self.journal = self.state / "journal.json"
+
+    def check_root(self):
+        raise ValueError("filesystem-root-policy-required")
+
+    def state_path(self):
+        raise ValueError("filesystem-state-policy-required")
+
+    def check_directory(self, path, *, private=False):
+        directory(path, private=private)
+        require(not os.listxattr(path, follow_symlinks=False),
+                "untrusted-directory-metadata:" + str(path))
+
+    def check_state_parent(self):
+        self.check_root()
+        for part in reversed(self.state.parent.parents):
+            if part.is_relative_to(self.root):
+                self.check_directory(part)
+        self.check_directory(self.state.parent)
 
     def target(self, name):
         path = self.root / name
         require(path.is_relative_to(self.root) and ".." not in path.parts,
                 "outside-root")
-        directory(self.root, private=True)
+        self.check_root()
         parent = self.root
         for part in path.relative_to(self.root).parts[:-1]:
             parent = parent / part
-            directory(parent)
+            self.check_directory(parent)
         return path
 
     @contextmanager
     def locked(self):
-        directory(self.root, private=True)
+        self.check_state_parent()
         if not exists(self.state):
             try:
                 self.state.mkdir(mode=0o700)
-                syncdir(self.root)
+                syncdir(self.state.parent)
             except FileExistsError:
                 pass
-        directory(self.state, private=True)
+        self.check_directory(self.state, private=True)
         fd = os.open(self.state / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
                      | os.O_NONBLOCK, 0o600)
         try:
             s = os.fstat(fd)
             require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1
                     and s.st_uid == os.geteuid() and s.st_gid == os.getegid()
-                    and stat.S_IMODE(s.st_mode) == 0o600, "untrusted-lock")
+                    and stat.S_IMODE(s.st_mode) == 0o600
+                    and not os.listxattr(fd), "untrusted-lock")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
         finally:
@@ -280,3 +302,15 @@ class Transaction:
             path, desired = self.marker("installed")
             clear_stage(path, (desired,), MAX_RECORD)
             return self.finish("rolled-back", fault)
+
+
+class Transaction(FilesystemTransaction):
+    """Original isolated-only entrypoint; no option to select a native root."""
+    def check_root(self):
+        temp = Path(tempfile.gettempdir()).resolve()
+        require(self.root.is_absolute() and self.root.parent == temp
+                and self.root.resolve() == self.root, "isolated-root-required")
+        self.check_directory(self.root, private=True)
+
+    def state_path(self):
+        return self.root / STATE
