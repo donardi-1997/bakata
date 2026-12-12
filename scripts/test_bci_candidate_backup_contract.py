@@ -3,6 +3,8 @@ import ast
 import json
 from pathlib import Path
 import unittest
+import tempfile
+import bakata_candidate_backup as backup
 import subprocess
 from unittest.mock import patch
 import bakata_candidate_backup_restore_drill as restore
@@ -26,6 +28,36 @@ class CandidateBackupContractTests(unittest.TestCase):
         self.assertNotIn("bakata-backup-dev", source)
         self.assertNotIn("upload-backup", source)
         self.assertNotIn("boto3", source)
+
+    def test_backup_identity_uses_current_verified_mounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            commit, digest = "a" * 40, "b" * 64
+            release = Path(tmp) / (commit + "-" + digest)
+            release.mkdir()
+            relatives = (*backup.upstream.CODE_MOUNTS, *backup.upstream.OPTIONAL_MOUNTS)
+            mounts = []
+            for relative in relatives:
+                (release / relative).mkdir(parents=True)
+                mounts.append({"Type": "bind", "Source": str(release / relative),
+                               "Destination": "/var/www/html/" + relative, "RW": False})
+            verified = {"source_commit": commit, "manifest_sha256": digest}
+            self.assertEqual(backup.mounted_identity(mounts, release, verified), (commit, digest))
+            with self.assertRaisesRegex(ValueError, "backup-runtime-identity-mismatch"):
+                backup.mounted_identity(mounts, release, dict(verified, source_commit="c" * 40))
+            for invalid in (mounts[:-1], [dict(mounts[0], RW=True), *mounts[1:]],
+                            [dict(mounts[0], Source="/other"), *mounts[1:]]):
+                with self.assertRaisesRegex(ValueError, "backup-runtime-mount-mismatch"):
+                    backup.mounted_identity(invalid, release, verified)
+            with self.assertRaisesRegex(ValueError, "backup-duplicate-mount"):
+                backup.mounted_identity(mounts + [mounts[0]], release, verified)
+
+    def test_backup_producer_has_no_historical_identity_and_emits_executor_checksums(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("candidate.COMMIT", source)
+        self.assertNotIn("candidate.RUNTIME", source)
+        self.assertIn('stage / "SHA256SUMS"', source)
+        self.assertIn("verify_runtime_release(release)", source)
+        self.assertIn("inspect() != (volume, identity)", source)
 
     def test_restore_uses_disposable_networkless_database_and_rejects_links(self):
         source = RESTORE.read_text(encoding="utf-8")
