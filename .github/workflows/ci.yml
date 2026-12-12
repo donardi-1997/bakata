@@ -33,6 +33,7 @@ jobs:
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
+          command -v systemd-analyze
           python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
@@ -989,6 +990,7 @@ jobs:
       - name: BCI contracts — locks, impact, promotion, security and required CI coverage
         run: |
           set -euo pipefail
+          command -v systemd-analyze
           python3 -m unittest discover -s scripts -p 'test_bci_*.py' -v
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
