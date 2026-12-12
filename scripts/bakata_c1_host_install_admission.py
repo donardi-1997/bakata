@@ -35,8 +35,7 @@ GUARD_DROPIN = "90-c1-package-barrier.conf"
 GUARD_STATE = Path("/var/lib/bakata-c1-package-barrier")
 GUARD_CONTENT = ("[Unit]\n"
                  "AssertPathIsDirectory=/var/lib/bakata-c1-package-barrier\n"
-                 "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json\n"
-                 "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json.bakata-c1-stage\n").encode()
+                 "AssertPathExistsGlob=!/var/lib/bakata-c1-package-barrier/pending.json*\n").encode()
 PROPS = ("LoadState", "ActiveState", "SubState", "Job", "UnitFileState",
          "FragmentPath", "DropInPaths", "NeedDaemonReload")
 CONTAINER_FORMAT = ('{"id":{{json .Id}},"running":{{json .State.Running}},'
@@ -182,12 +181,8 @@ def verify_guard_files():
     private_directory(GUARD_STATE)
     require(stat.S_IMODE(GUARD_STATE.lstat().st_mode) == 0o700,
             "host-install-guard-state-mode")
-    for name in ("pending.json", "pending.json.bakata-c1-stage"):
-        try:
-            (GUARD_STATE / name).lstat()
-        except FileNotFoundError:
-            continue
-        raise ValueError("host-install-guard-pending")
+    require(not any(path.name.startswith("pending.json") for path in GUARD_STATE.iterdir()),
+            "host-install-guard-pending")
     expected = {"sha256": sha(GUARD_CONTENT), "bytes": len(GUARD_CONTENT),
                 "mode": "0644", "uid": 0, "gid": 0}
     for unit in GUARDED_UNITS:

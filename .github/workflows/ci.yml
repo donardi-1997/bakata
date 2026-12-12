@@ -37,6 +37,11 @@ jobs:
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: C1 native root metadata fixture (ephemeral Linux runner)
+        run: |
+          set -euo pipefail
+          sudo -n -u root -g root -- /usr/bin/python3 -B -c 'import os; assert os.geteuid() == os.getegid() == 0'
+          sudo -n -u root -g root -- /usr/bin/python3 -B scripts/test_bci_c1_host_install_admission.py HostInstallAdmissionTests.test_installed_file_metadata_and_links -v
       - name: Restore pinned actionlint binary
         id: actionlint_bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -988,6 +993,11 @@ jobs:
           python3 scripts/bci_dependencies.py
           python3 scripts/bci_security.py
           python3 scripts/bci_parallel.py --check
+      - name: C1 native root metadata fixture (ephemeral Linux runner)
+        run: |
+          set -euo pipefail
+          sudo -n -u root -g root -- /usr/bin/python3 -B -c 'import os; assert os.geteuid() == os.getegid() == 0'
+          sudo -n -u root -g root -- /usr/bin/python3 -B scripts/test_bci_c1_host_install_admission.py HostInstallAdmissionTests.test_installed_file_metadata_and_links -v
       - name: Restore pinned actionlint binary
         id: actionlint_bin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

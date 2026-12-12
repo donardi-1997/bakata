@@ -23,12 +23,13 @@ def require_clear(state):
     """Read-only, fail closed on missing custody, pending or staged record."""
     state = Path(state)
     engine.directory(state, private=True)
-    for path in (state / NAME, engine.stage(state / NAME)):
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            continue
-        raise ValueError("c1-package-barrier-pending")
+    engine.require(not pending_names(state), "c1-package-barrier-pending")
+
+
+def pending_names(state):
+    # Match the independent systemd glob, including dangling symlinks and
+    # unknown suffixes. Directory iteration errors must propagate.
+    return {p.name for p in Path(state).iterdir() if p.name.startswith(NAME)}
 
 
 class Barrier:
@@ -70,11 +71,13 @@ class Barrier:
 
     def bound(self):
         self.check_state()
-        engine.require(engine.snapshot(self.path, engine.MAX_RECORD) == self.expected
-                       and not engine.exists(engine.stage(self.path)), "barrier-binding-missing-or-drifted")
+        engine.require(pending_names(self.state) == {NAME}
+                       and engine.snapshot(self.path, engine.MAX_RECORD) == self.expected, "barrier-binding-missing-or-drifted")
 
     def arm(self, *, fault=lambda phase, path: None):
         with self.locked():
+            engine.require(pending_names(self.state) <= {NAME, engine.stage(self.path).name},
+                           "barrier-unknown-pending-entry")
             actual = engine.snapshot(self.path, engine.MAX_RECORD)
             if actual is not None:
                 self.bound()

@@ -106,29 +106,44 @@ class HostInstallAdmissionTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and
                          os.geteuid() == 0 and os.getegid() == 0, "root fixture metadata")
     def test_installed_file_metadata_and_links(self):
-        with tempfile.TemporaryDirectory(prefix="c1-native-admission-") as tmp:
+        # /run and its real ancestors must pass native custody. No mock.
+        with tempfile.TemporaryDirectory(dir="/run", prefix="c1-native-admission-") as tmp:
             root = Path(tmp)
             path = root / "file"
-            # Only the fixture's ancestors are substituted; native file
-            # open/fstat/link/xattr checks execute unchanged.
-            with patch.object(admission, "private_directory"):
-                self.assertIsNone(admission.installed_file(path))
-                path.write_bytes(b"old")
-                path.chmod(0o640)
-                self.assertEqual(admission.installed_file(path),
-                                 dict(sha256=admission.sha(b"old"), bytes=3,
-                                      mode="0640", uid=0, gid=0))
-                alias = root / "alias"
-                os.link(path, alias)
-                with self.assertRaises(ValueError):
+            self.assertIsNone(admission.installed_file(path))
+            path.write_bytes(b"old")
+            path.chmod(0o640)
+            self.assertEqual(admission.installed_file(path),
+                             dict(sha256=admission.sha(b"old"), bytes=3,
+                                  mode="0640", uid=0, gid=0))
+            alias = root / "alias"
+            os.link(path, alias)
+            with self.assertRaises(ValueError):
+                admission.installed_file(path)
+            alias.unlink()
+            alias.symlink_to(path)
+            with self.assertRaises(OSError):
+                admission.installed_file(alias)
+            alias.unlink()
+            path.chmod(0o666)
+            with self.assertRaises(ValueError):
+                admission.installed_file(path)
+            path.chmod(0o640)
+            os.chown(path, 65534, 65534)
+            with self.assertRaises(ValueError):
+                admission.installed_file(path)
+            os.chown(path, 0, 0)
+            os.setxattr(path, "user.bakata_fixture", b"fixture")
+            with self.assertRaises(ValueError):
+                admission.installed_file(path)
+            os.removexattr(path, "user.bakata_fixture")
+            root.chmod(0o777)
+            try:
+                with self.assertRaisesRegex(ValueError, "unsafe-parent"):
                     admission.installed_file(path)
-                alias.unlink()
-                alias.symlink_to(path)
-                with self.assertRaises(OSError):
-                    admission.installed_file(alias)
-                path.chmod(0o666)
-                with self.assertRaises(ValueError):
-                    admission.installed_file(path)
+            finally:
+                root.chmod(0o700)
+            self.assertEqual(admission.installed_file(path)["mode"], "0640")
 
     def test_observe_holds_lock_and_never_authorizes_install(self):
         archive = b"fixture"

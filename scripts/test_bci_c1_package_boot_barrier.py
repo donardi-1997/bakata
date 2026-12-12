@@ -26,8 +26,7 @@ class GuardLayoutTests(unittest.TestCase):
                          {u + ".d/90-c1-package-barrier.conf" for u in UNITS})
         expected = ("[Unit]\n"
                     "AssertPathIsDirectory=/var/lib/bakata-c1-package-barrier\n"
-                    "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json\n"
-                    "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json.bakata-c1-stage\n")
+                    "AssertPathExistsGlob=!/var/lib/bakata-c1-package-barrier/pending.json*\n")
         destinations = {dest for dest, _ in package.sources().values()}
         for path in paths:
             self.assertEqual(path.read_text(), expected)
@@ -158,6 +157,20 @@ class PackageBootBarrierTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already-started"):
             b.arm()
         self.assertFalse(b.path.exists())
+
+    def test_unknown_pending_suffix_blocks_and_cannot_arm(self):
+        b = self.barrier()
+        unknown = self.state / "pending.json.foreign"
+        unknown.symlink_to(self.state / "missing")
+        self.blocked()
+        with self.assertRaisesRegex(ValueError, "unknown-pending"):
+            b.arm()
+        unknown.unlink()
+        b.arm()
+        unknown.touch()
+        with self.assertRaisesRegex(ValueError, "binding"):
+            b.execute("install")
+        self.blocked()
 
     def test_missing_state_never_clear(self):
         self.state.rmdir()

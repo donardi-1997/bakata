@@ -18,8 +18,7 @@ import bakata_prod_release_executor as outer
 LOCK = "run/lock/bakata-candidate-ops.lock"
 DROPIN = ("[Unit]\n"
           "AssertPathIsDirectory=/var/lib/bakata-c1-package-barrier\n"
-          "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json\n"
-          "AssertPathExists=!/var/lib/bakata-c1-package-barrier/pending.json.bakata-c1-stage\n").encode()
+          "AssertPathExistsGlob=!/var/lib/bakata-c1-package-barrier/pending.json*\n").encode()
 ACTIONS = ("install", "rollback", "release-installed", "release-rolled-back")
 
 
