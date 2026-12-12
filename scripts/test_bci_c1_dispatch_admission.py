@@ -97,9 +97,62 @@ class DispatchAdmissionTests(unittest.TestCase):
             return b"User=root\nExecStartPre=\nExecCondition=\n"
         self.assertEqual(d.show(command, "fixture.service", names),
                          {"User": "root", "ExecStartPre": "", "ExecCondition": ""})
-        with self.assertRaisesRegex(ValueError,
-                                    "properties-missing:ExecCondition,ExecStartPre"):
+        with self.assertRaisesRegex(ValueError, "properties-missing:User"):
+            d.show(lambda *args: b"ExecStartPre=\n", "fixture.service", names)
+        with self.assertRaisesRegex(ValueError, "bus-unit-path"):
             d.show(lambda *args: b"User=root\n", "fixture.service", names)
+
+    def test_omitted_exec_arrays_require_typed_empty_bus_evidence(self):
+        names = ("User", "ExecStart", "ExecStartPre", "ExecCondition")
+        name = "fixture.service"
+        object_path = "/org/freedesktop/systemd1/unit/fixture_2eservice"
+        baseline = b"User=root\nExecStart=reviewed\n"
+        calls = []
+        def run(*args):
+            calls.append(args)
+            if args[0] == "/usr/bin/systemctl":
+                return baseline
+            self.assertEqual(args[:3], ("/usr/bin/busctl", "--system", "--no-pager"))
+            if args[3] == "call":
+                self.assertEqual(args[4:], (d.SYSTEMD_BUS, "/org/freedesktop/systemd1",
+                                 d.SYSTEMD_BUS + ".Manager", "GetUnit", "s", name))
+                return ('o "' + object_path + '"\n').encode()
+            self.assertEqual(args[4:6], (d.SYSTEMD_BUS, object_path))
+            if args[-1] == "Id":
+                return b's "fixture.service"\n'
+            self.assertIn(args[-1], ("ExecStartPre", "ExecCondition"))
+            self.assertEqual(args[-2], d.SYSTEMD_BUS + ".Service")
+            return b"a(sasbttttuii) 0\n"
+        self.assertEqual(d.show(run, name, names), dict(User="root", ExecStart="reviewed",
+                         ExecStartPre="", ExecCondition=""))
+        self.assertEqual(sum(c[0] == "/usr/bin/systemctl" for c in calls), 2)
+        for payload in (b"a(sasbttttuii) 1\n", b"as 0\n", b"", b"a(sasbttttuii) 0 extra\n"):
+            def bad(*args):
+                return payload if args[-1] == "ExecStartPre" and args[0].endswith("busctl") else run(*args)
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "not-proven-empty"):
+                d.show(bad, name, names)
+        def wrong_id(*args):
+            return b's "foreign.service"\n' if args[-1] == "Id" else run(*args)
+        with self.assertRaisesRegex(ValueError, "bus-unit-identity"):
+            d.show(wrong_id, name, names)
+        def missing_start(*args):
+            return b"User=root\n"
+        with self.assertRaisesRegex(ValueError, "properties-missing:ExecStart"):
+            d.show(missing_start, name, names)
+
+    def test_show_refuses_rendering_drift_during_bus_observation(self):
+        names = ("User", "ExecStartPre")
+        outputs = iter((b"User=root\n", b"User=foreign\n"))
+        def command(*args):
+            if args[0].endswith("systemctl"):
+                return next(outputs)
+            if args[3] == "call":
+                return b'o "/org/freedesktop/systemd1/unit/fixture_2eservice"\n'
+            if args[-1] == "Id":
+                return b's "fixture.service"\n'
+            return b"a(sasbttttuii) 0\n"
+        with self.assertRaisesRegex(ValueError, "properties-drift"):
+            d.show(command, "fixture.service", names)
 
     def test_property_duplicate_or_missing_refused(self):
         for raw in (b"Type=oneshot\nType=oneshot\n", b"Unknown=yes\n", b""):

@@ -400,6 +400,22 @@ def verify_loaded_dispatch_templates():
                               "SubState": "dead", "NeedDaemonReload": "no",
                               "DropInPaths": str(root / (name + ".d") / dispatch.DROPIN)},
                     "synthetic-dispatch-route-not-loaded")
+        # Negative control: a real loaded extra command must never be
+        # interpreted as an empty array, even on the affected systemd version.
+        name = "bakata-ci-c1-" + token + "-0.service"
+        extra = root / (name + ".d") / "99-ci-negative.conf"
+        with extra.open("x") as stream:
+            created.append(extra)
+            stream.write("[Service]\nExecStartPre=/usr/bin/false\n")
+        subprocess.run(("/usr/bin/systemctl", "daemon-reload"), check=True, timeout=30)
+        props = dispatch.show(dispatch.host.command, name, dispatch.COMMAND_PROPS)
+        try:
+            dispatch.require_exec(props["ExecStartPre"], None)
+        except ValueError as exc:
+            require(str(exc) == "dispatch-admission-unexpected-command",
+                    "synthetic-dispatch-negative-unexpected")
+        else:
+            raise ValueError("synthetic-dispatch-extra-command-accepted")
     finally:
         for path in reversed(created):
             if path.is_dir():

@@ -32,6 +32,9 @@ ROUTES = {
 COMMAND_PROPS = ("Type", "User", "Group", "DynamicUser", "RemainAfterExit",
                  "ExecStart", "ExecStop", "ExecStartPre", "ExecStartPost",
                  "ExecCondition", "ExecReload", "ExecStopPost")
+OPTIONAL_EXEC_PROPS = {"ExecStop", "ExecStartPre", "ExecStartPost",
+                       "ExecCondition", "ExecReload", "ExecStopPost"}
+SYSTEMD_BUS = "org.freedesktop.systemd1"
 KINDS = "service,timer,path,socket"
 NAME = re.compile(r"[A-Za-z0-9_.:@\\-]{1,240}\.(?:service|timer|path|socket)")
 MAX_UNITS = 768
@@ -124,23 +127,55 @@ def operations_lease():
     return held_lock(outer.LOCK, "dispatch-admission-operations-busy")
 
 
-def properties(raw, names):
+def properties(raw, names, *, allow_missing=()):
     result = {}
     for line in raw.decode("utf-8").splitlines():
         key, sep, value = line.partition("=")
         require(sep and key in names and key not in result,
                 "dispatch-admission-properties")
         result[key] = value
-    missing = sorted(set(names) - set(result))
+    missing = sorted(set(names) - set(result) - set(allow_missing))
     require(not missing, "dispatch-admission-properties-missing:" + ",".join(missing))
     return result
 
 
+def prove_empty_exec(command, name, missing):
+    """Prove omitted Exec arrays are empty using systemd's typed D-Bus API.
+
+    systemctl show --all can omit empty structured arrays. Absence from
+    that rendering is not evidence of an empty array.
+    """
+    require(isinstance(name, str) and NAME.fullmatch(name) and name.endswith(".service")
+            and missing and set(missing) <= OPTIONAL_EXEC_PROPS,
+            "dispatch-admission-empty-exec-scope")
+    bus = ("/usr/bin/busctl", "--system", "--no-pager")
+    raw = command(*bus, "call", SYSTEMD_BUS, "/org/freedesktop/systemd1",
+                  SYSTEMD_BUS + ".Manager", "GetUnit", "s", name)
+    match = re.fullmatch(rb'o "(/org/freedesktop/systemd1/unit/[A-Za-z0-9_]+)"\n?', raw)
+    require(match is not None, "dispatch-admission-bus-unit-path")
+    path = match.group(1).decode("ascii")
+    ident = lambda: command(*bus, "get-property", SYSTEMD_BUS, path, SYSTEMD_BUS + ".Unit", "Id")
+    expected_id = ('s "' + name + '"').encode()
+    require(ident().rstrip(b"\n") == expected_id, "dispatch-admission-bus-unit-identity")
+    for prop in sorted(missing):
+        raw = command(*bus, "get-property", SYSTEMD_BUS, path, SYSTEMD_BUS + ".Service", prop)
+        require(raw.rstrip(b"\n") == b"a(sasbttttuii) 0",
+                "dispatch-admission-exec-not-proven-empty:" + prop)
+    require(ident().rstrip(b"\n") == expected_id, "dispatch-admission-bus-unit-identity")
+
+
 def show(command, name, names):
-    # systemctl suppresses empty properties by default. Empty Exec* values
-    # are mandatory negative evidence, not optional fields or defaults.
-    return properties(command("/usr/bin/systemctl", "show", "--all",
-                              *("--property=" + p for p in names), name), names)
+    optional = OPTIONAL_EXEC_PROPS & set(names) if name.endswith(".service") else set()
+    args = ("/usr/bin/systemctl", "show", "--all",
+            *("--property=" + p for p in names), name)
+    row = properties(command(*args), names, allow_missing=optional)
+    missing = set(names) - set(row)
+    if missing:
+        prove_empty_exec(command, name, missing)
+        require(properties(command(*args), names, allow_missing=optional) == row,
+                "dispatch-admission-properties-drift")
+        row.update({prop: "" for prop in missing})
+    return row
 
 
 def unit_row(row, name):
