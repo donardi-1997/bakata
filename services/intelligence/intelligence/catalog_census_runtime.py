@@ -36,7 +36,7 @@ from .research_live_launcher import DockerPageLauncher, preflight
 from .research_live_lease_verify import inspect_lease
 from .research_live_pilot import PilotLedger
 from .research_live_recovery import load_binding, cleanup_private_files
-from .research_live_resources import COMPACT_LAB, require_capacity
+from .research_live_resources import COMPACT_CENSUS_2GB, require_capacity
 from .research_live_shape import ShapePlan, ShapeDocker, stage_shape
 from .research_live_shape_boot import boot_shape, PrivateDnsGuard
 from .research_live_stop import EmergencyStop, command, load_intent
@@ -464,7 +464,7 @@ def prepare_window(window):
     from research_live_pki import packages
     from research_live_guarded_service import verify_host
     production_admission()
-    require_capacity(COMPACT_LAB)
+    require_capacity(COMPACT_CENSUS_2GB)
     window.directory.mkdir(mode=0o700)
     durable(window.directory/"run.json", encode(window.claim["plan"]).encode())
     for path in (window.state, window.state/"runs", window.root):
@@ -496,13 +496,14 @@ def prepare_window(window):
     docker, deny = ShapeDocker(shape), DenyAdapter(window.boundary)
     window.docker = docker
     binding = stage_shape(window.state, shape, docker, deny, deny_prepared=True,
-                          verify_host=lambda:verify_host(window.boundary, window.private))
+                          verify_host=lambda:verify_host(window.boundary, window.private),
+                          profile=COMPACT_CENSUS_2GB)
     window.binding = binding
     boot_shape(window.state, binding, docker, deny)
     boot_guarded_proxy(window.state, binding, docker, deny, ledger)
     def verify():
         production_admission(require_empty=False, active_run=window.run)
-        preflight(binding, profile=COMPACT_LAB)
+        preflight(binding, profile=COMPACT_CENSUS_2GB)
         pp, dp = (docker.inspect("container", binding.proxy)["State"]["Pid"],
                   docker.inspect("container", binding.database)["State"]["Pid"])
         with ExitStack() as stack:
@@ -569,7 +570,7 @@ def capture_worker():
             db.execute("PRAGMA synchronous=FULL")
             bridge = BridgeArchive(db)
             launch = delivery(ledger, SECRET, secret,
-                DockerPageLauncher(ledger, binding, profile=COMPACT_LAB))
+                DockerPageLauncher(ledger, binding, profile=COMPACT_CENSUS_2GB))
             count = 0
             while ledger.status()["state"] == "ready":
                 wait = max(0, ledger.status()["not_before"]-int(time.time()))

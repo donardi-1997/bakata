@@ -18,7 +18,7 @@ import time
 from .research_live_pilot import PilotLedger
 from .dropify_bridge import MAX_CATALOG_PAGE
 from .dropify_capture import MAX_PAGES_PER_RUN
-from .research_live_resources import STANDARD, COMPACT_LAB, memory_args, validate_profile, require_capacity
+from .research_live_resources import STANDARD, COMPACT_PROFILES, memory_args, validate_profile, require_capacity
 
 DOCKER=("/usr/bin/docker","--host","unix:///var/run/docker.sock")
 ENV={"PATH":"/usr/local/bin:/usr/bin:/bin","HOME":"/root","DOCKER_CONFIG":"/root/.docker"}
@@ -122,7 +122,7 @@ def verify_runtime_limits(obj,role,profile):
     if (host.get("Memory")!=limit or host.get("MemorySwap")!=limit
             or host.get("IpcMode")!="private" or host.get("Dns")!=["127.0.0.1"]):
         raise ValueError("Fixed runtime resource mismatch")
-    if profile==COMPACT_LAB and role=="database":
+    if profile in COMPACT_PROFILES and role=="database":
         # Import locally to avoid the staging/launcher dependency cycle.
         from .research_live_staging import DB_TMPFS, DB_OPTIONS
         if ((host.get("Tmpfs") or {})!={"/var/lib/mysql":DB_TMPFS.split(":",1)[1]}
@@ -146,7 +146,7 @@ def preflight(binding,*,profile=STANDARD):
         or egress["Driver"]!="bridge" or set(net["Containers"] or {})!={binding.database,binding.proxy}
         or set(egress["Containers"] or {})!={binding.proxy}):
         raise ValueError("Unexpected network members")
-    if profile==COMPACT_LAB:
+    if profile in COMPACT_PROFILES:
         if (net.get("EnableIPv6") is not False or egress.get("EnableIPv6") is not False
                 or (net.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4")!="isolated"):
             raise ValueError("Compact private network not isolated")

@@ -1,0 +1,7 @@
+# Recurrent census 2 GiB resource candidate
+
+Operator chose to retain the current 2 GiB host until commercial demand and measured performance justify an upgrade. Candidate reduces only the recurrent census reserve, from 256 to 128 MiB: total pre-provisioning admission 896 MiB; after database and proxy hard caps are verified, worker admission 448 MiB. STANDARD and COMPACT_LAB retain their existing thresholds. Database 384 MiB, worker 320 MiB, proxy 64 MiB; equal memory/swap caps disallow extra swap. Compact network isolation, database tmpfs and tuning checks apply to both compact profiles. Stage-shape defaults remain unchanged for other callers.
+
+This is a risk tradeoff, not evidence of live capacity. Latest observed MemAvailable 1108 MiB is a point-in-time reading. Before live use require exact Full CI, verified isolated capacity/commerce health, runtime lineage, closed egress, policy renewal with existing budget/checkpoint custody, explicit operator approval. Do not reset the 43 charged reservations or the 130 unique identities / 13 completed pages / next page 14. No new capture, policy, retry-hold removal, timer enablement or infrastructure change is authorized by this code. A subsequent improvement should check capacity before charging a new window and keep the just-before-provisioning check.
+
+Tests cover 895/896 and 447/448 MiB boundaries, no swap credit, hard caps unchanged and compact DB checks still enforced. Hosted CI and real capacity evidence pending.

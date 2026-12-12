@@ -25,10 +25,13 @@ class ResourceProfile:
 
 STANDARD = ResourceProfile(768, 768, 192, 256)
 COMPACT_LAB = ResourceProfile(384, 320, 64, 256)
+# Recurrent census candidate for the 2 GiB host; hard container caps unchanged.
+COMPACT_CENSUS_2GB = ResourceProfile(384, 320, 64, 128)
+COMPACT_PROFILES = (COMPACT_LAB, COMPACT_CENSUS_2GB)
 
 
 def validate_profile(profile):
-    if type(profile) is not ResourceProfile or profile not in (STANDARD, COMPACT_LAB):
+    if type(profile) is not ResourceProfile or profile not in (STANDARD, *COMPACT_PROFILES):
         raise ValueError("Unreviewed pilot resource profile")
 
 
