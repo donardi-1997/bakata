@@ -209,9 +209,11 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(adapter.DROPIN, admission.GUARD_CONTENT)
         with patch.object(admission, "GUARD_STATE", self.state), \
              patch.object(admission, "private_directory"), \
-             patch.object(admission, "installed_file", return_value=expected) as inspect:
+             patch.object(admission, "installed_file", return_value=expected) as inspect, \
+             patch.object(admission.outer, "require_package_clear") as direct:
             admission.verify_guard_files()
             self.assertEqual(inspect.call_count, 6)
+            direct.assert_called_once()
             marker = self.state / "pending.json"
             marker.symlink_to(self.state / "missing")
             with self.assertRaisesRegex(ValueError, "guard-pending"):
