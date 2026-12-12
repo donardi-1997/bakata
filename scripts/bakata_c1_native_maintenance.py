@@ -14,6 +14,7 @@ import bakata_c1_host_install_admission as admission
 import bakata_c1_host_install_transaction as engine
 import bakata_c1_package_boot_barrier as guard
 import bakata_c1_host_containment as host
+import bakata_c1_local_writer_boundary as boundary
 
 AUTH = Path("/etc/bakata-commerce/host-native-maintenance.json")
 SCHEMA = "bakata-c1-native-maintenance-v1"
@@ -129,7 +130,7 @@ def prior_inventory(tx, barrier, review, *, recovering):
 
 
 def execute(*, action, repository, source, archive, digest, review_sha256,
-            writer_fence):
+            writer_fence, boundary_sha256):
     """Hold independent writer exclusion, package lease and operations lease.
 
     writer_fence is a mandatory trusted context manager supplied by a future
@@ -139,6 +140,7 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
     """
     require(action in ACTIONS and callable(writer_fence), "native-writer-fence-required")
     require(admission.valid_digest(review_sha256), "native-review-digest")
+    require(admission.valid_digest(boundary_sha256), "native-writer-boundary-digest")
     recovering = action in ("rollback", "release-rolled-back")
     machine = admission.require_identity()
     raw = read_review()
@@ -168,6 +170,9 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                         "native-lease-drift")
                 verify_writers()
                 validate()
+                evidence = boundary.observe(review_sha256=review_sha256, machine=machine)
+                require(evidence["policy_sha256"] == boundary_sha256,
+                        "native-writer-boundary-drift")
                 if arming:
                     require(action == "install" and pending
                             and not engine.exists(tx.state)
@@ -190,6 +195,8 @@ def execute(*, action, repository, source, archive, digest, review_sha256,
                         "native-runtime-inventory-drift")
                 verify_writers()
                 validate()
+                require(boundary.observe(review_sha256=review_sha256, machine=machine)
+                        ["policy_sha256"] == boundary_sha256, "native-writer-boundary-drift")
 
             names = guard.pending_names(barrier.state)
             pending = bool(names)

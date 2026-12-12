@@ -32,7 +32,7 @@ MODULES = (
     "bakata_prod_release_executor", "bakata_prod_upstream",
     "bakata_c1_swap_journal", "build_c1_host_package",
     "bakata_candidate_runtime_layer", "bakata_release_mounts",
-    "bpr_qa_artifact", "bpr_qa_rehearsal",
+    "bpr_qa_artifact", "bpr_qa_rehearsal", "bakata_c1_local_writer_boundary",
 )
 SOURCES = {name: "scripts/" + name + ".py" for name in MODULES}
 SOURCES.update({

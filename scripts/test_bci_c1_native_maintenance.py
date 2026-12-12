@@ -93,6 +93,7 @@ class NativeMaintenanceTests(unittest.TestCase):
                 datetime=SimpleNamespace(now=lambda tz: self.now), timezone=dt.timezone)}),
             (native.admission, "require_identity", {"return_value": self.machine}),
             (native, "read_review", {"side_effect": lambda: engine.encoded(self.review)}),
+            (native.boundary, "observe", {"return_value": {"policy_sha256": "d"*64}}),
             (d, "LEASE", {"new": self.lease}),
             (d.outer, "LOCK", {"new": self.ops}),
             (d, "lock_identity", {"side_effect": identity}),
@@ -132,7 +133,7 @@ class NativeMaintenanceTests(unittest.TestCase):
         args = dict(action=action, repository=ROOT, source=self.source,
                     archive=self.archive, digest=self.digest,
                     review_sha256=hashlib.sha256(engine.encoded(self.review)).hexdigest(),
-                    writer_fence=self.fence)
+                    writer_fence=self.fence, boundary_sha256="d"*64)
         args.update(overrides)
         return native.execute(**args)
 
@@ -226,6 +227,13 @@ class NativeMaintenanceTests(unittest.TestCase):
             self.execute("install", writer_fence=None)
         self.fail_writer = True
         with self.assertRaisesRegex(ValueError, "external-writer-uncontained"):
+            self.execute("install")
+        guard.require_clear(self.state)
+        self.assert_prior()
+
+    def test_writer_boundary_digest_drift_blocks_before_arming(self):
+        native.boundary.observe.return_value = {"policy_sha256": "e"*64}
+        with self.assertRaisesRegex(ValueError, "writer-boundary-drift"):
             self.execute("install")
         guard.require_clear(self.state)
         self.assert_prior()
