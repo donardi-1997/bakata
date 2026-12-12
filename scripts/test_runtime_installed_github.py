@@ -35,9 +35,16 @@ DISPATCHER = GUARD_DIR / "dispatch.py"
 DISPATCH_LEASE = GUARD_STATE / "dispatch.lock"
 RECOVERY_DIR = Path("/usr/local/lib/bakata-c1-recovery")
 RECOVERY_REVIEW_DIR = Path("/etc/bakata-commerce")
+PROVISIONING_STATE = Path("/var/lib/bakata-c1-ci-provisioning")
+PROVISIONING_DROPINS = tuple(Path("/etc/systemd/system") / (unit + ".d") for unit in (
+    "bakata-prod-runtime.service", "bakata-wordpress-upstream-prepare.service",
+    "bakata-wordpress-upstream.service", "bakata-wordpress-upstream.socket",
+    "bakata-scheduler-runner.service", "bakata-scheduler-runner.timer"))
+PROVISIONING_OWNED = (GUARD_DIR, GUARD_STATE, RECOVERY_DIR, RECOVERY_REVIEW_DIR,
+                      PROVISIONING_STATE, LOCK, *PROVISIONING_DROPINS)
 RESERVED = (Path("/srv/bakata"), Path("/etc/bakata"), Path("/var/lib/bakata"),
             adapter.STATE, Path("/run/bakata-prod-runtime-adapter"), BACKUP_ROOT,
-            PACKAGE, WRAPPER, LOCK, GUARD_DIR, GUARD_STATE, RECOVERY_DIR, RECOVERY_REVIEW_DIR)
+            PACKAGE, WRAPPER, *PROVISIONING_OWNED)
 WOO_SHA = "1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09"
 CORE_PATH = "wp-content/plugins/bakata-core/bakata-core.php"
 HTTP_CORE = b"""<?php
@@ -158,36 +165,80 @@ def install_independent_guard():
 
 
 def verify_provisioned_recovery():
-    """Fixed-path read-only probe on the already admitted disposable CI VM.
+    """Fixed-path provisioning transaction on an admitted disposable CI VM.
 
     Must run before installing the mutable runtime. Synthetic review grants
     no write authority; do not use this fixture on an existing host.
     """
     import build_c1_independent_provisioning as provisioning
+    import bakata_c1_independent_provisioning_transaction as transaction
+    import stat
+    native_host_guard()
     require(not os.path.lexists(PACKAGE) and not os.path.lexists(WRAPPER),
             "recovery-fixture-mutable-runtime-present")
     # Git checks run as the root fixture in the hosted checkout. Restrict
     # safe.directory to this exact checkout without changing global config.
     from unittest.mock import patch
+    class HostedProvisioning(transaction.Provisioning):
+        # Only this already admitted disposable fixture may select /.
+        def check_root(self):
+            require(self.root == Path("/") and os.geteuid() == os.getegid() == 0
+                    and os.environ.get("GITHUB_ACTIONS") == "true"
+                    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                    and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
+                    "provisioning-fixture-host")
+            self.directory(self.root)
+
+        @staticmethod
+        def directory(path, mode=None):
+            if path == Path("/run/lock"):
+                info = path.lstat()
+                require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
+                        and stat.S_IMODE(info.st_mode) in (0o700, 0o755, 0o1777)
+                        and not os.listxattr(path, follow_symlinks=False),
+                        "provisioning-fixture-lock-parent")
+                return
+            transaction.Provisioning.directory(path, mode)
+
     with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1",
                                   "GIT_CONFIG_KEY_0": "safe.directory",
                                   "GIT_CONFIG_VALUE_0": str(ROOT)}):
         source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
                                          text=True, timeout=15).strip()
-        receipt, files = provisioning.plan(ROOT, source)
-    require(len(files) == 13, "recovery-fixture-provisioning-inventory")
-    RECOVERY_DIR.mkdir(mode=0o700)
-    RECOVERY_REVIEW_DIR.mkdir(mode=0o700)
-    for name in ("recovery_bootstrap.py", "recovery.zip"):
-        path = RECOVERY_DIR / name
-        raw, mode = files[str(path)]
-        with path.open("xb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fchmod(stream.fileno(), int(mode, 8))
-            os.fsync(stream.fileno())
-        require(hashlib.sha256(path.read_bytes()).hexdigest() == receipt["files"][str(path)]["sha256"],
-                "recovery-fixture-file-drift")
+        archive, receipt = provisioning.archive_bytes(ROOT, source)
+        tx = HostedProvisioning(Path("/"), ROOT, source, archive, hashlib.sha256(archive).hexdigest())
+    tx.state = PROVISIONING_STATE
+    require(len(tx.files) == 13
+            and set(tx.dirs) == {str(p) for p in (GUARD_DIR, GUARD_STATE, GUARD_STATE / "transactions",
+                                                RECOVERY_DIR, RECOVERY_REVIEW_DIR, *PROVISIONING_DROPINS)}
+            and set(tx.locks) == {str(p) for p in (DISPATCH_LEASE, GUARD_STATE / "lock", LOCK)},
+            "recovery-fixture-provisioning-inventory")
+    for path in PROVISIONING_OWNED:
+        require(not os.path.lexists(path), "recovery-fixture-path-raced:" + str(path))
+    class Interrupted(Exception):
+        pass
+    bundle = RECOVERY_DIR / "recovery.zip"
+    def interrupt(phase, path):
+        if phase == "staged" and Path(path) == bundle:
+            raise Interrupted()
+    try:
+        tx.execute("install", fault=interrupt)
+    except Interrupted:
+        pass
+    else:
+        raise RuntimeError("provisioning-fixture-interruption-not-reached")
+    require(not bundle.exists() and transaction.fs.stage(bundle).is_file(),
+            "provisioning-fixture-staging-unverified")
+    intent = (tx.state / "intent.json").read_bytes()
+    locks = tx.existing_locks()
+    require(len(locks) == 3, "provisioning-fixture-locks-missing")
+    installed = tx.execute("install")
+    require(installed["state"] == "installed" and not installed["activation_authorized"]
+            and tx.existing_locks() == locks and (tx.state / "intent.json").read_bytes() == intent,
+            "provisioning-fixture-resume-unverified")
+    for name, desired in tx.files.items():
+        require(transaction.fs.snapshot(Path(name), transaction.LIMIT) == desired,
+                "provisioning-fixture-file-drift:" + name)
     bootstrap = RECOVERY_DIR / "recovery_bootstrap.py"
     review = RECOVERY_REVIEW_DIR / "recovery-bundle-review.json"
     with review.open("xb") as stream:
@@ -214,22 +265,42 @@ def verify_provisioned_recovery():
             and observed["native_execution_performed"] is False
             and observed["activation_authorized"] is False,
             "recovery-fixture-receipt-drift")
-    # A real fixed-path custody check rejects a damaged bundle before imports.
-    bundle = RECOVERY_DIR / "recovery.zip"
-    with bundle.open("ab") as stream:
-        stream.write(b"synthetic tamper")
-    denied = subprocess.run(("/usr/bin/python3", "-I", "-S", "-B", str(bootstrap), "probe"),
-                            cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
-                            capture_output=True, text=True, timeout=45)
-    require(denied.returncode == 2 and "recovery-bundle-binding" in denied.stderr
-            and not denied.stdout.strip(), "recovery-fixture-tamper-not-refused")
-    # The fixture is read-only and isolated; do not leave the synthetic
-    # approval or damaged bundle alongside the later runtime proof.
-    shutil.rmtree(RECOVERY_REVIEW_DIR)
-    shutil.rmtree(RECOVERY_DIR)
+    # The synthetic tamper test restores exact bytes before the rollback.
+    original_size = bundle.stat().st_size
+    try:
+        with bundle.open("ab") as stream:
+            stream.write(b"synthetic tamper")
+        denied = subprocess.run(("/usr/bin/python3", "-I", "-S", "-B", str(bootstrap), "probe"),
+                                cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                                capture_output=True, text=True, timeout=45)
+        require(denied.returncode == 2 and "recovery-bundle-binding" in denied.stderr
+                and not denied.stdout.strip(), "recovery-fixture-tamper-not-refused")
+    finally:
+        with bundle.open("r+b") as stream:
+            stream.truncate(original_size)
+            stream.flush()
+            os.fsync(stream.fileno())
+    require(hashlib.sha256(bundle.read_bytes()).hexdigest() == receipt["recovery_bundle_sha256"],
+            "recovery-fixture-restored-bundle-drift")
+    review.unlink()
+    rolled = tx.execute("rollback")
+    require(rolled["state"] == "rolled-back" and tx.existing_locks() == locks
+            and (tx.state / "intent.json").read_bytes() == intent
+            and all(not os.path.lexists(name) for name in tx.files),
+            "provisioning-fixture-rollback-unverified")
+    # Only the disposable fixture removes its own retained infrastructure.
+    for path in reversed(PROVISIONING_OWNED):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    require(all(not os.path.lexists(p) for p in PROVISIONING_OWNED),
+            "provisioning-fixture-cleanup-unverified")
     return {"source_commit": source, "host_archive_sha256": receipt["host_archive_sha256"],
             "recovery_bundle_sha256": receipt["recovery_bundle_sha256"],
-            "fixed_path_probe_verified": True, "tamper_refused": True}
+            "fixed_path_probe_verified": True, "tamper_refused": True,
+            "native_provisioning_resume_verified": True, "native_provisioning_rollback_verified": True,
+            "lock_inodes_preserved": True, "intent_preserved": True}
 
 
 def verify_kernel_freezer():
