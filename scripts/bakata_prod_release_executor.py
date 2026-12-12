@@ -27,6 +27,7 @@ from pathlib import Path
 
 LOCK = Path("/run/lock/bakata-candidate-ops.lock")
 PACKAGE_GUARD = Path("/usr/local/lib/bakata-c1-package-guard/check.py")
+PACKAGE_GUARD_SHA256 = "b112c942d6262e91fd7a78b02a7957d10f740454804e6fb52b1fe4f2892820dd"
 BACKUP_ROOT = Path("/var/backups/bakata-prod-candidate")
 MARKER = Path("/var/lib/bakata/production/installation-in-progress")
 JOURNAL = Path("/var/lib/bakata/production/release-journal.json")
@@ -115,7 +116,7 @@ def require_package_clear():
     """Fail closed on missing, unsafe or refusing independent guard.
 
     Execute the exact bytes read from a root-owned file, not a path resolved
-    a second time. Provisioning and byte-pinning are separate native gates.
+    a second time. The digest is pinned here; provisioning is a separate native gate.
     """
     try:
         if os.geteuid() != 0 or os.getegid() != 0:
@@ -133,7 +134,7 @@ def require_package_clear():
                     or not 0 < info.st_size <= 8192 or os.listxattr(stream.fileno())):
                 raise ValueError("package-guard-custody")
             raw = stream.read(8193)
-            if len(raw) != info.st_size:
+            if len(raw) != info.st_size or hashlib.sha256(raw).hexdigest() != PACKAGE_GUARD_SHA256:
                 raise ValueError("package-guard-drift")
         result = subprocess.run(("/usr/bin/python3", "-I", "-B", "-"), input=raw,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -147,7 +148,9 @@ def require_package_clear():
 def require_package_clear_for(*, current=None, journal=None, marker=None):
     """Native-path transactions cannot skip the guard; fixtures are separate."""
     if any(value is not None and Path(value) == expected for value, expected in
-           ((current, CURRENT), (journal, JOURNAL), (marker, MARKER))):
+           ((current, Path("/srv/bakata/current")),
+            (journal, Path("/var/lib/bakata/production/release-journal.json")),
+            (marker, Path("/var/lib/bakata/production/installation-in-progress")))):
         require_package_clear()
 
 
