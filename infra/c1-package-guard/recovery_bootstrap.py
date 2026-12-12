@@ -2,7 +2,8 @@
 """Independent C1 recovery-bundle verifier and cold observation.
 
 Only a root-private, separately reviewed fixed bundle can be opened on host.
-This bootstrap has no install/rollback/deploy CLI or writer-fence authority.
+Only explicit cold rollback actions with a distinct pinned request and a
+kernel-frozen writer boundary are admitted. No forward install or deployment.
 The reviewed bundle is loaded from verified bytes, not mutable host paths.
 """
 import contextlib
@@ -24,6 +25,8 @@ REVIEW = Path("/etc/bakata-commerce/recovery-bundle-review.json")
 BUNDLE = ROOT / "recovery.zip"
 SCHEMA = "bakata-c1-recovery-bundle-v2"
 COLD_REQUEST = Path("/etc/bakata-commerce/cold-observation-request.json")
+COLD_WRITE_REQUEST = Path("/etc/bakata-commerce/cold-write-request.json")
+COLD_WRITES = ("cold-rollback", "cold-release-rolled-back")
 MAX_BUNDLE = 16 * 1024 * 1024
 MAX_FILE = 2 * 1024 * 1024
 MODULES = (
@@ -34,7 +37,7 @@ MODULES = (
     "bakata_c1_swap_journal", "build_c1_host_package",
     "bakata_candidate_runtime_layer", "bakata_release_mounts",
     "bpr_qa_artifact", "bpr_qa_rehearsal", "bakata_c1_local_writer_boundary",
-    "bakata_c1_cold_recovery",
+    "bakata_c1_cold_recovery", "bakata_c1_kernel_writer_fence",
 )
 SOURCES = {name: "scripts/" + name + ".py" for name in MODULES}
 SOURCES.update({
@@ -194,6 +197,8 @@ def probe(payload, *, source=None, blobs=None):
         engine = importlib.import_module("bakata_c1_host_install_transaction")
         dispatch = importlib.import_module("bakata_c1_dispatch_admission")
         cold = importlib.import_module("bakata_c1_cold_recovery")
+        fence = importlib.import_module("bakata_c1_kernel_writer_fence")
+        require(callable(fence.held), "recovery-writer-fence-contract")
         require(cold.native is native and callable(cold.observe) and callable(cold.execute),
                 "recovery-cold-contract")
         require(issubclass(native.NativeTransaction, engine.FilesystemTransaction)
@@ -230,6 +235,48 @@ def observe_cold(payload, blobs, *, source, bundle_digest, request):
                             cold_review_sha256=request["cold_review_sha256"])
 
 
+def execute_cold(payload, blobs, *, source, bundle_digest, action, request, verify_request):
+    """Only the fixed reviewed kernel fence may supply native write admission."""
+    require(action in COLD_WRITES and callable(verify_request)
+            and type(request) is dict and set(request) == {
+        "schema", "source_commit", "bundle_sha256", "archive_sha256",
+        "review_sha256", "boundary_sha256", "original_boot_id", "cold_review_sha256",
+        "action", "writer_fence_sha256"
+    } and request["schema"] == "bakata-c1-cold-write-request-v1"
+        and request["action"] == action and request["source_commit"] == source
+        and request["bundle_sha256"] == bundle_digest
+        and all(hex_digest(request[k]) for k in ("archive_sha256", "review_sha256",
+                                                "boundary_sha256", "cold_review_sha256",
+                                                "writer_fence_sha256")),
+        "recovery-cold-write-request-binding")
+    verify_request()
+    with verified_modules(payload):
+        repository, archive = frozen_inputs(source, blobs)
+        require(sha(archive) == request["archive_sha256"], "recovery-host-archive-drift")
+        cold = importlib.import_module("bakata_c1_cold_recovery")
+        kernel = importlib.import_module("bakata_c1_kernel_writer_fence")
+
+        @contextlib.contextmanager
+        def fence():
+            with kernel.held(source=source, archive_sha256=request["archive_sha256"],
+                             action=action, action_review_sha256=request["cold_review_sha256"],
+                             policy_sha256=request["writer_fence_sha256"]) as verify:
+                def check():
+                    verify_request()
+                    verify()
+                    verify_request()
+                check()
+                yield check
+
+        return cold.execute(action=action[len("cold-"):], repository=repository,
+                            source=source, archive=archive, digest=request["archive_sha256"],
+                            review_sha256=request["review_sha256"],
+                            boundary_sha256=request["boundary_sha256"],
+                            original_boot_id=request["original_boot_id"],
+                            cold_review_sha256=request["cold_review_sha256"],
+                            writer_fence=fence)
+
+
 def trusted_directory(path):
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
@@ -257,9 +304,10 @@ def read_private(path, limit, modes):
 
 
 def main():
-    # Read-only commands; provisioning and trust in the bootstrap itself
-    # must be established independently. A receipt never authorizes writes.
-    require(sys.argv[1:] in (["probe"], ["cold-observe"]) and os.geteuid() == os.getegid() == 0
+    # Provisioning and trust in the bootstrap itself must be established
+    # independently. No generic action, path or fence callback from argv.
+    require(len(sys.argv) == 2 and sys.argv[1] in ("probe", "cold-observe", *COLD_WRITES)
+            and os.geteuid() == os.getegid() == 0
             and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
             "recovery-probe-only")
     require(Path(__file__) == ROOT / "recovery_bootstrap.py",
@@ -281,13 +329,24 @@ def main():
             "recovery-review-drift")
     if sys.argv[1:] == ["probe"]:
         result = probe(payload, source=review["source_commit"], blobs=blobs)
-    else:
+    elif sys.argv[1:] == ["cold-observe"]:
         request = read_private(COLD_REQUEST, 32768, (0o400, 0o600))
         result = observe_cold(payload, blobs, source=review["source_commit"],
                               bundle_digest=review["bundle_sha256"], request=parse(request))
         require(read_private(COLD_REQUEST, 32768, (0o400, 0o600)) == request
                 and read_private(REVIEW, 32768, (0o400, 0o600)) == raw_review,
                 "recovery-cold-request-drift")
+    else:
+        request = read_private(COLD_WRITE_REQUEST, 32768, (0o400, 0o600))
+        def verify_request():
+            require(read_private(COLD_WRITE_REQUEST, 32768, (0o400, 0o600)) == request
+                    and read_private(REVIEW, 32768, (0o400, 0o600)) == raw_review
+                    and sha(read_private(BUNDLE, MAX_BUNDLE, (0o400, 0o600))) == review["bundle_sha256"]
+                    and sha(read_private(Path(__file__), MAX_FILE, (0o644,))) == review["bootstrap_sha256"],
+                    "recovery-cold-write-request-drift")
+        result = execute_cold(payload, blobs, source=review["source_commit"],
+                              bundle_digest=review["bundle_sha256"], action=sys.argv[1],
+                              request=parse(request), verify_request=verify_request)
     print(json.dumps({**result, "source_commit": review["source_commit"],
                       "bundle_sha256": review["bundle_sha256"]}, sort_keys=True))
 

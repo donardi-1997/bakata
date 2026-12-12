@@ -26,7 +26,7 @@ ACTIONS = ("install", "rollback", "release-installed", "release-rolled-back",
 def valid_group(value):
     return (isinstance(value, str) and value.startswith("/") and value != "/"
             and len(value) <= 1024
-            and all(re.fullmatch(r"[A-Za-z0-9_.:@\\-]+", part) and part not in (".", "..")
+            and all(re.fullmatch(r"[-A-Za-z0-9_.:@]+", part) and part not in (".", "..")
                     for part in value[1:].split("/")))
 
 
@@ -56,11 +56,13 @@ def mount_identity():
 def group_path(group):
     require(valid_group(group), "writer-fence-group-path")
     path = ROOT
+    device = ROOT.stat().st_dev
     for component in group[1:].split("/"):
         path = path / component
         info = path.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0
-                and not info.st_mode & 0o022, "writer-fence-group-custody")
+                and info.st_dev == device and not info.st_mode & 0o022,
+                "writer-fence-group-custody")
     return path
 
 
@@ -154,7 +156,7 @@ def held(*, source, archive_sha256, action, action_review_sha256, policy_sha256)
     The recovery process must be the sole member of its dedicated subtree
     at verification boundaries; synchronous subprocesses must have exited.
     """
-    require(action in ACTIONS and admission.COMMIT.fullmatch(source)
+    require(action in ACTIONS and isinstance(source, str) and admission.COMMIT.fullmatch(source)
             and all(admission.valid_digest(v) for v in
                     (archive_sha256, action_review_sha256, policy_sha256)),
             "writer-fence-binding")

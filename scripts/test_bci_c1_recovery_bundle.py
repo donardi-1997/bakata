@@ -55,7 +55,7 @@ class RecoveryBundleTests(unittest.TestCase):
     def test_deterministic_exact_git_bundle(self):
         self.assertEqual(builder.build(ROOT, self.source)[0], self.raw)
         receipt = builder.verify(ROOT, self.source, self.raw)
-        self.assertEqual(receipt["modules"], 18)
+        self.assertEqual(receipt["modules"], 19)
         self.assertEqual(receipt["frozen_sources"], 59)
         self.assertEqual(receipt["bundle_sha256"], self.digest)
         self.assertFalse(receipt["installation_authorized"])
@@ -155,7 +155,7 @@ print(json.dumps(r.probe(payload, source=sys.argv[3], blobs=blobs)))
             self.assertEqual(result.returncode, 0, result.stderr)
             receipt = json.loads(result.stdout)
             self.assertEqual(receipt["state"], "recovery-modules-verified")
-            self.assertEqual(receipt["modules"], 18)
+            self.assertEqual(receipt["modules"], 19)
             self.assertEqual(receipt["frozen_sources"], 59)
             self.assertEqual(receipt["host_archive_sha256"],
                              contract.sha(package.archive_bytes(ROOT, self.source)))
