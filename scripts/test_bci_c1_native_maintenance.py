@@ -449,6 +449,21 @@ class NativeMaintenanceTests(unittest.TestCase):
         self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan},
                          self.plan)
 
+    def test_native_preclear_verification_refuses_changed_runtime(self):
+        self.execute("install")
+        original = guard.Barrier.release
+        def release_with_drift(barrier, terminal, *, before_clear):
+            def drift():
+                self.runtime["units"] = {"foreign": "active"}
+                before_clear()
+            return original(barrier, terminal, before_clear=drift)
+        with patch.object(guard.Barrier, "release", new=release_with_drift):
+            with self.assertRaisesRegex(ValueError, "native-runtime-inventory-drift"):
+                self.execute("release-installed")
+        self.blocked()
+        self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan},
+                         self.plan)
+
     def test_read_only_review_is_not_write_authority(self):
         self.review["schema"] = native.dispatch.SCHEMA
         with self.assertRaisesRegex(ValueError, "write-review-required"):

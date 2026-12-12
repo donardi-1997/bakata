@@ -142,6 +142,68 @@ class RecoveryBundleTests(unittest.TestCase):
                 contract.execute_cold(payload, blobs, source=self.source, bundle_digest=self.digest,
                                       action="cold-rollback", request=request, verify_request=verify_request)
 
+    def test_warm_route_requires_fresh_action_specific_review(self):
+        import contextlib
+        import datetime as dt
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        payload, blobs = self.validate(with_sources=True)
+        archive = package.archive_bytes(ROOT, self.source)
+        boot, machine = "11111111-1111-1111-1111-111111111111", "f"*64
+        now = dt.datetime.now(dt.timezone.utc)
+        request = dict(schema="bakata-c1-native-write-request-v1",
+                       source_commit=self.source, bundle_sha256=self.digest,
+                       archive_sha256=contract.sha(archive), review_sha256="b"*64,
+                       boundary_sha256="c"*64, original_boot_id=boot,
+                       action="install", writer_fence_sha256="e"*64)
+        review = dict(schema="bakata-c1-native-action-review-v1", machine_sha256=machine,
+                      source_commit=self.source, archive_sha256=request["archive_sha256"],
+                      review_sha256=request["review_sha256"], boundary_sha256=request["boundary_sha256"],
+                      boot_id=boot, action="install", review="isolated fixture",
+                      issued_at=(now-dt.timedelta(minutes=1)).isoformat(),
+                      expires_at=(now+dt.timedelta(hours=1)).isoformat())
+        verify_request, verifier = Mock(), Mock()
+        held = Mock(side_effect=lambda **kw: contextlib.nullcontext(verifier))
+        def execute(**kw):
+            self.assertEqual(kw["action"], "install")
+            with kw["writer_fence"]() as check:
+                check()
+            return {"state": "installed"}
+        native = SimpleNamespace(execute=Mock(side_effect=execute),
+                                 admission=SimpleNamespace(require_identity=lambda: machine),
+                                 boundary=SimpleNamespace(boot_id=lambda: boot))
+        modules = {"bakata_c1_native_maintenance": native,
+                   "bakata_c1_kernel_writer_fence": SimpleNamespace(held=held)}
+        def invoke(action="install", **changes):
+            req = dict(request, action_review_sha256=contract.sha(contract.encoded(review)), **changes)
+            return contract.execute_warm(payload, blobs, source=self.source, bundle_digest=self.digest,
+                                         action=action, request=req, verify_request=verify_request)
+        with patch.object(contract, "verified_modules", side_effect=lambda p: contextlib.nullcontext()), \
+                patch.object(contract, "frozen_inputs", return_value=(object(), archive)), \
+                patch.object(contract.importlib, "import_module", side_effect=lambda name: modules[name]), \
+                patch.object(contract, "read_private", side_effect=lambda *args: contract.encoded(review)):
+            with self.assertRaisesRegex(ValueError, "native-write-request-binding"):
+                invoke(repository="/tmp")
+            with self.assertRaisesRegex(ValueError, "native-write-request-binding"):
+                invoke("release-installed")
+            review["action"] = "release-installed"
+            with self.assertRaisesRegex(ValueError, "native-action-review-binding"):
+                invoke()
+            review["action"] = "install"
+            review["expires_at"] = (now-dt.timedelta(seconds=1)).isoformat()
+            with self.assertRaisesRegex(ValueError, "native-action-review-time"):
+                invoke()
+            native.execute.assert_not_called()
+            review["expires_at"] = (now+dt.timedelta(hours=1)).isoformat()
+            self.assertEqual(invoke(), {"state": "installed"})
+            held.assert_called_once_with(source=self.source, archive_sha256=contract.sha(archive),
+                                         action="install", action_review_sha256=contract.sha(contract.encoded(review)),
+                                         policy_sha256="e"*64)
+            self.assertEqual(verifier.call_count, 2)
+            held.side_effect = ValueError("kernel not frozen")
+            with self.assertRaisesRegex(ValueError, "kernel not frozen"):
+                invoke()
+
     def test_wrong_source_digest_and_bootstrap_refused(self):
         for changes in (dict(source="a"*40), dict(digest="b"*64),
                         dict(bootstrap_digest="c"*64)):
@@ -207,11 +269,10 @@ print(json.dumps(r.probe(payload, source=sys.argv[3], blobs=blobs)))
             self.assertFalse(receipt["native_execution_performed"])
             self.assertFalse(receipt["activation_authorized"])
 
-    def test_native_probe_has_no_mutation_action(self):
-        # Invoking an install action is rejected even as root, before
-        # reading any fixed host file or loading the bundle.
+    def test_bootstrap_rejects_deployment_action(self):
+        # No generic deployment action, even as root.
         result = subprocess.run([sys.executable, "-I", "-S", "-B",
-                                 str(builder.BOOTSTRAP), "install"],
+                                 str(builder.BOOTSTRAP), "deploy"],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertIn("recovery-probe-only", result.stderr)
