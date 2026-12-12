@@ -170,6 +170,34 @@ class NativeMaintenanceTests(unittest.TestCase):
         self.execute("release-rolled-back")
         guard.require_clear(self.state)
 
+    def test_interrupted_arm_resumes_only_with_exact_fresh_binding(self):
+        real_publish = engine.publish
+        def interrupted(path, current, desired, fault, limit=engine.MAX_FILE):
+            if path == self.state / guard.NAME:
+                def stop(event, name):
+                    if event == "staged":
+                        raise Interrupted()
+                    fault(event, name)
+                return real_publish(path, current, desired, stop, limit)
+            return real_publish(path, current, desired, fault, limit)
+        with patch.object(engine, "publish", side_effect=interrupted):
+            with self.assertRaises(Interrupted):
+                self.execute("install")
+        self.blocked()
+        self.assert_prior()
+        self.assertFalse(list((self.state / "transactions").iterdir()))
+        self.execute("install")
+        self.execute("release-installed")
+        guard.require_clear(self.state)
+
+    def test_foreign_pending_entry_never_allows_native_write(self):
+        foreign = self.state / "pending.json.foreign"
+        foreign.symlink_to(self.state / "missing")
+        with self.assertRaisesRegex(ValueError, "barrier-binding"):
+            self.execute("install")
+        self.assert_prior()
+        self.blocked()
+
     def test_runtime_drift_refuses_terminal_release(self):
         self.execute("install")
         self.runtime["units"] = {"foreign": "active"}
