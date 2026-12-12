@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import bakata_candidate_identity as identity
+import bakata_candidate_restore_contract as contract
 
 FILES = ("database.sql.gz", "wordpress.tar.gz")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -34,7 +35,7 @@ def read_receipt(path):
     return json.loads(path.read_bytes(), object_pairs_hook=pairs)
 
 
-def verify(directory):
+def verify(directory, receipt_name=contract.ORIGIN_RECEIPT):
     directory = Path(directory)
     if not NAME.fullmatch(directory.name) or directory.is_symlink() or not directory.is_dir():
         raise ValueError("invalid backup directory")
@@ -61,7 +62,7 @@ def verify(directory):
         if (not isinstance(expected_hash, str) or not SHA256.fullmatch(expected_hash)
                 or path.is_symlink() or not path.is_file() or digest(path) != expected_hash):
             raise ValueError("backup bytes mismatch")
-    restore_path = directory / "restore-drill-receipt.json"
+    restore_path = directory / receipt_name
     restore = read_receipt(restore_path)
     legacy_keys = {"schema", "status", "candidate", "backup_receipt_sha256",
                    "restored_file_count", "restored_table_count", "network",
@@ -72,18 +73,17 @@ def verify(directory):
                      "production_activated", "deployment_authorized"}
     if not isinstance(restore, dict):
         raise ValueError("invalid restore receipt")
-    if restore.get("schema") == "bakata-candidate-backup-restore-v1":
+    if restore.get("schema") == contract.RESTORE_SCHEMA_V1:
         if set(restore) != legacy_keys:
             raise ValueError("invalid restore receipt")
-        # v1 has no restore-host binding and was only produced on the origin.
-        identity.legacy_restore(restore["candidate"])
-    elif restore.get("schema") == "bakata-candidate-backup-restore-v2":
+    elif restore.get("schema") == contract.RESTORE_SCHEMA_V2:
         if set(restore) != explicit_keys:
             raise ValueError("invalid restore receipt")
-        identity.receipt_pair(restore["source_candidate"], restore["restore_candidate"],
-                              restore["restore_hostname"])
     else:
         raise ValueError("invalid restore receipt")
+    # The restore source is the backup producer and the receipt name fixes
+    # the only host allowed to have written it: no old/new PASS mixing.
+    source, running = contract.receipt_binding(receipt["candidate"], receipt_name, restore)
     if (restore["status"] != "verified-disposable-restore"
             or restore["backup_receipt_sha256"] != digest(receipt_path)
             or type(restore["restored_file_count"]) is not int
@@ -95,6 +95,9 @@ def verify(directory):
             or restore["deployment_authorized"] is not False):
         raise ValueError("restore receipt mismatch")
     return {"status": "local-evidence-consistent",
+            "restore_receipt": receipt_name,
+            "source_candidate": source.candidate,
+            "restore_candidate": running.candidate,
             "backup_receipt_sha256": digest(receipt_path),
             "restore_receipt_sha256": digest(restore_path),
             "remote_restore_verified": False, "publication_authorized": False}
@@ -103,9 +106,10 @@ def verify(directory):
 if __name__ == "__main__":
     import sys
     try:
-        if len(sys.argv) != 2:
-            raise ValueError("expected one backup directory")
-        print(json.dumps(verify(sys.argv[1]), sort_keys=True))
+        if len(sys.argv) not in (2, 3):
+            raise ValueError("expected a backup directory and optional receipt name")
+        name = sys.argv[2] if len(sys.argv) == 3 else contract.ORIGIN_RECEIPT
+        print(json.dumps(verify(sys.argv[1], name), sort_keys=True))
     except (OSError, ValueError, TypeError):
         print(json.dumps({"status": "blocked", "publication_authorized": False}))
         sys.exit(2)

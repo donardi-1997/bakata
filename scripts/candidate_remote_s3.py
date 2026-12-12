@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import bakata_candidate_identity as candidate_identity
+import bakata_candidate_restore_contract as restore_contract
 
 BUCKET = "bakata-prod-candidate-backups-765761474007-us-east-1"
 ACCOUNT = "765761474007"
@@ -142,7 +143,8 @@ def check_pin(pin):
 
 
 def require_candidate_host():
-    if os.geteuid() != 0 or Path("/proc/sys/kernel/hostname").read_text().strip() != "ip-172-26-0-229":
+    if (os.geteuid() != 0
+            or Path("/proc/sys/kernel/hostname").read_text().strip() not in candidate_identity.BY_HOSTNAME):
         raise ValueError("wrong host")
 
 
@@ -219,18 +221,17 @@ def validate_local(files):
                      "production_activated", "deployment_authorized"}
     if not isinstance(restore, dict):
         raise ValueError("local restore receipt mismatch")
-    if restore.get("schema") == "bakata-candidate-backup-restore-v1":
+    if restore.get("schema") == restore_contract.RESTORE_SCHEMA_V1:
         if set(restore) != legacy_keys:
             raise ValueError("local restore receipt mismatch")
-        # v1 has no restore-host binding and was only produced on the origin.
-        candidate_identity.legacy_restore(restore["candidate"])
-    elif restore.get("schema") == "bakata-candidate-backup-restore-v2":
+    elif restore.get("schema") == restore_contract.RESTORE_SCHEMA_V2:
         if set(restore) != explicit_keys:
             raise ValueError("local restore receipt mismatch")
-        candidate_identity.receipt_pair(restore["source_candidate"], restore["restore_candidate"],
-                                        restore["restore_hostname"])
     else:
         raise ValueError("local restore receipt mismatch")
+    # Publication runs from the backup producer; the historical receipt name
+    # is origin-only and the source must match the backup receipt exactly.
+    restore_contract.receipt_binding(backup["candidate"], restore_contract.ORIGIN_RECEIPT, restore)
     if (restore.get("status") != "verified-disposable-restore"
             or restore.get("network") != "none"
             or restore.get("production_activated") is not False
@@ -265,13 +266,14 @@ def publish(client, sts, files, journal, prefix=PREFIX):
     identity(sts, "BakataCandidateBackupPublisher")
     sdk_contract(client)
     commit, runtime = validate_local(files)
+    source = parse_json(files["receipt.json"])["candidate"]
     journal("started", {"prefix": prefix})
     objects = {}
     for name in FILES:
         journal("inflight", {"name": name, "sha256": sha(files[name])})
         objects[name] = put(client, name, files[name], prefix)
         journal("stored", {"name": name, **objects[name]})
-    receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": "bakata-prod-2gb",
+    receipt = canonical({"schema": "bakata-remote-backup-v1", "candidate": source,
                          "backup": backup_name(prefix), "objects": objects,
                          "source_commit": commit, "runtime_digest": runtime,
                          "restore_verified": False})
@@ -390,7 +392,8 @@ def fetch_verified(client, sts, pin, prefix=PREFIX):
     receipt = parse_json(download(client, FINAL, pin, prefix))
     if (not isinstance(receipt, dict) or set(receipt) !=
             {"schema", "candidate", "backup", "objects", "source_commit", "runtime_digest", "restore_verified"}
-            or receipt["schema"] != "bakata-remote-backup-v1" or receipt["candidate"] != "bakata-prod-2gb"
+            or receipt["schema"] != "bakata-remote-backup-v1"
+            or receipt["candidate"] not in candidate_identity.BY_CANDIDATE
             or receipt["backup"] != backup_name(prefix) or receipt["restore_verified"] is not False
             or not isinstance(receipt["objects"], dict) or set(receipt["objects"]) != set(FILES)):
         raise ValueError("remote receipt mismatch")

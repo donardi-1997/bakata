@@ -66,6 +66,9 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.base)
 
+    def destination_receipt(self):
+        return self.base / "restore-drill-receipt.destination.json"
+
     def test_explicit_restore_receipt_accepts_origin_on_destination(self):
         self.restore = {"schema": "bakata-candidate-backup-restore-v2",
                         "status": "verified-disposable-restore",
@@ -76,17 +79,38 @@ class EvidenceTests(unittest.TestCase):
                         "restored_file_count": 100, "restored_table_count": 72,
                         "network": "none", "production_activated": False,
                         "deployment_authorized": False}
-        self.write_restore()
-        self.assertEqual(verify(self.base)["status"], "local-evidence-consistent")
+        self.destination_receipt().write_text(json.dumps(self.restore), encoding="utf-8")
+        result = verify(self.base, self.destination_receipt().name)
+        self.assertEqual(result["status"], "local-evidence-consistent")
+        self.assertEqual(result["restore_receipt"], "restore-drill-receipt.destination.json")
+        self.assertEqual((result["source_candidate"], result["restore_candidate"]),
+                         ("bakata-prod-2gb", "bakata-prod-4gb"))
         for broken in (dict(self.restore, restore_hostname="ip-172-26-0-229"),
                        dict(self.restore, restore_candidate="bakata-prod-2gb"),
+                       dict(self.restore, source_candidate="bakata-prod-4gb"),
                        dict(self.restore, source_candidate="bakata-prod-4gb",
                             restore_candidate="bakata-prod-2gb",
                             restore_hostname="ip-172-26-0-229")):
-            (self.base / "restore-drill-receipt.json").write_text(
-                json.dumps(broken), encoding="utf-8")
+            self.destination_receipt().write_text(json.dumps(broken), encoding="utf-8")
             with self.assertRaises(ValueError):
-                verify(self.base)
+                verify(self.base, self.destination_receipt().name)
+
+    def test_old_pass_is_never_accepted_as_new_destination_pass(self):
+        # A destination v2 receipt under the historical origin name is rejected.
+        self.restore = {"schema": "bakata-candidate-backup-restore-v2",
+                        "status": "verified-disposable-restore",
+                        "source_candidate": "bakata-prod-2gb",
+                        "restore_candidate": "bakata-prod-4gb",
+                        "restore_hostname": "ip-172-26-7-217",
+                        "backup_receipt_sha256": self.receipt_hash(),
+                        "restored_file_count": 100, "restored_table_count": 72,
+                        "network": "none", "production_activated": False,
+                        "deployment_authorized": False}
+        self.write_restore()
+        with self.assertRaises(ValueError):
+            verify(self.base)
+        with self.assertRaises(ValueError):
+            verify(self.base, self.destination_receipt().name)
 
     def test_legacy_restore_receipt_is_origin_only(self):
         self.restore["candidate"] = "bakata-prod-4gb"

@@ -1,6 +1,7 @@
 """Offline transport contract tests, using synthetic data and mock SDK clients."""
 import io
 import importlib.util
+import json
 from types import SimpleNamespace
 import unittest
 
@@ -186,6 +187,24 @@ class RemoteS3Tests(unittest.TestCase):
                                "ChecksumSHA256": remote.checksum(body)})
             result = remote.put(client, remote.FILES[0], body)
             self.assertEqual(result["version"], "fixture-version")
+
+    def test_restore_receipt_binds_backup_source_and_origin_name(self):
+        files = fixture()
+        v2 = {"schema": "bakata-candidate-backup-restore-v2",
+              "status": "verified-disposable-restore", "network": "none",
+              "production_activated": False, "deployment_authorized": False,
+              "backup_receipt_sha256": remote.sha(files["receipt.json"]),
+              "restored_file_count": 100, "restored_table_count": 72}
+        good = dict(v2, source_candidate="bakata-prod-2gb",
+                    restore_candidate="bakata-prod-2gb", restore_hostname="ip-172-26-0-229")
+        files["restore-drill-receipt.json"] = remote.canonical(good)
+        self.assertEqual(remote.validate_local(files), ("a" * 40, "b" * 64))
+        for broken in (dict(good, restore_candidate="bakata-prod-4gb",
+                            restore_hostname="ip-172-26-7-217"),
+                       dict(good, source_candidate="bakata-prod-4gb")):
+            files["restore-drill-receipt.json"] = remote.canonical(broken)
+            with self.assertRaises(ValueError):
+                remote.validate_local(files)
 
     @unittest.skipUnless(importlib.util.find_spec("fcntl"), "POSIX restore only")
     def test_restore_rejects_unpinned_fixture_before_host_or_docker(self):
