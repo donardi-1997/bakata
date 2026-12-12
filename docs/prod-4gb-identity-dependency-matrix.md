@@ -68,14 +68,46 @@ fijado, el drill/consumidores adaptados y sus tests.
    destino exactos, valida el productor del backup y escribe recibo v2 con
    `source_candidate`, `restore_candidate` y `restore_hostname`. Conserva
    euid 0, lock, hashes, `--network none`, sin runtime WordPress y con stdout
-   SQL suprimido.
+   SQL suprimido. El recibo del origen es histórico e inmutable: el destino
+   escribe `restore-drill-receipt.destination.json`, nunca el mismo nombre.
+   El MariaDB desechable arranca con `--event-scheduler=OFF` y se verifica
+   `@@event_scheduler=OFF` antes y después de importar, para que rutinas o
+   eventos del dump no se ejecuten aunque no haya red.
 3. `candidate_backup_evidence.py`, `candidate_remote_s3.py` y
    `infra/ops-control/backup_receipts.py`: v1 legado solo origen; v2 validado
-   en pareja. Sin campos libres.
+   en pareja. Además `source_candidate` debe ser exactamente el `candidate`
+   del backup, y el nombre del recibo fija el único host que pudo escribirlo:
+   un PASS viejo del origen no se acepta como PASS nuevo del destino. Sin
+   campos libres.
 4. `services/commerce-proxy/gateway.py`: `faulthandler.register` solo se llama
    si existe (POSIX). Corrige el único fallo de BCI fast en Windows.
-5. Tests: `test_bci_candidate_identity.py` y casos v2/legado en las suites de
-   backups.
+5. Tests: `test_bci_candidate_identity.py`, `test_bci_restore_drill_contract.py`
+   (metadata de root/lock/archivos, hashes, recibo existente, `network none`,
+   eventos OFF y binding cruzado) y casos v2/legado en las suites de backups.
+   La clase de integración del drill corre como root POSIX; se validó en WSL.
+
+## Paquete mínimo de la ruta restore
+
+Cierre estático de imports locales desde
+`scripts/bakata_candidate_backup_restore_drill.py` (10 módulos):
+
+```
+bakata_candidate_backup
+bakata_candidate_backup_restore_drill
+bakata_candidate_identity
+bakata_candidate_restore_contract
+bakata_candidate_runtime_layer
+bakata_candidate_wp_drill
+bakata_prod_upstream
+bakata_release_mounts
+bpr_qa_artifact
+bpr_qa_rehearsal
+```
+
+`bpr_qa_artifact` y `bpr_qa_rehearsal` se importan dentro de funciones de
+`bakata_candidate_wp_drill.verify_source`, que el restore aislado no invoca;
+si el paquete debe cubrir solo restore, pueden excluirse con revisión
+explícita. Los demás son imports de módulo o de la cadena de backup.
 
 No se activa C1, no se toca IAM, no se despacha nada a AWS y no se copian
 identidades ni PKI.
@@ -92,8 +124,10 @@ identidades ni PKI.
 
 ## Validación
 
-- `python scripts/bci.py fast` en este worktree: **55 pass, 5 skip, 0 fail**.
+- `python scripts/bci.py fast` en este worktree: **56 pass, 5 skip, 0 fail**.
 - Suites focalizadas de identidad, backups, recibos y commerce proxy: OK.
+- Contrato POSIX del drill en WSL como root: **17 tests OK**, incluida la
+  ejecución de `drill()` con filesystem real y restores Docker simulados.
 - Full CI: pendiente para el SHA exacto del bloque antes de integrar. No se
   despacha desde esta sesión porque implica una operación remota y la
   autoridad de ejecución es Sol.
