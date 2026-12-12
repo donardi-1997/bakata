@@ -449,6 +449,94 @@ class NativeMaintenanceTests(unittest.TestCase):
         self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan},
                          self.plan)
 
+    def lock_restore_fixture(self):
+        self.cold_fixture(partial=True)
+        self.ops.unlink()
+        self.cold_write_review["scope"] = cold.RESTORE_LOCK
+        info = self.lease.stat()
+        self.cold_write_review["dispatch_lock_identity"] = [info.st_dev, info.st_ino]
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        # Substitute only the fixed parent location; use the real exclusive
+        # create, file metadata, fsync, lock acquisition and pending journal.
+        stack.enter_context(patch.object(cold, "verify_lock_parent",
+                                         return_value=(self.root.stat().st_dev,
+                                                       self.root.stat().st_ino)))
+        def verify():
+            self.assertTrue(self.writer_held)
+            for path in (self.lease, self.ops):
+                if path == self.ops and not path.exists():
+                    continue
+                with path.open("rb") as contender:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if self.fail_writer:
+                raise ValueError("external-writer-uncontained")
+        stack.enter_context(patch.object(self, "verify_writer", side_effect=verify))
+
+    def test_missing_operations_lock_restored_without_rollback(self):
+        self.lock_restore_fixture()
+        before = self.cold_journal.read_bytes()
+        pending = (self.state / guard.NAME).read_bytes()
+        targets = {name: engine.snapshot(self.root / name) for name in self.plan}
+        self.assertFalse(self.ops.exists())
+        result = self.cold_write(cold.RESTORE_LOCK)
+        self.assertEqual(result["state"], "cold-operations-lock-restored")
+        self.assertFalse(result["rollback_performed"])
+        self.assertFalse(result["activation_authorized"])
+        self.assertTrue(result["barrier_retained"])
+        self.assertEqual(engine.snapshot(self.ops), (b"", 0o600))
+        self.assertEqual(self.cold_journal.read_bytes(), before)
+        self.assertEqual((self.state / guard.NAME).read_bytes(), pending)
+        self.assertEqual({name: engine.snapshot(self.root / name) for name in self.plan}, targets)
+        inode = self.ops.stat().st_ino
+        with self.assertRaisesRegex(ValueError, "already-present"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.assertEqual(self.ops.stat().st_ino, inode)
+        # The restored lock is usable by the separately reviewed rollback.
+        self.cold_write_review["scope"] = "rollback"
+        del self.cold_write_review["dispatch_lock_identity"]
+        self.cold_write("rollback")
+        self.assert_prior()
+        self.assertEqual(self.cold_journal.read_bytes(), before)
+        self.blocked()
+
+    def test_lock_restore_refuses_wrong_persistent_identity(self):
+        self.lock_restore_fixture()
+        self.cold_write_review["dispatch_lock_identity"][1] += 1
+        with self.assertRaisesRegex(ValueError, "dispatch-identity-drift"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.assertFalse(self.ops.exists())
+        self.blocked()
+
+    def test_lock_restore_refuses_wrong_scope_and_writer_failure(self):
+        self.lock_restore_fixture()
+        self.cold_write_review["scope"] = "rollback"
+        with self.assertRaisesRegex(ValueError, "cold-write-review-required"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.cold_write_review["scope"] = cold.RESTORE_LOCK
+        self.fail_writer = True
+        with self.assertRaisesRegex(ValueError, "external-writer-uncontained"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.assertFalse(self.ops.exists())
+        self.blocked()
+
+    def test_lock_restore_refuses_existing_dangling_link(self):
+        self.lock_restore_fixture()
+        self.ops.symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "already-present"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.assertTrue(self.ops.is_symlink())
+        self.blocked()
+
+    def test_lock_restore_refuses_changed_journal_review(self):
+        self.lock_restore_fixture()
+        self.cold_write_review["journal_sha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "cold-write-journal-drift"):
+            self.cold_write(cold.RESTORE_LOCK)
+        self.assertFalse(self.ops.exists())
+        self.blocked()
+
     def test_native_preclear_verification_refuses_changed_runtime(self):
         self.execute("install")
         original = guard.Barrier.release
