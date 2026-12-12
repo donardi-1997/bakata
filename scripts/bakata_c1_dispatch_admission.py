@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 
 import bakata_c1_host_install_admission as admission
 import bakata_c1_host_containment as host
@@ -57,15 +56,9 @@ def independent_sources():
 def pinned_independent(repository, source):
     require(isinstance(source, str) and admission.COMMIT.fullmatch(source),
             "dispatch-admission-source")
-    def git(*args):
-        return subprocess.check_output(("git", "-C", str(repository), *args),
-                                       timeout=15)
     result = {}
     for name, target in independent_sources().items():
-        row = git("ls-tree", source, "--", name).decode().strip().split("\t")
-        require(len(row) == 2 and row[1] == name and row[0].startswith("100644 blob "),
-                "dispatch-admission-source-file")
-        raw = git("show", source + ":" + name)
+        raw = admission.package.read_source_blob(repository, source, name, modes=("100644",))
         require(0 < len(raw) <= 32768, "dispatch-admission-source-size")
         result[str(target)] = {"sha256": admission.sha(raw), "bytes": len(raw),
                                "mode": "0644", "uid": 0, "gid": 0}

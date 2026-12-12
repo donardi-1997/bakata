@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+from types import MappingProxyType
 import zipfile
 
 ROOT = "/usr/local/lib/bakata"
@@ -95,20 +96,52 @@ def validate_layout(payload):
         raise ValueError("host-package-unit-target-mismatch")
 
 
+class FrozenSource:
+    """Exact reviewed source bytes supplied by the independent recovery bundle.
+
+    The bundle's independently pinned digest is the trust anchor; this class
+    is not a Git signature verifier or a write authorization.
+    """
+    def __init__(self, source, blobs):
+        if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source):
+            raise ValueError("exact-source-required")
+        self.source = source
+        self.blobs = MappingProxyType(dict(blobs))
+
+
+def read_source_blob(repository, source, path, *, modes=("100644", "100755")):
+    if isinstance(repository, FrozenSource):
+        if repository.source != source or path not in repository.blobs:
+            raise ValueError("frozen-source-binding:" + path)
+        mode, raw = repository.blobs[path]
+    else:
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repository), *args], timeout=15)
+        entry = git("ls-tree", source, "--", path).decode().strip().split("\t")
+        if len(entry) != 2 or entry[1] != path:
+            raise ValueError("host-package-source-not-regular:" + path)
+        parts = entry[0].split()
+        if len(parts) != 3 or parts[1] != "blob":
+            raise ValueError("host-package-source-not-regular:" + path)
+        mode, raw = parts[0], git("show", source + ":" + path)
+    if mode not in modes or not isinstance(raw, bytes) or not 0 < len(raw) <= 2 * 1024 * 1024:
+        raise ValueError("host-package-source-invalid:" + path)
+    return raw
+
+
 def _build(repository, source):
     if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("exact-source-required")
-    def git(*args):
-        return subprocess.check_output(["git", "-C", str(repository), *args])
-    if git("rev-parse", source + "^{commit}").decode().strip() != source:
+    if isinstance(repository, FrozenSource):
+        if repository.source != source:
+            raise ValueError("frozen-source-commit-drift")
+    elif subprocess.check_output(["git", "-C", str(repository), "rev-parse",
+                                  source + "^{commit}"], timeout=15).decode().strip() != source:
         raise ValueError("source-not-commit")
     payload, rows = {}, []
     for path, (target, mode) in sorted(sources().items()):
-        entry = git("ls-tree", source, "--", path).decode().strip().split("\t")
-        if len(entry) != 2 or entry[1] != path or not entry[0].startswith(("100644 blob ", "100755 blob ")):
-            raise ValueError("host-package-source-not-regular:" + path)
-        raw = git("show", source + ":" + path)
-        if not raw or len(raw) > 2 * 1024 * 1024 or target in payload:
+        raw = read_source_blob(repository, source, path)
+        if target in payload:
             raise ValueError("host-package-source-invalid:" + path)
         payload[target] = raw
         rows.append(dict(source=path, destination=target, mode=mode,
