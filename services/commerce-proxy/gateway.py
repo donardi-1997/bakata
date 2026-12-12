@@ -165,9 +165,15 @@ def supervised_dns(sock):
             os._exit(1)
 
 
-def dns_worker():
+def register_fault_handler():
+    """SIGUSR1 dumping exists only on POSIX; keep the gateway importable elsewhere."""
     import faulthandler
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    if hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+
+def dns_worker():
+    register_fault_handler()
     # Bind synchronously before any refresh can publish a healthy snapshot.
     sock = bind_dns()
     threading.Thread(target=supervised_dns, args=(sock,), daemon=True).start()
@@ -175,8 +181,7 @@ def dns_worker():
 
 
 def main():
-    import faulthandler
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    register_fault_handler()
     if "--dns-worker" in sys.argv:
         dns_worker()
         return 0
